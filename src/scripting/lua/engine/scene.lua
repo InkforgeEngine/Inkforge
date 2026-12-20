@@ -1,0 +1,156 @@
+-- One closure per running zone. Only the functions in env reach project code.
+local host = InkforgeHost
+local instances, listeners, routes, updates, fixed = {}, {}, {}, {}, {}
+local running, depth, count = nil, 0, 0
+local function copy(t)
+    local r = {}
+    for k,v in pairs(t or {}) do r[k]=v end
+    return r
+end
+local function report(i, where, err)
+    host("log", i.id, i.name .. " · " .. where .. " · " .. tostring(err))
+end
+local function invoke(i, fn, label, ...)
+    if not fn or i.dead then return end
+    local prev = running
+    running=i
+    local ok,err=pcall(fn, ...)
+    running=prev
+    if not ok then report(i,label,err) end
+end
+local function each(id, method, ...)
+    for _,i in ipairs(instances[id] or {}) do
+        if i.enabled then invoke(i,i.obj[method],method,i.obj,...) end
+    end
+end
+local function emit(id, signal, ...)
+    if depth>=24 then error("Signal recursion limit") end
+    depth=depth+1
+    for _,c in ipairs(listeners[id] or {}) do
+        if c.alive and c.owner.enabled and c.signal==signal then
+            invoke(c.owner,c.fn,signal,...)
+        end
+    end
+    for _,c in ipairs(routes[id] or {}) do
+        if c.signal==signal then each(c.target,c.method,...) end
+    end
+    depth=depth-1
+end
+local declared={}
+local function ref(id)
+    if not id then return end
+    local e={id=id}
+    function e:DeclareSignal(s)
+        declared[id]=declared[id] or {}
+        declared[id][s]=true
+    end
+    function e:HasSignal(s) return declared[id] and declared[id][s] or false end
+    function e:Connect(signal,fn)
+        assert(running and type(fn)=="function","Connect requires an instance callback")
+        local c={owner=running,signal=signal,fn=fn,alive=true}
+        listeners[id]=listeners[id] or {}
+        table.insert(listeners[id],c)
+        return function() c.alive=false; c.fn=nil end
+    end
+    function e:EmitSignal(signal,...) emit(id,signal,...) end
+    function e:Parent() return ref(host("parent",id)) end
+    function e:Child(name) return ref(host("child",id,name)) end
+    function e:Position() return host("position",id) end
+    function e:SetPosition(x,y,z) host("move",id,x,y,z) end
+    function e:Get(key) return host("get",id,key) end
+    function e:Set(key,value) host("set",id,key,value) end
+    function e:Destroy() host("destroy",id) end
+    return e
+end
+local function attach(id,name,source,props)
+    local i={id=id,name=name,timers={},enabled=false}
+    local function log(...)
+        local args={}
+        for n=1,select("#",...) do args[n]=tostring(select(n,...)) end
+        host("log",id,name.." · "..table.concat(args," "))
+    end
+    local world={
+        Find=function(key) return ref(host("find",id,key)) end,
+        Create=function(label,x,y,z) return ref(host("create",id,label,x,y,z)) end,
+        Nearby=function(x,z,r) return host("near",id,x,z,r) end,
+        Terrain=function(x,z) return host("terrain",id,x,z) end,
+        Resource=function(key) return host("resource",id,key) end,
+        Zone=function() return host("zone",id) end,
+        Transition=function(key) host("transition",id,key) end,
+        Log=log
+    }
+    local function timer(repeatable,delay,fn)
+        assert(type(fn)=="function" and delay>=.001,"Invalid timer")
+        local token
+        token=(repeatable and Clock.every or Clock.after)(delay,function()
+            if not repeatable then i.timers[token]=nil end
+            if i.enabled then invoke(i,fn,"timer") end
+        end)
+        i.timers[token]=true
+        return token
+    end
+    local clock={now=Clock and Clock.now,
+        after=function(s,fn)return timer(false,s,fn)end,
+        every=function(s,fn)return timer(true,s,fn)end,
+        cancel=function(k) if i.timers[k] then i.timers[k]=nil;return Clock.cancel(k) end end}
+    local env={assert=assert,error=error,ipairs=ipairs,pairs=pairs,next=next,select=select,
+        tostring=tostring,tonumber=tonumber,type=type,pcall=pcall,print=log,math=copy(math),
+        table=copy(table),string=copy(string),utf8=copy(utf8),World=world,Clock=clock,GUI=GUI}
+    local chunk,err=load(source,"@"..name,"t",env)
+    if not chunk then report(i,"load",err); return end
+    local ok,obj=pcall(chunk)
+    if not ok or type(obj)~="table" then
+        report(i,"load",ok and "Return a behavior table" or obj)
+        for k in pairs(i.timers) do Clock.cancel(k) end
+        return
+    end
+    obj.entity=ref(id); obj.props=props; obj.world=world; i.obj=obj
+    instances[id]=instances[id] or {}
+    table.insert(instances[id],i)
+    if obj.OnUpdate then table.insert(updates,i) end
+    if obj.OnFixedUpdate then table.insert(fixed,i) end
+    count=count+1
+end
+local function activate(id,on)
+    for _,i in ipairs(instances[id] or {}) do
+        if i.enabled~=on then
+            i.enabled=on
+            local method=on and "OnEnable" or "OnDisable"
+            invoke(i,i.obj[method],method,i.obj)
+        end
+    end
+end
+local function remove(id)
+    activate(id,false)
+    for _,i in ipairs(instances[id] or {}) do
+        invoke(i,i.obj.OnDestroy,"OnDestroy",i.obj)
+        i.dead=true
+        for k in pairs(i.timers) do Clock.cancel(k) end
+        count=count-1
+    end
+    instances[id]=nil; listeners[id]=nil; routes[id]=nil; declared[id]=nil
+    for _,list in pairs(listeners) do
+        for n=#list,1,-1 do if list[n].owner.dead or not list[n].alive then table.remove(list,n) end end
+    end
+    for _,list in ipairs({updates,fixed}) do
+        for n=#list,1,-1 do if list[n].dead then table.remove(list,n) end end
+    end
+end
+local commands={
+    attach=attach, emit=emit, enable=activate, remove=remove,
+    count=function()return count end,
+    wire=function(id,signal,target,method)
+        routes[id]=routes[id] or {}
+        table.insert(routes[id],{signal=signal,target=target,method=method})
+    end,
+    ready=function(id)
+        for _,i in ipairs(instances[id] or {}) do invoke(i,i.obj.OnReady,"OnReady",i.obj) end
+    end,
+    tick=function(isFixed,dt)
+        local name=isFixed and "OnFixedUpdate" or "OnUpdate"
+        for _,i in ipairs(isFixed and fixed or updates) do
+            if i.enabled then invoke(i,i.obj[name],name,i.obj,dt) end
+        end
+    end
+}
+return function(op,...) return commands[op](...) end

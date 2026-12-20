@@ -1,0 +1,293 @@
+import { History, Modes, type Mode, type Grant } from './access';
+import { type Zone, instance, type Destination } from './world';
+import { SceneData, instantiate, type Entity, type Prefab } from './scene';
+import { Stroke, type Brush, type Point } from './terrain';
+import { Simulation } from './simulation';
+import type { EngineBridge } from '../scripting/runtime';
+export type Shelf = 'Scene' | 'Terrain' | 'Library' | 'Zone' | 'Lua';
+type Store = { load(id: string): Promise<Zone>; save(zone: Zone): Promise<void> };
+export class Session extends EventTarget {
+  history: History;
+  saved = 0;
+  drafts = new Map<string, { source: string; defaults: string }>();
+  applyDrafts() {
+    if (!this.drafts.size) return true;
+    this.access.edit('editor.scripts');
+    const scripts = { ...this.zone.scripts };
+    try {
+      for (const [id, { source, defaults }] of this.drafts) {
+        const props = JSON.parse(defaults);
+        if (
+          !props ||
+          Array.isArray(props) ||
+          typeof props !== 'object' ||
+          Object.values(props).some((v) => !['boolean', 'number', 'string'].includes(typeof v))
+        )
+          throw Error(id + ' needs a JSON object of numbers, strings and booleans');
+        this.bridge.setGlobal('InkforgeSource', source);
+        const err = this.bridge.executeRaw<string | undefined>(
+          'local f,err=load(InkforgeSource,"@resource","t",{}); InkforgeSource=nil; return err',
+        );
+        if (err) throw Error(id + ' · ' + err);
+        scripts[id] = { source, defaults: props };
+      }
+      this.drafts.clear();
+      this.change('scripts', scripts, 'editor.scripts');
+      return true;
+    } catch (error) {
+      this.error(error);
+      return false;
+    }
+  }
+  sim?: Simulation;
+  scene: SceneData;
+  selected = '';
+  shelf: Shelf = 'Scene';
+  brush: Brush = { tool: 'Raise', radius: 3, strength: 0.32, falloff: 1, target: 1, material: 0 };
+  stroke?: Stroke;
+  placement?: { prefab: Prefab; ref?: string };
+  gizmo: 'translate' | 'rotate' = 'translate';
+  snap = false;
+  rotation = 0;
+  scale = 1;
+  consoleOpen = false;
+  logs: string[] = [];
+  message = '';
+  stats = '';
+  loading = false;
+  version = 0;
+  private timer?: ReturnType<typeof setTimeout>;
+  constructor(
+    public zone: Zone,
+    public access: Modes,
+    private bridge: EngineBridge,
+    private bootstrap: string,
+    private store: Store,
+    private resetUI: () => void,
+  ) {
+    super();
+    this.history = new History(access);
+    this.scene = new SceneData(zone.entities);
+    this.run(zone);
+  }
+  get active() {
+    return this.sim?.zone ?? this.zone;
+  }
+  get graph() {
+    return this.sim?.scene ?? this.scene;
+  }
+  get mode() {
+    return this.access.mode;
+  }
+  get dirty() {
+    return this.drafts.size > 0 || this.history.revision !== this.saved || !!this.stroke?.changes.size;
+  }
+  get current() {
+    return this.scene.nodes.get(this.selected);
+  }
+  subscribe = (fn: () => void) => {
+    this.addEventListener('change', fn);
+    return () => this.removeEventListener('change', fn);
+  };
+  notify = () => {
+    this.version++;
+    this.dispatchEvent(new Event('change'));
+  };
+  log = (s: string) => {
+    if (!this.access.can('developer.console')) return;
+    this.logs = [...this.logs.slice(-199), s];
+    if (this.consoleOpen) this.notify();
+  };
+  toast = (text: string) => {
+    this.message = text;
+    this.notify();
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.message = '';
+      this.notify();
+    }, 3800);
+  };
+  error = (e: unknown) => {
+    this.log(String(e));
+    this.toast(String(e));
+  };
+  private run(zone: Zone, spawn?: Point) {
+    this.sim = new Simulation(instance(zone), this.bridge, this.bootstrap, this.log, spawn);
+  }
+  private stop() {
+    this.sim?.dispose();
+    this.sim = undefined;
+    this.resetUI();
+  }
+  dispose() {
+    clearTimeout(this.timer);
+    this.stop();
+  }
+  modeTo(mode: Mode) {
+    this.finish();
+    if (this.mode === 'editor' && !this.applyDrafts()) return;
+    this.access.change(mode);
+    this.stop();
+    if (mode !== 'editor') this.run(this.zone);
+    this.notify();
+  }
+  async transition(dest: Destination) {
+    const prior = this.sim;
+    if (!prior || this.loading) return;
+    this.loading = true;
+    this.dispatchEvent(new Event('loading'));
+    this.notify();
+    try {
+      const zone = dest.zone === this.zone.id ? this.zone : await this.store.load(dest.zone);
+      const point = dest.point ?? zone.spawns[dest.spawn ?? 'start'];
+      if (!point || !zone.terrain.inside(point.x, point.z))
+        throw Error('Destination spawn missing or outside zone');
+      if (this.sim !== prior) return;
+      this.stop();
+      try {
+        this.run(zone, point);
+      } catch (err) {
+        this.run(this.zone);
+        throw err;
+      }
+      this.dispatchEvent(new Event('loaded'));
+    } catch (error) {
+      this.error(error);
+      this.dispatchEvent(new Event('loaderror'));
+    } finally {
+      this.loading = false;
+      this.notify();
+    }
+  }
+  async save() {
+    this.access.edit('editor.save');
+    this.finish();
+    if (!this.applyDrafts()) return;
+    const h = this.history,
+      rev = h.revision;
+    await this.store.save(this.zone);
+    if (h === this.history) {
+      this.saved = rev;
+      this.toast('Saved ' + this.zone.name);
+    }
+  }
+  replace(zone: Zone, saved = true) {
+    this.access.edit('editor.access');
+    if (!saved) this.access.edit('editor.terrain');
+    const scene = new SceneData(zone.entities);
+    this.finish();
+    this.drafts.clear();
+    this.zone = zone;
+    this.scene = scene;
+    this.selected = '';
+    this.placement = undefined;
+    this.brush.material = 0;
+    this.history = new History(this.access);
+    this.saved = saved ? 0 : -1;
+    this.notify();
+  }
+  select(id: string) {
+    this.access.edit('editor.access');
+    this.selected = id;
+    this.shelf = 'Scene';
+    this.placement = undefined;
+    this.notify();
+  }
+  change<
+    K extends
+      | 'entities'
+      | 'camera'
+      | 'environment'
+      | 'generator'
+      | 'terrain'
+      | 'name'
+      | 'spawns'
+      | 'transitions'
+      | 'scripts'
+      | 'prefabs'
+      | 'library'
+      | 'assets',
+  >(key: K, value: Zone[K], grant: Grant) {
+    this.access.edit(grant);
+    const expected: Grant =
+      key === 'scripts'
+        ? 'editor.scripts'
+        : ['terrain', 'camera', 'environment', 'generator', 'name', 'spawns', 'transitions'].includes(
+              key,
+            )
+          ? 'editor.terrain'
+          : 'editor.entities';
+    this.access.edit(expected);
+    const old = this.zone[key];
+    const assign = (v: typeof old) => {
+      if (key === 'entities') this.scene = new SceneData(v as Entity[]);
+      Object.assign(this.zone, { [key]: v });
+    };
+    this.history.commit({ grant, apply: () => assign(value), revert: () => assign(old) });
+    this.notify();
+  }
+  edit(changes: Partial<Entity>) {
+    const e = this.current;
+    if (!e) return;
+    const scripts = 'scripts' in changes || 'wires' in changes;
+    if (scripts) this.access.edit('editor.scripts');
+    this.change(
+      'entities',
+      this.zone.entities.map((n) => (n === e ? { ...e, ...changes } : n)),
+      scripts ? 'editor.scripts' : 'editor.entities',
+    );
+  }
+  add(nodes: Entity[]) {
+    this.change('entities', this.zone.entities.concat(nodes), 'editor.entities');
+    this.selected = nodes[0].id;
+    this.notify();
+  }
+  remove() {
+    if (!this.current) return;
+    const ids = new Set(this.scene.branch(this.selected).map((n) => n.id));
+    const kept = this.zone.entities
+      .filter((e) => !ids.has(e.id))
+      .map((e) =>
+        e.wires.some((w) => ids.has(w.target))
+          ? { ...e, wires: e.wires.filter((w) => !ids.has(w.target)) }
+          : e,
+      );
+    this.change('entities', kept, 'editor.entities');
+    this.select('');
+  }
+  prefab(name: string): Prefab {
+    const nodes = structuredClone(this.scene.branch(this.selected));
+    nodes[0] = this.scene.reparent(this.selected);
+    return { name, nodes };
+  }
+  at(p: Point) {
+    const x = this.snap ? Math.round(p.x) : p.x,
+      z = this.snap ? Math.round(p.z) : p.z;
+    return { x, z, y: this.zone.terrain.sample(x, z)?.y ?? p.y, yaw: this.rotation, scale: this.scale };
+  }
+  place(p: Point) {
+    if (!this.placement) return;
+    this.add(instantiate(this.placement.prefab, this.at(p), this.placement.ref));
+  }
+  paint(p: Point) {
+    this.access.edit('editor.terrain');
+    this.stroke ??= new Stroke(this.zone.terrain, { ...this.brush });
+    this.stroke.move(p);
+  }
+  finish() {
+    if (this.stroke?.changes.size) this.history.commit(this.stroke, true);
+    if (this.stroke) {
+      this.stroke = undefined;
+      this.notify();
+    }
+  }
+  step(redo = false) {
+    this.finish();
+    this.history.step(redo);
+    this.notify();
+  }
+  diagnostics() {
+    this.access.require('developer.debug');
+    return this.stats;
+  }
+}

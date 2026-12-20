@@ -1,0 +1,4 @@
+version: 1
+start: amberwind
+zones:
+  amberwind: /starter.inkforge

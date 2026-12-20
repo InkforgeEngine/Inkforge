@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+.local/
+.playwright-mcp/
+bin/
+app/
+.playwright-cli/
+output/playwright/
+.neu/
+.neutralino/
+*.tmp

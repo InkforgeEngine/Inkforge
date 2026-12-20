@@ -1,0 +1,429 @@
+import * as T from 'three';
+import { Atlas } from '../render/atlas';
+import { Visuals, type Provider } from '../render/entities';
+import { Landscape } from '../render/landscape';
+
+import { disposeMeshes } from '../render/mesh';
+import { clamp, type Point } from './terrain';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { matrix, transform } from './scene';
+import type { Session } from './session';
+import type { Zone } from './world';
+
+const rig = (distance: number, pitch: number) => ({ distance, pitch, yaw: 0, focus: new T.Vector3() });
+export class EngineViewport {
+  readonly scene = new T.Scene();
+  readonly camera = new T.PerspectiveCamera(51, 1, 0.12, 1400);
+  private renderer: T.WebGLRenderer;
+  private resizeObserver: ResizeObserver;
+  private frame = 0;
+  private previous = performance.now();
+  private held?: { x: number; y: number };
+  private stopped = false;
+  private abort = new AbortController();
+  private keys = new Set<string>();
+  private runtime = rig(16, 0.116);
+  private editor = rig(29, 0.74);
+  private zone?: Zone;
+  private landscape!: Landscape;
+  private atlas!: Atlas;
+  private visuals!: Visuals;
+  private ray = new T.Raycaster();
+  private pointer?: Point;
+  private drag?: { button: number; x: number; y: number };
+  private circle = new T.Line(
+    new T.BufferGeometry(),
+    new T.LineBasicMaterial({ color: 0xffdc78, depthTest: false, transparent: true }),
+  );
+  private ghost = new T.Group();
+  private ghostMat = new T.MeshBasicMaterial({
+    color: 0xffda89,
+    transparent: true,
+    opacity: 0.53,
+    depthWrite: false,
+  });
+  private ghostSource?: Session['placement'];
+  private avatar: T.Group;
+  private lastStats = performance.now();
+  private frames = 0;
+  private time = 0;
+  private controls: TransformControls;
+  private pivot = new T.Object3D();
+  private controlled?: T.Matrix4;
+  private lastMode = '';
+  private terrain?: Zone['terrain'];
+  private assets?: Zone['assets'];
+  private library?: Zone['library'];
+  private editZone?: Zone;
+  private lastPlayer = new T.Vector3();
+  private report: (s: string) => void;
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private session: Session,
+    private presentation: { avatar: T.Group; providers: Map<string, Provider>; dispose: () => void },
+  ) {
+    this.avatar = presentation.avatar;
+    this.renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: false });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.65));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = T.PCFShadowMap;
+    this.circle.renderOrder = 5;
+    this.circle.frustumCulled = false;
+    this.scene.add(this.avatar, this.circle, this.ghost);
+    this.report = session.log;
+    this.controls = new TransformControls(this.camera, canvas);
+    this.controls.enabled = false;
+    this.controls.setSize(0.72);
+    this.scene.add(this.controls.getHelper(), this.pivot);
+    this.controls.addEventListener('mouseUp', () => {
+      const s = this.session,
+        e = s.current;
+      if (!e || s.mode !== 'editor' || this.controlled !== s.scene.world.get(e.id)) return;
+      this.pivot.updateMatrix();
+      const m = this.pivot.matrix.clone();
+      if (e.parent) m.premultiply(s.scene.world.get(e.parent)!.clone().invert());
+      s.edit({ transform: transform(m) });
+    });
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(canvas);
+    this.resize();
+    const opts = { signal: this.abort.signal };
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault(), opts);
+    canvas.addEventListener('pointerdown', this.down, opts);
+    canvas.addEventListener('pointermove', this.move, opts);
+    canvas.addEventListener('pointerup', this.up, opts);
+    canvas.addEventListener('pointercancel', this.up, opts);
+    canvas.addEventListener(
+      'pointerleave',
+      () => {
+        if (!this.drag) this.pointer = undefined;
+      },
+      opts,
+    );
+    canvas.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        const c = this.rig;
+        const camera = session.sim?.zone.camera;
+        c.distance = clamp(
+          c.distance * Math.exp(e.deltaY * 0.001),
+          camera?.min ?? 3,
+          session.sim ? (camera?.max ?? 39) : Math.max(60, session.active.environment.distance * 0.84),
+        );
+      },
+      { ...opts, passive: false },
+    );
+    window.addEventListener('keydown', this.key, opts);
+    window.addEventListener('keyup', (e) => this.keys.delete(e.code), opts);
+    window.addEventListener(
+      'blur',
+      () => {
+        this.keys.clear();
+        this.up();
+      },
+      opts,
+    );
+    this.render();
+  }
+  get rig() {
+    return this.session.sim ? this.runtime : this.editor;
+  }
+  private resize() {
+    const w = Math.max(1, this.canvas.clientWidth),
+      h = Math.max(1, this.canvas.clientHeight);
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+  focus = () => {
+    const s = this.session;
+    if (!s.sim && s.current) {
+      this.editor.focus.copy(s.scene.position(s.selected));
+      this.editor.distance = 10;
+    }
+  };
+  private key = (e: KeyboardEvent) => {
+    if (
+      (e.target as HTMLElement).closest('input,select,textarea,[contenteditable=true]') ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey
+    )
+      return;
+    const s = this.session;
+    this.keys.add(e.code);
+    if (e.repeat) return;
+    if (e.code === 'KeyE' && s.sim) s.sim.interact();
+    if (e.code === 'KeyF') this.focus();
+    if (e.code === 'Escape' && s.mode === 'editor') {
+      s.placement = undefined;
+      s.shelf = 'Scene';
+      s.notify();
+    }
+    if (e.code === 'KeyR' && s.placement) {
+      s.rotation = (s.rotation + 15) % 360;
+      s.notify();
+    }
+  };
+  private hit(e: Pick<PointerEvent, 'clientX' | 'clientY'>) {
+    const b = this.canvas.getBoundingClientRect();
+    this.ray.setFromCamera(
+      new T.Vector2(((e.clientX - b.left) / b.width) * 2 - 1, 1 - ((e.clientY - b.top) / b.height) * 2),
+      this.camera,
+    );
+    const { origin, direction } = this.ray.ray;
+    this.pointer = this.session.active.terrain.raycast(origin, direction);
+    return this.pointer;
+  }
+  private down = (e: PointerEvent) => {
+    if (this.controls.dragging) return;
+    this.canvas.focus();
+    this.canvas.setPointerCapture(e.pointerId);
+    this.drag = { button: e.shiftKey ? 1 : e.button, x: e.clientX, y: e.clientY };
+    if (this.drag.button !== 0) return;
+    const s = this.session,
+      p = this.hit(e);
+    if (s.sim) {
+      const id = this.visuals.pick(this.ray, true);
+      if (id) {
+        s.sim.interact(id);
+        this.drag = undefined;
+      } else {
+        s.sim.goal = p;
+        this.held = { x: e.clientX, y: e.clientY };
+      }
+    } else if (s.shelf === 'Terrain' && s.access.can('editor.terrain')) {
+      if (p) s.paint(p);
+    } else if (s.placement) {
+      if (p) s.place(p);
+    } else s.select(this.visuals.pick(this.ray) ?? '');
+  };
+  private up = () => {
+    this.held = undefined;
+    this.drag = undefined;
+    this.session.finish();
+  };
+  private move = (e: PointerEvent) => {
+    const s = this.session,
+      c = this.rig,
+      d = this.drag;
+    if (!d) {
+      if (!s.sim) this.hit(e);
+      return;
+    }
+    const dx = e.clientX - d.x,
+      dy = e.clientY - d.y;
+    d.x = e.clientX;
+    d.y = e.clientY;
+    if (d.button === 2) {
+      c.yaw -= dx * 0.006;
+      c.pitch = clamp(c.pitch - dy * 0.005, 0.11, 1.53);
+    } else if (d.button === 1 && !s.sim) this.pan(-dx, -dy, c.distance / this.canvas.clientHeight);
+    else if (d.button === 0) {
+      const p = this.hit(e);
+      if (s.sim) {
+        s.sim.goal = p;
+        this.held = { x: e.clientX, y: e.clientY };
+      } else if (s.stroke && p) s.paint(p);
+    }
+  };
+  private pan(x: number, z: number, k: number) {
+    const c = this.rig,
+      cos = Math.cos(c.yaw),
+      sin = Math.sin(c.yaw);
+    const dx = (cos * x + sin * z) * k,
+      dz = (cos * z - sin * x) * k;
+    if (this.session.sim) {
+      const sim = this.session.sim;
+      sim.goal = { x: sim.player.x + dx, y: 0, z: sim.player.z + dz };
+    } else {
+      const t = this.session.zone.terrain;
+      c.focus.x = clamp(c.focus.x + dx, 0, t.width);
+      c.focus.z = clamp(c.focus.z + dz, 0, t.depth);
+      c.focus.y = t.sample(c.focus.x, c.focus.z)?.y ?? 0;
+    }
+  }
+  private cameraFrame(dt: number) {
+    const s = this.session,
+      c = this.rig;
+    const x = Number(this.keys.has('KeyD')) - Number(this.keys.has('KeyA')),
+      z = Number(this.keys.has('KeyS')) - Number(this.keys.has('KeyW'));
+    if (s.sim && this.held) s.sim.goal = this.hit({ clientX: this.held.x, clientY: this.held.y });
+    if (x || z) this.pan(x, z, s.sim ? Math.max(0.12, s.sim.speed * dt) : dt * c.distance * 0.74);
+    if (s.sim) {
+      const sim = s.sim;
+      sim.update(dt);
+      if (sim.transfer) {
+        const dest = sim.transfer;
+        sim.transfer = undefined;
+        void s.transition(dest);
+      }
+      const p = sim.player;
+      if (this.lastPlayer.distanceToSquared(p as T.Vector3) > 0.00001)
+        this.avatar.rotation.y = Math.atan2(this.lastPlayer.x - p.x, this.lastPlayer.z - p.z);
+      this.lastPlayer.copy(p);
+      this.avatar.position.copy(p);
+      c.focus.lerp(new T.Vector3(p.x, p.y + 2.45, p.z), 1 - Math.exp(-dt * 14));
+    }
+    const h = Math.cos(c.pitch) * c.distance;
+    this.camera.position
+      .set(Math.sin(c.yaw) * h, Math.sin(c.pitch) * c.distance, Math.cos(c.yaw) * h)
+      .add(c.focus);
+    const ground = s.active.terrain.sample(this.camera.position.x, this.camera.position.z);
+    if (ground) this.camera.position.y = Math.max(ground.y + 0.8, this.camera.position.y);
+    this.camera.lookAt(c.focus);
+    this.camera.updateMatrixWorld();
+  }
+  private overlays() {
+    const s = this.session,
+      t = s.zone.terrain;
+    const selection =
+      !s.sim && s.current && s.shelf === 'Scene' && s.access.can('editor.entities')
+        ? s.scene.world.get(s.selected)
+        : undefined;
+    if (selection !== this.controlled) {
+      this.controlled = selection;
+      this.controls.enabled = !!selection;
+      if (selection) {
+        selection.decompose(this.pivot.position, this.pivot.quaternion, this.pivot.scale);
+        this.controls.attach(this.pivot);
+      } else this.controls.detach();
+    }
+    if (selection) {
+      this.controls.setMode(s.gizmo);
+      this.controls.setTranslationSnap(s.snap ? 1 : null);
+      this.controls.setRotationSnap(s.snap ? Math.PI / 12 : null);
+    }
+    const brush = s.shelf === 'Terrain',
+      placing = !!s.placement;
+    const p = brush || placing ? this.pointer : s.current ? s.scene.position(s.selected) : undefined;
+    this.ghost.visible = !!p && placing && !s.sim;
+    this.circle.visible = !!p && !s.sim;
+    if (!p || s.sim) return;
+    if (placing) {
+      const at = s.at(p);
+      if (this.ghostSource !== s.placement) {
+        this.ghost.clear();
+        this.ghostSource = s.placement;
+        const groups = new Map<string, T.Group>();
+        for (const e of s.placement!.prefab.nodes) {
+          const g = this.visuals.prototype(e).clone();
+          g.traverse((o) => {
+            if (o instanceof T.Mesh) o.material = this.ghostMat;
+            if (o instanceof T.Light) o.visible = false;
+          });
+          if (groups.size) {
+            g.matrixAutoUpdate = false;
+            g.matrix.copy(matrix(e.transform));
+          }
+          (groups.get(e.parent ?? '') ?? this.ghost).add(g);
+          groups.set(e.id, g);
+        }
+      }
+      this.ghost.position.copy(at);
+      this.ghost.rotation.y = (at.yaw * Math.PI) / 180;
+      this.ghost.scale.setScalar(at.scale);
+    }
+    const r = brush
+      ? s.brush.radius
+      : placing
+        ? s.scale
+        : Math.max(0.7, s.current?.transform.scale ?? 1);
+    const points = [];
+    for (let i = 0; i <= 96; i++) {
+      const a = (i * Math.PI) / 48,
+        x = p.x + Math.cos(a) * r,
+        z = p.z + Math.sin(a) * r;
+      points.push(new T.Vector3(x, (t.sample(x, z)?.y ?? p.y) + 0.055, z));
+    }
+    this.circle.geometry.setFromPoints(points);
+  }
+  private release() {
+    this.visuals?.dispose();
+    this.landscape?.dispose();
+    this.atlas?.dispose();
+    this.ghostSource = undefined;
+  }
+  private render = () => {
+    if (this.stopped) return;
+    const now = performance.now(),
+      dt = Math.min(0.1, (now - this.previous) / 1000);
+    this.previous = now;
+    const s = this.session,
+      a = s.active;
+    if (this.lastMode !== s.mode || this.zone !== a) {
+      this.held = undefined;
+      this.drag = undefined;
+      this.pointer = undefined;
+      this.keys.clear();
+      this.lastMode = s.mode;
+      if (s.sim || this.editZone !== a) this.rig.focus.copy(s.sim?.player ?? a.spawns.start);
+      if (s.sim) {
+        const c = a.camera ?? { distance: 16, pitch: 22, yaw: 0, min: 3, max: 39 };
+        this.rig.yaw = T.MathUtils.degToRad(c.yaw);
+        this.rig.pitch = T.MathUtils.degToRad(c.pitch);
+        this.rig.distance = clamp(c.distance, c.min, c.max);
+        this.rig.focus.y += 2.45;
+        this.lastPlayer.copy(s.sim.player);
+      }
+      if (!s.sim) this.editZone = a;
+      this.avatar.visible = !!s.sim;
+      this.time = 0;
+    }
+    if (
+      this.zone !== a ||
+      this.terrain !== a.terrain ||
+      this.library !== a.library ||
+      this.assets !== a.assets
+    ) {
+      this.release();
+      this.zone = a;
+      this.terrain = a.terrain;
+      this.library = a.library;
+      this.assets = a.assets;
+      this.atlas = new Atlas(a.library, this.report);
+      this.landscape = new Landscape(this.scene, a, this.atlas);
+      this.visuals = new Visuals(a, this.atlas, this.report, this.presentation.providers);
+      this.scene.add(this.visuals.root);
+    }
+    if (s.sim) this.time += dt;
+    this.cameraFrame(dt);
+    this.landscape.frame(this.camera, this.rig.focus, this.time);
+    this.visuals.sync(s.graph, this.time);
+    this.overlays();
+    this.renderer.render(this.scene, this.camera);
+    this.frames++;
+    if (now - this.lastStats > 700 && s.access.can('developer.debug')) {
+      const ms = (now - this.lastStats) / this.frames,
+        info = this.renderer.info.render;
+      const frustum = new T.Frustum().setFromProjectionMatrix(
+        new T.Matrix4().multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse),
+      );
+      const chunks = this.landscape.chunks;
+      const visible = [...chunks.values()].filter((g) =>
+        g.children.some((o) => frustum.intersectsObject(o)),
+      ).length;
+      s.stats = `${Math.round(1000 / ms)} fps · ${ms.toFixed(1)} ms · ${info.calls} draws · ${info.triangles.toLocaleString()} tris · ${visible}/${chunks.size} chunks · ${s.graph.nodes.size} entities · ${s.sim?.count ?? 0} scripts · sim ${(s.sim?.timeMS ?? 0).toFixed(2)} ms · Lua ${(s.sim?.luaMS ?? 0).toFixed(2)} ms · mesh ${this.landscape.meshMS.toFixed(1)} ms`;
+      this.frames = 0;
+      this.lastStats = now;
+      if (s.consoleOpen) s.notify();
+    }
+    this.frame = requestAnimationFrame(this.render);
+  };
+  dispose() {
+    this.stopped = true;
+    cancelAnimationFrame(this.frame);
+    this.abort.abort();
+    this.resizeObserver.disconnect();
+    this.release();
+    this.controls.dispose();
+    this.circle.geometry.dispose();
+    this.circle.material.dispose();
+    this.ghostMat.dispose();
+    disposeMeshes(this.avatar);
+    this.presentation.dispose();
+    this.renderer.resetState();
+    this.renderer.dispose();
+  }
+}

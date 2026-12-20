@@ -1,0 +1,32 @@
+{
+  "applicationId": "org.inkforge.engine",
+  "version": "0.1.0",
+  "applicationName": "InkforgeEngine",
+  "defaultMode": "window",
+  "enableServer": true,
+  "enableNativeAPI": true,
+  "tokenSecurity": "one-time",
+  "url": "/",
+  "port": 0,
+  "documentRoot": "/app/",
+  "nativeAllowList": ["events.*", "app.exit"],
+  "modes": {
+    "window": {
+      "title": "InkforgeEngine",
+      "width": 1480,
+      "height": 930,
+      "minWidth": 960,
+      "minHeight": 640,
+      "center": true,
+      "resizable": true,
+      "exitProcessOnClose": true
+    }
+  },
+  "cli": {
+    "binaryName": "InkforgeEngine",
+    "resourcesPath": "/app/",
+    "extensionsPath": "/extensions/",
+    "binaryVersion": "5.6.0",
+    "clientVersion": "5.6.0"
+  }
+}

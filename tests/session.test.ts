@@ -1,0 +1,176 @@
+import { test, expect } from 'bun:test';
+import { createLuaBridge } from '../node_modules/webluabridge/mod.ts';
+import type { EngineBridge } from '../src/scripting/runtime';
+import { Modes, grants } from '../src/engine/access';
+import { decode, encode, makeZone } from '../src/engine/world';
+import { Session } from '../src/engine/session';
+import { entity } from '../src/engine/scene';
+import { defaults } from '../src/engine/terrain';
+import { settings } from '../src/engine/generator';
+import { getClockTime, scheduleTimer, cancelTimer } from '../src/scripting/clock';
+const bootstrap = await Bun.file('src/scripting/lua/engine/scene.lua').text();
+const blank = () =>
+  makeZone(
+    'Test',
+    {
+      surfaces: ['grass', 'sand', 'rock', 'snow'].map((id) => ({ id, name: id, faces: {} })),
+      images: {},
+    },
+    { ...defaults, width: 16, depth: 16 },
+    { ...settings, range: 0, roughness: 0 },
+  );
+async function host() {
+  const b = (await createLuaBridge()) as unknown as EngineBridge;
+  b.setGlobal('Clock', {
+    now: getClockTime,
+    after: (n: number, fn: () => void) => scheduleTimer(n, false, fn),
+    cancel: cancelTimer,
+  });
+  return b;
+}
+test('editing, history, save, isolation and asynchronous zone transfer', async () => {
+  const bridge = await host();
+  let saved: Blob | undefined;
+  const dest = blank(),
+    z = blank();
+  const access = new Modes(grants);
+  const session = new Session(
+    z,
+    access,
+    bridge,
+    bootstrap,
+    {
+      async save(zone) {
+        saved = encode(zone);
+      },
+      async load(id) {
+        if (id !== dest.id) throw Error('Missing');
+        return dest;
+      },
+    },
+    () => {},
+  );
+  try {
+    expect(() => session.paint({ x: 2, y: 2, z: 2 })).toThrow();
+    session.modeTo('editor');
+    const a = entity('scripted');
+    session.add([a]);
+    session.edit({ collider: 1.3 });
+    session.step();
+    expect(session.current?.collider).toBeUndefined();
+    session.step(true);
+    expect(session.current?.collider).toBe(1.3);
+    session.drafts.set('Test', { source: 'this is a syntax error', defaults: '{}' });
+    session.modeTo('playtest');
+    expect(session.mode).toBe('editor');
+    session.drafts.set('Test', {
+      source: 'return {OnReady=function(self) self.entity:Set("name","Running") end}',
+      defaults: '{}',
+    });
+    session.edit({ scripts: [{ script: 'Test', props: {} }] });
+    await session.save();
+    expect(session.dirty).toBe(false);
+    session.replace(await decode(saved!));
+    session.modeTo('playtest');
+    expect(session.active.entities[0].name).toBe('Running');
+    expect(session.zone.entities[0].name).toBe('scripted');
+    session.active.terrain.heights[0] = 99;
+    const events: string[] = [];
+    for (const name of ['loading', 'loaded', 'loaderror'])
+      session.addEventListener(name, () => events.push(name));
+    await session.transition({ zone: 'missing' });
+    expect(session.active.id).toBe(z.id);
+    await session.transition({ zone: dest.id, spawn: 'start' });
+    expect(session.active.id).toBe(dest.id);
+    expect(events).toEqual(['loading', 'loaderror', 'loading', 'loaded']);
+    session.modeTo('editor');
+    expect(session.zone.id).toBe(z.id);
+    expect(session.zone.terrain.heights[0]).toBe(3);
+    expect(session.current).toBeUndefined();
+    session.modeTo('runtime');
+    expect(session.active.entities[0].name).toBe('Running');
+  } finally {
+    session.dispose();
+    bridge.close();
+  }
+});
+test('timers, script failure reporting, trigger edges, colliders and water', async () => {
+  const bridge = await host(),
+    z = blank();
+  const a = entity('Probe', { x: 10, z: 8 });
+  a.trigger = 2.5;
+  a.collider = 0.4;
+  a.scripts = [
+    { script: 'Fault', props: {} },
+    { script: 'Valid', props: {} },
+  ];
+  z.scripts.Fault = { defaults: {}, source: 'return {OnReady=function(self) error("intentional") end}' };
+  z.scripts.Valid = {
+    defaults: {},
+    source: `
+ return {OnReady=function(self)
+    Clock.after(0.02,function() print("timer") end)
+    self.entity:Connect("entered",function() print("entered") end)
+    self.entity:Connect("exited",function() print("exited") end)
+ end}`,
+  };
+  z.entities = [a];
+  const s = new Session(
+    z,
+    new Modes(grants),
+    bridge,
+    bootstrap,
+    {
+      async save() {},
+      async load() {
+        return z;
+      },
+    },
+    () => {},
+  );
+  try {
+    s.sim!.update(1 / 20);
+    expect(s.logs[0]).toContain('Probe · Fault · OnReady');
+    expect(s.logs).toContain('Probe · Valid · timer');
+    expect(s.logs.filter((l) => l.endsWith('entered'))).toHaveLength(1);
+    expect(s.sim!.walk(10, 8)).toBe(false);
+    s.active.environment.water = 8;
+    expect(s.sim!.walk(6, 8)).toBe(true);
+    expect(s.sim!.player.y).toBeCloseTo(7.35);
+    s.sim!.update(1 / 60);
+    expect(s.logs.at(-1)).toContain('exited');
+    s.modeTo('editor');
+    expect(getClockTime()).toBe(0);
+  } finally {
+    s.dispose();
+    bridge.close();
+  }
+});
+test('restrict partial editor capabilities at operation level', async () => {
+  const bridge = await host(),
+    z = blank();
+  const s = new Session(
+    z,
+    new Modes(['editor.access']),
+    bridge,
+    bootstrap,
+    {
+      async save() {},
+      async load() {
+        return z;
+      },
+    },
+    () => {},
+  );
+  try {
+    s.modeTo('editor');
+    expect(() => s.add([entity('Denied')])).toThrow();
+    expect(() => s.change('scripts', {}, 'editor.access')).toThrow();
+    expect(() => s.paint({ x: 2, y: 0, z: 2 })).toThrow();
+    expect(() => s.diagnostics()).toThrow();
+    await expect(s.save()).rejects.toThrow();
+  } finally {
+    s.dispose();
+    bridge.close();
+  }
+});

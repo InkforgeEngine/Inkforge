@@ -1,0 +1,23 @@
+# Select this file together with meadow.png and its optional sibling maps.
+atlases:
+  field:
+    texture: meadow.png
+    atlasCols: 2
+    atlasRows: 2
+    padding: 1
+    regions:
+      green: {tile: [0, 0]}
+      straw: {tile: [1, 0]}
+      detail: {rect: [48, 64, 128, 96]}
+materials:
+  - id: grass
+    name: Field
+    textures:
+      top: {atlas: field, region: green}
+      sides: {atlas: field, region: straw}
+      bottom: meadow.png#0,1@2x2
+    roughness: 0.92
+  - id: sprigs
+    name: Sprigs
+    textures:
+      all: {atlas: field, region: detail}

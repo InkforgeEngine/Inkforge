@@ -1,0 +1,187 @@
+import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
+import { key, type Point } from './terrain';
+
+export type Value = number | string | boolean;
+export type Properties = Record<string, Value>;
+export type Script = { source: string; defaults: Properties };
+export type Attachment = { script: string; props: Properties };
+export type Wire = { signal: string; target: string; method: string };
+export type Transform = Point & { pitch: number; yaw: number; roll: number; scale: number };
+export interface Entity {
+  id: string;
+  name: string;
+  parent?: string;
+  enabled: boolean;
+  transform: Transform;
+  mesh?: string;
+  clip?: string;
+  active?: boolean;
+  collider?: number;
+  trigger?: number;
+  light?: string;
+  scripts: Attachment[];
+  wires: Wire[];
+  prefab?: string;
+  template?: string;
+}
+export type Prefab = { name: string; nodes: Entity[] };
+export const uid = () => crypto.randomUUID() as string;
+export const origin = (): Transform => ({ x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0, scale: 1 });
+export function entity(name: string, at: Partial<Transform> = {}, mesh?: string): Entity {
+  return {
+    id: uid(),
+    name,
+    enabled: true,
+    mesh,
+    transform: { ...origin(), ...at },
+    scripts: [],
+    wires: [],
+  };
+}
+export function matrix(t: Transform) {
+  const rad = Math.PI / 180;
+  return new Matrix4().compose(
+    new Vector3(t.x, t.y, t.z),
+    new Quaternion().setFromEuler(new Euler(t.pitch * rad, t.yaw * rad, t.roll * rad)),
+    new Vector3().setScalar(t.scale),
+  );
+}
+export function transform(m: Matrix4): Transform {
+  const p = new Vector3(),
+    q = new Quaternion(),
+    s = new Vector3();
+  m.decompose(p, q, s);
+  const r = new Euler().setFromQuaternion(q),
+    deg = 180 / Math.PI;
+  return { x: p.x, y: p.y, z: p.z, pitch: r.x * deg, yaw: r.y * deg, roll: r.z * deg, scale: s.x };
+}
+
+export class Sectors {
+  private cells = new Map<string, Set<string>>();
+  private locations = new Map<string, Point>();
+  constructor(readonly size = 16) {}
+  private bin(n: number) {
+    return Math.floor(n / this.size);
+  }
+  private bucket(p: Point) {
+    return key(this.bin(p.x), this.bin(p.z));
+  }
+  remove(id: string) {
+    const old = this.locations.get(id);
+    if (!old) return;
+    const k = this.bucket(old),
+      cell = this.cells.get(k)!;
+    cell.delete(id);
+    if (!cell.size) this.cells.delete(k);
+    this.locations.delete(id);
+  }
+  put(id: string, p: Point) {
+    this.remove(id);
+    const k = this.bucket(p);
+    if (!this.cells.has(k)) this.cells.set(k, new Set());
+    this.cells.get(k)!.add(id);
+    this.locations.set(id, p);
+  }
+  bounds(x: number, z: number, right: number, bottom: number) {
+    const out: string[] = [];
+    for (let i = this.bin(x); i <= this.bin(right); i++)
+      for (let j = this.bin(z); j <= this.bin(bottom); j++) {
+        const cell = this.cells.get(key(i, j));
+        if (cell)
+          for (const id of cell) {
+            const p = this.locations.get(id)!;
+            if (p.x >= x && p.x <= right && p.z >= z && p.z <= bottom) out.push(id);
+          }
+      }
+    return out;
+  }
+  near(x: number, z: number, r: number) {
+    if (!Number.isFinite(x + z + r) || r < 0 || r > 10000) return [];
+    return this.bounds(x - r, z - r, x + r, z + r).filter((id) => {
+      const p = this.locations.get(id)!;
+      return Math.hypot(x - p.x, z - p.z) <= r;
+    });
+  }
+}
+export class SceneData {
+  nodes = new Map<string, Entity>();
+  children = new Map<string, Set<string>>();
+  world = new Map<string, Matrix4>();
+  spatial = new Sectors();
+  enabled = new Set<string>();
+  changed = new Set<string>();
+  maxRadius = 0;
+  constructor(nodes: Entity[]) {
+    for (const e of nodes) {
+      if (!e.id || this.nodes.has(e.id)) throw Error('Duplicate or missing entity ID');
+      if (!(e.transform.scale > 0) || !Object.values(e.transform).every(Number.isFinite))
+        throw Error('Invalid transform');
+      this.nodes.set(e.id, e);
+      const parent = e.parent ?? '';
+      if (!this.children.has(parent)) this.children.set(parent, new Set());
+      this.children.get(parent)!.add(e.id);
+    }
+    for (const root of this.children.get('') ?? []) this.refresh(root);
+    if (this.world.size !== nodes.length) throw Error('Missing parent or hierarchy cycle');
+  }
+  refresh(id: string) {
+    const e = this.nodes.get(id)!;
+    const m = matrix(e.transform);
+    if (e.parent) m.premultiply(this.world.get(e.parent)!);
+    this.world.set(id, m);
+    if (e.enabled && (!e.parent || this.enabled.has(e.parent))) {
+      this.enabled.add(id);
+      this.spatial.put(id, this.position(id));
+      this.maxRadius = Math.max(
+        this.maxRadius,
+        (e.collider ?? 0) * m.getMaxScaleOnAxis(),
+        (e.trigger ?? 0) * m.getMaxScaleOnAxis(),
+      );
+    } else {
+      this.enabled.delete(id);
+      this.spatial.remove(id);
+    }
+    this.changed.add(id);
+    for (const child of this.children.get(id) ?? []) this.refresh(child);
+  }
+  position(id: string) {
+    const m = this.world.get(id)!.elements;
+    return { x: m[12], y: m[13], z: m[14] };
+  }
+  child(id: string, name: string) {
+    return [...(this.children.get(id) ?? [])].find((k) => this.nodes.get(k)?.name === name);
+  }
+  branch(id: string): Entity[] {
+    const result = [this.nodes.get(id)!];
+    for (const child of this.children.get(id) ?? []) result.push(...this.branch(child));
+    return result;
+  }
+  reparent(id: string, parent?: string) {
+    const e = this.nodes.get(id)!;
+    if (parent && (!this.nodes.has(parent) || this.branch(id).some((n) => n.id === parent)))
+      throw Error('Invalid parent');
+    const m = this.world.get(id)!.clone();
+    if (parent) m.premultiply(this.world.get(parent)!.clone().invert());
+    return { ...e, parent, transform: transform(m) };
+  }
+}
+export function instantiate(prefab: Prefab, at: Partial<Transform>, ref?: string) {
+  const nodes = structuredClone(prefab.nodes),
+    ids = new Map(nodes.map((e) => [e.id, uid()]));
+  for (const [i, e] of nodes.entries()) {
+    if (i === 0) {
+      e.parent = undefined;
+      Object.assign(e.transform, at);
+    } else e.parent = ids.get(e.parent!);
+    if (ref) {
+      e.template = e.id;
+      e.prefab = ref;
+    }
+    e.id = ids.get(e.id)!;
+    for (const w of e.wires) w.target = ids.get(w.target) ?? w.target;
+    for (const a of e.scripts)
+      for (const [k, v] of Object.entries(a.props))
+        if (typeof v === 'string' && ids.has(v)) a.props[k] = ids.get(v)!;
+  }
+  return nodes;
+}
