@@ -1,0 +1,12 @@
+name: Trail beacon
+nodes:
+  - id: beacon
+    name: Trail beacon
+    enabled: true
+    transform: {x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0, scale: 1}
+    mesh: engine:models/marker
+    active: false
+    scripts:
+      - script: workshop:scripts/pulse
+        props: {seconds: 2}
+    wires: []

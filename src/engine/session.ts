@@ -1,6 +1,10 @@
+import { Resources } from '../resources/resolver';
+import { content, importContent } from '../resources/project';
+import type { Descriptor } from '../resources/catalog';
 import { History, Modes, type Mode, type Grant } from './access';
 import { type Zone, instance, type Destination } from './world';
 import { SceneData, instantiate, type Entity, type Prefab } from './scene';
+import { authorEntities, type Operation } from './authoring';
 import { Stroke, type Brush, type Point } from './terrain';
 import { Simulation } from './simulation';
 import type { EngineBridge } from '../scripting/runtime';
@@ -29,7 +33,7 @@ export class Session extends EventTarget {
           'local f,err=load(InkforgeSource,"@resource","t",{}); InkforgeSource=nil; return err',
         );
         if (err) throw Error(id + ' · ' + err);
-        scripts[id] = { source, defaults: props };
+        scripts[id] = { ...scripts[id], source, defaults: props };
       }
       this.drafts.clear();
       this.change('scripts', scripts, 'editor.scripts');
@@ -64,6 +68,7 @@ export class Session extends EventTarget {
     private bootstrap: string,
     private store: Store,
     private resetUI: () => void,
+    readonly resources = new Resources(),
   ) {
     super();
     this.history = new History(access);
@@ -111,8 +116,26 @@ export class Session extends EventTarget {
     this.log(String(e));
     this.toast(String(e));
   };
+  private approvals = new Map<string, string>();
+  approved(id: string) {
+    return this.approvals.has(id) && this.approvals.get(id) === this.zone.scripts[id]?.source;
+  }
+  approve(id: string, allow: boolean) {
+    this.access.edit('editor.scripts');
+    this.access.require('developer.execute');
+    if (allow) this.approvals.set(id, this.zone.scripts[id].source);
+    else this.approvals.delete(id);
+    this.notify();
+  }
   private run(zone: Zone, spawn?: Point) {
-    this.sim = new Simulation(instance(zone), this.bridge, this.bootstrap, this.log, spawn);
+    this.sim = new Simulation(instance(zone), this.bridge, this.bootstrap, this.log, spawn, {
+      side: 'client',
+      allowRestricted: (id, script) =>
+        zone === this.zone &&
+        this.mode === 'playtest' &&
+        this.access.can('developer.execute') &&
+        this.approvals.get(id) === script.source,
+    });
   }
   private stop() {
     this.sim?.dispose();
@@ -177,6 +200,7 @@ export class Session extends EventTarget {
     const scene = new SceneData(zone.entities);
     this.finish();
     this.drafts.clear();
+    this.approvals.clear();
     this.zone = zone;
     this.scene = scene;
     this.selected = '';
@@ -195,7 +219,6 @@ export class Session extends EventTarget {
   }
   change<
     K extends
-      | 'entities'
       | 'camera'
       | 'environment'
       | 'generator'
@@ -220,40 +243,61 @@ export class Session extends EventTarget {
     this.access.edit(expected);
     const old = this.zone[key];
     const assign = (v: typeof old) => {
-      if (key === 'entities') this.scene = new SceneData(v as Entity[]);
       Object.assign(this.zone, { [key]: v });
     };
     this.history.commit({ grant, apply: () => assign(value), revert: () => assign(old) });
     this.notify();
   }
-  edit(changes: Partial<Entity>) {
-    const e = this.current;
-    if (!e) return;
-    const scripts = 'scripts' in changes || 'wires' in changes;
-    if (scripts) this.access.edit('editor.scripts');
-    this.change(
-      'entities',
-      this.zone.entities.map((n) => (n === e ? { ...e, ...changes } : n)),
-      scripts ? 'editor.scripts' : 'editor.entities',
-    );
+  async mountPack(file: Blob) {
+    this.access.edit('editor.entities');
+    const { openPack } = await import('../resources/zip');
+    const pack = await openPack(file);
+    this.access.edit('editor.entities');
+    const entries = this.resources.mount(pack);
+    this.toast(pack.catalog.id + ' · ' + entries.length + ' resources available');
   }
-  add(nodes: Entity[]) {
-    this.change('entities', this.zone.entities.concat(nodes), 'editor.entities');
-    this.selected = nodes[0].id;
+  async install(d: Descriptor) {
+    this.access.edit('editor.entities');
+    const zone = this.zone,
+      rev = this.history.revision;
+    const grant = this.resources.plan(d).some((entry) => entry.kind === 'script')
+      ? 'editor.scripts'
+      : 'editor.entities';
+    this.access.edit(grant);
+    const previous = content(zone);
+    const next = await importContent(zone, this.resources, d);
+    this.access.edit('editor.entities');
+    if (this.zone !== zone || this.history.revision !== rev) throw Error('Zone changed during import');
+    this.history.commit({
+      grant,
+      apply: () => Object.assign(zone, next),
+      revert: () => Object.assign(zone, previous),
+    });
     this.notify();
   }
+  private author(request: Operation) {
+    const result = authorEntities(this.zone, { role: 'developer', access: this.access }, request);
+    const previous = this.zone.entities;
+    const assign = (nodes: Entity[], scene = new SceneData(nodes)) => {
+      this.zone.entities = nodes;
+      this.scene = scene;
+    };
+    assign(result.nodes, result.scene);
+    this.history.commit(
+      { grant: 'editor.entities', apply: () => assign(result.nodes), revert: () => assign(previous) },
+      true,
+    );
+    this.selected = result.selected;
+    this.notify();
+  }
+  edit(changes: Partial<Entity>) {
+    if (this.current) this.author({ op: 'edit', id: this.selected, changes });
+  }
+  add(nodes: Entity[]) {
+    this.author({ op: 'add', nodes });
+  }
   remove() {
-    if (!this.current) return;
-    const ids = new Set(this.scene.branch(this.selected).map((n) => n.id));
-    const kept = this.zone.entities
-      .filter((e) => !ids.has(e.id))
-      .map((e) =>
-        e.wires.some((w) => ids.has(w.target))
-          ? { ...e, wires: e.wires.filter((w) => !ids.has(w.target)) }
-          : e,
-      );
-    this.change('entities', kept, 'editor.entities');
-    this.select('');
+    if (this.current) this.author({ op: 'remove', id: this.selected });
   }
   prefab(name: string): Prefab {
     const nodes = structuredClone(this.scene.branch(this.selected));
@@ -267,7 +311,8 @@ export class Session extends EventTarget {
   }
   place(p: Point) {
     if (!this.placement) return;
-    this.add(instantiate(this.placement.prefab, this.at(p), this.placement.ref));
+    if (this.placement.ref) this.author({ op: 'place', prefab: this.placement.ref, at: this.at(p) });
+    else this.add(instantiate(this.placement.prefab, this.at(p)));
   }
   paint(p: Point) {
     this.access.edit('editor.terrain');
@@ -284,6 +329,16 @@ export class Session extends EventTarget {
   step(redo = false) {
     this.finish();
     this.history.step(redo);
+    if (
+      this.placement &&
+      !this.placement.ref &&
+      this.placement.prefab.nodes.some(
+        (node) => node.mesh && !Object.hasOwn(this.zone.assets, node.mesh),
+      )
+    )
+      this.placement = undefined;
+    if (this.placement?.ref && !Object.hasOwn(this.zone.prefabs, this.placement.ref))
+      this.placement = undefined;
     this.notify();
   }
   diagnostics() {

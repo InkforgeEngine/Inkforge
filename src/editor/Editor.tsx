@@ -18,6 +18,7 @@ import { Tree, Inspector } from './Scene';
 import { ZonePanel, Sculpt } from './Terrain';
 import { Scripts, Library } from './Resources';
 import './editor.css';
+import { Settings } from '../Settings';
 
 const tools = { Scene: Layers3, Terrain: Mountain, Library: Boxes, Lua: Code2, Zone: Globe2 };
 export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
@@ -66,6 +67,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
           <Save />
           Save
         </button>
+        <Settings editor />
         <button onClick={() => s.modeTo('runtime')}>
           <LogOut />
           Exit

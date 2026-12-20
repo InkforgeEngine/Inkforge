@@ -9,6 +9,14 @@ import { UploadFiles, nameFor, Num, type Props } from './fields';
 
 export function Library({ s }: Props) {
   const z = s.zone;
+  const [search, filter] = useState('');
+  const [pending, setPending] = useState('');
+  const available = s.resources
+    .list()
+    .filter(
+      (d) =>
+        d.kind !== 'zone' && !z.imports?.[d.id] && d.id.toLowerCase().includes(search.toLowerCase()),
+    );
   function beginPlacement(prefab: Prefab, ref?: string) {
     s.access.edit('editor.entities');
     s.placement = { prefab, ref };
@@ -56,6 +64,12 @@ export function Library({ s }: Props) {
     <fieldset disabled={!s.access.can('editor.entities')}>
       <h2>Library</h2>
       <div className="stack">
+        <UploadFiles
+          label="Mount ZIP pack"
+          s={s}
+          accept=".zip"
+          read={async ([file]) => s.mountPack(file)}
+        />
         <UploadFiles label="Import Yam model" s={s} accept=".yml,.yaml" read={importYam} />
         <UploadFiles
           label="Import materials + images"
@@ -108,6 +122,39 @@ export function Library({ s }: Props) {
           </button>
         </>
       )}
+      <h3>Catalog · {available.length}</h3>
+      <input
+        type="search"
+        placeholder="Find a resource"
+        value={search}
+        onChange={(e) => filter(e.target.value)}
+      />
+      {available.slice(0, 50).map((d) => (
+        <button
+          className="item catalog-item"
+          key={d.id}
+          disabled={!!pending}
+          title={'Import ' + s.resources.plan(d).length + ' resources · revision ' + d.revision}
+          onClick={async () => {
+            try {
+              setPending(d.id);
+              await s.install(d);
+              if (d.kind === 'prefab') beginPlacement(z.prefabs[d.id], d.id);
+              if (d.kind === 'model') beginPlacement({ name: d.id, nodes: [entity(d.id, {}, d.id)] });
+              s.toast('Added ' + d.id);
+            } catch (error) {
+              s.error(error);
+            } finally {
+              setPending('');
+            }
+          }}
+        >
+          <Plus />
+          <span>{d.id}</span>
+          <small>{pending === d.id ? 'Loading…' : d.kind}</small>
+        </button>
+      ))}
+      {available.length > 50 && <p>Showing the first 50 matches. Refine your search to see more.</p>}
       <h3>Prefabs</h3>
       {Object.entries(z.prefabs).map(([id, p]) => (
         <button
@@ -167,7 +214,10 @@ export function Scripts({ s }: Props) {
     if (!key) return;
     s.change(
       'scripts',
-      { ...scripts, [key]: { source, defaults: source === template ? { message: 'Hello' } : {} } },
+      {
+        ...scripts,
+        [key]: { ...scripts[key], source, defaults: source === template ? { message: 'Hello' } : {} },
+      },
       'editor.scripts',
     );
     choose(key);
@@ -205,6 +255,37 @@ export function Scripts({ s }: Props) {
             {id}
             {dirty ? ' *' : ''}
           </h3>
+          {script.profile === 'restricted' || s.zone.imports?.[id] ? (
+            <>
+              <label>
+                Allow in playtest
+                <input
+                  type="checkbox"
+                  checked={s.approved(id) && !dirty}
+                  disabled={dirty || !s.access.can('developer.execute') || script.audience === 'server'}
+                  onChange={(e) => s.approve(id, e.target.checked)}
+                />
+              </label>
+              <p>Restricted Lua uses the shared VM. Review and apply this source before enabling it.</p>
+            </>
+          ) : (
+            <label>
+              Execution side
+              <select
+                value={script.audience ?? 'client'}
+                onChange={(e) =>
+                  s.change(
+                    'scripts',
+                    { ...scripts, [id]: { ...script, audience: e.target.value as 'client' | 'server' } },
+                    'editor.scripts',
+                  )
+                }
+              >
+                <option value="client">Client</option>
+                <option value="server">Server only</option>
+              </select>
+            </label>
+          )}
           <LuaCodeEditor
             key={id}
             value={source}

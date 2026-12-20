@@ -30,6 +30,7 @@ A sunlit, faceted highland lake fills the canvas. Compact slate tools with one a
 - Zone owns the grid, palette, environment, entity records and resources. The sector index uses 16-unit buckets. Matrices use Three math helpers and are derived from local transforms. Meshes, instance indices, WebGL buffers and camera objects are disposable views.
 - Terrain uses one shared vertex grid, including borders. A sample edit marks every incident chunk. Queries solve the same piecewise planar triangles as the index buffer. The raycaster walks cells in XZ and splits at each diagonal. Holes reserve material index 65535. Water has its own plane and query.
 - A 60 Hz accumulator advances movement, trigger detection, timers and fixed Lua callbacks. Script dispatch uses the existing Wasmoon-backed WebLuaBridge and keeps local connections in each zone closure. The current host runs a single active simulation with a shared clock.
+- [Resource catalogs and publication](resources.md) cover the common asynchronous resolver, ZIP adapters, revision storage contract, remote cache and shared authoring operations. The bundled and editable providers keep the existing zone files readable.
 - The world manifest maps stable IDs to exported resources. A transfer issues loading, loaded or loaderror events and creates a new instance. The browser uses IndexedDB. The Studio host exposes named zone operations restricted to its zone directory.
 - Terrain generation above 65,536 cells uses a worker. Mesh building runs on the rendering thread with a per-frame scheduling budget. Chunk visibility uses the camera frustum. CPU elevation and material buffers remain resident for editing and collision. The renderer caps the surrounding radius at 16 chunks, so tiny chunks can expose the draw boundary before fog.
 - Default terrain generation uses the first four palette entries for base, shore, rock and snow. Replace these entries in place or pass another index palette to generate. The project provider creates the sample avatar and scenery in src/project/art.ts.
@@ -59,7 +60,7 @@ npx --yes @playwright/cli run-code --filename=tests/workflow.js
 npx --yes @playwright/cli close
 ```
 
-After building each Windows package, run `bun desktop/smoke.ts --studio` and `bun run smoke:desktop`. Each launches its compiled host hidden, waits for the rendered scene and checks mode and capability state. Studio also checks the zone directory through its native transport.
+After building each Windows package, run `bun desktop/smoke.ts --studio` and `bun run smoke:desktop`. Each launches its compiled host hidden, waits for the rendered scene and checks mode and capability state. Both builds check download cache access. Studio also checks the zone directory through its native transport. To exercise remote reuse in a disposable browser context, build the beacon ZIP from the guide, open the Vite server with playwright-cli and run `playwright-cli run-code --filename=tests/resources.workflow.js`.
 
 ## Scope and limits
 

@@ -144,6 +144,7 @@ export class EngineViewport {
     }
   };
   private key = (e: KeyboardEvent) => {
+    if (document.querySelector('dialog[open]')) return;
     if (
       (e.target as HTMLElement).closest('input,select,textarea,[contenteditable=true]') ||
       e.ctrlKey ||

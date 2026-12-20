@@ -218,6 +218,70 @@ kbd {
     display: none;
   }
 }
+.settings-toggle {
+  top: 76px;
+  z-index: 2;
+}
+.cache-dialog {
+  margin: auto;
+  color: #e9ebef;
+  background: #1b1e24;
+  width: min(390px, 92vw);
+  padding: 22px;
+  border: 1px solid #ffffff23;
+  border-radius: 12px;
+  box-shadow: 0 16px 80px #0006;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.cache-dialog::backdrop {
+  background: #080d1670;
+  backdrop-filter: blur(4px);
+}
+.cache-dialog form {
+  display: grid;
+  gap: 12px;
+}
+.cache-dialog form div,
+.cache-dialog form label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.cache-dialog h2 {
+  font-size: 20px;
+  font-weight: 600;
+}
+.cache-dialog h3 {
+  font-size: 14px;
+  color: var(--gold);
+}
+.cache-dialog p,
+.cache-dialog small {
+  color: #b5bcc7;
+}
+.cache-dialog progress {
+  accent-color: var(--gold);
+  width: 100%;
+  height: 6px;
+}
+.cache-dialog form input {
+  width: 110px;
+  padding: 6px 8px;
+  background: #101318;
+  color: white;
+  border-radius: 5px;
+  border: 1px solid #ffffff30;
+}
+.cache-dialog .confirm {
+  background: var(--gold);
+  color: #14171d;
+}
+.editor .catalog-item span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;

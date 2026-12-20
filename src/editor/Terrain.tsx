@@ -148,7 +148,12 @@ export function ZonePanel({ s }: Props) {
         const next = makeZone(name, z.library, grid, g, await build());
         Object.assign(
           next,
-          structuredClone({ assets: z.assets, scripts: z.scripts, prefabs: z.prefabs }),
+          structuredClone({
+            assets: z.assets,
+            scripts: z.scripts,
+            prefabs: z.prefabs,
+            imports: z.imports,
+          }),
         );
         s.replace(next, false);
       } else {
@@ -392,9 +397,18 @@ export function ZonePanel({ s }: Props) {
             if (s.applyDrafts()) storage.export(z);
           }}
         >
-          Export file
+          Export client file
         </button>
       </div>
+      <button
+        disabled={!s.access.can('editor.save')}
+        onClick={() => {
+          if (s.applyDrafts()) storage.export(z, false);
+        }}
+      >
+        Back up author file
+      </button>
+      <p>Author files include server-only scripts. Keep them private.</p>
     </>
   );
 }

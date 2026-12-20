@@ -1,10 +1,15 @@
 import type { EngineBridge } from '../scripting/runtime';
 import { clearClock, tickClock } from '../scripting/clock';
-import { SceneData, entity, type Entity, type Value } from './scene';
+import { SceneData, entity, type Entity, type Script, type Value } from './scene';
 import type { Zone, Destination } from './world';
 import type { Point } from './terrain';
 import { Vector3 } from 'three';
 type Dispatch = (op: string, ...args: unknown[]) => number;
+/** Authority is supplied by the host, independently of catalog or ownership. */
+export interface ExecutionContext {
+  side: 'client' | 'server';
+  allowRestricted?: (id: string, script: Script, entity: Entity) => boolean;
+}
 export class Simulation {
   scene: SceneData;
   player: Point;
@@ -28,6 +33,7 @@ export class Simulation {
     bootstrap: string,
     private log: (s: string) => void,
     spawn = zone.spawns.start,
+    context: ExecutionContext = { side: 'client' },
   ) {
     this.player = {
       ...spawn,
@@ -47,9 +53,37 @@ export class Simulation {
           log(e.name + ' · Missing ' + a.script);
           continue;
         }
-        this.dispatch('attach', id, a.script, s.source, { ...s.defaults, ...a.props });
+        if ((s.audience ?? 'client') !== context.side) continue;
+        const restricted = !!(s.profile === 'restricted' || e.build || zone.imports?.[a.script]);
+        if (restricted && !context.allowRestricted?.(a.script, s, e)) {
+          log(e.name + ' · Restricted script disabled · ' + a.script);
+          continue;
+        }
+        const props = { ...s.defaults, ...a.props };
+        if (
+          restricted &&
+          Object.values(props).some((v) => !['boolean', 'string', 'number'].includes(typeof v))
+        )
+          throw Error('Invalid restricted properties');
+        this.dispatch(
+          'attach',
+          id,
+          a.script,
+          s.source,
+          restricted ? undefined : props,
+          restricted,
+          ...(restricted ? Object.entries(props).flat() : []),
+        );
       }
-      for (const w of e.wires) this.dispatch('wire', id, w.signal, w.target, w.method);
+      for (const w of e.wires) {
+        const target = this.scene.nodes.get(w.target);
+        if (
+          e.build &&
+          (target?.build?.space !== e.build.space || target.build.creator !== e.build.creator)
+        )
+          continue;
+        this.dispatch('wire', id, w.signal, w.target, w.method);
+      }
     }
     for (const id of this.scripted) this.dispatch('ready', id);
     for (const id of this.scripted) if (this.enabled.has(id)) this.dispatch('enable', id, true);

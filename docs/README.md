@@ -8,7 +8,7 @@
 4. Open **Library** and choose a model such as the bundled Yam waypost. Click the terrain to place it. **R** rotates the preview. Adjust scale or enable grid snapping. Choose **End placement** when done.
 5. In **Scene**, select the object, set a name, add components and attach a script. The move and rotate handles operate in world space. Numeric fields use local coordinates, degrees and uniform scale. Reparenting preserves world transforms. Use **F** to focus the selection.
 6. Choose **Create prefab** and give it a name. The library now includes its child hierarchy, scripts and signal connections. Place two instances. Change an exposed property on just one. [Try a Lua behaviour](lua.md).
-7. **Save** writes the authored zone. Open **Zone → Saved zones** to reopen it. Use **Export file** for a portable copy. Playtest runs a separate copy and **Esc** restores your editor view.
+7. **Save** writes the authored zone. Open **Zone → Saved zones** to reopen it. Use **Back up author file** for a private portable copy. **Export client file** strips server-only scripts. See [resource publishing](resources.md) for details. Playtest runs a separate copy and **Esc** restores your editor view.
 
 Changing generator controls only prepares the next operation. **Regenerate** asks before replacing the heightfield. It leaves entity transforms in place. Use **Snap to ground** to reseat root objects when needed. Change water in **Environment** to move it independently of the terrain.
 
@@ -29,7 +29,7 @@ Changing generator controls only prepares the next operation. **Regenerate** ask
 
 Studio saves each zone in `%USERPROFILE%\InkforgeEngine\Zones`. Browser saves are in IndexedDB for the current origin. The two stores are independent. A saved zone has a stable ID displayed below **Zone**. Open an exported file to move between hosts.
 
-To make an exported zone the starting area, put its file under `public/` and edit `public/project.yaml`. Replace the example ID with the ID shown in the editor.
+To make an exported zone the starting area, put its client file under `public/` and edit `public/project.yaml`. Replace the example ID with the ID shown in the editor.
 
 ```yaml
 version: 1
@@ -45,7 +45,8 @@ For travel, create a spawn at a selection in the destination zone and save it. O
 
 ```powershell
 bun run zone unpack public/starter.inkforge work/vale
-bun run zone pack work/vale public/vale-v2.inkforge
+bun run zone pack work/vale backups/vale-v2.author.inkforge
+bun run zone publish work/vale public/vale-v2.inkforge
 ```
 
 Use a new output directory or filename. The unpacker separates zone definitions, models, Lua sources, property defaults, image files, surface definitions and binary terrain. In the folder, `materials.yaml` holds the resolved surface array with stable indices. Keep its order unless you remap `materials.u16`. Terrain uses row-major little-endian float32 vertex elevations and uint16 cell indices. Height count is (width + 1) × (depth + 1). Packing validates dimensions, model YAML and the resulting scene before writing.

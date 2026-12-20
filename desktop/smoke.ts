@@ -15,6 +15,7 @@ const result = JSON.parse(line.slice('INKFORGE_READY '.length));
 if (
   result.title !== 'InkforgeEngine' ||
   !result.zone ||
+  !result.cache ||
   result.mode !== 'runtime' ||
   result.editor !== studio ||
   (studio && !result.storage)

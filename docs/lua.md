@@ -61,3 +61,13 @@ Each attachment evaluates its source with a fresh environment and must return a 
 | `GUI.define`, `GUI.open`, `GUI.close` | Existing declarative UI bindings with viewport anchors and modal support |
 
 Built-in signals include `interacted`, `entered` and `exited`. The latter two track the runtime player against an entity's trigger radius. Project code has no direct engine bindings for host files, editor commands or raw Three objects. Run trusted Lua only. The in-process interpreter is shared and is unsuitable for hostile code.
+
+## Restricted behaviours
+
+The Lua panel's **Execution side** controls where project code runs. Client simulation skips server scripts. A host can supply a server execution context to run authoritative scripts separately. Only client projections belong in the public build.
+
+A [pack script](../examples/beacons/pulse.lua) starts disabled. Review the source, apply any changes and tick **Allow in playtest** to try it. This requires both script editing and developer execution rights. Approval is local to the open document and exact source text. Changing the text invalidates the approval for that version. Author saves and published revisions never carry approvals.
+
+Restricted behaviours can use scalar properties, lifecycle callbacks, print, World.Log, Clock and signals on their own entity. They can read and set their own boolean active flag. They have no entity traversal, world creation, movement, GUI, editor, filesystem, process or network binding. Signal arguments entering restricted callbacks must be scalar. Restricted code cannot signal a privileged callback directly. Each instance allows 32 connection registrations and eight pending timers, with a 50 ms minimum delay.
+
+The host supplies an independent allowRestricted callback in the simulation execution context. Default policy denies restricted scripts. Build rights, a valid hash and a downloaded file do not authorize execution. The shared Lua VM has no hard CPU or memory isolation. Run only reviewed code until a separate execution boundary and resource budgets are available.

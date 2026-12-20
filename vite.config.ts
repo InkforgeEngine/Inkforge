@@ -7,7 +7,7 @@ import { defineConfig } from 'vite';
 export default defineConfig(() => ({
   build: { outDir: 'app' },
   server: { watch: { ignored: ['**/app/**', '**/build/**', '**/dist/**', '**/output/**'] } },
-  optimizeDeps: { exclude: ['webluabridge'], include: ['wasmoon'] },
+  optimizeDeps: { exclude: ['webluabridge'], include: ['wasmoon', '@zip.js/zip.js'] },
   plugins: [
     {
       name: 'webluabridge-legacy-decorators',

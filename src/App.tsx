@@ -6,8 +6,8 @@ import { uiStore } from './ui/declarative/store';
 import { presentation } from './project/art';
 import { EngineViewport } from './engine/viewport';
 import { Session } from './engine/session';
-import { startZone, ready } from './host';
-import { access, storage } from './host';
+import { startZone, ready, access, storage, resources } from './host';
+import { Settings } from './Settings';
 import getBridge, { resetBridge } from './scripting/runtime';
 import { VFS_FILES } from './scripting/vfs';
 import { Editor } from './editor/Editor';
@@ -17,7 +17,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
   const editing = s.mode === 'editor';
   useEffect(() => {
     function shortcuts(e: KeyboardEvent) {
-      if (e.repeat || e.defaultPrevented) return;
+      if (e.repeat || e.defaultPrevented || document.querySelector('dialog[open]')) return;
       if (e.key === 'F2' && access.can('editor.access')) {
         e.preventDefault();
         s.modeTo(editing ? 'runtime' : 'editor');
@@ -62,6 +62,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
         <Editor s={s} view={view} />
       ) : (
         <>
+          <Settings />
           <div className="engine-ui">
             <UiAnchorSlot name="viewport-top" />
             <UiAnchorSlot name="viewport-left" />
@@ -139,8 +140,14 @@ export default function App() {
     Promise.all([getBridge(), startZone()])
       .then(([bridge, zone]) => {
         if (stopped) return;
-        s = new Session(zone, access, bridge, VFS_FILES['engine/scene.lua'], storage, () =>
-          uiStore.reset(),
+        s = new Session(
+          zone,
+          access,
+          bridge,
+          VFS_FILES['engine/scene.lua'],
+          storage,
+          () => uiStore.reset(),
+          resources,
         );
         view = new EngineViewport(canvas.current!, s, presentation());
         setLive({ s, view });

@@ -112,12 +112,17 @@ export function readMaterials(source: string): Surface[] {
   });
 }
 export function imageKey(path: string) {
+  if (/^[a-z][a-z0-9.-]*:/.test(path)) return path;
   return path.replaceAll('\\', '/').split('/').pop()!.toLowerCase();
 }
 export function maps(r: Region, images: Library['images']) {
   const file = imageKey(r.texture);
   const find = (path: string | undefined, suffix: string) =>
-    images[path ? imageKey(path) : file.replace(/(\.[^.]+)$/, suffix + '$1')];
+    path
+      ? images[imageKey(path)]
+      : file.includes(':')
+        ? undefined
+        : images[file.replace(/(\.[^.]+)$/, suffix + '$1')];
   return {
     color: images[file],
     normal: find(r.normalTexture, '_nrm'),

@@ -1,0 +1,255 @@
+import { parse } from 'yaml';
+import { parseModel } from '../vendor/yam';
+import { readMaterials, rectangle, type Surface } from '../engine/materials';
+import { SceneData, type Prefab, type Script } from '../engine/scene';
+import { decode, encode, type Zone, type Asset } from '../engine/world';
+import {
+  collection,
+  resourceId,
+  reference,
+  type Ref,
+  type ResourceId,
+  type Descriptor,
+  type Kind,
+} from './catalog';
+import { Resources, type Resolved } from './resolver';
+
+export const zoneId = (id: string) => resourceId('project:zones/' + id);
+/** Both the editable store and bundled manifest address a zone by the same logical ID. */
+export function projectZones(ids: string[], read: (id: string) => Promise<Blob>) {
+  const index = new Map(ids.map((id) => [zoneId(id), id]));
+  const resources: Descriptor[] = [...index.keys()].map((id) => ({
+    id,
+    revision: 'working',
+    kind: 'zone',
+    audience: 'client',
+    dependencies: [],
+  }));
+  return collection(
+    { format: 1, id: 'project:world', revision: 'working', requires: [], resources },
+    (d) => read(index.get(d.id)!),
+  );
+}
+export async function loadZone(resources: Resources, id: string) {
+  const zone = await decode(await resources.read(zoneId(id)));
+  if (zone.id !== id) throw Error('Unexpected zone ID ' + zone.id);
+  return zone;
+}
+/** Export only the client projection. Full author saves are kept separately. */
+export function clientZone(zone: Zone) {
+  for (const script of Object.values(zone.scripts))
+    if (script.audience !== undefined && script.audience !== 'client' && script.audience !== 'server')
+      throw Error('Unknown script audience');
+  const scripts = Object.fromEntries(
+    Object.entries(zone.scripts).filter(([, s]) => s.audience !== 'server'),
+  );
+  const filter = (nodes: Zone['entities']) =>
+    nodes.map((e) => ({ ...e, scripts: e.scripts.filter((a) => Object.hasOwn(scripts, a.script)) }));
+  const prefabs = Object.fromEntries(
+    Object.entries(zone.prefabs).map(([key, p]) => [key, { ...p, nodes: filter(p.nodes) }]),
+  );
+  const imports = Object.fromEntries(
+    Object.entries(zone.imports ?? {}).filter(([key]) => zone.scripts[key]?.audience !== 'server'),
+  );
+  return encode({ ...zone, scripts, entities: filter(zone.entities), prefabs, imports });
+}
+
+function required(d: Descriptor, id: string, kind: Kind, resources: Resources) {
+  const dep = d.dependencies.find((r) => r.id === id);
+  if (!dep || resources.describe(dep).kind !== kind)
+    throw Error(d.id + ' needs declared ' + kind + ' ' + id);
+}
+/** Published worlds are untrusted data. Execution approval belongs to the simulation host. */
+export async function loadPublishedZone(resources: Resources, ref: Ref | ResourceId) {
+  const root = resources.describe(ref);
+  if (root.kind !== 'zone' || !root.sha256 || root.audience !== 'client')
+    throw Error('Expected a published client zone');
+  const zone = await decode(await resources.read(root));
+  for (const script of Object.values(zone.scripts)) {
+    if (script.audience === 'server') throw Error('Private script in client zone');
+    script.profile = 'restricted';
+  }
+  for (const dep of root.dependencies) Object.assign(zone, await importContent(zone, resources, dep));
+  return zone;
+}
+function validatePrefab(prefab: Prefab) {
+  if (
+    typeof prefab?.name !== 'string' ||
+    !prefab.name ||
+    !Array.isArray(prefab.nodes) ||
+    !prefab.nodes.length ||
+    prefab.nodes.length > 1024
+  )
+    throw Error('Invalid prefab');
+  const graph = new SceneData(prefab.nodes);
+  if (prefab.nodes[0].parent || graph.children.get('')?.size !== 1)
+    throw Error('Prefab needs one root first');
+  for (const n of prefab.nodes) {
+    if (
+      typeof n.id !== 'string' ||
+      (n.parent !== undefined && typeof n.parent !== 'string') ||
+      typeof n.name !== 'string' ||
+      typeof n.enabled !== 'boolean' ||
+      !Array.isArray(n.scripts) ||
+      !Array.isArray(n.wires) ||
+      (n.mesh !== undefined && typeof n.mesh !== 'string') ||
+      (n.clip !== undefined && typeof n.clip !== 'string') ||
+      (n.light !== undefined && typeof n.light !== 'string') ||
+      (n.active !== undefined && typeof n.active !== 'boolean') ||
+      n.build ||
+      n.prefab ||
+      n.template
+    )
+      throw Error('Invalid template node');
+    for (const r of [n.trigger, n.collider])
+      if (r !== undefined && (!Number.isFinite(r) || r < 0)) throw Error('Invalid radius');
+    for (const wire of n.wires)
+      if (
+        !graph.nodes.has(wire.target) ||
+        typeof wire.method !== 'string' ||
+        typeof wire.signal !== 'string'
+      )
+        throw Error('Invalid prefab wire');
+    for (const a of n.scripts)
+      if (
+        typeof a.script !== 'string' ||
+        Array.isArray(a.props) ||
+        !a.props ||
+        typeof a.props !== 'object' ||
+        Object.values(a.props).some((v) => !['number', 'string', 'boolean'].includes(typeof v))
+      )
+        throw Error('Invalid script properties');
+  }
+}
+async function texture(data: Blob) {
+  const bytes = new Uint8Array(await data.arrayBuffer());
+  const type =
+    bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71
+      ? 'png'
+      : bytes[0] === 255 && bytes[1] === 216
+        ? 'jpeg'
+        : String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP'
+          ? 'webp'
+          : '';
+  if (!type) throw Error('Expected PNG, JPEG or WebP');
+  if (typeof createImageBitmap === 'function') {
+    const image = await createImageBitmap(data);
+    image.close();
+  }
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 8192)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return 'data:image/' + type + ';base64,' + btoa(binary);
+}
+type Definition =
+  | { kind: 'model'; value: Asset }
+  | { kind: 'prefab'; value: Prefab }
+  | { kind: 'script'; value: Script }
+  | { kind: 'material'; value: Surface }
+  | { kind: 'texture'; value: string };
+async function definition({ descriptor: d, data }: Resolved): Promise<Definition> {
+  if (d.kind === 'texture') return { kind: d.kind, value: await texture(data) };
+  const source = await data.text();
+  switch (d.kind) {
+    case 'model':
+      parseModel(source);
+      return { kind: d.kind, value: { kind: 'yam', source } };
+    case 'script':
+      return {
+        kind: d.kind,
+        value: { source, defaults: {}, profile: 'restricted', audience: d.audience },
+      };
+    case 'material': {
+      const values = readMaterials(source);
+      if (values.length !== 1) throw Error('Expected one material per descriptor');
+      return { kind: d.kind, value: { ...values[0], id: d.id } };
+    }
+    case 'prefab': {
+      const value = parse(source, { maxAliasCount: 30 }) as Prefab;
+      validatePrefab(value);
+      return { kind: d.kind, value };
+    }
+    default:
+      throw Error('A zone is not an asset');
+  }
+}
+export type Content = Pick<Zone, 'assets' | 'prefabs' | 'scripts' | 'library' | 'imports'>;
+export function content(z: Zone): Content {
+  const { assets, prefabs, scripts, library, imports } = z;
+  return { assets, prefabs, scripts, library, imports };
+}
+/** Copy only the selected closure into the editable document. No partial editor mutation on failure. */
+export async function importContent(zone: Content, resources: Resources, root: Ref | ResourceId) {
+  const result: Content = {
+    assets: { ...zone.assets },
+    scripts: { ...zone.scripts },
+    prefabs: { ...zone.prefabs },
+    imports: { ...zone.imports },
+    library: { images: { ...zone.library.images }, surfaces: zone.library.surfaces.slice() },
+  };
+  const dimensions = new Map<string, HTMLImageElement>();
+  for (const d of resources.plan(root)) {
+    if (d.audience !== 'client' || !d.sha256)
+      throw Error('Only published client assets can be imported');
+    const id = d.id,
+      old = result.imports![id];
+    if (old) {
+      if (old.revision !== d.revision || old.sha256 !== d.sha256) throw Error('Revision conflict ' + id);
+      continue;
+    }
+    if (
+      [result.assets, result.scripts, result.library.images, result.prefabs].some((o) =>
+        Object.hasOwn(o, id),
+      ) ||
+      result.library.surfaces.some((s) => s.id === id)
+    )
+      throw Error('Local resource collision ' + id);
+    const item = await resources.decode(d, definition);
+    switch (item.kind) {
+      case 'texture':
+        result.library.images[id] = item.value;
+        break;
+      case 'material': {
+        const m = item.value;
+        for (const r of [...Object.values(m.faces), ...(m.variants ?? [])]) {
+          for (const texture of [r.texture, r.normalTexture, r.emissiveTexture, r.heightTexture])
+            if (texture !== undefined) required(d, texture, 'texture', resources);
+          if (typeof Image !== 'undefined') {
+            let image = dimensions.get(r.texture);
+            if (!image) {
+              image = new Image();
+              image.src = result.library.images[r.texture];
+              await image.decode();
+              dimensions.set(r.texture, image);
+            }
+            rectangle(r, image.naturalWidth, image.naturalHeight);
+            rectangle(r, image.naturalWidth, image.naturalHeight, true);
+          }
+        }
+        if (result.library.surfaces.length >= 65535) throw Error('Surface palette full');
+        result.library.surfaces.push(m);
+        break;
+      }
+      case 'model': {
+        for (const spec of parseModel(item.value.source).brushes.values())
+          for (const brush of spec.split('+'))
+            if (brush.includes(':')) required(d, brush, 'material', resources);
+        result.assets[id] = item.value;
+        break;
+      }
+      case 'script':
+        result.scripts[id] = item.value;
+        break;
+      case 'prefab': {
+        for (const node of item.value.nodes) {
+          if (node.mesh) required(d, node.mesh, 'model', resources);
+          for (const a of node.scripts) required(d, a.script, 'script', resources);
+        }
+        result.prefabs[id] = item.value;
+        break;
+      }
+    }
+    result.imports![id] = reference(d);
+  }
+  return result;
+}

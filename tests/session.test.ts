@@ -174,3 +174,106 @@ test('restrict partial editor capabilities at operation level', async () => {
     bridge.close();
   }
 });
+test('restricted playtest requires local review, runs isolated signals and timers, skips private code', async () => {
+  const bridge = await host(),
+    zone = blank();
+  const node = entity('Probe');
+  node.scripts = [
+    { script: 'pack:logic', props: { seconds: 0.1 } },
+    { script: 'trusted', props: {} },
+    { script: 'server', props: {} },
+  ];
+  zone.entities = [node];
+  zone.scripts = {
+    trusted: {
+      source:
+        'return {OnReady=function(self) self.entity:Connect("pulse", function() self.entity:Set("name","leak") end) end}',
+      defaults: {},
+    },
+    server: {
+      source: 'return {OnReady=function(self) self.entity:Set("name","server") end}',
+      defaults: {},
+      audience: 'server',
+    },
+    'pack:logic': {
+      profile: 'restricted',
+      defaults: {},
+      source: `
+   return { OnReady=function(self)
+      assert(not io and not os and not debug and not require and not load and not GUI and not InkforgeHost)
+      assert(not World.Create and not World.Find and not self.entity.Parent and not self.entity.Destroy)
+      assert(not pcall(function() self.entity:Set("name","bypass") end))
+      self.entity:Connect("interacted",function()
+         self.entity:Set("active",true)
+         self.entity:EmitSignal("pulse",true)
+         Clock.after(self.props.seconds,function() self.entity:Set("active",false) end)
+      end)
+      self.entity:Connect("pulse",function(value) print("scoped",value) end)
+   end }
+  `,
+    },
+  };
+  const s = new Session(
+    zone,
+    new Modes(grants),
+    bridge,
+    bootstrap,
+    {
+      async save() {},
+      async load() {
+        return zone;
+      },
+    },
+    () => {},
+  );
+  try {
+    expect(s.sim!.count).toBe(1);
+    expect(() => s.approve('pack:logic', true)).toThrow();
+    s.modeTo('editor');
+    s.approve('pack:logic', true);
+    s.modeTo('playtest');
+    expect(s.sim!.count).toBe(2);
+    s.sim!.interact(node.id);
+    expect(s.logs).toContain('Probe · pack:logic · scoped true');
+    expect(s.active.entities[0].active).toBe(true);
+    expect(s.active.entities[0].name).toBe('Probe');
+    s.sim!.update(0.15);
+    expect(s.active.entities[0].active).toBe(false);
+    expect(node.active).toBeUndefined();
+    s.modeTo('editor');
+    s.drafts.set('pack:logic', { source: 'return {}', defaults: '{}' });
+    s.modeTo('playtest');
+    expect(s.sim!.count).toBe(1);
+    expect(s.approved('pack:logic')).toBe(false);
+  } finally {
+    s.dispose();
+    bridge.close();
+  }
+});
+test('server execution context omits client behaviour', async () => {
+  const { Simulation } = await import('../src/engine/simulation');
+  const bridge = await host(),
+    z = blank(),
+    node = entity('Test');
+  node.scripts = [
+    { script: 'client', props: {} },
+    { script: 'server', props: {} },
+  ];
+  z.entities = [node];
+  z.scripts = {
+    server: {
+      source: 'return {OnReady=function(self) self.entity:Set("name","Authoritative") end}',
+      audience: 'server',
+      defaults: {},
+    },
+    client: { source: 'return {}', defaults: {} },
+  };
+  const sim = new Simulation(z, bridge, bootstrap, () => {}, undefined, { side: 'server' });
+  try {
+    expect(sim.count).toBe(1);
+    expect(node.name).toBe('Authoritative');
+  } finally {
+    sim.dispose();
+    bridge.close();
+  }
+});

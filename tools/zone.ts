@@ -2,11 +2,14 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { decode, encode, type Zone } from '../src/engine/world';
+import { clientZone } from '../src/resources/project';
 import { parseModel } from '../src/vendor/yam';
 
 const [op, input, output] = Bun.argv.slice(2);
-if (!input || !output || !['pack', 'unpack'].includes(op))
-  throw Error('Use bun run zone unpack zone.inkforge folder or bun run zone pack folder zone.inkforge');
+if (!input || !output || !['pack', 'unpack', 'publish'].includes(op))
+  throw Error(
+    'Use bun run zone unpack zone.inkforge folder or bun run zone pack|publish folder zone.inkforge',
+  );
 const safe = (name: string) => 'resource-' + encodeURIComponent(name);
 if (op === 'unpack') {
   const blob = Bun.file(input);
@@ -17,7 +20,10 @@ if (op === 'unpack') {
     writeFile(join(output, name), data, { flag: 'wx' });
   const yaml = (name: string, data: unknown) =>
     write(name, stringify(data, { lineWidth: 0, aliasDuplicateObjects: false }));
-  await yaml('zone.yaml', { version: 1, ...header, grid: terrain.grid });
+  const scriptPolicies = Object.fromEntries(
+    Object.entries(scripts).map(([id, { profile, audience }]) => [id, { profile, audience }]),
+  );
+  await yaml('zone.yaml', { version: 1, ...header, grid: terrain.grid, scriptPolicies });
   await yaml('materials.yaml', library.surfaces);
   await write('elevation.f32', new Uint8Array(terrain.heights.buffer));
   await write('materials.u16', new Uint8Array(terrain.materials.buffer));
@@ -45,7 +51,7 @@ if (op === 'unpack') {
 } else {
   const read = (file: string) => Bun.file(join(input, file));
   const yaml = async (file: string) => parse(await read(file).text(), { maxAliasCount: 50 });
-  const { grid, version, ...header } = await yaml('zone.yaml');
+  const { grid, version, scriptPolicies = {}, ...header } = await yaml('zone.yaml');
   if (version !== 1) throw Error('Unsupported format');
   const { Terrain } = await import('../src/engine/terrain');
   const terrain = new Terrain(grid);
@@ -67,6 +73,8 @@ if (op === 'unpack') {
   };
   for (const [id, defaults] of Object.entries(await yaml('scripts.yaml'))) {
     zone.scripts[id] = {
+      profile: scriptPolicies[id]?.profile,
+      audience: scriptPolicies[id]?.audience,
       defaults: defaults as Record<string, string | number | boolean>,
       source: await read(safe(id) + '.lua').text(),
     };
@@ -80,7 +88,7 @@ if (op === 'unpack') {
     const bytes = await read(safe(name)).arrayBuffer();
     zone.library.images[name] = 'data:' + mime + ';base64,' + Buffer.from(bytes).toString('base64');
   }
-  const blob = encode(zone);
+  const blob = op === 'publish' ? clientZone(zone) : encode(zone);
   await decode(blob);
   await mkdir(dirname(output), { recursive: true });
   await writeFile(output, new Uint8Array(await blob.arrayBuffer()), { flag: 'wx' });

@@ -25,11 +25,13 @@ Press **F2** to open the editor. Select **West signal** and open **Lua** to insp
 
 - [Create a zone, save it and publish a world](docs/README.md)
 - [Import models, texture atlases and relief maps](docs/assets.md)
+- [Build a ZIP pack, configure download caching and scope player edits](docs/resources.md)
 - [Write Lua behaviours and connect signals](docs/lua.md)
 - [Architecture, validation and performance](docs/implementation.md)
 
 | Command | Result |
 | --- | --- |
+| `bun run pack:assets examples/beacons build/beacons.zip` | Build the sample pack for **Library → Mount ZIP pack** |
 | `bun run build:studio` | Trusted local authoring host in `build/Studio x64` |
 | `bun run build:desktop` | Runtime distribution in `build/Windows x64` |
 | `bun run build` | Web output in `app/` |

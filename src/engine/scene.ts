@@ -3,7 +3,12 @@ import { key, type Point } from './terrain';
 
 export type Value = number | string | boolean;
 export type Properties = Record<string, Value>;
-export type Script = { source: string; defaults: Properties };
+export type Script = {
+  source: string;
+  defaults: Properties;
+  profile?: 'project' | 'restricted';
+  audience?: 'client' | 'server';
+};
 export type Attachment = { script: string; props: Properties };
 export type Wire = { signal: string; target: string; method: string };
 export type Transform = Point & { pitch: number; yaw: number; roll: number; scale: number };
@@ -23,10 +28,12 @@ export interface Entity {
   wires: Wire[];
   prefab?: string;
   template?: string;
+  build?: { space: string; creator: string };
 }
 export type Prefab = { name: string; nodes: Entity[] };
 export const uid = () => crypto.randomUUID() as string;
 export const origin = (): Transform => ({ x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0, scale: 1 });
+const transformKeys = Object.keys(origin()) as (keyof Transform)[];
 export function entity(name: string, at: Partial<Transform> = {}, mesh?: string): Entity {
   return {
     id: uid(),
@@ -114,7 +121,11 @@ export class SceneData {
   constructor(nodes: Entity[]) {
     for (const e of nodes) {
       if (!e.id || this.nodes.has(e.id)) throw Error('Duplicate or missing entity ID');
-      if (!(e.transform.scale > 0) || !Object.values(e.transform).every(Number.isFinite))
+      if (
+        !(e.transform.scale > 0) ||
+        Object.keys(e.transform).length !== transformKeys.length ||
+        !transformKeys.every((key) => Number.isFinite(e.transform[key]))
+      )
         throw Error('Invalid transform');
       this.nodes.set(e.id, e);
       const parent = e.parent ?? '';
@@ -177,6 +188,7 @@ export function instantiate(prefab: Prefab, at: Partial<Transform>, ref?: string
       e.template = e.id;
       e.prefab = ref;
     }
+    delete e.build;
     e.id = ids.get(e.id)!;
     for (const w of e.wires) w.target = ids.get(w.target) ?? w.target;
     for (const a of e.scripts)

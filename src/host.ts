@@ -1,4 +1,9 @@
-import { decode, encode, type Zone } from './engine/world';
+import { encode, type Zone } from './engine/world';
+import { Resources } from './resources/resolver';
+import { projectZones, loadZone, clientZone } from './resources/project';
+import { foundation } from './resources/foundation';
+import { checkExternalNamespaces, discover, type Ref, type Transport } from './resources/catalog';
+import { browserCache, DownloadCache, type CacheStats } from './resources/cache';
 import { Modes, grants } from './engine/access';
 import { parse } from 'yaml';
 const trusted =
@@ -6,12 +11,42 @@ const trusted =
   (import.meta.env.DEV && import.meta.env.VITE_INKFORGE_EDITOR !== '0');
 export const access = new Modes(trusted ? grants : []);
 const native = 'NL_PORT' in window ? import('buntralino-client') : undefined;
+export const resources = new Resources();
+export const downloads = new DownloadCache(
+  native
+    ? async (action) => {
+        const message =
+          action.op === 'put'
+            ? { ...action, data: (await imageData(action.data)).split(',')[1] }
+            : action;
+        const { data, ...stats } = (await (await native).run('downloads', message)) as CacheStats & {
+          data?: string;
+        };
+        return data
+          ? {
+              ...stats,
+              data: await (await fetch('data:application/octet-stream;base64,' + data)).blob(),
+            }
+          : stats;
+      }
+    : browserCache(),
+);
+export async function mountRemote(transport: Transport, identity: Ref) {
+  const remote = await discover(transport, identity, downloads);
+  checkExternalNamespaces(remote.catalog);
+  return resources.mount(remote);
+}
 export async function ready(zone: Zone) {
   if (!native) return;
   const client = await native;
   const editor = access.can('editor.access');
   const storage = !editor || Array.isArray(await client.run('zone.list'));
+  const cache = await downloads.stats().then(
+    (result) => Number.isSafeInteger(result.limit),
+    () => false,
+  );
   await client.run('ready', {
+    cache,
     title: document.title,
     zone: zone.id,
     mode: access.mode,
@@ -20,19 +55,21 @@ export async function ready(zone: Zone) {
   });
 }
 let project: { version: number; start: string; zones: Record<string, string> };
-async function bundledZone(id: string) {
+async function bundledData(id: string) {
   const file = project.zones[id];
   if (typeof file !== 'string') throw Error('Unknown project zone ' + id);
   const r = await fetch(file);
   if (!r.ok) throw Error('Cannot load ' + file);
-  const zone = await decode(await r.blob());
-  if (zone.id !== id) throw Error('Zone ID does not match project.yaml · ' + zone.id);
-  return zone;
+  return r.blob();
 }
 export async function startZone() {
   project = parse(await (await fetch('/project.yaml')).text());
   if (project.version !== 1 || !project.start || !project.zones) throw Error('Invalid project.yaml');
-  return bundledZone(project.start);
+  if (!resources.list().length) {
+    resources.mount(await foundation());
+    resources.mount(projectZones(Object.keys(project.zones), bundledData), { editable: true });
+  }
+  return loadZone(resources, project.start);
 }
 type RecordData = { id: string; name: string; data: Blob };
 let opening: Promise<IDBDatabase> | undefined;
@@ -72,22 +109,28 @@ export const storage = {
     await records('readwrite', (s) => s.put({ id: z.id, name: z.name, data: encode(z) }));
   },
   async load(id: string) {
-    if (!access.can('editor.access')) return bundledZone(id);
-    if (native) {
-      const data = (await (await native).run('zone.load', id)) as string | null;
-      return data
-        ? decode(await (await fetch('data:application/octet-stream;base64,' + data)).blob())
-        : bundledZone(id);
-    }
-    const result = await records<RecordData>('readonly', (s) => s.get(id));
-    if (!result) return bundledZone(id);
-    return decode(result.data);
+    if (!access.can('editor.access')) return loadZone(resources, id);
+    const drafts = new Resources();
+    drafts.mount(
+      projectZones([id], async (key) => {
+        if (native) {
+          const data = (await (await native).run('zone.load', key)) as string | null;
+          return data
+            ? (await fetch('data:application/octet-stream;base64,' + data)).blob()
+            : bundledData(key);
+        }
+        const result = await records<RecordData>('readonly', (s) => s.get(key));
+        return result?.data ?? bundledData(key);
+      }),
+      { editable: true },
+    );
+    return loadZone(drafts, id);
   },
-  export(z: Zone) {
+  export(z: Zone, client = true) {
     access.edit('editor.save');
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(encode(z));
-    link.download = z.name + '.inkforge';
+    link.href = URL.createObjectURL(client ? clientZone(z) : encode(z));
+    link.download = z.name + (client ? '' : '.author') + '.inkforge';
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
   },

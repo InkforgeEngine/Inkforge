@@ -1,0 +1,17 @@
+id: workshop:beacons
+revision: "1"
+requires:
+  - {id: engine:foundation, revision: "1"}
+resources:
+  - id: workshop:scripts/pulse
+    revision: "1"
+    kind: script
+    file: pulse.lua
+    dependencies: []
+  - id: workshop:prefabs/beacon
+    revision: "1"
+    kind: prefab
+    file: beacon.yaml
+    dependencies:
+      - {id: engine:models/marker, revision: "1"}
+      - {id: workshop:scripts/pulse, revision: "1"}

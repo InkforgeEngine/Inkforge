@@ -14,6 +14,7 @@ export type Environment = {
   waterColor: string;
 };
 export interface Zone {
+  imports?: Record<string, import('../resources/catalog').Ref>;
   id: string;
   name: string;
   terrain: Terrain;

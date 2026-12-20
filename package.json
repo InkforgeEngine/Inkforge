@@ -13,6 +13,7 @@
     "smoke:desktop": "bun desktop/smoke.ts",
     "starter": "bun tools/starter.ts",
     "zone": "bun tools/zone.ts",
+    "pack:assets": "bun tools/pack.ts",
     "profile": "bun tests/profile.ts",
     "desktop": "bun desktop/dev.ts",
     "test": "bun test"
@@ -27,6 +28,7 @@
     "@codemirror/view": "^6.44.2",
     "@neutralinojs/lib": "5.6.0",
     "@tailwindcss/vite": "^4.3.3",
+    "@zip.js/zip.js": "^2.28.0",
     "buntralino": "1.0.10",
     "buntralino-client": "1.0.7",
     "lucide-react": "^0.546.0",
