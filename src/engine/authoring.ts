@@ -165,6 +165,28 @@ export function authorEntities(zone: Zone, author: Author, request: Operation) {
       throw Error('Unsupported authoring operation');
   }
   const scene = new SceneData(nodes);
+  if (author.role === 'developer') {
+    const spawns = new Set<string>();
+    const transfers = new Set<string>();
+    for (const e of nodes) {
+      if (e.spawn !== undefined) {
+        const key = e.spawn.trim();
+        if (!key) throw Error('Spawn name cannot be empty');
+        if (spawns.has(key)) throw Error('Duplicate spawn name: ' + key);
+        spawns.add(key);
+        const p = scene.position(e.id);
+        if (!zone.terrain.inside(p.x, p.z)) throw Error('Spawn must stay inside terrain bounds');
+      }
+      if (e.transfer !== undefined) {
+        const key = e.transfer.key.trim();
+        if (!key) throw Error('Transfer key cannot be empty');
+        if (transfers.has(key)) throw Error('Duplicate transfer key: ' + key);
+        transfers.add(key);
+      }
+    }
+    if (zone.entities.some((e) => e.spawn === 'start') && !nodes.some((e) => e.spawn === 'start'))
+      throw Error("Cannot remove the 'start' spawn");
+  }
   if (player) validateSpace(zone, scene, player.space);
   return { nodes, scene, selected };
 }

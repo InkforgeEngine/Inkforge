@@ -135,7 +135,7 @@ export class Landscape {
         for (let i = Math.max(0, x - ring); i <= x + ring && i * chunk < width; i++) {
           if (Math.max(Math.abs(i - x), Math.abs(j - z)) !== ring || this.chunks.has(key(i, j)))
             continue;
-          const group = chunkMesh(t, i, j, this.zone.library, this.atlas.resolve);
+          const group = chunkMesh(t, i, j, this.zone.library, this.atlas.resolve, this.atlas.resolveBlend);
           group.userData.coord = [i, j];
           this.scene.add(group);
           this.chunks.set(key(i, j), group);

@@ -88,7 +88,12 @@ export class EngineViewport {
       this.pivot.updateMatrix();
       const m = this.pivot.matrix.clone();
       if (e.parent) m.premultiply(s.scene.world.get(e.parent)!.clone().invert());
-      s.edit({ transform: transform(m) });
+      try {
+        s.edit({ transform: transform(m) });
+      } catch (err) {
+        s.error(err);
+        this.controlled = undefined;
+      }
     });
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(canvas);
@@ -149,6 +154,16 @@ export class EngineViewport {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
+  get element() {
+    return this.canvas;
+  }
+  pickTerrain(clientX: number, clientY: number) {
+    return this.hit({ clientX, clientY });
+  }
+  pickEntity(clientX: number, clientY: number) {
+    this.hit({ clientX, clientY });
+    return this.visuals.pick(this.ray);
+  }
   drawMarkers?: () => void;
   focusPoint = (point: Point, distance = 12) => {
     if (this.session.mode !== 'editor') return;
@@ -190,9 +205,24 @@ export class EngineViewport {
     if (e.code === 'KeyE' && s.sim) s.sim.interact();
     if (e.code === 'KeyF') this.focus();
     if (e.code === 'Escape' && s.mode === 'editor') {
-      s.placement = undefined;
-      s.shelf = 'Scene';
-      s.notify();
+      if (s.placement) {
+        s.placement = undefined;
+        s.notify();
+      } else if (s.shelf !== 'Scene') {
+        s.shelf = 'Scene';
+        s.notify();
+      } else if (s.selected) {
+        s.select('');
+      }
+    }
+    if (e.code === 'Delete' && s.mode === 'editor' && s.shelf === 'Scene' && s.current && s.access.can('editor.entities')) {
+      if (!s.scene.children.get(s.selected)?.size || confirm('Delete this hierarchy?')) {
+        try {
+          s.remove();
+        } catch (err) {
+          s.error(err);
+        }
+      }
     }
     if (e.code === 'KeyR' && s.placement) {
       s.rotation = (s.rotation + 15) % 360;
@@ -347,7 +377,7 @@ export class EngineViewport {
     const s = this.session,
       t = s.zone.terrain;
     const selection =
-      !s.sim && s.current && s.shelf === 'Scene' && s.access.can('editor.entities')
+      !s.sim && !s.placement && s.current && s.shelf === 'Scene' && s.access.can('editor.entities')
         ? s.scene.world.get(s.selected)
         : undefined;
     if (selection !== this.controlled) {

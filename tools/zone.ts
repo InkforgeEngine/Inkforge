@@ -27,6 +27,9 @@ if (op === 'unpack') {
   await yaml('materials.yaml', library.surfaces);
   await write('elevation.f32', new Uint8Array(terrain.heights.buffer));
   await write('materials.u16', new Uint8Array(terrain.materials.buffer));
+  await write('resources.u16', new Uint8Array(terrain.resources.buffer));
+  await write('covers.u16', new Uint8Array(terrain.covers.buffer));
+  await write('effects.u16', new Uint8Array(terrain.effects.buffer));
   const defaults: Record<string, unknown> = {};
   for (const [id, script] of Object.entries(scripts)) {
     defaults[id] = script.defaults;
@@ -55,15 +58,26 @@ if (op === 'unpack') {
   if (version !== 1) throw Error('Unsupported format');
   const { Terrain } = await import('../src/engine/terrain');
   const terrain = new Terrain(grid);
-  const elevations = await read('elevation.f32').arrayBuffer();
-  const materials = await read('materials.u16').arrayBuffer();
+  const [elevations, materials, resources, covers, effects] = await Promise.all([
+    read('elevation.f32').arrayBuffer(),
+    read('materials.u16').arrayBuffer(),
+    read('resources.u16').arrayBuffer(),
+    read('covers.u16').arrayBuffer(),
+    read('effects.u16').arrayBuffer(),
+  ]);
   if (
     elevations.byteLength !== terrain.heights.byteLength ||
-    materials.byteLength !== terrain.materials.byteLength
+    materials.byteLength !== terrain.materials.byteLength ||
+    resources.byteLength !== terrain.resources.byteLength ||
+    covers.byteLength !== terrain.covers.byteLength ||
+    effects.byteLength !== terrain.effects.byteLength
   )
     throw Error('Grid and terrain buffers differ');
   terrain.heights.set(new Float32Array(elevations));
   terrain.materials.set(new Uint16Array(materials));
+  terrain.resources.set(new Uint16Array(resources));
+  terrain.covers.set(new Uint16Array(covers));
+  terrain.effects.set(new Uint16Array(effects));
   const zone: Zone = {
     ...header,
     terrain,

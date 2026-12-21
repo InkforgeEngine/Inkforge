@@ -114,7 +114,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
           )}
         </>
       )}
-      {s.consoleOpen && s.mode !== 'runtime' && access.can('developer.console') && (
+      {s.consoleOpen && s.mode === 'playtest' && access.can('developer.console') && (
         <aside className="console">
           <button
             onClick={() => {

@@ -42,6 +42,41 @@ For view-dependent relief, supply a grayscale height map and set `parallax: 0.02
 
 Use [the named-region example](atlas-example.yaml) for arbitrary grids, padding and pixel rectangles. A rectangle contains x, y, width and height in pixels. Padding insets each edge. The renderer copies each region into a separate repeating texture before generating mipmaps. A material can also declare `variants` as a list of additional texture references selected deterministically per terrain cell.
 
+## Composite materials (Base, Resource, Cover, Effect)
+
+Inkforge distinguishes four independent material roles matching the LunarRay / YamAssetStudio asset model:
+
+| Role | Meaning | Examples |
+| --- | --- | --- |
+| `base` | Solid terrain or voxel substrate (`textures:`) | `stone`, `dirt`, `sand`, `water`, `lava` |
+| `resource` | Transparent ore or harvestable overlay (`overlay:` + `allowedBlocks`) | `iron`, `copper`, `gold`, `branches` |
+| `cover` | Surface cover overlay (`overlay:` + `feather` / `biomeBlend` / `foliage`) | `grass`, `snow` |
+| `effect` | Surface tint/damage overlay (`darkenFactor` and/or `spriteFrame` / `frameHeight`) | `wet`, `crack` |
+
+A transparent ore tile is **not** a complete terrain material. Inkforge composites layers in order (`base → resource → cover → effect`) onto cached RGBA textures per face and channel (`color`, `normal`, `emissive`, `height`). Opaque bases always seed an opaque canvas, so transparent overlay pixels show the underlying base material instead of black.
+
+### Role inference and host rules
+
+`readMaterials()` infers `role` automatically from LunarRay/YamAssetStudio YAML (or accepts an explicit `role:` field):
+- `darkenFactor`, `spriteFrame`, or `frameHeight` → `effect`
+- `allowedBlocks`, `dropItem`, `minYield`, or `maxYield` → `resource`
+- `overlay` with `foliage`, `foliageDensity`, `feather`, `biomeBlend`, or `blend` → `cover`
+- Remaining `overlay` definitions → `resource`
+- Otherwise → `base`
+
+Host compatibility is enforced during generation and painting:
+- Resources require a `base` with `canContainResource !== false` and matching `allowedBlocks` (when specified).
+- Covers require a `base` with `canHostCover !== false`.
+- Repainting a cell's base to an incompatible material clears the invalid overlay atomically inside the same undo/redo stroke.
+
+### Terrain layers & painting
+
+Terrain zones (`.inkforge`) store four orthogonal buffers per cell alongside heights: `materials` (base), `resources`, `covers`, and `effects`. In **Studio → Terrain → Paint**, switch between **Base | Resource | Cover | Effect** layers. Overlay layers include a **Clear** brush and display `allowedBlocks` hints.
+
+### Simplified terrain blending
+
+Terrain blending is independent from composite material layering. Adjacent cells whose resolved appearances allow blending (`blend !== false` and `feather !== 'none'`) blend smoothly across shared corners using symmetric world-space noise perturbation (`Atlas.resolveBlend` and per-vertex `aBlend` weights). Exposed resource veins always use `feather: none` and `blend: false` so ore boundaries stay crisp.
+
 ## Bring in a Yam model
 
 Choose **Library → Import Yam model** and select a YAML export. The local SDK handles validation, per-layer resolution, corner deformation, group ownership and pose sampling. The renderer centres the XZ footprint and leaves the base at Y zero. Edit **Clip** to select an animation by name. An empty clip plays the first one. The rest of the entity transform remains independent.

@@ -11,6 +11,7 @@ export type Script = {
 };
 export type Attachment = { script: string; props: Properties };
 export type Wire = { signal: string; target: string; method: string };
+export type Transfer = { key: string; zone: string; spawn?: string; point?: Point };
 export type Transform = Point & { pitch: number; yaw: number; roll: number; scale: number };
 export interface Entity {
   id: string;
@@ -26,6 +27,8 @@ export interface Entity {
   collider?: number;
   trigger?: number;
   light?: string;
+  spawn?: string;
+  transfer?: Transfer;
   scripts: Attachment[];
   wires: Wire[];
   prefab?: string;

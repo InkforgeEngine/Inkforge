@@ -10,17 +10,46 @@ import {
   RefreshCw,
   ArrowRightLeft,
   MapPin,
-  Crosshair,
   X,
 } from 'lucide-react';
-import { brushes, defaults, type Grid } from '../engine/terrain';
+import { brushes, defaults, terrainLayers, type Grid } from '../engine/terrain';
+import { surfaceRole } from '../engine/materials';
 import { buildTerrain } from './generate';
 import { settings, type Settings } from '../engine/generator';
 import { decode, makeZone } from '../engine/world';
 import { storage } from '../host';
 import { Field, Num, Range, UploadFiles, type Props } from './fields';
 import type { EngineViewport } from '../engine/viewport';
-import { transferMarker } from './Markers';
+import { entity } from '../engine/scene';
+import { clamp } from '../engine/terrain';
+import { uniqueKey } from './Markers';
+
+const noiseLabels: Record<keyof Settings, string> = {
+  seed: 'Seed',
+  base: 'Base height',
+  range: 'Height range',
+  scale: 'Noise scale',
+  octaves: 'Octaves',
+  persistence: 'Persistence',
+  lacunarity: 'Lacunarity',
+  roughness: 'Roughness',
+  warp: 'Domain warp',
+  terrace: 'Terrace steps',
+  water: 'Water level',
+  shore: 'Shore height',
+  rockSlope: 'Rock slope',
+  snow: 'Snow height',
+  resourceDensity: 'Resource density',
+};
+const envLabels: Record<'water' | 'distance' | 'ambient' | 'sun' | 'sky' | 'fog' | 'waterColor', string> = {
+  water: 'Water level',
+  distance: 'Fog distance',
+  ambient: 'Ambient light',
+  sun: 'Sun light',
+  sky: 'Sky color',
+  fog: 'Fog color',
+  waterColor: 'Water color',
+};
 
 const icons = [ArrowUp, ArrowDown, AlignVerticalJustifyEnd, Blend, Layers, Paintbrush];
 export function Sculpt({ s }: Props) {
@@ -90,20 +119,67 @@ export function Sculpt({ s }: Props) {
       )}
       {b.tool === 'Paint' && (
         <>
-          <h3>Surface material</h3>
-          {s.zone.library.surfaces.map((m, i) => (
+          <h3>Layer</h3>
+          <div className="tools">
+            {terrainLayers.map((layer) => {
+              const activeLayer = b.layer ?? 'base';
+              return (
+                <button
+                  key={layer}
+                  className={activeLayer === layer ? 'chosen' : ''}
+                  onClick={() => {
+                    b.layer = layer;
+                    if (layer === 'base') {
+                      const first = s.zone.library.surfaces.findIndex((m) => surfaceRole(m) === 'base');
+                      b.material = first >= 0 ? first : 0;
+                    } else {
+                      const first = s.zone.library.surfaces.findIndex((m) => surfaceRole(m) === layer);
+                      b.material = first;
+                    }
+                    s.notify();
+                  }}
+                >
+                  {layer[0].toUpperCase() + layer.slice(1)}
+                </button>
+              );
+            })}
+          </div>
+          <h3>
+            {((b.layer ?? 'base') === 'base'
+              ? 'Base material'
+              : (b.layer ?? 'base')[0].toUpperCase() + (b.layer ?? 'base').slice(1) + ' overlay')}
+          </h3>
+          {(b.layer ?? 'base') !== 'base' && (
             <button
-              key={m.id}
-              className={'item ' + (i === b.material ? 'chosen' : '')}
+              className={'item ' + (b.material < 0 ? 'chosen' : '')}
               onClick={() => {
-                b.material = i;
+                b.material = -1;
                 s.notify();
               }}
             >
-              <i className="swatch" style={{ background: m.tint ?? '#fff' }} />
-              {m.name}
+              Clear {b.layer}
             </button>
-          ))}
+          )}
+          {s.zone.library.surfaces.map((m, i) => {
+            if (surfaceRole(m) !== (b.layer ?? 'base')) return null;
+            return (
+              <button
+                key={m.id}
+                className={'item ' + (i === b.material ? 'chosen' : '')}
+                onClick={() => {
+                  b.material = i;
+                  s.notify();
+                }}
+              >
+                <i className="swatch" style={{ background: m.tint ?? '#fff' }} />
+                <span>{m.name}</span>
+                {m.allowedBlocks?.length ? <small>{m.allowedBlocks.join(', ')}</small> : null}
+              </button>
+            );
+          })}
+          {!s.zone.library.surfaces.some((m) => surfaceRole(m) === (b.layer ?? 'base')) && (
+            <p>No {b.layer} definitions imported in this zone.</p>
+          )}
         </>
       )}
       <h3>Heightfield</h3>
@@ -126,26 +202,44 @@ export function Sculpt({ s }: Props) {
 
 export function ZonePanel({ s, view }: Props & { view: EngineViewport }) {
   const z = s.zone;
-  const placement = () => {
-    if (s.current) return s.scene.position(s.selected);
-    const { x, z: depth, y } = view.rig.focus;
-    return { x, y: z.terrain.sample(x, depth)?.y ?? y, z: depth };
-  };
   const [g, config] = useState<Settings>({ ...settings, ...z.generator });
   const [grid, size] = useState<Grid>({ ...defaults, ...z.terrain.grid });
   const [zones, setZones] = useState<{ name: string; id: string }[]>([]);
-  const [destination, setDestination] = useState(''),
-    [spawn, setSpawn] = useState('start');
   useEffect(() => {
     storage.list().then(setZones).catch(s.error);
   }, [s, s.saved, z]);
+  const spawnEntities = z.entities.filter((e) => e.spawn !== undefined);
+  const transferEntities = z.entities.filter((e) => e.transfer !== undefined);
+  const entityTransferKeys = new Set(transferEntities.map((e) => e.transfer!.key));
+  const headlessTransitions = Object.entries(z.transitions).filter(
+    ([id]) => !entityTransferKeys.has(id),
+  );
+  const addLandmark = (kind: 'spawn' | 'transfer') => {
+    const t = z.terrain;
+    const x = clamp(view.rig.focus.x, 0, t.width);
+    const depth = clamp(view.rig.focus.z, 0, t.depth);
+    const at = { x, y: t.sample(x, depth)?.y ?? view.rig.focus.y, z: depth };
+    if (kind === 'spawn') {
+      const key = uniqueKey('spawn', z.spawns);
+      const node = entity(key, at);
+      node.spawn = key;
+      s.add([node]);
+    } else {
+      const key = uniqueKey('transfer', z.transitions);
+      const node = entity(key, at);
+      node.transfer = { key, zone: z.id, spawn: 'start' };
+      s.add([node]);
+    }
+    s.shelf = 'Scene';
+    s.notify();
+  };
   const discard = () => !s.dirty || confirm('Discard unsaved zone changes?');
   const [busy, setBusy] = useState(false);
   const create = async (newZone: boolean) => {
     const revision = s.history.revision;
     const build = async () => {
       setBusy(true);
-      const terrain = await buildTerrain(grid, g);
+      const terrain = await buildTerrain(grid, g, z.library.surfaces);
       if (s.zone !== z || s.mode !== 'editor' || s.history.revision !== revision)
         throw Error('Zone changed during generation. Try again.');
       return terrain;
@@ -239,7 +333,7 @@ export function ZonePanel({ s, view }: Props & { view: EngineViewport }) {
             .map((k) => (
               <Num
                 key={k}
-                label={k}
+                label={noiseLabels[k]}
                 value={g[k]}
                 step={k === 'octaves' ? 1 : 0.1}
                 set={(v) => config({ ...g, [k]: v })}
@@ -260,7 +354,7 @@ export function ZonePanel({ s, view }: Props & { view: EngineViewport }) {
         {(['water', 'distance', 'ambient', 'sun'] as const).map((k) => (
           <Num
             key={k}
-            label={k === 'distance' ? 'Fog distance' : k}
+            label={envLabels[k]}
             min={k === 'water' ? -1000 : k === 'distance' ? 10 : 0}
             max={k === 'distance' ? 1200 : 1000}
             value={env[k]}
@@ -269,7 +363,7 @@ export function ZonePanel({ s, view }: Props & { view: EngineViewport }) {
         ))}
         {(['sky', 'fog', 'waterColor'] as const).map((k) => (
           <label key={k}>
-            {k}
+            {envLabels[k]}
             <input
               type="color"
               value={env[k]}
@@ -297,115 +391,69 @@ export function ZonePanel({ s, view }: Props & { view: EngineViewport }) {
           ))}
         </details>
         <details>
-          <summary>Spawns &amp; transitions</summary>
-          {Object.entries(z.spawns).map(([name, p]) => (
-            <div key={name}>
+          <summary>
+            Landmarks ({spawnEntities.length + transferEntities.length + headlessTransitions.length})
+          </summary>
+          <p>Spawns and transfers are edited directly as entities in the Hierarchy and Inspector.</p>
+          {spawnEntities.map((e) => (
+            <button
+              key={e.id}
+              className="item"
+              title={`Select spawn ${e.spawn} · Double-click to focus`}
+              onClick={() => s.select(e.id)}
+              onDoubleClick={() => {
+                s.select(e.id);
+                view.focus();
+              }}
+            >
+              <MapPin className="icon-spawn" />
+              <span>{e.spawn}</span>
+              <small>spawn</small>
+            </button>
+          ))}
+          <button className="wide" onClick={() => addLandmark('spawn')}>
+            <Plus /> Add spawn at view center
+          </button>
+          {(transferEntities.length > 0 || headlessTransitions.length > 0) && <h3>Transfers</h3>}
+          {transferEntities.map((e) => (
+            <button
+              key={e.id}
+              className="item"
+              title={`Select transfer ${e.transfer!.key} · Double-click to focus`}
+              onClick={() => s.select(e.id)}
+              onDoubleClick={() => {
+                s.select(e.id);
+                view.focus();
+              }}
+            >
+              <ArrowRightLeft className="icon-transfer" />
+              <span>
+                {e.transfer!.key} → {e.transfer!.spawn ?? 'start'}
+              </span>
+              <small>transfer</small>
+            </button>
+          ))}
+          {headlessTransitions.map(([id, t]) => (
+            <div className="row" key={id}>
+              <span className="muted-item">
+                <ArrowRightLeft className="icon-transfer" />
+                {id} → {t.zone}
+              </span>
               <button
-                className="landmark spawn"
-                title={'Focus spawn ' + name}
-                onClick={() => view.focusPoint(p)}
+                className="end danger"
+                title={'Remove transition ' + id}
+                onClick={() => {
+                  const next = { ...z.transitions };
+                  delete next[id];
+                  s.change('transitions', next, 'editor.terrain');
+                }}
               >
-                <MapPin />
-                {name}
-                <Crosshair className="end" />
+                <X />
               </button>
-              <div className="axes">
-                {(['x', 'y', 'z'] as const).map((k) => (
-                  <Num
-                    key={k}
-                    label={k}
-                    value={p[k]}
-                    min={k === 'y' ? -10000 : 0}
-                    max={k === 'y' ? 10000 : k === 'x' ? z.terrain.width : z.terrain.depth}
-                    set={(v) =>
-                      s.change('spawns', { ...z.spawns, [name]: { ...p, [k]: v } }, 'editor.terrain')
-                    }
-                  />
-                ))}
-              </div>
             </div>
           ))}
-          <button
-            onClick={() => {
-              const key = prompt('Spawn name');
-              if (key)
-                s.change(
-                  'spawns',
-                  {
-                    ...z.spawns,
-                    [key]: placement(),
-                  },
-                  'editor.terrain',
-                );
-            }}
-          >
-            Add spawn at {s.current ? 'selection' : 'view center'}
-          </button>
-          <h3>Transfers</h3>
-          {Object.entries(z.transitions).map(([id, t]) => {
-            const point = transferMarker(z, id);
-            return (
-              <div className="transfer-row" key={id}>
-                <button
-                  className="landmark transfer"
-                  title={'Focus transfer ' + id}
-                  disabled={!point}
-                  onClick={() => point && view.focusPoint(point)}
-                >
-                  <ArrowRightLeft />
-                  {id} → {t.spawn ?? 'start'}
-                </button>
-                <button
-                  title={'Remove transfer ' + id}
-                  onClick={() => {
-                    const next = { ...z.transitions };
-                    delete next[id];
-                    s.change('transitions', next, 'editor.terrain');
-                  }}
-                >
-                  <X />
-                </button>
-                <button
-                  className="place-marker"
-                  onClick={() => {
-                    const marker = placement();
-                    s.change(
-                      'transitions',
-                      { ...z.transitions, [id]: { ...t, marker } },
-                      'editor.terrain',
-                    );
-                    view.focusPoint(marker);
-                  }}
-                >
-                  {t.marker ? 'Move' : 'Place'} marker at {s.current ? 'selection' : 'view center'}
-                </button>
-              </div>
-            );
-          })}
-          <label>
-            Destination
-            <select value={destination} onChange={(e) => setDestination(e.target.value)}>
-              <option value="">This zone</option>
-              {zones.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <Field label="Spawn" value={spawn} set={setSpawn} />
-          <button
-            onClick={() => {
-              const key = prompt('Transition name');
-              if (key)
-                s.change(
-                  'transitions',
-                  { ...z.transitions, [key]: { zone: destination || z.id, spawn, marker: placement() } },
-                  'editor.terrain',
-                );
-            }}
-          >
-            Add transition at {s.current ? 'selection' : 'view center'}
+          <button className="wide" onClick={() => addLandmark('transfer')}>
+            <Plus /> Add transfer at view center
           </button>
         </details>
       </fieldset>

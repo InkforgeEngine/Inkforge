@@ -1,7 +1,10 @@
 .editor {
   --bar: 52px;
-  --rail: 68px;
-  --side: clamp(254px, 21vw, 315px);
+  --foot: 32px;
+  --rail: 64px;
+  --left-w: 260px;
+  --right-w: 280px;
+  --dock-h: 215px;
   position: absolute;
   inset: 0;
   pointer-events: none;
@@ -12,6 +15,17 @@
 .editor > *,
 .editor button {
   pointer-events: auto;
+}
+.editor .icon-spawn {
+  color: #74ead3;
+}
+.editor .icon-transfer {
+  color: #ffc676;
+}
+.editor button.danger:hover,
+.editor .danger:hover {
+  color: #ffb6a4;
+  background: #ff6b5724;
 }
 .editor .world-markers {
   pointer-events: none;
@@ -27,8 +41,7 @@
 .editor .landmark.transfer {
   --pin: #ffc676;
 }
-.editor .landmark svg,
-.editor .item.landmark svg {
+.editor .landmark svg {
   color: var(--pin);
 }
 .editor .world-markers .landmark {
@@ -57,6 +70,8 @@
   border-radius: 50%;
 }
 .world-markers .landmark span {
+  pointer-events: auto;
+  cursor: pointer;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -70,26 +85,21 @@
   border-radius: 6px;
   background: #101923ed;
   border: 1px solid currentColor;
+  transition: box-shadow 0.12s, background 0.12s;
 }
-.editor button.landmark {
-  justify-content: flex-start;
-  text-align: left;
+.world-markers .landmark span:hover {
+  background: #192838;
 }
-.editor .transfer-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 4px;
-}
-.editor .transfer-row .place-marker {
-  grid-column: 1/-1;
-  font-size: 11px;
-  color: var(--muted);
-  margin-top: 0;
+.world-markers .landmark.chosen span {
+  background: #192838;
+  box-shadow: 0 0 0 2px var(--pin);
 }
 .editor header,
 .editor footer,
 .editor nav,
-.editor aside {
+.editor aside,
+.editor .dock,
+.editor .lua-ide-shell {
   position: absolute;
   background: #1b1e24;
 }
@@ -131,7 +141,7 @@
 }
 .editor footer {
   bottom: 0;
-  height: 32px;
+  height: var(--foot);
   border-top: 1px solid var(--line);
   font-size: 11.5px;
   gap: 28px;
@@ -146,7 +156,7 @@
 .editor nav,
 .editor aside {
   top: var(--bar);
-  bottom: 32px;
+  bottom: var(--foot);
   overflow: auto;
   scrollbar-width: thin;
   scrollbar-color: #444951 transparent;
@@ -162,53 +172,87 @@
   border-right: 1px solid var(--line);
 }
 .editor nav button {
+  position: relative;
   display: flex;
   flex-direction: column;
   font-size: 11px;
-  height: 56px;
+  height: 54px;
   color: var(--muted);
-  gap: 5px;
+  gap: 4px;
 }
 .editor nav svg {
-  width: 19px;
-  height: 19px;
+  width: 18px;
+  height: 18px;
+}
+.editor nav .dot {
+  position: absolute;
+  top: 8px;
+  right: 11px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--gold);
 }
 .editor nav .selected,
 .editor .chosen {
-  background: #ffc67619;
+  background: #ffc6761d;
   color: var(--gold);
 }
 .editor aside {
-  padding: 15px;
+  padding: 13px;
   background: var(--panel);
   box-shadow: 1px 0 7px #1112;
   overflow-wrap: anywhere;
 }
 .editor .left {
   left: var(--rail);
-  width: var(--side);
+  width: var(--left-w);
   border-right: 1px solid var(--line);
 }
 .editor .right {
   right: 0;
-  width: calc(var(--side) + 18px);
+  width: var(--right-w);
   border-left: 1px solid var(--line);
 }
-.editor .code {
-  width: clamp(360px, 43vw, 750px);
+.editor .splitter-v {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 12;
+}
+.editor .splitter-v.right-edge {
+  right: -3px;
+}
+.editor .splitter-v.left-edge {
+  left: -3px;
+}
+.editor .splitter-v:hover,
+.editor .splitter-h:hover {
+  background: #ffc67650;
+}
+.editor .splitter-h {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -3px;
+  height: 6px;
+  cursor: row-resize;
+  z-index: 12;
 }
 .editor h2 {
   font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.05px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 .editor .title h2 {
   margin: 0;
 }
 .editor .title {
   justify-content: space-between;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   gap: 0;
 }
 .editor .title button,
@@ -222,14 +266,14 @@
   letter-spacing: 1.15px;
   font-size: 10px;
   border-top: 1px solid var(--line);
-  padding-top: 15px;
-  margin: 16px 0 9px;
+  padding-top: 14px;
+  margin: 14px 0 8px;
 }
 .editor p {
   font-size: 12px;
   color: var(--muted);
-  margin: 10px 0 14px;
-  line-height: 1.65;
+  margin: 8px 0 12px;
+  line-height: 1.55;
 }
 .editor .end {
   margin-left: auto;
@@ -254,7 +298,7 @@
   width: 100%;
   border-color: #444953;
   background: #2c3039;
-  margin-top: 7px;
+  margin-top: 6px;
 }
 .editor .wide:hover,
 .upload:hover,
@@ -264,13 +308,42 @@
 .editor .row {
   flex-wrap: wrap;
 }
+.editor .title .row {
+  flex-wrap: nowrap;
+  gap: 2px;
+}
 .editor .row label,
 .editor .row select {
   flex: 1;
   min-width: 0;
 }
 .editor aside .row {
+  margin: 5px 0;
+}
+.editor .component-box {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
   margin: 6px 0;
+  background: #171a20;
+}
+.editor .script-link {
+  justify-content: flex-start;
+  padding: 2px 5px;
+  color: #b8dcff;
+  min-width: 0;
+}
+.editor .script-link span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor .muted-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
 }
 .editor input:not([type='file']),
 .editor textarea,
@@ -306,10 +379,10 @@
   gap: 8px;
   justify-content: space-between;
   align-items: center;
-  min-height: 33px;
+  min-height: 30px;
   color: #bcc3cf;
   font-size: 12px;
-  margin: 4px 0;
+  margin: 3px 0;
 }
 .editor label::first-letter,
 .editor .axes label {
@@ -331,6 +404,11 @@
 .upload {
   position: relative;
   overflow: hidden;
+  width: auto;
+  margin-top: 0;
+  padding: 4px 8px;
+  font-size: 11px;
+  min-height: 28px;
 }
 .upload input {
   position: absolute;
@@ -347,12 +425,12 @@
 .editor .axes label {
   flex-direction: column;
   align-items: start;
-  gap: 5px;
+  gap: 4px;
   font-size: 11px;
 }
 .editor .axes label > input[type='number'] {
   width: 100%;
-  padding: 5px;
+  padding: 4px 5px;
 }
 .editor .range input {
   flex: 1;
@@ -364,16 +442,18 @@
   font-family: Consolas, monospace;
 }
 .editor details {
-  margin: 12px 0;
+  margin: 10px 0;
 }
 .editor summary {
   font-size: 12px;
   cursor: pointer;
   color: var(--gold);
-  margin-bottom: 9px;
+  margin-bottom: 8px;
 }
 .editor .tree {
-  margin: 12px -6px;
+  margin: 10px -6px;
+  min-height: 80px;
+  outline: none;
 }
 .editor .node {
   display: flex;
@@ -389,11 +469,17 @@
   text-align: left;
   font-weight: 400;
 }
+.editor .node button:focus-visible {
+  outline: 1px solid #ffc67680;
+  outline-offset: -1px;
+}
 .editor .node > i {
   width: 17px;
+  flex: none;
 }
 .editor .node > button:first-child {
   width: 17px;
+  flex: none;
 }
 .editor .node svg,
 .editor .item svg {
@@ -404,15 +490,41 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.editor .inline-rename {
+  padding: 2px 5px !important;
+  font-size: 12px !important;
+  height: 24px;
+  margin: 2px 0;
+}
+.editor .drop-target {
+  outline: 2px dashed var(--gold) !important;
+  outline-offset: -2px;
+  background: #ffc67618 !important;
+}
+.editor .tree-root-drop {
+  margin: 8px 6px 2px;
+  padding: 7px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--gold);
+  border: 1px dashed var(--gold);
+  border-radius: 5px;
+  background: #ffc67614;
+}
 .editor small {
   margin-left: auto;
   color: var(--muted);
   font-size: 11px;
 }
+.editor .field-hint {
+  margin: 0 0 6px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
 .editor .item {
   width: 100%;
   padding: 6px;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 .editor .tools {
   display: grid;
@@ -423,7 +535,7 @@
   border: 1px solid var(--line);
   justify-content: flex-start;
   font-weight: 450;
-  min-height: 38px;
+  min-height: 36px;
 }
 .editor .tools .chosen {
   border-color: #ffc67650;
@@ -432,11 +544,596 @@
   width: 19px;
   height: 19px;
   border-radius: 4px;
+  flex: none;
 }
+
+/* Floating Placement Bar */
+.editor .placement-bar {
+  position: absolute;
+  top: calc(var(--bar) + 12px);
+  left: calc(var(--rail) + var(--left-w) + (100% - var(--rail) - var(--left-w) - var(--right-w)) / 2);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  background: #171a20ee;
+  border: 1px solid var(--gold);
+  border-radius: 8px;
+  box-shadow: 0 8px 26px #0008;
+  z-index: 20;
+  white-space: nowrap;
+}
+.editor .placement-bar label {
+  margin: 0;
+  min-height: 0;
+  gap: 5px;
+}
+.editor .placement-bar input[type='number'] {
+  width: 62px;
+  padding: 3px 5px;
+}
+
+/* Context Menu */
+.editor .context-menu {
+  position: fixed;
+  min-width: 170px;
+  background: #171a20;
+  border: 1px solid #444a57;
+  border-radius: 7px;
+  padding: 4px;
+  box-shadow: 0 10px 30px #000a;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.editor .context-menu button {
+  justify-content: flex-start;
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 450;
+}
+.editor .context-menu hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 3px 4px;
+}
+
+/* Bottom Dock: Project / Catalog / Console */
+.editor .dock {
+  left: calc(var(--rail) + var(--left-w));
+  right: var(--right-w);
+  bottom: var(--foot);
+  background: #181b21;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  z-index: 10;
+}
+.editor .dock.collapsed {
+  height: 34px;
+}
+.editor .dock-bar {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  flex: none;
+  padding: 0 6px;
+  background: #15181e;
+  border-bottom: 1px solid var(--line);
+}
+.editor .dock-tabs {
+  display: flex;
+  gap: 2px;
+  height: 100%;
+}
+.editor .dock-tabs button {
+  height: 100%;
+  border-radius: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 0 11px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.editor .dock-tabs button.active {
+  color: var(--gold);
+  border-bottom-color: var(--gold);
+  background: #ffffff08;
+}
+.editor .dock-tabs small {
+  margin-left: 4px;
+  font-size: 10px;
+}
+.editor .dock-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 176px minmax(0, 1fr);
+}
+.editor .dock-tree {
+  overflow: auto;
+  border-right: 1px solid var(--line);
+  padding: 6px 4px;
+  scrollbar-width: thin;
+}
+.editor .dock-folder {
+  display: flex;
+  align-items: center;
+  border-radius: 4px;
+  min-height: 24px;
+}
+.editor .dock-folder > i {
+  width: 16px;
+  flex: none;
+}
+.editor .dock-folder > button:first-child {
+  width: 16px;
+  min-height: 22px;
+  padding: 0;
+  flex: none;
+}
+.editor .dock-folder > button:last-child {
+  flex: 1;
+  justify-content: flex-start;
+  min-height: 24px;
+  padding: 2px 5px;
+  font-size: 12px;
+  font-weight: 450;
+  min-width: 0;
+}
+.editor .dock-folder span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.editor .dock-content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.editor .dock-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+  background: #1b1e24;
+  flex: none;
+}
+.editor .dock-toolbar input[type='search'] {
+  max-width: 160px;
+  padding: 3px 7px;
+  height: 26px;
+}
+.editor .dock-toolbar button {
+  min-height: 26px;
+  padding: 2px 7px;
+  font-size: 11px;
+}
+.editor .dock-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  min-width: 0;
+  overflow: hidden;
+  flex: 1;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.editor .dock-crumbs button {
+  min-height: 22px;
+  padding: 1px 4px;
+  font-size: 11.5px;
+  color: #cdd3de;
+}
+.editor .dock-crumbs em {
+  font-style: normal;
+  opacity: 0.45;
+  padding: 0 1px;
+}
+.editor .dock-items {
+  flex: 1;
+  overflow: auto;
+  padding: 8px;
+  scrollbar-width: thin;
+}
+.editor .dock-items.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 5px;
+  align-content: start;
+}
+.editor .dock-items.list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.editor .dock-tile-wrap {
+  min-width: 0;
+}
+.editor .dock-items.grid .dock-tile {
+  width: 100%;
+  height: 60px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px 5px;
+  background: #20242c;
+  border: 1px solid #2e333e;
+  border-radius: 6px;
+  text-align: center;
+}
+.editor .dock-items.grid .dock-tile:hover {
+  background: #292f3a;
+  border-color: #464e5e;
+}
+.editor .dock-items.grid .dock-tile.chosen {
+  border-color: var(--gold);
+  background: #ffc67619;
+}
+.editor .dock-items.grid .dock-tile svg {
+  width: 20px;
+  height: 20px;
+}
+.editor .dock-items.grid .dock-tile span {
+  font-size: 11px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor .dock-items.grid .dock-tile small {
+  margin: 0;
+  font-size: 9.5px;
+  opacity: 0.78;
+}
+.editor .dock-items.list .dock-tile {
+  width: 100%;
+  justify-content: flex-start;
+  min-height: 28px;
+  padding: 3px 8px;
+}
+.editor .dock-tile.folder svg {
+  color: #e4c17a;
+}
+.editor .dock-tile.script svg {
+  color: #8cc8ff;
+}
+.editor .dock-tile.prefab svg {
+  color: #b7e49d;
+}
+.editor .dock-tile.model svg {
+  color: #d6b8ff;
+}
+.editor .dock-console {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.editor .dock-diag {
+  color: var(--gold);
+  font: 11px Consolas, monospace;
+}
+.editor .dock-console pre {
+  flex: 1;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  background: #111318;
+  font: 12px/1.55 Consolas, monospace;
+  white-space: pre-wrap;
+}
+
+/* Full-Workspace Multi-Tab Lua Script IDE */
+.editor .lua-ide-shell {
+  left: var(--rail);
+  right: var(--right-w);
+  top: var(--bar);
+  bottom: var(--foot);
+  display: flex;
+  background: #181b21;
+  overflow: hidden;
+}
+.editor .lua-workspace {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.editor .lua-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 10px;
+  background: #1b1e24;
+  border-right: 1px solid var(--line);
+  min-height: 0;
+}
+.editor .lua-tree .upload {
+  width: 100%;
+}
+.editor .lua-tree-list {
+  flex: 1;
+  overflow: auto;
+  margin: 0 -4px;
+  padding: 0 4px;
+  scrollbar-width: thin;
+}
+.editor .lua-tree-folder {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  color: #cdd3de;
+}
+.editor .lua-tree-folder:hover {
+  background: #ffffff0e;
+}
+.editor .lua-tree-folder svg {
+  color: #e4c17a;
+}
+.editor .lua-tree-file {
+  display: flex;
+  align-items: center;
+  border-radius: 4px;
+}
+.editor .lua-tree-file button {
+  flex: 1;
+  justify-content: flex-start;
+  min-height: 28px;
+  padding: 3px 6px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 450;
+}
+.editor .lua-tree-file button svg {
+  color: #8cc8ff;
+}
+.editor .lua-tree-file span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.editor .badge-srv {
+  margin-left: auto;
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: #ffc67624;
+  color: var(--gold);
+}
+.editor .lua-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: #14171c;
+}
+.editor .lua-tabs {
+  display: flex;
+  align-items: stretch;
+  height: 36px;
+  background: #171a20;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  flex: none;
+  scrollbar-width: none;
+}
+.editor .lua-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px 0 11px;
+  border-right: 1px solid var(--line);
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.editor .lua-tab svg {
+  width: 13px;
+  height: 13px;
+  color: #8cc8ff;
+}
+.editor .lua-tab.active {
+  background: #14171c;
+  color: #fff;
+  box-shadow: inset 0 2px 0 var(--gold);
+}
+.editor .lua-tab button {
+  min-height: 20px;
+  width: 20px;
+  padding: 0;
+  opacity: 0.65;
+}
+.editor .lua-tab button:hover {
+  opacity: 1;
+}
+.editor .lua-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: #1b1e24;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.editor .lua-path {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.editor .lua-check {
+  margin: 0 !important;
+  min-height: 0 !important;
+  white-space: nowrap;
+  gap: 6px !important;
+}
+.editor .segmented {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  overflow: hidden;
+}
+.editor .segmented button {
+  min-height: 26px;
+  border-radius: 0;
+  border: 0;
+  padding: 2px 10px;
+  font-size: 11.5px;
+}
+.editor .lua-editor-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.editor .lua-code-wrap {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.editor .lua-code-wrap > * {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+.editor .lua-code-wrap .cm-editor {
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+}
+.editor .lua-props {
+  width: 250px;
+  flex: none;
+  border-left: 1px solid var(--line);
+  background: #1b1e24;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.editor .lua-props-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  color: #abb5c3;
+}
+.editor .lua-props-head span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.editor .lua-props-head button {
+  min-height: 24px;
+  padding: 2px 7px;
+  font-size: 11px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.editor .lua-props-list,
+.editor .lua-props-json {
+  flex: 1;
+  overflow: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.editor .lua-props-json textarea {
+  flex: 1;
+  min-height: 180px;
+  resize: none;
+}
+.editor .lua-props-err {
+  color: #ffb6a4;
+  margin: 0;
+}
+.editor .lua-prop-row {
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #15181e;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.editor .lua-prop-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.editor .lua-prop-top strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+.editor .lua-prop-top select {
+  width: 72px;
+  padding: 2px 4px;
+  font-size: 11px;
+}
+.editor .lua-prop-top button {
+  min-height: 22px;
+  padding: 0 3px;
+}
+.editor .lua-prop-add {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.editor .lua-prop-add .row {
+  flex-wrap: nowrap;
+}
+.editor .lua-prop-add .row button {
+  flex: none;
+  min-height: 28px;
+}
+.editor .lua-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--muted);
+}
+
 @media (max-width: 1000px) {
   .editor {
-    --rail: 56px;
-    --side: 224px;
+    --rail: 54px;
+    --left-w: 220px;
+    --right-w: 230px;
   }
   .editor aside {
     padding: 10px;
@@ -451,11 +1148,11 @@
   .editor footer span:nth-child(2) {
     display: none;
   }
+  .editor .lua-props {
+    display: none;
+  }
 }
 @media (max-width: 760px) {
-  .editor {
-    --side: 210px;
-  }
   .editor header {
     padding: 0 4px;
     gap: 1px;
@@ -464,37 +1161,11 @@
   .editor .zone-name {
     display: none;
   }
-  .editor .right {
-    width: 215px;
-  }
-  .editor .code {
-    width: calc(100% - var(--rail));
-  }
-  .editor .code + .right {
-    display: none;
-  }
-  .editor .play {
-    padding: 4px;
-  }
-  .editor .right:has(> p) {
-    display: none;
-  }
-}
-@media (max-width: 540px) {
-  .editor .right {
-    top: 52%;
-    width: var(--side);
-    right: auto;
+  .editor .dock {
     left: var(--rail);
-    border-top: 1px solid var(--line);
+    right: 0;
   }
-  .editor .left:has(+ .right > fieldset) {
-    bottom: 48%;
-  }
-  .editor footer {
-    gap: 2px;
-  }
-  .editor .row {
-    gap: 2px;
+  .editor .lua-workspace {
+    grid-template-columns: 165px minmax(0, 1fr);
   }
 }

@@ -56,5 +56,6 @@ materials:
   expect(rectangle(n.faces.all!, 512, 1024, true)).toEqual([256, 768, 256, 256]);
   expect(rectangle(m.faces.sides!, 512, 768)).toEqual([11, 21, 62, 126]);
   expect(rectangle(o.faces.all!, 512, 768)).toEqual([0, 256, 256, 256]);
+  expect(o.role).toBe('resource');
   expect(() => rectangle({ ...n.faces.all!, tile: [2, 3] }, 512, 1024)).toThrow();
 });

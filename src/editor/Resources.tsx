@@ -1,187 +1,37 @@
-import { useState } from 'react';
-import { Box, Boxes, FileCode2, Plus, Save } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Braces,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FileCode2,
+  Folder,
+  FolderPlus,
+  Plus,
+  Save,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { LuaCodeEditor } from '../components/declarative/LuaCodeEditor';
-import { entity, type Prefab } from '../engine/scene';
+import { entity, type Prefab, type Properties, type Value } from '../engine/scene';
+import type { Session } from '../engine/session';
 import { imageData } from '../host';
 import { imageKey, readMaterials, rectangle, maps } from '../engine/materials';
 import { Yam } from '../render/mesh';
-import { UploadFiles, nameFor, Num, type Props } from './fields';
+import { UploadFiles, nameFor, type Props } from './fields';
+import { endDrag, getDrag, readDrag, startDrag } from './dnd';
+import {
+  attachScriptToEntity,
+  baseName,
+  buildFolderTree,
+  deleteScript,
+  joinVirtualPath,
+  renameScript,
+  type FolderNode,
+} from './vfs';
 
-export function Library({ s }: Props) {
-  const z = s.zone;
-  const [search, filter] = useState('');
-  const [pending, setPending] = useState('');
-  const available = s.resources
-    .list()
-    .filter(
-      (d) =>
-        d.kind !== 'zone' && !z.imports?.[d.id] && d.id.toLowerCase().includes(search.toLowerCase()),
-    );
-  function beginPlacement(prefab: Prefab, ref?: string) {
-    s.access.edit('editor.entities');
-    s.placement = { prefab, ref };
-    s.scale = prefab.nodes[0].transform.scale;
-    s.rotation = prefab.nodes[0].transform.yaw;
-    s.notify();
-  }
-  async function importYam([file]: File[]) {
-    const source = await file.text(),
-      model = Yam.fromYaml(source);
-    const id = file.name.replace(/\.ya?ml$/i, '');
-    if (Object.hasOwn(z.assets, id) && !confirm('Replace ' + id + '?')) return;
-    if (s.zone !== z) throw Error('Zone changed during import');
-    s.change('assets', { ...z.assets, [id]: { kind: 'yam', source } }, 'editor.entities');
-    beginPlacement({ name: id, nodes: [entity(id, {}, id)] });
-    s.toast(id + ' · ' + model.layers.length + ' layers · ' + model.animations.size + ' clips');
-  }
-  async function importAtlas(files: File[]) {
-    const images = { ...z.library.images },
-      surfaces = z.library.surfaces.slice();
-    for (const file of files.filter((f) => f.type.startsWith('image/')))
-      images[imageKey(file.name)] = await imageData(file);
-    const docs = files.filter((f) => /\.ya?ml$/i.test(f.name));
-    if (!docs.length) throw Error('Select a material YAML file with its atlas images');
-    for (const file of docs)
-      for (const m of readMaterials(await file.text())) {
-        for (const r of [...Object.values(m.faces), ...(m.variants ?? [])]) {
-          const { color } = maps(r, images);
-          if (!color) throw Error('Include ' + r.texture + ' with the YAML');
-          const img = new Image();
-          img.src = color;
-          await img.decode();
-          rectangle(r, img.width, img.height);
-          rectangle(r, img.width, img.height, true);
-        }
-        const index = surfaces.findIndex((v) => v.id === m.id);
-        if (index < 0) surfaces.push(m);
-        else surfaces[index] = m;
-      }
-    if (s.zone !== z) throw Error('Zone changed during import');
-    s.change('library', { images, surfaces }, 'editor.entities');
-    s.toast('Materials ready in Terrain → Paint');
-  }
-  return (
-    <fieldset disabled={!s.access.can('editor.entities')}>
-      <h2>Library</h2>
-      <div className="stack">
-        <UploadFiles
-          label="Mount ZIP pack"
-          s={s}
-          accept=".zip"
-          read={async ([file]) => s.mountPack(file)}
-        />
-        <UploadFiles label="Import Yam model" s={s} accept=".yml,.yaml" read={importYam} />
-        <UploadFiles
-          label="Import materials + images"
-          s={s}
-          multiple
-          accept=".yml,.yaml,image/png,image/webp,image/jpeg"
-          read={importAtlas}
-        />
-      </div>
-      {s.placement && (
-        <>
-          <h3>Place {s.placement.prefab.name}</h3>
-          <Num
-            label="Rotation"
-            value={s.rotation}
-            step={15}
-            set={(v) => {
-              s.rotation = v;
-              s.notify();
-            }}
-          />
-          <Num
-            label="Scale"
-            value={s.scale}
-            min={0.01}
-            set={(v) => {
-              s.scale = v;
-              s.notify();
-            }}
-          />
-          <label>
-            Snap to grid
-            <input
-              type="checkbox"
-              checked={s.snap}
-              onChange={() => {
-                s.snap = !s.snap;
-                s.notify();
-              }}
-            />
-          </label>
-          <button
-            className="wide"
-            onClick={() => {
-              s.placement = undefined;
-              s.notify();
-            }}
-          >
-            End placement
-          </button>
-        </>
-      )}
-      <h3>Catalog · {available.length}</h3>
-      <input
-        type="search"
-        placeholder="Find a resource"
-        value={search}
-        onChange={(e) => filter(e.target.value)}
-      />
-      {available.slice(0, 50).map((d) => (
-        <button
-          className="item catalog-item"
-          key={d.id}
-          disabled={!!pending}
-          title={'Import ' + s.resources.plan(d).length + ' resources · revision ' + d.revision}
-          onClick={async () => {
-            try {
-              setPending(d.id);
-              await s.install(d);
-              if (d.kind === 'prefab') beginPlacement(z.prefabs[d.id], d.id);
-              if (d.kind === 'model') beginPlacement({ name: d.id, nodes: [entity(d.id, {}, d.id)] });
-              s.toast('Added ' + d.id);
-            } catch (error) {
-              s.error(error);
-            } finally {
-              setPending('');
-            }
-          }}
-        >
-          <Plus />
-          <span>{d.id}</span>
-          <small>{pending === d.id ? 'Loading…' : d.kind}</small>
-        </button>
-      ))}
-      {available.length > 50 && <p>Showing the first 50 matches. Refine your search to see more.</p>}
-      <h3>Prefabs</h3>
-      {Object.entries(z.prefabs).map(([id, p]) => (
-        <button
-          className={'item ' + (s.placement?.ref === id ? 'chosen' : '')}
-          key={id}
-          onClick={() => beginPlacement(p, id)}
-        >
-          <Boxes />
-          {p.name}
-        </button>
-      ))}
-      <h3>Models</h3>
-      {Object.entries(z.assets).map(([id, a]) => (
-        <button
-          className="item"
-          key={id}
-          onClick={() => beginPlacement({ name: id, nodes: [entity(id, {}, id)] })}
-        >
-          <Box />
-          {id}
-          <small>{a.kind}</small>
-        </button>
-      ))}
-    </fieldset>
-  );
-}
-const template = `local Behaviour = {}
+export const DEFAULT_LUA_TEMPLATE = `local Behaviour = {}
 
 function Behaviour:OnReady()
   self.entity:Connect("interacted", function()
@@ -190,137 +40,825 @@ function Behaviour:OnReady()
 end
 
 return Behaviour`;
-export function Scripts({ s }: Props) {
-  const scripts = s.zone.scripts;
-  const [id, choose] = useState(s.current?.scripts[0]?.script ?? Object.keys(scripts)[0]);
-  const script = scripts[id];
-  const { source, defaults } = s.drafts.get(id) ?? {
-    source: script?.source ?? '',
-    defaults: JSON.stringify(script?.defaults ?? {}, null, 2),
+
+export function beginPlacement(s: Session, prefab: Prefab, ref?: string) {
+  s.access.edit('editor.entities');
+  s.shelf = 'Scene';
+  s.placement = { prefab, ref };
+  s.scale = prefab.nodes[0].transform.scale;
+  s.rotation = prefab.nodes[0].transform.yaw;
+  s.notify();
+}
+
+export async function importYamAsset(s: Session, [file]: File[]) {
+  const z = s.zone;
+  const source = await file.text(),
+    model = Yam.fromYaml(source);
+  const id = file.name.replace(/\.ya?ml$/i, '');
+  if (Object.hasOwn(z.assets, id) && !confirm('Replace ' + id + '?')) return;
+  if (s.zone !== z) throw Error('Zone changed during import');
+  s.change('assets', { ...z.assets, [id]: { kind: 'yam', source } }, 'editor.entities');
+  beginPlacement(s, { name: id, nodes: [entity(id, {}, id)] });
+  s.toast(id + ' · ' + model.layers.length + ' layers · ' + model.animations.size + ' clips');
+}
+
+export async function importAtlasAssets(s: Session, files: File[]) {
+  const z = s.zone;
+  const images = { ...z.library.images },
+    surfaces = z.library.surfaces.slice();
+  for (const file of files.filter((f) => f.type.startsWith('image/')))
+    images[imageKey(file.name)] = await imageData(file);
+  const docs = files.filter((f) => /\.ya?ml$/i.test(f.name));
+  if (!docs.length) throw Error('Select a material YAML file with its atlas images');
+  let added = 0;
+  const roles = { base: 0, resource: 0, cover: 0, effect: 0 };
+  for (const file of docs)
+    for (const m of readMaterials(await file.text())) {
+      for (const r of [...Object.values(m.faces), ...(m.variants ?? [])]) {
+        const { color } = maps(r, images);
+        if (!color) throw Error('Include ' + r.texture + ' with the YAML');
+        const img = new Image();
+        img.src = color;
+        await img.decode();
+        rectangle(r, img.width, img.height);
+        rectangle(r, img.width, img.height, true);
+      }
+      const index = surfaces.findIndex((v) => v.id === m.id);
+      if (index < 0) surfaces.push(m);
+      else surfaces[index] = m;
+      roles[m.role]++;
+      added++;
+    }
+  if (s.zone !== z) throw Error('Zone changed during import');
+  s.change('library', { images, surfaces }, 'editor.entities');
+  s.toast(
+    `Imported ${added} materials (${roles.base} base, ${roles.resource} resource, ${roles.cover} cover, ${roles.effect} effect)`,
+  );
+}
+
+type ScriptMenu = { x: number; y: number; key: string };
+
+function PropertyDefaultsEditor({
+  defaultsJson,
+  onChange,
+  disabled,
+}: {
+  defaultsJson: string;
+  onChange: (nextJson: string) => void;
+  disabled: boolean;
+}) {
+  const [jsonMode, setJsonMode] = useState(false);
+  const [newKey, setNewKey] = useState('');
+  const [newType, setNewType] = useState<'string' | 'number' | 'boolean'>('string');
+
+  const parsed = useMemo<{ ok: true; value: Properties } | { ok: false; error: string }>(() => {
+    try {
+      const obj = JSON.parse(defaultsJson || '{}');
+      if (
+        !obj ||
+        Array.isArray(obj) ||
+        typeof obj !== 'object' ||
+        Object.values(obj).some((v) => !['boolean', 'number', 'string'].includes(typeof v))
+      ) {
+        return { ok: false, error: 'Must be an object of strings, numbers, or booleans.' };
+      }
+      return { ok: true, value: obj as Properties };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    }
+  }, [defaultsJson]);
+
+  const commitObj = (next: Properties) => onChange(JSON.stringify(next, null, 2));
+
+  const setEntry = (key: string, val: Value) => {
+    if (!parsed.ok) return;
+    commitObj({ ...parsed.value, [key]: val });
   };
-  const dirty = s.drafts.has(id);
-  const draft = (source: string, defaults: string) => {
+
+  const removeEntry = (key: string) => {
+    if (!parsed.ok) return;
+    const next = { ...parsed.value };
+    delete next[key];
+    commitObj(next);
+  };
+
+  const changeType = (key: string, type: 'string' | 'number' | 'boolean') => {
+    if (!parsed.ok) return;
+    const cur = parsed.value[key];
+    const nextVal: Value =
+      type === 'number'
+        ? Number.isFinite(Number(cur))
+          ? Number(cur)
+          : 0
+        : type === 'boolean'
+          ? Boolean(cur)
+          : String(cur);
+    setEntry(key, nextVal);
+  };
+
+  const addEntry = () => {
+    if (!parsed.ok) return;
+    const key = newKey.trim();
+    if (!key || Object.hasOwn(parsed.value, key)) return;
+    const val: Value = newType === 'number' ? 0 : newType === 'boolean' ? false : '';
+    commitObj({ ...parsed.value, [key]: val });
+    setNewKey('');
+  };
+
+  return (
+    <div className="lua-props">
+      <div className="lua-props-head">
+        <span>
+          <SlidersHorizontal /> Property defaults
+        </span>
+        <button
+          type="button"
+          className={jsonMode ? 'chosen' : ''}
+          onClick={() => setJsonMode((v) => !v)}
+          title={jsonMode ? 'Switch to visual property editor' : 'Edit raw JSON'}
+        >
+          <Braces />
+          {jsonMode ? 'Visual' : 'JSON'}
+        </button>
+      </div>
+      {jsonMode || !parsed.ok ? (
+        <div className="lua-props-json">
+          {!parsed.ok && <p className="lua-props-err">{parsed.error}</p>}
+          <textarea
+            aria-label="Property defaults"
+            rows={8}
+            disabled={disabled}
+            value={defaultsJson}
+            onChange={(e) => onChange(e.target.value)}
+          />
+        </div>
+      ) : (
+        <div className="lua-props-list">
+          {Object.entries(parsed.value).length === 0 && (
+            <p className="lua-props-empty">No default properties declared.</p>
+          )}
+          {Object.entries(parsed.value).map(([k, v]) => {
+            const type = typeof v as 'string' | 'number' | 'boolean';
+            return (
+              <div className="lua-prop-row" key={k}>
+                <div className="lua-prop-top">
+                  <strong>{k}</strong>
+                  <select
+                    aria-label={k + ' type'}
+                    disabled={disabled}
+                    value={type}
+                    onChange={(e) => changeType(k, e.target.value as 'string' | 'number' | 'boolean')}
+                  >
+                    <option value="string">string</option>
+                    <option value="number">number</option>
+                    <option value="boolean">bool</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="danger"
+                    title={'Remove ' + k}
+                    disabled={disabled}
+                    onClick={() => removeEntry(k)}
+                  >
+                    <X />
+                  </button>
+                </div>
+                {type === 'boolean' ? (
+                  <label>
+                    Default
+                    <input
+                      type="checkbox"
+                      disabled={disabled}
+                      checked={v as boolean}
+                      onChange={(e) => setEntry(k, e.target.checked)}
+                    />
+                  </label>
+                ) : type === 'number' ? (
+                  <input
+                    type="number"
+                    step="any"
+                    aria-label={k + ' default'}
+                    disabled={disabled}
+                    value={v as number}
+                    onChange={(e) => setEntry(k, Number(e.target.value))}
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    aria-label={k + ' default'}
+                    disabled={disabled}
+                    value={v as string}
+                    onChange={(e) => setEntry(k, e.target.value)}
+                  />
+                )}
+              </div>
+            );
+          })}
+          {!disabled && (
+            <div className="lua-prop-add">
+              <input
+                type="text"
+                placeholder="Property name"
+                value={newKey}
+                onChange={(e) => setNewKey(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addEntry();
+                  }
+                }}
+              />
+              <div className="row">
+                <select
+                  aria-label="New property type"
+                  value={newType}
+                  onChange={(e) => setNewType(e.target.value as 'string' | 'number' | 'boolean')}
+                >
+                  <option value="string">string</option>
+                  <option value="number">number</option>
+                  <option value="boolean">bool</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={!newKey.trim() || Object.hasOwn(parsed.value, newKey.trim())}
+                  onClick={addEntry}
+                >
+                  <Plus /> Add
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function Scripts({
+  s,
+  activeScript,
+  onSelectScript,
+}: Props & {
+  activeScript?: string;
+  onSelectScript?: (key: string) => void;
+}) {
+  const scripts = s.zone.scripts;
+  const scriptKeys = Object.keys(scripts);
+  const [filter, setFilter] = useState('');
+  const [extraFolders, setExtraFolders] = useState<string[]>([]);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['']));
+  const [openTabs, setOpenTabs] = useState<string[]>(() => {
+    const first = activeScript && Object.hasOwn(scripts, activeScript)
+      ? activeScript
+      : s.current?.scripts[0]?.script ?? scriptKeys[0];
+    return first ? [first] : [];
+  });
+  const [internalId, setInternalId] = useState<string>(() => {
+    return activeScript && Object.hasOwn(scripts, activeScript)
+      ? activeScript
+      : s.current?.scripts[0]?.script ?? scriptKeys[0] ?? '';
+  });
+  const [showProps, setShowProps] = useState(true);
+  const [dropFolder, setDropFolder] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<{ key: string; value: string } | null>(null);
+  const [menu, setMenu] = useState<ScriptMenu | null>(null);
+  const renameRef = useRef<HTMLInputElement>(null);
+
+  const requested = activeScript ?? internalId;
+  const activeId = Object.hasOwn(scripts, requested)
+    ? requested
+    : openTabs.find((t) => Object.hasOwn(scripts, t)) ?? scriptKeys[0] ?? '';
+
+  useEffect(() => {
+    if (!activeId) return;
+    setOpenTabs((prev) => {
+      const cleaned = prev.filter((t) => Object.hasOwn(scripts, t));
+      if (!cleaned.includes(activeId)) return [...cleaned, activeId];
+      return cleaned.length === prev.length ? prev : cleaned;
+    });
+  }, [activeId, scripts]);
+
+  useEffect(() => {
+    if (renaming) {
+      renameRef.current?.focus();
+      renameRef.current?.select();
+    }
+  }, [renaming]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [menu]);
+
+  const choose = (key: string) => {
+    if (!key) return;
+    setInternalId(key);
+    onSelectScript?.(key);
+    setOpenTabs((prev) => (prev.includes(key) ? prev : [...prev.filter((t) => Object.hasOwn(scripts, t)), key]));
+  };
+
+  const closeTab = (key: string) => {
+    setOpenTabs((prev) => {
+      const next = prev.filter((t) => t !== key && Object.hasOwn(scripts, t));
+      if (activeId === key) {
+        const idx = prev.indexOf(key);
+        const fallback = next[Math.min(idx, next.length - 1)] ?? '';
+        setInternalId(fallback);
+        onSelectScript?.(fallback);
+      }
+      return next;
+    });
+  };
+
+  const script = activeId ? scripts[activeId] : undefined;
+  const { source, defaults } = activeId
+    ? (s.drafts.get(activeId) ?? {
+        source: script?.source ?? '',
+        defaults: JSON.stringify(script?.defaults ?? {}, null, 2),
+      })
+    : { source: '', defaults: '{}' };
+  const dirty = !!activeId && s.drafts.has(activeId);
+
+  const draft = (nextSource: string, nextDefaults: string) => {
+    if (!activeId || !script) return;
     s.access.edit('editor.scripts');
-    if (source === script.source && defaults === JSON.stringify(script.defaults, null, 2))
-      s.drafts.delete(id);
-    else s.drafts.set(id, { source, defaults });
+    if (nextSource === script.source && nextDefaults === JSON.stringify(script.defaults, null, 2))
+      s.drafts.delete(activeId);
+    else s.drafts.set(activeId, { source: nextSource, defaults: nextDefaults });
     s.notify();
   };
+
   const save = () => {
     if (s.applyDrafts()) s.toast('Applied scripts to the zone');
   };
-  const create = (source: string, original: string) => {
-    const key = nameFor('Script resource', original, scripts);
+
+  const create = (src: string, original: string, folder = '') => {
+    const base = nameFor('Script path', joinVirtualPath(folder, original), scripts);
+    if (!base) return;
+    const key = base.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '');
     if (!key) return;
     s.change(
       'scripts',
       {
         ...scripts,
-        [key]: { ...scripts[key], source, defaults: source === template ? { message: 'Hello' } : {} },
+        [key]: { source: src, defaults: src === DEFAULT_LUA_TEMPLATE ? { message: 'Hello' } : {} },
       },
       'editor.scripts',
     );
     choose(key);
   };
-  return (
-    <fieldset className="lua" disabled={!s.access.can('editor.scripts')}>
-      <div className="title">
-        <h2>Lua resources</h2>
-        <button title="New script" onClick={() => create(template, 'Behaviour.lua')}>
-          <Plus />
-        </button>
+
+  const duplicateScript = (key: string) => {
+    const src = scripts[key];
+    if (!src) return;
+    const parts = key.split('/');
+    const file = parts.pop()!;
+    const folder = parts.join('/');
+    const stem = file.replace(/\.lua$/i, '');
+    let candidate = joinVirtualPath(folder, stem + 'Copy.lua');
+    let i = 2;
+    while (Object.hasOwn(scripts, candidate)) {
+      candidate = joinVirtualPath(folder, `${stem}Copy${i++}.lua`);
+    }
+    s.change('scripts', { ...scripts, [candidate]: structuredClone(src) }, 'editor.scripts');
+    choose(candidate);
+  };
+
+  const commitRename = () => {
+    if (!renaming) return;
+    const { key, value } = renaming;
+    setRenaming(null);
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === key) return;
+    try {
+      const next = renameScript(s, key, trimmed);
+      setOpenTabs((prev) => prev.map((t) => (t === key ? next : t)));
+      if (activeId === key) {
+        setInternalId(next);
+        onSelectScript?.(next);
+      }
+      s.toast('Renamed to ' + next);
+    } catch (err) {
+      s.error(err);
+    }
+  };
+
+  const removeScript = (key: string) => {
+    if (!confirm(`Delete script "${key}" and detach it from all entities?`)) return;
+    try {
+      deleteScript(s, key);
+      closeTab(key);
+      s.toast('Deleted ' + key);
+    } catch (err) {
+      s.error(err);
+    }
+  };
+
+  const addFolder = () => {
+    const name = prompt('New script folder (e.g. Gameplay or AI/Enemies)')?.trim();
+    if (!name) return;
+    const clean = name.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '');
+    if (!clean) return;
+    setExtraFolders((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    setExpanded((prev) => new Set([...prev, '', clean]));
+  };
+
+  const moveScriptToFolder = (scriptKey: string, folderPath: string) => {
+    const target = joinVirtualPath(folderPath, baseName(scriptKey));
+    if (target === scriptKey) return;
+    try {
+      const next = renameScript(s, scriptKey, target);
+      setOpenTabs((prev) => prev.map((t) => (t === scriptKey ? next : t)));
+      if (activeId === scriptKey) {
+        setInternalId(next);
+        onSelectScript?.(next);
+      }
+      s.toast(`Moved to ${next}`);
+    } catch (err) {
+      s.error(err);
+    }
+  };
+
+  const trimmed = filter.trim().toLowerCase();
+  const visibleKeys = useMemo(
+    () => scriptKeys.filter((k) => !trimmed || k.toLowerCase().includes(trimmed)).sort(),
+    [scriptKeys, trimmed],
+  );
+  const folderTree = useMemo(
+    () => buildFolderTree('', 'Scripts', visibleKeys, trimmed ? [] : extraFolders),
+    [visibleKeys, extraFolders, trimmed],
+  );
+
+  const scriptsInFolder = (folderPath: string) =>
+    visibleKeys.filter((k) => {
+      const parts = k.replaceAll('\\', '/').split('/').filter(Boolean);
+      const dir = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
+      return dir === folderPath;
+    });
+
+  const renderFolder = (node: FolderNode, depth = 0): React.ReactNode => {
+    const isRoot = node.path === '';
+    const isOpen = isRoot || !!trimmed || expanded.has(node.path);
+    const items = scriptsInFolder(node.path);
+    const isDrop = dropFolder === node.path;
+    return (
+      <div key={node.path || '__root__'}>
+        {!isRoot && (
+          <div
+            className={'lua-tree-folder ' + (isDrop ? 'drop-target' : '')}
+            style={{ paddingLeft: depth * 12 }}
+            onDragOver={(e) => {
+              const d = getDrag();
+              if (d?.kind === 'script') {
+                e.preventDefault();
+                setDropFolder(node.path);
+              }
+            }}
+            onDragLeave={() => setDropFolder((cur) => (cur === node.path ? null : cur))}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDropFolder(null);
+              const d = readDrag(e);
+              if (d?.kind === 'script') moveScriptToFolder(d.id, node.path);
+            }}
+            onClick={() => {
+              const next = new Set(expanded);
+              isOpen ? next.delete(node.path) : next.add(node.path);
+              setExpanded(next);
+            }}
+          >
+            {isOpen ? <ChevronDown /> : <ChevronRight />}
+            <Folder />
+            <span>{node.name}</span>
+            <small>{node.count}</small>
+          </div>
+        )}
+        {isOpen && (
+          <>
+            {node.children.map((child) => renderFolder(child, isRoot ? 0 : depth + 1))}
+            {items.map((key) => {
+              const isDirty = s.drafts.has(key);
+              const isServer = scripts[key]?.audience === 'server';
+              const isActive = key === activeId;
+              const isRenaming = renaming?.key === key;
+              return (
+                <div
+                  key={key}
+                  className={'lua-tree-file ' + (isActive ? 'chosen' : '')}
+                  style={{ paddingLeft: (isRoot ? 0 : depth + 1) * 12 + 4 }}
+                  draggable={!isRenaming}
+                  onDragStart={(e) => startDrag(e, { kind: 'script', id: key })}
+                  onDragEnd={endDrag}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setMenu({ x: e.clientX, y: e.clientY, key });
+                  }}
+                >
+                  {isRenaming ? (
+                    <input
+                      ref={renameRef}
+                      className="inline-rename"
+                      value={renaming.value}
+                      onChange={(e) => setRenaming({ key, value: e.target.value })}
+                      onBlur={commitRename}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitRename();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setRenaming(null);
+                        }
+                      }}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => choose(key)}
+                      title={key + (isServer ? ' (server only)' : ' (client)')}
+                    >
+                      <FileCode2 />
+                      <span>
+                        {baseName(key)}
+                        {isDirty ? ' *' : ''}
+                      </span>
+                      {isServer && <em className="badge-srv">SRV</em>}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </>
+        )}
       </div>
-      <div className="row">
-        <select
-          aria-label="Script resource"
-          value={id ?? ''}
-          onChange={(ev) => {
-            choose(ev.target.value);
-          }}
-        >
-          {Object.keys(scripts).map((k) => (
-            <option key={k}>{k}</option>
-          ))}
-        </select>
+    );
+  };
+
+  const canEditScripts = s.access.can('editor.scripts');
+  return (
+    <fieldset className="lua-workspace" disabled={!canEditScripts}>
+      <div
+        className={'lua-tree ' + (dropFolder === '' ? 'drop-target' : '')}
+        onDragOver={(e) => {
+          const d = getDrag();
+          if (d?.kind === 'script') {
+            e.preventDefault();
+            setDropFolder('');
+          }
+        }}
+        onDragLeave={() => setDropFolder((cur) => (cur === '' ? null : cur))}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDropFolder(null);
+          const d = readDrag(e);
+          if (d?.kind === 'script') moveScriptToFolder(d.id, '');
+        }}
+      >
+        <div className="title">
+          <h2>Scripts</h2>
+          <div className="row">
+            <button
+              type="button"
+              title="New script"
+              aria-label="New script"
+              onClick={() => create(DEFAULT_LUA_TEMPLATE, 'Behaviour.lua')}
+            >
+              <Plus />
+            </button>
+            <button
+              type="button"
+              title="New folder"
+              aria-label="New script folder"
+              onClick={addFolder}
+            >
+              <FolderPlus />
+            </button>
+          </div>
+        </div>
+        <input
+          type="search"
+          placeholder="Filter scripts…"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        />
         <UploadFiles
-          label="Import"
+          label="Import .lua"
           s={s}
           accept=".lua"
           read={async ([f]) => create(await f.text(), f.name)}
         />
-      </div>
-      {script && (
-        <>
-          <h3>
-            {id}
-            {dirty ? ' *' : ''}
-          </h3>
-          {script.profile === 'restricted' || s.zone.imports?.[id] ? (
-            <>
-              <label>
-                Allow in playtest
-                <input
-                  type="checkbox"
-                  checked={s.approved(id) && !dirty}
-                  disabled={dirty || !s.access.can('developer.execute') || script.audience === 'server'}
-                  onChange={(e) => s.approve(id, e.target.checked)}
-                />
-              </label>
-              <p>Restricted Lua uses the shared VM. Review and apply this source before enabling it.</p>
-            </>
+        <div className="lua-tree-list">
+          {visibleKeys.length || extraFolders.length ? (
+            renderFolder(folderTree)
           ) : (
-            <label>
-              Execution side
-              <select
-                value={script.audience ?? 'client'}
-                onChange={(e) =>
-                  s.change(
-                    'scripts',
-                    { ...scripts, [id]: { ...script, audience: e.target.value as 'client' | 'server' } },
-                    'editor.scripts',
-                  )
+            <p>No scripts yet. Click + to create one.</p>
+          )}
+        </div>
+      </div>
+
+      <div className="lua-main">
+        <div className="lua-tabs" role="tablist" aria-label="Open scripts">
+          {openTabs
+            .filter((t) => Object.hasOwn(scripts, t))
+            .map((key) => (
+              <div
+                key={key}
+                role="tab"
+                aria-selected={key === activeId}
+                className={'lua-tab ' + (key === activeId ? 'active' : '')}
+                onClick={() => choose(key)}
+                title={key}
+              >
+                <FileCode2 />
+                <span>
+                  {baseName(key)}
+                  {s.drafts.has(key) ? ' *' : ''}
+                </span>
+                <button
+                  type="button"
+                  aria-label={'Close ' + baseName(key)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeTab(key);
+                  }}
+                >
+                  <X />
+                </button>
+              </div>
+            ))}
+        </div>
+
+        {script ? (
+          <>
+            <div className="lua-toolbar">
+              <span className="lua-path" title={activeId}>
+                Scripts / {activeId.split('/').join(' / ')}
+                {dirty ? ' *' : ''}
+              </span>
+              {script.profile === 'restricted' || s.zone.imports?.[activeId] ? (
+                <label className="lua-check" title="Restricted Lua uses the shared VM">
+                  <input
+                    type="checkbox"
+                    checked={s.approved(activeId) && !dirty}
+                    disabled={dirty || !s.access.can('developer.execute') || script.audience === 'server'}
+                    onChange={(e) => s.approve(activeId, e.target.checked)}
+                  />
+                  Allow in playtest
+                </label>
+              ) : (
+                <div className="segmented" role="group" aria-label="Execution side">
+                  {(['client', 'server'] as const).map((side) => (
+                    <button
+                      type="button"
+                      key={side}
+                      className={(script.audience ?? 'client') === side ? 'chosen' : ''}
+                      onClick={() =>
+                        s.change(
+                          'scripts',
+                          { ...scripts, [activeId]: { ...script, audience: side } },
+                          'editor.scripts',
+                        )
+                      }
+                    >
+                      {side === 'client' ? 'Client' : 'Server'}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                className={dirty ? 'primary' : ''}
+                onClick={save}
+                title="Apply all script changes (Ctrl+S saves zone)"
+              >
+                <Save />
+                Apply
+              </button>
+              <button
+                type="button"
+                disabled={!s.current || !s.access.can('editor.entities')}
+                onClick={() => attachScriptToEntity(s, s.current!.id, activeId)}
+                title={
+                  s.current ? `Attach to ${s.current.name}` : 'Select an entity in Scene to attach'
                 }
               >
-                <option value="client">Client</option>
-                <option value="server">Server only</option>
-              </select>
-            </label>
-          )}
-          <LuaCodeEditor
-            key={id}
-            value={source}
-            height="clamp(180px, 42vh, 620px)"
-            onChange={(v) => draft(v, defaults)}
-            onSubmit={() => void s.save().catch(s.error)}
-            readOnly={!s.access.can('editor.scripts')}
-          />
-          <h3>Property defaults · JSON</h3>
-          <textarea
-            aria-label="Property defaults"
-            rows={4}
-            value={defaults}
-            onChange={(e) => draft(source, e.target.value)}
-          />
-          <div className="row">
-            <button className="primary" onClick={save}>
-              <Save />
-              Apply script
-            </button>
+                <FileCode2 />
+                Attach
+              </button>
+              <button
+                type="button"
+                className={showProps ? 'chosen' : ''}
+                onClick={() => setShowProps((v) => !v)}
+                title="Toggle property defaults panel"
+              >
+                <SlidersHorizontal />
+              </button>
+            </div>
+
+            <div className="lua-editor-split">
+              <div className="lua-code-wrap">
+                <LuaCodeEditor
+                  key={activeId}
+                  value={source}
+                  height="100%"
+                  onChange={(v) => draft(v, defaults)}
+                  onSubmit={() => void s.save().catch(s.error)}
+                  readOnly={!canEditScripts}
+                />
+              </div>
+              {showProps && (
+                <PropertyDefaultsEditor
+                  defaultsJson={defaults}
+                  onChange={(nextDefaults) => draft(source, nextDefaults)}
+                  disabled={!canEditScripts}
+                />
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="lua-empty">
+            <FileCode2 size={32} />
+            <p>Select a script from the tree or create a new one.</p>
             <button
-              disabled={!s.current || !s.access.can('editor.entities')}
-              onClick={() => {
-                s.edit({ scripts: [...s.current!.scripts, { script: id, props: {} }] });
-                s.toast('Attached to ' + s.current!.name);
-              }}
+              type="button"
+              className="primary"
+              onClick={() => create(DEFAULT_LUA_TEMPLATE, 'Behaviour.lua')}
             >
-              <FileCode2 />
-              Attach to selection
+              <Plus /> New script
             </button>
           </div>
-          <p>
-            Save and Playtest apply all pending script edits. Playtest to see script errors in Console.
-          </p>
-        </>
+        )}
+      </div>
+
+      {menu && (
+        <div
+          className="context-menu"
+          style={{
+            left: Math.min(menu.x, window.innerWidth - 180),
+            top: Math.min(menu.y, window.innerHeight - 170),
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              choose(menu.key);
+              setMenu(null);
+            }}
+          >
+            <FileCode2 /> Open
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setRenaming({ key: menu.key, value: menu.key });
+              setMenu(null);
+            }}
+          >
+            Rename / Move
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              duplicateScript(menu.key);
+              setMenu(null);
+            }}
+          >
+            <Copy /> Duplicate
+          </button>
+          {s.current && (
+            <button
+              type="button"
+              onClick={() => {
+                attachScriptToEntity(s, s.current!.id, menu.key);
+                setMenu(null);
+              }}
+            >
+              Attach to {s.current.name}
+            </button>
+          )}
+          <hr />
+          <button
+            type="button"
+            className="danger"
+            onClick={() => {
+              removeScript(menu.key);
+              setMenu(null);
+            }}
+          >
+            <Trash2 /> Delete
+          </button>
+        </div>
       )}
     </fieldset>
   );

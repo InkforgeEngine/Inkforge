@@ -44,7 +44,10 @@ export function clientZone(zone: Zone) {
     Object.entries(zone.scripts).filter(([, s]) => s.audience !== 'server'),
   );
   const filter = (nodes: Zone['entities']) =>
-    nodes.map((e) => ({ ...e, scripts: e.scripts.filter((a) => Object.hasOwn(scripts, a.script)) }));
+    nodes.map(({ transfer: _transfer, ...e }) => ({
+      ...e,
+      scripts: e.scripts.filter((a) => Object.hasOwn(scripts, a.script)),
+    }));
   const prefabs = Object.fromEntries(
     Object.entries(zone.prefabs).map(([key, p]) => [key, { ...p, nodes: filter(p.nodes) }]),
   );
@@ -105,7 +108,9 @@ function validatePrefab(prefab: Prefab) {
       (n.mesh !== undefined && typeof n.mesh !== 'string') ||
       (n.clip !== undefined && typeof n.clip !== 'string') ||
       (n.light !== undefined && typeof n.light !== 'string') ||
+      (n.spawn !== undefined && typeof n.spawn !== 'string') ||
       (n.active !== undefined && typeof n.active !== 'boolean') ||
+      n.transfer ||
       n.build ||
       n.prefab ||
       n.template

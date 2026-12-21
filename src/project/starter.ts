@@ -1,4 +1,4 @@
-import { makeZone } from '../engine/world';
+import { makeZone, syncLandmarks } from '../engine/world';
 import { entity, type Entity } from '../engine/scene';
 import { defaults } from '../engine/terrain';
 import { hash } from '../engine/generator';
@@ -6,16 +6,16 @@ import { readMaterials } from '../engine/materials';
 export function starter() {
   const surfaces = readMaterials(`
 materials:
-  - {id: grass, name: Heath, tint: '#92b84e', textures: {all: 'field.svg#0,0@3x2'}}
-  - {id: sand, name: Shore, tint: '#e6c884', textures: {all: 'field.svg#1,0@3x2'}}
-  - {id: stone, name: Granite, tint: '#84818a', textures: {all: 'field.svg#2,0@3x2'}}
-  - {id: snow, name: Snow, tint: '#edf8ff', textures: {all: 'field.svg#0,1@3x2'}}
-  - {id: dirt, name: Path, tint: '#cd995f', textures: {all: 'field.svg#1,1@3x2'}}
-  - {id: wood, name: Timber, tint: '#93603f', textures: {all: 'field.svg#2,1@3x2'}}
-  - {id: moss, name: Meadow, tint: '#719943', textures: {all: 'field.svg#0,0@3x2'}}
-  - {id: copper, name: Copper, tint: '#bd652b', textures: {all: 'field.svg#1,1@3x2'}}
-  - {id: water, name: Lagoon, tint: '#259eae', textures: {all: 'field.svg#0,1@3x2'}}
-  - {id: lava, name: Ember, tint: '#eb531e', textures: {all: 'field.svg#0,1@3x2'}}`);
+  - {id: grass, name: Heath, role: base, tint: '#92b84e', feather: medium, blend: true, canHostCover: true, canContainResource: false, textures: {all: 'field.svg#0,0@3x2'}}
+  - {id: sand, name: Shore, role: base, tint: '#e6c884', feather: medium, blend: true, canHostCover: true, canContainResource: false, textures: {all: 'field.svg#1,0@3x2'}}
+  - {id: stone, name: Granite, role: base, tint: '#84818a', feather: short, blend: true, canHostCover: true, canContainResource: true, textures: {all: 'field.svg#2,0@3x2'}}
+  - {id: snow, name: Snow, role: base, tint: '#edf8ff', feather: medium, blend: true, canHostCover: true, canContainResource: false, textures: {all: 'field.svg#0,1@3x2'}}
+  - {id: dirt, name: Path, role: base, tint: '#cd995f', feather: short, blend: true, canHostCover: true, canContainResource: true, textures: {all: 'field.svg#1,1@3x2'}}
+  - {id: wood, name: Timber, role: base, tint: '#93603f', feather: short, blend: false, canHostCover: false, canContainResource: false, textures: {all: 'field.svg#2,1@3x2'}}
+  - {id: moss, name: Meadow, role: base, tint: '#719943', feather: medium, blend: true, canHostCover: true, canContainResource: false, textures: {all: 'field.svg#0,0@3x2'}}
+  - {id: copper, name: Copper, role: base, tint: '#bd652b', feather: short, blend: false, canHostCover: false, canContainResource: false, textures: {all: 'field.svg#1,1@3x2'}}
+  - {id: water, name: Lagoon, role: base, opacity: translucent, tint: '#259eae', feather: none, blend: false, canHostCover: false, canContainResource: false, textures: {all: 'field.svg#0,1@3x2'}}
+  - {id: lava, name: Ember, role: base, tint: '#eb531e', feather: none, blend: false, canHostCover: false, canContainResource: false, textures: {all: 'field.svg#0,1@3x2'}}`);
   const z = makeZone(
     'Amberwind Vale',
     { surfaces, images: {} },
@@ -69,8 +69,7 @@ materials:
                   ? 6
                   : 0;
     }
-  z.spawns.start = { x: 82, z: 90, y: t.sample(82, 90)!.y };
-  z.spawns.mill = { x: 70, z: 78, y: t.sample(70, 78)!.y };
+  z.entities = [];
   for (const [id, name] of Object.entries({
     mill: 'Windmill',
     cabin: 'Cottage',
@@ -141,9 +140,16 @@ return Signal`,
   a.scripts = [{ script: 'Signal.lua', props: { label: 'West' } }];
   b.scripts = [{ script: 'Signal.lua', props: { label: 'East', lift: 1.7 } }];
   a.wires = [{ signal: 'changed', target: b.id, method: 'SetLit' }];
+  const spawns = entity('Spawns');
+  const startSpawn = entity('start', { x: 82, y: t.sample(82, 90)!.y, z: 90 });
+  startSpawn.spawn = 'start';
+  startSpawn.parent = spawns.id;
+  const millSpawn = entity('mill', { x: 70, y: t.sample(70, 78)!.y, z: 78 });
+  millSpawn.spawn = 'mill';
+  millSpawn.parent = spawns.id;
   const grove = entity('Woodland'),
     meadow = entity('Meadow');
-  z.entities.push(grove, meadow);
+  z.entities.push(spawns, startSpawn, millSpawn, grove, meadow);
   let k = 0;
   const random = () => hash(++k, 1, 456);
   for (let i = 0; i < 3500; i++) {
@@ -193,5 +199,6 @@ return Signal`,
     if (p.y > 0.7 && p.material !== 4 && Math.hypot(x - 82, j - 90) > 2)
       place(random() < 0.3 ? 'flowers' : 'grass', x, j, 0.58 + random(), random() * 360, meadow);
   }
+  syncLandmarks(z);
   return z;
 }

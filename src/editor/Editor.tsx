@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   Boxes,
   Code2,
@@ -12,27 +13,204 @@ import {
   Terminal,
   Undo2,
 } from 'lucide-react';
+import { entity } from '../engine/scene';
 import type { Session, Shelf } from '../engine/session';
 import type { EngineViewport } from '../engine/viewport';
-import { Tree, Inspector } from './Scene';
+import { Tree, Inspector, duplicateSelected } from './Scene';
 import { Markers } from './Markers';
 import { ZonePanel, Sculpt } from './Terrain';
-import { Scripts, Library } from './Resources';
+import { Scripts, beginPlacement } from './Resources';
+import { ProjectDock, type DockTab } from './ProjectDock';
+import { Num } from './fields';
+import { getDrag, readDrag } from './dnd';
+import { attachScriptToEntity, baseName } from './vfs';
 import './editor.css';
 import { Settings } from '../Settings';
 
-const tools = { Scene: Layers3, Terrain: Mountain, Library: Boxes, Lua: Code2, Zone: Globe2 };
+const tools: Record<Shelf, typeof Layers3> = {
+  Scene: Layers3,
+  Terrain: Mountain,
+  Library: Boxes,
+  Lua: Code2,
+  Zone: Globe2,
+};
+
+const clampVal = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+
 export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
   const pane = s.shelf,
     z = s.zone;
+  const [open, toggle] = useState<Set<string>>(() => new Set());
+  const [query, search] = useState('');
+  const [dockTab, setDockTab] = useState<DockTab>('Project');
+  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [activeScript, setActiveScript] = useState<string>('');
+  const [leftW, setLeftW] = useState(260);
+  const [rightW, setRightW] = useState(280);
+  const [dockH, setDockH] = useState(215);
+  const dragRef = useRef<{ kind: 'left' | 'right' | 'dock'; start: number; origin: number } | null>(
+    null,
+  );
+
+  useEffect(() => {
+    toggle(new Set());
+    search('');
+    setActiveScript('');
+  }, [z.id]);
+
+  // Sync `` ` `` console toggle in Editor mode with the docked Console tab.
+  useEffect(() => {
+    if (s.consoleOpen) {
+      if (pane === 'Lua') {
+        s.shelf = 'Scene';
+        s.notify();
+      }
+      setDockTab('Console');
+      setDockCollapsed(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.consoleOpen]);
+
+  // Ctrl+D duplicates selected entity in Editor mode.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return;
+      if ((e.target as HTMLElement).closest('input,textarea,select,[contenteditable=true]')) return;
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyD' && s.current && s.access.can('editor.entities')) {
+        e.preventDefault();
+        try {
+          duplicateSelected(s);
+        } catch (err) {
+          s.error(err);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [s]);
+
+  // Resize splitters.
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d) return;
+      if (d.kind === 'left') setLeftW(clampVal(d.origin + (e.clientX - d.start), 200, 440));
+      else if (d.kind === 'right') setRightW(clampVal(d.origin - (e.clientX - d.start), 220, 440));
+      else setDockH(clampVal(d.origin - (e.clientY - d.start), 130, 440));
+    };
+    const onUp = () => {
+      dragRef.current = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, []);
+
+  // Drag-and-drop directly onto the 3D viewport canvas.
+  useEffect(() => {
+    const canvas = view.element;
+    const onDragOver = (e: DragEvent) => {
+      const drag = getDrag();
+      if (!drag || !s.access.can('editor.entities')) return;
+      if (
+        drag.kind === 'prefab' ||
+        drag.kind === 'model' ||
+        drag.kind === 'script' ||
+        drag.kind === 'catalog'
+      ) {
+        e.preventDefault();
+      }
+    };
+    const onDrop = async (e: DragEvent) => {
+      const drag = readDrag(e);
+      if (!drag || !s.access.can('editor.entities')) return;
+      if (
+        drag.kind !== 'prefab' &&
+        drag.kind !== 'model' &&
+        drag.kind !== 'script' &&
+        drag.kind !== 'catalog'
+      )
+        return;
+      e.preventDefault();
+      try {
+        if (drag.kind === 'script') {
+          const hitId = view.pickEntity(e.clientX, e.clientY);
+          if (hitId) attachScriptToEntity(s, hitId, drag.id);
+          else s.toast('Drop a script onto an entity to attach it.');
+          return;
+        }
+        const p = view.pickTerrain(e.clientX, e.clientY);
+        if (!p) return;
+        if (drag.kind === 'prefab') {
+          const prefab = s.zone.prefabs[drag.id];
+          if (!prefab) return;
+          s.placement = { prefab, ref: drag.id };
+          s.scale = prefab.nodes[0].transform.scale;
+          s.rotation = prefab.nodes[0].transform.yaw;
+          s.place(p);
+          s.placement = undefined;
+          s.notify();
+        } else if (drag.kind === 'model') {
+          s.add([entity(baseName(drag.id), s.at(p), drag.id)]);
+        } else if (drag.kind === 'catalog') {
+          const desc = s.resources.list().find((d) => d.id === drag.id);
+          if (!desc) return;
+          await s.install(desc);
+          if (desc.kind === 'prefab') {
+            beginPlacement(s, s.zone.prefabs[desc.id], desc.id);
+            s.place(p);
+            s.placement = undefined;
+            s.notify();
+          } else if (desc.kind === 'model') {
+            s.add([entity(baseName(desc.id), s.at(p), desc.id)]);
+          }
+          s.toast('Placed ' + baseName(desc.id));
+        }
+      } catch (err) {
+        s.error(err);
+      }
+    };
+    canvas.addEventListener('dragover', onDragOver);
+    canvas.addEventListener('drop', onDrop);
+    return () => {
+      canvas.removeEventListener('dragover', onDragOver);
+      canvas.removeEventListener('drop', onDrop);
+    };
+  }, [s, view]);
+
+  const openScriptInIDE = (key: string) => {
+    setActiveScript(key);
+    s.finish();
+    s.placement = undefined;
+    s.shelf = 'Lua';
+    s.notify();
+  };
+
+  const showInspector = pane === 'Scene' || pane === 'Lua';
+  const showDock = pane !== 'Lua';
   const hint = s.placement
-    ? 'Click to place   ·   R rotate   ·   Esc finish'
+    ? 'Click viewport to place   ·   R rotate   ·   Esc finish'
     : pane === 'Terrain'
       ? 'Drag to ' + s.brush.tool.toLowerCase()
-      : 'Click to select   ·   Double-click a row or press F to focus';
+      : pane === 'Lua'
+        ? 'Ctrl+S apply & save   ·   Drag scripts onto entities or folders'
+        : 'Click select   ·   Double-click or F focus   ·   Drag assets into viewport';
+
   return (
-    <div className="editor">
-      <Markers zone={z} view={view} />
+    <div
+      className="editor"
+      style={
+        {
+          '--left-w': `${leftW}px`,
+          '--right-w': `${showInspector ? rightW : 0}px`,
+          '--dock-h': `${showDock ? (dockCollapsed ? 34 : dockH) : 0}px`,
+        } as React.CSSProperties
+      }
+    >
+      {pane !== 'Lua' && <Markers s={s} view={view} />}
       <header>
         <div className="brand">
           <img src="/mark.svg" alt="" />
@@ -75,18 +253,33 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
           Exit
         </button>
       </header>
+
       <nav aria-label="Workspace">
         {(Object.keys(tools) as Shelf[]).map((k) => {
           const Icon = tools[k];
+          const hasDrafts = k === 'Lua' && s.drafts.size > 0;
+          const isSelected =
+            k === 'Library'
+              ? showDock && !dockCollapsed && (dockTab === 'Project' || dockTab === 'Catalog')
+              : pane === k;
           return (
             <button
               key={k}
-              className={pane === k ? 'selected' : ''}
+              className={isSelected ? 'selected' : ''}
+              title={hasDrafts ? `${k} (${s.drafts.size} unapplied)` : k}
               disabled={
                 (k === 'Lua' && !s.access.can('editor.scripts')) ||
                 (k === 'Terrain' && !s.access.can('editor.terrain'))
               }
               onClick={() => {
+                if (k === 'Library') {
+                  s.finish();
+                  s.shelf = 'Scene';
+                  setDockTab('Project');
+                  setDockCollapsed(false);
+                  s.notify();
+                  return;
+                }
                 s.finish();
                 s.placement = undefined;
                 s.shelf = k;
@@ -95,28 +288,118 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
             >
               <Icon />
               {k}
+              {hasDrafts && <i className="dot" aria-label="Unapplied script changes" />}
             </button>
           );
         })}
       </nav>
-      <aside key={z.id + pane} className={'left ' + (pane === 'Lua' ? 'code' : '')}>
-        {pane === 'Scene' ? (
-          <Tree s={s} view={view} />
-        ) : pane === 'Terrain' ? (
-          <Sculpt s={s} />
-        ) : pane === 'Zone' ? (
-          <ZonePanel s={s} view={view} />
-        ) : pane === 'Library' ? (
-          <Library s={s} />
-        ) : (
-          <Scripts s={s} />
-        )}
-      </aside>
-      {(pane === 'Scene' || pane === 'Library' || pane === 'Lua') && (
-        <aside className="right">
-          <Inspector s={s} focus={view.focus} />
+
+      {pane === 'Lua' ? (
+        <section className="lua-ide-shell" aria-label="Lua script workspace">
+          <Scripts
+            s={s}
+            activeScript={activeScript}
+            onSelectScript={setActiveScript}
+          />
+        </section>
+      ) : (
+        <aside key={z.id} className="left">
+          {pane === 'Scene' || pane === 'Library' ? (
+            <Tree s={s} view={view} open={open} toggle={toggle} query={query} search={search} />
+          ) : pane === 'Terrain' ? (
+            <Sculpt s={s} />
+          ) : (
+            <ZonePanel s={s} view={view} />
+          )}
+          <div
+            className="splitter-v right-edge"
+            title="Drag to resize"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              dragRef.current = { kind: 'left', start: e.clientX, origin: leftW };
+            }}
+          />
         </aside>
       )}
+
+      {showInspector && (
+        <aside className="right">
+          <div
+            className="splitter-v left-edge"
+            title="Drag to resize"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              dragRef.current = { kind: 'right', start: e.clientX, origin: rightW };
+            }}
+          />
+          <Inspector s={s} focus={view.focus} onOpenScript={openScriptInIDE} />
+        </aside>
+      )}
+
+      {pane !== 'Lua' && s.placement && (
+        <div className="placement-bar" role="region" aria-label="Placement controls">
+          <strong>Placing {baseName(s.placement.prefab.name)}</strong>
+          <Num
+            label="Rot"
+            value={s.rotation}
+            step={15}
+            set={(v) => {
+              s.rotation = v;
+              s.notify();
+            }}
+          />
+          <Num
+            label="Scale"
+            value={s.scale}
+            min={0.01}
+            set={(v) => {
+              s.scale = v;
+              s.notify();
+            }}
+          />
+          <label>
+            <input
+              type="checkbox"
+              checked={s.snap}
+              onChange={() => {
+                s.snap = !s.snap;
+                s.notify();
+              }}
+            />
+            Snap
+          </label>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              s.placement = undefined;
+              s.notify();
+            }}
+          >
+            End placement
+          </button>
+        </div>
+      )}
+
+      {showDock && (
+        <ProjectDock
+          s={s}
+          tab={dockTab}
+          setTab={setDockTab}
+          collapsed={dockCollapsed}
+          setCollapsed={(next) => {
+            setDockCollapsed(next);
+            if (next && dockTab === 'Console') s.consoleOpen = false;
+          }}
+          height={dockH}
+          onResizeStart={(e) => {
+            e.preventDefault();
+            dragRef.current = { kind: 'dock', start: e.clientY, origin: dockH };
+          }}
+          onOpenScript={openScriptInIDE}
+        />
+      )}
+
       <footer>
         <span>{hint}</span>
         <span>WASD pan · Right drag orbit · Wheel zoom</span>
@@ -124,7 +407,19 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
           <button
             className="end"
             onClick={() => {
-              s.consoleOpen = !s.consoleOpen;
+              if (pane === 'Lua') {
+                s.shelf = 'Scene';
+                setDockTab('Console');
+                setDockCollapsed(false);
+                s.consoleOpen = true;
+              } else if (!dockCollapsed && dockTab === 'Console') {
+                setDockCollapsed(true);
+                s.consoleOpen = false;
+              } else {
+                setDockTab('Console');
+                setDockCollapsed(false);
+                s.consoleOpen = true;
+              }
               s.notify();
             }}
           >

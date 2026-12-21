@@ -181,10 +181,14 @@ export class Simulation {
         return s.spatial.near(a, b, c);
       case 'terrain': {
         const p = this.zone.terrain.sample(a, b);
+        const surfaces = this.zone.library.surfaces;
         return (
           p && {
             ...p,
-            material: this.zone.library.surfaces[p.material].id,
+            material: surfaces[p.material].id,
+            resource: p.resource >= 0 ? surfaces[p.resource]?.id : undefined,
+            cover: p.cover >= 0 ? surfaces[p.cover]?.id : undefined,
+            effect: p.effect >= 0 ? surfaces[p.effect]?.id : undefined,
             waterDepth: this.zone.terrain.depthAt(a, b, this.zone.environment.water),
           }
         );

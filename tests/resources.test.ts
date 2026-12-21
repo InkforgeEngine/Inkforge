@@ -188,6 +188,7 @@ test('private scripts, pins and attachments stay out of published client catalog
   const zone = await starter();
   const node = entity('Gate');
   node.scripts = [{ script: 'private', props: {} }];
+  node.transfer = { key: 'secret_exit', zone: 'other', spawn: 'entry' };
   zone.entities = [node];
   zone.prefabs = { gate: { name: 'Gate', nodes: [node] } };
   zone.scripts = {
@@ -196,7 +197,11 @@ test('private scripts, pins and attachments stay out of published client catalog
   };
   zone.imports = { private: ref('private') };
   expect(await encode(zone).text()).toContain('TOP_SECRET');
-  expect(await clientZone(zone).text()).not.toContain('private');
+  expect(await encode(zone).text()).toContain('"transfer"');
+  const clientBytes = await clientZone(zone).text();
+  expect(clientBytes).not.toContain('private');
+  expect(clientBytes).not.toContain('"transfer"');
+  expect(clientBytes).not.toContain('"marker"');
   const revision = await publish(ref('world'), [
     { ...draft('zone', ''), kind: 'zone', data: encode(zone) },
     { ...draft('private', 'TOP_SECRET'), audience: 'server' },

@@ -6,9 +6,10 @@ import { Resources } from '../resources/resolver';
 import { content, importContent } from '../resources/project';
 import type { Descriptor } from '../resources/catalog';
 import { History, Modes, type Mode, type Grant } from './access';
-import { type Zone, instance, type Destination } from './world';
+import { syncLandmarks, type Zone, instance, type Destination } from './world';
 import { SceneData, instantiate, type Entity, type Prefab } from './scene';
 import { authorEntities, type Operation } from './authoring';
+import { surfaceRole } from './materials';
 import { Stroke, type Brush, type Point } from './terrain';
 import { Simulation } from './simulation';
 import type { EngineBridge } from '../scripting/runtime';
@@ -51,7 +52,15 @@ export class Session extends EventTarget {
   scene: SceneData;
   selected = '';
   shelf: Shelf = 'Scene';
-  brush: Brush = { tool: 'Raise', radius: 3, strength: 0.32, falloff: 1, target: 1, material: 0 };
+  brush: Brush = {
+    tool: 'Raise',
+    radius: 3,
+    strength: 0.32,
+    falloff: 1,
+    target: 1,
+    material: 0,
+    layer: 'base',
+  };
   stroke?: Stroke;
   placement?: { prefab: Prefab; ref?: string };
   gizmo: 'translate' | 'rotate' = 'translate';
@@ -95,7 +104,7 @@ export class Session extends EventTarget {
     return this.access.mode;
   }
   get dirty() {
-    return this.drafts.size > 0 || this.history.revision !== this.saved || !!this.stroke?.changes.size;
+    return this.drafts.size > 0 || this.history.revision !== this.saved || !!this.stroke?.hasChanges;
   }
   get current() {
     return this.scene.nodes.get(this.selected);
@@ -248,7 +257,9 @@ export class Session extends EventTarget {
     this.scene = scene;
     this.selected = '';
     this.placement = undefined;
-    this.brush.material = 0;
+    this.brush.layer = 'base';
+    const firstBase = zone.library.surfaces.findIndex((s) => surfaceRole(s) === 'base');
+    this.brush.material = firstBase >= 0 ? firstBase : 0;
     this.history = new History(this.access);
     this.saved = saved ? 0 : -1;
     this.notify();
@@ -320,14 +331,35 @@ export class Session extends EventTarget {
   }
   private author(request: Operation) {
     const result = authorEntities(this.zone, { role: 'developer', access: this.access }, request);
-    const previous = this.zone.entities;
-    const assign = (nodes: Entity[], scene = new SceneData(nodes)) => {
+    const previous = this.zone.entities,
+      previousSpawns = this.zone.spawns,
+      previousTransitions = this.zone.transitions;
+    const synced = {
+      entities: result.nodes,
+      spawns: previousSpawns,
+      transitions: previousTransitions,
+    };
+    syncLandmarks(synced, result.scene, previous);
+    const nextSpawns = synced.spawns,
+      nextTransitions = synced.transitions;
+    const assign = (
+      nodes: Entity[],
+      spawns: Zone['spawns'],
+      transitions: Zone['transitions'],
+      scene = new SceneData(nodes),
+    ) => {
       this.zone.entities = nodes;
+      this.zone.spawns = spawns;
+      this.zone.transitions = transitions;
       this.scene = scene;
     };
-    assign(result.nodes, result.scene);
+    assign(result.nodes, nextSpawns, nextTransitions, result.scene);
     this.history.commit(
-      { grant: 'editor.entities', apply: () => assign(result.nodes), revert: () => assign(previous) },
+      {
+        grant: 'editor.entities',
+        apply: () => assign(result.nodes, nextSpawns, nextTransitions),
+        revert: () => assign(previous, previousSpawns, previousTransitions),
+      },
       true,
     );
     this.selected = result.selected;
@@ -335,6 +367,9 @@ export class Session extends EventTarget {
   }
   edit(changes: Partial<Entity>) {
     if (this.current) this.author({ op: 'edit', id: this.selected, changes });
+  }
+  editId(id: string, changes: Partial<Entity>) {
+    if (this.scene.nodes.has(id)) this.author({ op: 'edit', id, changes });
   }
   add(nodes: Entity[]) {
     this.author({ op: 'add', nodes });
@@ -359,11 +394,11 @@ export class Session extends EventTarget {
   }
   paint(p: Point) {
     this.access.edit('editor.terrain');
-    this.stroke ??= new Stroke(this.zone.terrain, { ...this.brush });
+    this.stroke ??= new Stroke(this.zone.terrain, { ...this.brush }, this.zone.library.surfaces);
     this.stroke.move(p);
   }
   finish() {
-    if (this.stroke?.changes.size) this.history.commit(this.stroke, true);
+    if (this.stroke?.hasChanges) this.history.commit(this.stroke, true);
     if (this.stroke) {
       this.stroke = undefined;
       this.notify();

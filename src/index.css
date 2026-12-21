@@ -76,9 +76,17 @@ button:disabled {
   opacity: 0.34;
   cursor: default;
 }
+button:focus:not(:focus-visible) {
+  outline: none;
+}
 button:focus-visible,
 .upload:focus-within {
   outline: 2px solid var(--gold);
+}
+select,
+select option {
+  background: #1b1e24;
+  color: #e9ebef;
 }
 .hud {
   color: #fffdf5;

@@ -1,4 +1,12 @@
 import type { Command } from './access';
+import {
+  canApplyEffect,
+  canHostCover,
+  canHostResource,
+  surfaceRole,
+  type Surface,
+} from './materials';
+
 export type Point = { x: number; y: number; z: number };
 export type Grid = {
   width: number;
@@ -7,15 +15,23 @@ export type Grid = {
   chunk: number;
   diagonal: 'alternating' | 'forward' | 'backward';
 };
+export type TerrainLayer = 'base' | 'resource' | 'cover' | 'effect';
+export const terrainLayers: readonly TerrainLayer[] = ['base', 'resource', 'cover', 'effect'];
 export const defaults: Grid = { width: 128, depth: 128, cell: 1, chunk: 64, diagonal: 'alternating' };
 export const HOLE = 65535;
 export const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
 export const key = (x: number, z: number) => x + ',' + z;
 export const forward = [0, 2, 1, 1, 2, 3],
   backward = [0, 2, 3, 0, 3, 1];
+
 export class Terrain {
   readonly heights: Float32Array;
+  /** Base surface index per cell (`HOLE` = empty cutout). */
   readonly materials: Uint16Array;
+  /** Overlay layer indices per cell: `0` = none, `n > 0` = `library.surfaces[n - 1]`. */
+  readonly resources: Uint16Array;
+  readonly covers: Uint16Array;
+  readonly effects: Uint16Array;
   readonly dirty = new Set<string>();
   constructor(public grid: Grid) {
     const { width: w, depth: d, cell, chunk } = grid;
@@ -27,11 +43,17 @@ export class Terrain {
       throw Error('Invalid terrain dimensions');
     this.heights = new Float32Array((w + 1) * (d + 1));
     this.materials = new Uint16Array(w * d);
+    this.resources = new Uint16Array(w * d);
+    this.covers = new Uint16Array(w * d);
+    this.effects = new Uint16Array(w * d);
   }
   clone() {
     const t = new Terrain({ ...this.grid });
     t.heights.set(this.heights);
     t.materials.set(this.materials);
+    t.resources.set(this.resources);
+    t.covers.set(this.covers);
+    t.effects.set(this.effects);
     return t;
   }
   get width() {
@@ -57,6 +79,56 @@ export class Terrain {
   inside(x: number, z: number) {
     return x >= 0 && z >= 0 && x <= this.width && z <= this.depth;
   }
+  layerBuffer(layer: TerrainLayer): Uint16Array {
+    switch (layer) {
+      case 'base':
+        return this.materials;
+      case 'resource':
+        return this.resources;
+      case 'cover':
+        return this.covers;
+      case 'effect':
+        return this.effects;
+    }
+  }
+  /** Returns surface index (`-1` when an overlay layer is empty, `HOLE` for empty base). */
+  getLayer(layer: TerrainLayer, index: number): number {
+    if (layer === 'base') return this.materials[index];
+    const encoded = this.layerBuffer(layer)[index];
+    return encoded === 0 ? -1 : encoded - 1;
+  }
+  /** Writes raw buffer value (base: surface index or `HOLE`; overlays: `0` = none, `i + 1` = surface `i`). */
+  writeLayerRaw(layer: TerrainLayer, index: number, value: number) {
+    const x = index % this.grid.width;
+    const z = Math.floor(index / this.grid.width);
+    this.layerBuffer(layer)[index] = value;
+    this.dirtyCell(x, z);
+  }
+  /** Writes surface index (`-1` clears an overlay layer) and invalidates incident + seam-adjacent chunks. */
+  setLayer(layer: TerrainLayer, index: number, surfaceIndex: number) {
+    if (layer === 'base') {
+      this.writeLayerRaw('base', index, surfaceIndex);
+      return;
+    }
+    this.writeLayerRaw(layer, index, surfaceIndex < 0 ? 0 : surfaceIndex + 1);
+  }
+  private dirtyCell(x: number, z: number) {
+    const { width: w, depth: d, chunk: c } = this.grid;
+    this.dirty.add(this.chunk(x, z));
+    // Blending reads immediate neighbor cells across chunk seams.
+    const lx = x % c;
+    const lz = z % c;
+    const dxs = lx === 0 ? [-1, 0] : lx === c - 1 ? [0, 1] : [0];
+    const dzs = lz === 0 ? [-1, 0] : lz === c - 1 ? [0, 1] : [0];
+    for (const dz of dzs) {
+      for (const dx of dxs) {
+        if (!dx && !dz) continue;
+        const nx = x + dx;
+        const nz = z + dz;
+        if (nx >= 0 && nz >= 0 && nx < w && nz < d) this.dirty.add(this.chunk(nx, nz));
+      }
+    }
+  }
   sample(x: number, z: number) {
     if (!this.inside(x, z)) return;
     const { cell: s, width: w, depth: d } = this.grid;
@@ -65,7 +137,8 @@ export class Terrain {
     return this.surface(i, j, x / s - i, z / s - j);
   }
   private surface(i: number, j: number, u: number, v: number) {
-    const material = this.materials[this.cell(i, j)];
+    const cellIdx = this.cell(i, j);
+    const material = this.materials[cellIdx];
     if (material === HOLE) return;
     const k = this.vertex(i, j),
       h = this.heights;
@@ -89,6 +162,9 @@ export class Terrain {
     return {
       y: base + dx * u + dz * v,
       material,
+      resource: this.resources[cellIdx] - 1,
+      cover: this.covers[cellIdx] - 1,
+      effect: this.effects[cellIdx] - 1,
       normal: { x: -dx / len, y: s / len, z: -dz / len },
       slope: (Math.acos(s / len) * 180) / Math.PI,
       i,
@@ -148,16 +224,21 @@ export class Terrain {
   }
 
   write(paint: boolean, index: number, value: number) {
-    const stride = this.grid.width + Number(!paint),
+    if (paint) {
+      this.writeLayerRaw('base', index, value);
+      return;
+    }
+    const stride = this.grid.width + 1,
       x = index % stride,
       z = Math.floor(index / stride);
-    (paint ? this.materials : this.heights)[index] = value;
-    for (let j = z - Number(!paint); j <= z; j++)
-      for (let i = x - Number(!paint); i <= x; i++)
+    this.heights[index] = value;
+    for (let j = z - 1; j <= z; j++)
+      for (let i = x - 1; i <= x; i++)
         if (i >= 0 && j >= 0 && i < this.grid.width && j < this.grid.depth)
           this.dirty.add(this.chunk(i, j));
   }
 }
+
 export const brushes = ['Raise', 'Lower', 'Flatten', 'Smooth', 'Terrace', 'Paint'] as const;
 export type Brush = {
   tool: (typeof brushes)[number];
@@ -166,17 +247,44 @@ export type Brush = {
   falloff: number;
   target: number;
   material: number;
+  layer?: TerrainLayer;
 };
+
 export class Stroke implements Command {
   grant = 'editor.terrain' as const;
+  /** Height edits: vertex index -> [before, after]. */
   changes = new Map<number, [number, number]>();
+  /** Cell layer edits: layer -> (cell index -> [beforeRaw, afterRaw]). */
+  layerChanges = new Map<TerrainLayer, Map<number, [number, number]>>();
   last?: Point;
   constructor(
     private t: Terrain,
     readonly brush: Brush,
+    private surfaces?: readonly Surface[],
   ) {}
   get paint() {
     return this.brush.tool === 'Paint';
+  }
+  get layer(): TerrainLayer {
+    return this.brush.layer ?? 'base';
+  }
+  get hasChanges() {
+    if (this.changes.size > 0) return true;
+    for (const m of this.layerChanges.values()) if (m.size > 0) return true;
+    return false;
+  }
+  private recordLayer(layer: TerrainLayer, cellIndex: number, nextRaw: number) {
+    const buf = this.t.layerBuffer(layer);
+    const prevRaw = buf[cellIndex];
+    if (prevRaw === nextRaw) return;
+    let map = this.layerChanges.get(layer);
+    if (!map) {
+      map = new Map();
+      this.layerChanges.set(layer, map);
+    }
+    const existing = map.get(cellIndex);
+    map.set(cellIndex, [existing ? existing[0] : prevRaw, nextRaw]);
+    this.t.writeLayerRaw(layer, cellIndex, nextRaw);
   }
   move(p: Point) {
     const a = this.last ?? p;
@@ -190,7 +298,9 @@ export class Stroke implements Command {
     const t = this.t,
       { cell: s, width: w, depth: d } = t.grid,
       off = this.paint ? 0.5 : 0;
-    const pending = new Map<number, number>();
+    const pendingHeights = new Map<number, number>();
+    const paintCells: number[] = [];
+
     for (
       let j = Math.max(0, Math.floor((z - radius) / s));
       j <= Math.min(d - 2 * off, Math.ceil((z + radius) / s));
@@ -203,9 +313,14 @@ export class Stroke implements Command {
       ) {
         const r = Math.hypot((i + off) * s - x, (j + off) * s - z) / radius;
         if (r > 1) continue;
-        const k = this.paint ? t.cell(i, j) : t.vertex(i, j),
-          h = this.paint ? t.materials[k] : t.heights[k];
+        const k = this.paint ? t.cell(i, j) : t.vertex(i, j);
         const f = strength * (1 - r) ** falloff;
+        if (tool === 'Paint') {
+          const threshold = (Math.imul(k + 1, 0x9e3779b1) >>> 0) / 4294967296;
+          if (f > 0 && (r <= 0.45 || threshold < Math.min(1, f * 5))) paintCells.push(k);
+          continue;
+        }
+        const h = t.heights[k];
         let next = h;
         switch (tool) {
           case 'Raise':
@@ -222,12 +337,6 @@ export class Stroke implements Command {
             next += (Math.round(h / step) * step - h) * f;
             break;
           }
-          case 'Paint': {
-            // Material IDs are discrete. Dither only the feathered part of the brush.
-            const threshold = (Math.imul(k + 1, 0x9e3779b1) >>> 0) / 4294967296;
-            if (f > 0 && (r <= 0.45 || threshold < Math.min(1, f * 5))) next = material;
-            break;
-          }
           case 'Smooth': {
             let total = 0;
             for (let dz = -1; dz <= 1; dz++)
@@ -237,16 +346,68 @@ export class Stroke implements Command {
           }
         }
         if (h !== next) {
-          pending.set(k, next);
+          pendingHeights.set(k, next);
           this.changes.set(k, [this.changes.get(k)?.[0] ?? h, next]);
         }
       }
-    for (const [k, v] of pending) t.write(this.paint, k, v);
+
+    if (tool === 'Paint') {
+      const layer = this.layer;
+      const surfaces = this.surfaces;
+      for (const k of paintCells) {
+        if (layer === 'base') {
+          if (material !== HOLE && surfaces) {
+            const nextBase = surfaces[material];
+            if (!nextBase || surfaceRole(nextBase) !== 'base') continue;
+            this.recordLayer('base', k, material);
+            const curRes = t.resources[k];
+            if (curRes > 0 && !canHostResource(nextBase, surfaces[curRes - 1])) {
+              this.recordLayer('resource', k, 0);
+            }
+            const curCov = t.covers[k];
+            if (curCov > 0 && !canHostCover(nextBase, surfaces[curCov - 1])) {
+              this.recordLayer('cover', k, 0);
+            }
+          } else {
+            this.recordLayer('base', k, material);
+            if (material === HOLE) {
+              this.recordLayer('resource', k, 0);
+              this.recordLayer('cover', k, 0);
+              this.recordLayer('effect', k, 0);
+            }
+          }
+        } else if (material < 0) {
+          this.recordLayer(layer, k, 0);
+        } else {
+          const baseIdx = t.materials[k];
+          if (baseIdx === HOLE) continue;
+          if (surfaces) {
+            const base = surfaces[baseIdx];
+            const overlay = surfaces[material];
+            const allowed =
+              layer === 'resource'
+                ? canHostResource(base, overlay)
+                : layer === 'cover'
+                  ? canHostCover(base, overlay)
+                  : canApplyEffect(base, overlay);
+            if (!allowed) continue;
+          }
+          this.recordLayer(layer, k, material + 1);
+        }
+      }
+      return;
+    }
+
+    for (const [k, v] of pendingHeights) t.write(false, k, v);
   }
   apply() {
-    for (const [k, v] of this.changes) this.t.write(this.paint, k, v[1]);
+    for (const [k, v] of this.changes) this.t.write(false, k, v[1]);
+    for (const [layer, map] of this.layerChanges)
+      for (const [k, v] of map) this.t.writeLayerRaw(layer, k, v[1]);
   }
   revert() {
-    for (const [k, v] of this.changes) this.t.write(this.paint, k, v[0]);
+    for (const [k, v] of this.changes) this.t.write(false, k, v[0]);
+    for (const [layer, map] of this.layerChanges)
+      for (const [k, v] of map) this.t.writeLayerRaw(layer, k, v[0]);
   }
 }

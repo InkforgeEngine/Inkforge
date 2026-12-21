@@ -2,29 +2,70 @@ import { useLayoutEffect, useMemo, useRef } from 'react';
 import { MapPin, ArrowRightLeft } from 'lucide-react';
 import { Matrix4, Vector3 } from 'three';
 import type { Zone } from '../engine/world';
+import type { SceneData } from '../engine/scene';
+import type { Session } from '../engine/session';
 import type { EngineViewport } from '../engine/viewport';
+import type { Point } from '../engine/terrain';
+
+export function uniqueKey(base: string, existing: Record<string, unknown>) {
+  const clean = base.trim() || 'item';
+  if (!Object.hasOwn(existing, clean)) return clean;
+  let i = 2;
+  while (Object.hasOwn(existing, clean + '_' + i)) i++;
+  return clean + '_' + i;
+}
 
 export function transferMarker(zone: Zone, id: string) {
   const t = zone.transitions[id];
   return t.marker ?? (t.zone === zone.id ? (t.point ?? zone.spawns[t.spawn ?? 'start']) : undefined);
 }
-export function locations(zone: Zone) {
-  const pins = Object.entries(zone.spawns).map(([name, point]) => ({
-    kind: 'spawn',
-    name,
-    point,
-    Icon: MapPin,
-  }));
+
+export type LandmarkPin = {
+  id?: string;
+  kind: 'spawn' | 'transfer';
+  name: string;
+  point: Point;
+  Icon: typeof MapPin;
+};
+
+export function locations(zone: Zone, scene: SceneData): LandmarkPin[] {
+  const pins: LandmarkPin[] = [];
+  const entityTransfers = new Set<string>();
+  for (const e of zone.entities) {
+    if (e.spawn !== undefined && scene.nodes.has(e.id)) {
+      pins.push({
+        id: e.id,
+        kind: 'spawn',
+        name: e.spawn,
+        point: scene.position(e.id),
+        Icon: MapPin,
+      });
+    }
+    if (e.transfer !== undefined && scene.nodes.has(e.id)) {
+      entityTransfers.add(e.transfer.key);
+      pins.push({
+        id: e.id,
+        kind: 'transfer',
+        name: e.transfer.key,
+        point: scene.position(e.id),
+        Icon: ArrowRightLeft,
+      });
+    }
+  }
   for (const name of Object.keys(zone.transitions)) {
-    const point = transferMarker(zone, name);
-    if (point) pins.push({ kind: 'transfer', name, point, Icon: ArrowRightLeft });
+    if (entityTransfers.has(name)) continue;
+    const t = zone.transitions[name];
+    if (t.marker) pins.push({ kind: 'transfer', name, point: t.marker, Icon: ArrowRightLeft });
   }
   return pins;
 }
 
-export function Markers({ zone, view }: { zone: Zone; view: EngineViewport }) {
+export function Markers({ s, view }: { s: Session; view: EngineViewport }) {
   const root = useRef<HTMLDivElement>(null);
-  const pins = useMemo(() => locations(zone), [zone, zone.spawns, zone.transitions]);
+  const pins = useMemo(
+    () => locations(s.zone, s.scene),
+    [s.zone, s.scene, s.zone.spawns, s.zone.transitions],
+  );
   useLayoutEffect(() => {
     const layer = root.current!;
     const labels = pins.map(({ point }, i) => ({
@@ -76,14 +117,43 @@ export function Markers({ zone, view }: { zone: Zone; view: EngineViewport }) {
   }, [pins, view]);
   return (
     <div ref={root} className="world-markers">
-      {pins.map(({ kind, name, Icon }, i) => (
-        <div className={'landmark ' + kind} key={kind + name} style={{ zIndex: -i }}>
-          <span>
-            <Icon />
-            {name}
-          </span>
-        </div>
-      ))}
+      {pins.map(({ id, kind, name, Icon }, i) => {
+        const chosen = !!id && s.selected === id;
+        return (
+          <div
+            className={'landmark ' + kind + (chosen ? ' chosen' : '')}
+            key={(id ?? '') + ':' + kind + ':' + name}
+            style={{ zIndex: chosen ? 100 : -i }}
+          >
+            <span
+              role={id ? 'button' : undefined}
+              tabIndex={-1}
+              style={s.placement ? { pointerEvents: 'none' } : undefined}
+              title={id ? `${name} (${kind}) · Click to select, double-click to focus` : name}
+              onClick={
+                id
+                  ? (e) => {
+                      e.stopPropagation();
+                      s.select(id);
+                    }
+                  : undefined
+              }
+              onDoubleClick={
+                id
+                  ? (e) => {
+                      e.stopPropagation();
+                      s.select(id);
+                      view.focus();
+                    }
+                  : undefined
+              }
+            >
+              <Icon />
+              {name}
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
 }

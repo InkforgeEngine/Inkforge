@@ -1,6 +1,6 @@
 import { Terrain, defaults, type Point, type Grid, HOLE } from './terrain';
 import { settings, generate, type Settings } from './generator';
-import { type Entity, type Prefab, type Script, SceneData, uid } from './scene';
+import { entity, type Entity, type Prefab, type Script, SceneData, uid } from './scene';
 import type { Library } from './materials';
 export type Asset = { kind: string; source: string };
 export type Destination = { zone: string; spawn?: string; point?: Point };
@@ -31,15 +31,53 @@ export interface Zone {
   camera?: { distance: number; pitch: number; yaw: number; min: number; max: number };
   library: Library;
 }
+export function syncLandmarks(
+  zone: Pick<Zone, 'entities' | 'spawns' | 'transitions'>,
+  scene?: SceneData,
+  previousEntities?: Entity[],
+) {
+  const graph = scene ?? new SceneData(zone.entities);
+  if (
+    zone.entities.some((e) => e.spawn !== undefined) ||
+    previousEntities?.some((e) => e.spawn !== undefined)
+  ) {
+    const spawns: Record<string, Point> = {};
+    for (const e of zone.entities) {
+      if (e.spawn !== undefined) spawns[e.spawn.trim()] = graph.position(e.id);
+    }
+    zone.spawns = spawns;
+  }
+  const transitions = { ...zone.transitions };
+  if (previousEntities) {
+    for (const e of previousEntities) {
+      if (e.transfer?.key) delete transitions[e.transfer.key];
+    }
+  }
+  for (const e of zone.entities) {
+    if (e.transfer) {
+      const t = e.transfer;
+      transitions[t.key.trim()] = {
+        zone: t.zone,
+        ...(t.spawn ? { spawn: t.spawn } : {}),
+        ...(t.point ? { point: t.point } : {}),
+        marker: graph.position(e.id),
+      };
+    }
+  }
+  zone.transitions = transitions;
+}
 export function makeZone(
   name: string,
   library: Library,
   grid: Grid = defaults,
   g: Settings = settings,
-  terrain = generate({ ...grid }, g),
+  terrain = generate({ ...grid }, g, library.surfaces),
 ): Zone {
   const x = terrain.width / 2,
-    z = terrain.depth / 2;
+    z = terrain.depth / 2,
+    y = terrain.sample(x, z)!.y;
+  const start = entity('start', { x, y, z });
+  start.spawn = 'start';
   return {
     id: uid(),
     name,
@@ -54,10 +92,10 @@ export function makeZone(
       water: g.water,
       waterColor: '#279fa9',
     },
-    spawns: { start: { x, z, y: terrain.sample(x, z)!.y } },
+    spawns: { start: { x, z, y } },
     transitions: {},
     metadata: {},
-    entities: [],
+    entities: [start],
     prefabs: {},
     scripts: {},
     assets: {},
@@ -80,6 +118,7 @@ function compact(e: Entity, prefabs: Zone['prefabs']): Packed {
   return delta as Packed;
 }
 export function encode(zone: Zone) {
+  syncLandmarks(zone);
   const { terrain, entities, ...data } = zone;
   const json = JSON.stringify({
     version: 1,
@@ -97,6 +136,9 @@ export function encode(zone: Zone) {
       header,
       terrain.heights as Float32Array<ArrayBuffer>,
       terrain.materials as Uint16Array<ArrayBuffer>,
+      terrain.resources as Uint16Array<ArrayBuffer>,
+      terrain.covers as Uint16Array<ArrayBuffer>,
+      terrain.effects as Uint16Array<ArrayBuffer>,
     ],
     { type: 'application/octet-stream' },
   );
@@ -107,12 +149,21 @@ export async function decode(blob: Blob): Promise<Zone> {
   const offset = 8 + prefix.getUint32(4, true);
   if (offset > blob.size) throw Error('Incomplete header');
   const { version, grid, entities, ...data } = JSON.parse(await blob.slice(8, offset).text());
-  if (version !== 1) throw Error('Unsupported zone version');
+  if (version !== 1) throw Error('Unsupported zone version ' + version);
   const terrain = new Terrain(grid);
-  const split = offset + terrain.heights.byteLength;
-  if (split + terrain.materials.byteLength !== blob.size) throw Error('Incorrect terrain length');
-  terrain.heights.set(new Float32Array(await blob.slice(offset, split).arrayBuffer()));
-  terrain.materials.set(new Uint16Array(await blob.slice(split).arrayBuffer()));
+  const hEnd = offset + terrain.heights.byteLength;
+  const mEnd = hEnd + terrain.materials.byteLength;
+  const rEnd = mEnd + terrain.resources.byteLength;
+  const cEnd = rEnd + terrain.covers.byteLength;
+  const eEnd = cEnd + terrain.effects.byteLength;
+  if (eEnd !== blob.size) throw Error('Incorrect terrain length');
+  terrain.heights.set(new Float32Array(await blob.slice(offset, hEnd).arrayBuffer()));
+  terrain.materials.set(new Uint16Array(await blob.slice(hEnd, mEnd).arrayBuffer()));
+  terrain.resources.set(new Uint16Array(await blob.slice(mEnd, rEnd).arrayBuffer()));
+  terrain.covers.set(new Uint16Array(await blob.slice(rEnd, cEnd).arrayBuffer()));
+  terrain.effects.set(new Uint16Array(await blob.slice(cEnd, eEnd).arrayBuffer()));
+  const count = data.library?.surfaces?.length ?? 0;
+  const validOverlay = (buf: Uint16Array) => buf.every((v) => v === 0 || v - 1 < count);
   if (
     !/^[A-Za-z0-9_-]{1,128}$/.test(data.id) ||
     !data.id ||
@@ -121,9 +172,12 @@ export async function decode(blob: Blob): Promise<Zone> {
     !data.environment ||
     !Number.isFinite(data.environment.distance) ||
     data.environment.distance <= 0 ||
-    !data.library?.surfaces?.length ||
+    !count ||
     !terrain.heights.every(Number.isFinite) ||
-    !terrain.materials.every((id) => id === HOLE || id < data.library.surfaces.length)
+    !terrain.materials.every((id) => id === HOLE || id < count) ||
+    !validOverlay(terrain.resources) ||
+    !validOverlay(terrain.covers) ||
+    !validOverlay(terrain.effects)
   )
     throw Error('Invalid zone resources');
   const expanded = entities.map((e: Packed) => {

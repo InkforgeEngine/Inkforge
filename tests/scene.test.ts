@@ -9,7 +9,12 @@ const make = () =>
   makeZone(
     'Vale',
     {
-      surfaces: ['grass', 'sand', 'stone', 'snow'].map((id) => ({ id, name: id, faces: {} })),
+      surfaces: ['grass', 'sand', 'stone', 'snow'].map((id) => ({
+        id,
+        name: id,
+        role: 'base' as const,
+        faces: {},
+      })),
       images: {},
     },
     { ...defaults, width: 8, depth: 8 },

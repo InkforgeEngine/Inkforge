@@ -13,7 +13,12 @@ const blank = () =>
   makeZone(
     'Test',
     {
-      surfaces: ['grass', 'sand', 'rock', 'snow'].map((id) => ({ id, name: id, faces: {} })),
+      surfaces: ['grass', 'sand', 'rock', 'snow'].map((id) => ({
+        id,
+        name: id,
+        role: 'base' as const,
+        faces: {},
+      })),
       images: {},
     },
     { ...defaults, width: 16, depth: 16 },
@@ -72,8 +77,8 @@ test('editing, history, save, isolation and asynchronous zone transfer', async (
     expect(session.dirty).toBe(false);
     session.replace(await decode(saved!));
     session.modeTo('playtest');
-    expect(session.active.entities[0].name).toBe('Running');
-    expect(session.zone.entities[0].name).toBe('scripted');
+    expect(session.active.entities.find((e) => !e.spawn)?.name).toBe('Running');
+    expect(session.zone.entities.find((e) => !e.spawn)?.name).toBe('scripted');
     session.active.terrain.heights[0] = 99;
     const events: string[] = [];
     for (const name of ['loading', 'loaded', 'loaderror'])
@@ -88,7 +93,7 @@ test('editing, history, save, isolation and asynchronous zone transfer', async (
     expect(session.zone.terrain.heights[0]).toBe(3);
     expect(session.current).toBeUndefined();
     session.modeTo('runtime');
-    expect(session.active.entities[0].name).toBe('Running');
+    expect(session.active.entities.find((e) => !e.spawn)?.name).toBe('Running');
   } finally {
     session.dispose();
     bridge.close();
@@ -245,6 +250,131 @@ test('restricted playtest requires local review, runs isolated signals and timer
     s.modeTo('playtest');
     expect(s.sim!.count).toBe(1);
     expect(s.approved('pack:logic')).toBe(false);
+  } finally {
+    s.dispose();
+    bridge.close();
+  }
+});
+
+test('spawn and transfer entities sync with world transforms, folder moves, validation, and undo/redo', async () => {
+  const bridge = await host(),
+    z = blank();
+  const s = new Session(
+    z,
+    new Modes(['developer.console', 'editor.access', 'editor.entities', 'editor.scripts']),
+    bridge,
+    bootstrap,
+    { async save() {}, async load() { return z; } },
+    () => {},
+  );
+  try {
+    s.modeTo('editor');
+    const startEntity = z.entities.find((e) => e.spawn === 'start')!;
+    expect(startEntity).toBeDefined();
+
+    // Cannot delete the required 'start' spawn.
+    s.select(startEntity.id);
+    expect(() => s.remove()).toThrow(/start/);
+
+    // Cannot move a spawn outside terrain bounds.
+    expect(() => s.edit({ transform: { ...startEntity.transform, x: -5 } })).toThrow(/bounds/);
+
+    // Create a folder and a child spawn + transfer, then move the folder.
+    const folder = entity('Landmarks', { x: 10, y: 0, z: 10 });
+    const camp = entity('camp', { x: 2, y: 1, z: 3 });
+    camp.spawn = 'camp';
+    camp.parent = folder.id;
+    const gate = entity('gate', { x: 4, y: 2, z: 1 });
+    gate.transfer = { key: 'gate', zone: z.id, spawn: 'camp' };
+    gate.parent = folder.id;
+    s.add([folder, camp, gate]);
+
+    expect(s.zone.spawns.camp).toEqual({ x: 12, y: 1, z: 13 });
+    expect(s.zone.transitions.gate).toEqual({
+      zone: z.id,
+      spawn: 'camp',
+      marker: { x: 14, y: 2, z: 11 },
+    });
+
+    // Moving the parent folder updates child spawn & transfer world positions.
+    s.select(folder.id);
+    s.edit({ transform: { ...folder.transform, x: 11, z: 11 } });
+    expect(s.zone.spawns.camp).toEqual({ x: 13, y: 1, z: 14 });
+    expect(s.zone.transitions.gate.marker).toEqual({ x: 15, y: 2, z: 12 });
+
+    // Undo restores previous world positions atomically.
+    s.step();
+    expect(s.zone.spawns.camp).toEqual({ x: 12, y: 1, z: 13 });
+    expect(s.zone.transitions.gate.marker).toEqual({ x: 14, y: 2, z: 11 });
+
+    // Undo again removes the folder, camp, and gate landmarks.
+    s.step();
+    expect(s.zone.spawns.camp).toBeUndefined();
+    expect(s.zone.transitions.gate).toBeUndefined();
+
+    // Redo restores them.
+    s.step(true);
+    expect(s.zone.spawns.camp).toEqual({ x: 12, y: 1, z: 13 });
+    expect(s.zone.transitions.gate.marker).toEqual({ x: 14, y: 2, z: 11 });
+
+    // Duplicate spawn key rejected.
+    const dup = entity('dup', { x: 5, y: 0, z: 5 });
+    dup.spawn = 'camp';
+    expect(() => s.add([dup])).toThrow(/Duplicate spawn/);
+  } finally {
+    s.dispose();
+    bridge.close();
+  }
+});
+
+test('VFS folder tree and atomic script/model rename & delete update references', async () => {
+  const { buildFolderTree, renameScript, deleteScript, renameModel } = await import('../src/editor/vfs');
+  const tree = buildFolderTree('', 'Scripts', ['AI/Enemy.lua', 'AI/Patrol.lua', 'Gameplay/Signal.lua']);
+  expect(tree.children.map((c) => c.name)).toEqual(['AI', 'Gameplay']);
+  expect(tree.children[0].count).toBe(2);
+
+  const bridge = await host(),
+    z = blank();
+  z.assets = { crate: { kind: 'vale', source: 'crate' } };
+  z.scripts = { 'Signal.lua': { source: 'return {}', defaults: {} } };
+  const e = entity('Box', { x: 10, z: 8 }, 'crate');
+  e.scripts = [{ script: 'Signal.lua', props: {} }];
+  z.entities.push(e);
+  z.prefabs = { p1: { name: 'Props/Box', nodes: [structuredClone(e)] } };
+
+  const s = new Session(
+    z,
+    new Modes(['editor.access', 'editor.entities', 'editor.scripts']),
+    bridge,
+    bootstrap,
+    { async save() {}, async load() { return z; } },
+    () => {},
+  );
+  try {
+    s.modeTo('editor');
+    s.drafts.set('Signal.lua', { source: 'return { v = 1 }', defaults: '{}' });
+    const nextScript = renameScript(s, 'Signal.lua', 'Gameplay/Signal.lua');
+    expect(nextScript).toBe('Gameplay/Signal.lua');
+    expect(s.zone.scripts['Signal.lua']).toBeUndefined();
+    expect(s.zone.scripts['Gameplay/Signal.lua']).toBeDefined();
+    expect(s.zone.entities.find((n) => n.id === e.id)?.scripts[0].script).toBe('Gameplay/Signal.lua');
+    expect(s.zone.prefabs.p1.nodes[0].scripts[0].script).toBe('Gameplay/Signal.lua');
+    expect(s.drafts.has('Gameplay/Signal.lua')).toBe(true);
+
+    s.step(); // Undo rename
+    expect(s.zone.scripts['Signal.lua']).toBeDefined();
+    expect(s.drafts.has('Signal.lua')).toBe(true);
+    s.step(true); // Redo rename
+
+    renameModel(s, 'crate', 'Props/crate');
+    expect(s.zone.assets['Props/crate']).toBeDefined();
+    expect(s.zone.entities.find((n) => n.id === e.id)?.mesh).toBe('Props/crate');
+    expect(s.zone.prefabs.p1.nodes[0].mesh).toBe('Props/crate');
+
+    deleteScript(s, 'Gameplay/Signal.lua');
+    expect(s.zone.scripts['Gameplay/Signal.lua']).toBeUndefined();
+    expect(s.zone.entities.find((n) => n.id === e.id)?.scripts).toEqual([]);
+    expect(s.drafts.has('Gameplay/Signal.lua')).toBe(false);
   } finally {
     s.dispose();
     bridge.close();

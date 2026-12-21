@@ -1,0 +1,800 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Box,
+  Boxes,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  FileCode2,
+  FilePlus2,
+  Folder,
+  FolderPlus,
+  LayoutGrid,
+  List,
+  PackageOpen,
+  Plus,
+  Terminal,
+  Trash2,
+} from 'lucide-react';
+import { entity } from '../engine/scene';
+import { surfaceRole } from '../engine/materials';
+import type { Session } from '../engine/session';
+import type { TerrainLayer } from '../engine/terrain';
+import { UploadFiles, nameFor } from './fields';
+import { endDrag, getDrag, readDrag, startDrag } from './dnd';
+import {
+  baseName,
+  buildFolderTree,
+  deleteModel,
+  deletePrefab,
+  deleteScript,
+  joinVirtualPath,
+  modelFolderPath,
+  prefabFolderPath,
+  renameModel,
+  renamePrefab,
+  renameScript,
+  scriptFolderPath,
+  type FolderNode,
+} from './vfs';
+import {
+  DEFAULT_LUA_TEMPLATE,
+  beginPlacement,
+  importAtlasAssets,
+  importYamAsset,
+} from './Resources';
+
+export type DockTab = 'Project' | 'Catalog' | 'Console';
+
+type TileItem =
+  | { kind: 'folder'; id: string; label: string; badge: string }
+  | { kind: 'prefab'; id: string; label: string; fullPath: string; badge: string }
+  | { kind: 'model'; id: string; label: string; fullPath: string; badge: string }
+  | { kind: 'script'; id: string; label: string; fullPath: string; badge: string; dirty: boolean }
+  | { kind: 'material'; id: string; index: number; layer: TerrainLayer; label: string; tint: string; badge: string };
+
+type TileMenu = { x: number; y: number; item: Exclude<TileItem, { kind: 'folder' | 'material' }> };
+
+export function ProjectDock({
+  s,
+  tab,
+  setTab,
+  collapsed,
+  setCollapsed,
+  height,
+  onResizeStart,
+  onOpenScript,
+}: {
+  s: Session;
+  tab: DockTab;
+  setTab: (next: DockTab) => void;
+  collapsed: boolean;
+  setCollapsed: (next: boolean) => void;
+  height: number;
+  onResizeStart: (e: React.PointerEvent) => void;
+  onOpenScript: (key: string) => void;
+}) {
+  const z = s.zone;
+  const [projectFolder, setProjectFolder] = useState('');
+  const [catalogFolder, setCatalogFolder] = useState('');
+  const [extraFolders, setExtraFolders] = useState<string[]>([]);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['']));
+  const [query, setQuery] = useState('');
+  const [catalogQuery, setCatalogQuery] = useState('');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [pending, setPending] = useState('');
+  const [dropFolder, setDropFolder] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<{ kind: 'prefab' | 'model' | 'script'; id: string; value: string } | null>(null);
+  const [menu, setMenu] = useState<TileMenu | null>(null);
+  const renameRef = useRef<HTMLInputElement>(null);
+  const logRef = useRef<HTMLPreElement>(null);
+
+  useEffect(() => {
+    if (renaming) {
+      renameRef.current?.focus();
+      renameRef.current?.select();
+    }
+  }, [renaming]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [menu]);
+
+  useEffect(() => {
+    if (tab === 'Console' && !collapsed && logRef.current) {
+      logRef.current.scrollTop = logRef.current.scrollHeight;
+    }
+  }, [tab, collapsed, s.logs.length]);
+
+  const projectPaths = useMemo(() => {
+    const out: string[] = [];
+    for (const p of Object.values(z.prefabs)) out.push(joinVirtualPath('Prefabs', p.name));
+    for (const id of Object.keys(z.assets)) out.push(joinVirtualPath('Models', id));
+    for (const id of Object.keys(z.scripts)) out.push(joinVirtualPath('Scripts', id));
+    for (const m of z.library.surfaces) {
+      const role = surfaceRole(m);
+      const label = role[0].toUpperCase() + role.slice(1);
+      out.push(`Materials/${label}/${m.name}`);
+    }
+    return out;
+  }, [z.prefabs, z.assets, z.scripts, z.library.surfaces]);
+
+  const projectTree = useMemo(
+    () =>
+      buildFolderTree('', 'project://', projectPaths, [
+        'Prefabs',
+        'Models',
+        'Scripts',
+        'Materials/Base',
+        'Materials/Resource',
+        'Materials/Cover',
+        'Materials/Effect',
+        ...extraFolders,
+      ]),
+    [projectPaths, extraFolders],
+  );
+
+  const catalogAll = useMemo(
+    () => s.resources.list().filter((d) => d.kind !== 'zone' && !z.imports?.[d.id]),
+    [s.resources, z.imports, s.version],
+  );
+  const catalogTree = useMemo(
+    () => buildFolderTree('', 'catalog://', catalogAll.map((d) => d.id)),
+    [catalogAll],
+  );
+
+  const findNode = (root: FolderNode, path: string): FolderNode | undefined => {
+    if (root.path === path) return root;
+    for (const c of root.children) {
+      const hit = findNode(c, path);
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+
+  const canDropOnProjectFolder = (targetFolder: string) => {
+    const d = getDrag();
+    if (!d) return false;
+    if (d.kind === 'script') return targetFolder === 'Scripts' || targetFolder.startsWith('Scripts/');
+    if (d.kind === 'model') return targetFolder === 'Models' || targetFolder.startsWith('Models/');
+    if (d.kind === 'prefab') return targetFolder === 'Prefabs' || targetFolder.startsWith('Prefabs/');
+    return false;
+  };
+
+  const handleDropOnProjectFolder = (e: React.DragEvent, targetFolder: string) => {
+    e.preventDefault();
+    setDropFolder(null);
+    const d = readDrag(e);
+    if (!d) return;
+    try {
+      if (d.kind === 'script' && (targetFolder === 'Scripts' || targetFolder.startsWith('Scripts/'))) {
+        const sub = targetFolder === 'Scripts' ? '' : targetFolder.slice('Scripts/'.length);
+        const next = renameScript(s, d.id, joinVirtualPath(sub, baseName(d.id)));
+        s.toast('Moved ' + next);
+      } else if (d.kind === 'model' && (targetFolder === 'Models' || targetFolder.startsWith('Models/'))) {
+        const sub = targetFolder === 'Models' ? '' : targetFolder.slice('Models/'.length);
+        const next = renameModel(s, d.id, joinVirtualPath(sub, baseName(d.id)));
+        s.toast('Moved ' + next);
+      } else if (d.kind === 'prefab' && (targetFolder === 'Prefabs' || targetFolder.startsWith('Prefabs/'))) {
+        const p = z.prefabs[d.id];
+        if (!p) return;
+        const sub = targetFolder === 'Prefabs' ? '' : targetFolder.slice('Prefabs/'.length);
+        const next = joinVirtualPath(sub, baseName(p.name));
+        renamePrefab(s, d.id, next);
+        s.toast('Moved ' + next);
+      }
+    } catch (err) {
+      s.error(err);
+    }
+  };
+
+  const tiles = useMemo<TileItem[]>(() => {
+    const q = query.trim().toLowerCase();
+    const out: TileItem[] = [];
+    const activeNode = findNode(projectTree, projectFolder) ?? projectTree;
+
+    if (!q) {
+      for (const child of activeNode.children) {
+        out.push({
+          kind: 'folder',
+          id: child.path,
+          label: child.name,
+          badge: child.count ? String(child.count) : '',
+        });
+      }
+    }
+
+    const matchFolder = (itemFolder: string) => !projectFolder || itemFolder === projectFolder;
+
+    for (const [id, p] of Object.entries(z.prefabs)) {
+      const folder = prefabFolderPath(p.name);
+      if (q ? p.name.toLowerCase().includes(q) : matchFolder(folder)) {
+        out.push({
+          kind: 'prefab',
+          id,
+          label: projectFolder ? baseName(p.name) : p.name,
+          fullPath: p.name,
+          badge: 'prefab',
+        });
+      }
+    }
+
+    for (const [id, a] of Object.entries(z.assets)) {
+      const folder = modelFolderPath(id);
+      if (q ? id.toLowerCase().includes(q) || a.kind.toLowerCase().includes(q) : matchFolder(folder)) {
+        out.push({
+          kind: 'model',
+          id,
+          label: projectFolder ? baseName(id) : id,
+          fullPath: id,
+          badge: a.kind,
+        });
+      }
+    }
+
+    for (const [id, sc] of Object.entries(z.scripts)) {
+      const folder = scriptFolderPath(id);
+      if (q ? id.toLowerCase().includes(q) : matchFolder(folder)) {
+        out.push({
+          kind: 'script',
+          id,
+          label: projectFolder ? baseName(id) : id,
+          fullPath: id,
+          badge: sc.audience === 'server' ? 'server' : 'lua',
+          dirty: s.drafts.has(id),
+        });
+      }
+    }
+
+    if (q || projectFolder.startsWith('Materials/')) {
+      for (const [index, m] of z.library.surfaces.entries()) {
+        const layer = surfaceRole(m);
+        const cap = layer[0].toUpperCase() + layer.slice(1);
+        const folder = 'Materials/' + cap;
+        if (q ? m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) : folder === projectFolder) {
+          out.push({
+            kind: 'material',
+            id: m.id,
+            index,
+            layer,
+            label: m.name,
+            tint: m.tint ?? '#fff',
+            badge: layer,
+          });
+        }
+      }
+    }
+    return out;
+  }, [projectTree, projectFolder, query, z.prefabs, z.assets, z.scripts, z.library.surfaces, s.drafts]);
+
+  const catalogItems = useMemo(() => {
+    const q = catalogQuery.trim().toLowerCase();
+    return catalogAll.filter((d) => {
+      if (q) return d.id.toLowerCase().includes(q) || d.kind.toLowerCase().includes(q);
+      if (!catalogFolder) return true;
+      const normalized = d.id.replaceAll('\\', '/').replaceAll(':', '/');
+      return normalized.startsWith(catalogFolder + '/');
+    });
+  }, [catalogAll, catalogFolder, catalogQuery]);
+
+  const createFolder = () => {
+    const parent =
+      projectFolder.startsWith('Prefabs') ||
+      projectFolder.startsWith('Models') ||
+      projectFolder.startsWith('Scripts')
+        ? projectFolder
+        : 'Prefabs';
+    const name = prompt(`New folder inside ${parent}/`)?.trim();
+    if (!name) return;
+    const path = joinVirtualPath(parent, name);
+    setExtraFolders((prev) => (prev.includes(path) ? prev : [...prev, path]));
+    setExpanded((prev) => new Set([...prev, '', parent, path]));
+    setProjectFolder(path);
+  };
+
+  const createScript = () => {
+    const sub = projectFolder.startsWith('Scripts/')
+      ? projectFolder.slice('Scripts/'.length)
+      : '';
+    const key = nameFor('Script path', joinVirtualPath(sub, 'Behaviour.lua'), z.scripts);
+    if (!key) return;
+    s.change(
+      'scripts',
+      { ...z.scripts, [key]: { source: DEFAULT_LUA_TEMPLATE, defaults: { message: 'Hello' } } },
+      'editor.scripts',
+    );
+    onOpenScript(key);
+  };
+
+  const commitRename = () => {
+    if (!renaming) return;
+    const { kind, id, value } = renaming;
+    setRenaming(null);
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    try {
+      if (kind === 'script') renameScript(s, id, trimmed);
+      else if (kind === 'model') renameModel(s, id, trimmed);
+      else renamePrefab(s, id, trimmed);
+    } catch (err) {
+      s.error(err);
+    }
+  };
+
+  const renderFolderTree = (
+    node: FolderNode,
+    selected: string,
+    onSelect: (path: string) => void,
+    isProject: boolean,
+    depth = 0,
+  ): React.ReactNode => {
+    const isOpen = node.path === '' || expanded.has(node.path);
+    const isDrop = isProject && dropFolder === node.path;
+    return (
+      <div key={node.path || '__root__'}>
+        <div
+          className={
+            'dock-folder ' +
+            (selected === node.path ? 'chosen ' : '') +
+            (isDrop ? 'drop-target' : '')
+          }
+          style={{ paddingLeft: depth * 12 + 4 }}
+          onDragOver={
+            isProject
+              ? (e) => {
+                  if (canDropOnProjectFolder(node.path)) {
+                    e.preventDefault();
+                    setDropFolder(node.path);
+                  }
+                }
+              : undefined
+          }
+          onDragLeave={isProject ? () => setDropFolder((cur) => (cur === node.path ? null : cur)) : undefined}
+          onDrop={isProject ? (e) => handleDropOnProjectFolder(e, node.path) : undefined}
+        >
+          {node.children.length > 0 && node.path !== '' ? (
+            <button
+              type="button"
+              aria-label={'Expand ' + node.name}
+              onClick={() => {
+                const next = new Set(expanded);
+                isOpen ? next.delete(node.path) : next.add(node.path);
+                setExpanded(next);
+              }}
+            >
+              {isOpen ? <ChevronDown /> : <ChevronRight />}
+            </button>
+          ) : (
+            <i />
+          )}
+          <button type="button" onClick={() => onSelect(node.path)}>
+            <Folder />
+            <span>{node.name}</span>
+            {node.count > 0 && <small>{node.count}</small>}
+          </button>
+        </div>
+        {isOpen &&
+          node.children.map((child) => renderFolderTree(child, selected, onSelect, isProject, depth + 1))}
+      </div>
+    );
+  };
+
+  const breadcrumbs = (rootLabel: string, path: string, onSelect: (p: string) => void) => {
+    const parts = path ? path.split('/') : [];
+    return (
+      <div className="dock-crumbs">
+        <button type="button" onClick={() => onSelect('')}>
+          {rootLabel}
+        </button>
+        {parts.map((part, i) => {
+          const full = parts.slice(0, i + 1).join('/');
+          return (
+            <span key={full}>
+              <em>/</em>
+              <button type="button" onClick={() => onSelect(full)}>
+                {part}
+              </button>
+            </span>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const canEditEntities = s.access.can('editor.entities');
+  const canEditScripts = s.access.can('editor.scripts');
+  const showConsole = s.access.can('developer.console');
+
+  return (
+    <section
+      className={'dock ' + (collapsed ? 'collapsed' : '')}
+      style={{ height: collapsed ? undefined : height }}
+      aria-label="Asset browser and console"
+    >
+      {!collapsed && <div className="splitter-h" onPointerDown={onResizeStart} title="Drag to resize" />}
+      <div className="dock-bar">
+        <div className="dock-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'Project'}
+            className={tab === 'Project' ? 'active' : ''}
+            onClick={() => {
+              setTab('Project');
+              setCollapsed(false);
+            }}
+          >
+            <Boxes />
+            Project
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'Catalog'}
+            className={tab === 'Catalog' ? 'active' : ''}
+            onClick={() => {
+              setTab('Catalog');
+              setCollapsed(false);
+            }}
+          >
+            <PackageOpen />
+            Catalog {catalogAll.length > 0 && <small>{catalogAll.length}</small>}
+          </button>
+          {showConsole && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'Console'}
+              className={tab === 'Console' ? 'active' : ''}
+              onClick={() => {
+                setTab('Console');
+                setCollapsed(false);
+              }}
+            >
+              <Terminal />
+              Console {s.logs.length > 0 && <small>{s.logs.length}</small>}
+            </button>
+          )}
+        </div>
+        <button
+          type="button"
+          className="end"
+          title={collapsed ? 'Expand panel' : 'Collapse panel'}
+          onClick={() => setCollapsed(!collapsed)}
+        >
+          {collapsed ? <ChevronUp /> : <ChevronDown />}
+        </button>
+      </div>
+
+      {!collapsed && tab === 'Project' && (
+        <div className="dock-body">
+          <div className="dock-tree">
+            {renderFolderTree(projectTree, projectFolder, setProjectFolder, true)}
+          </div>
+          <div className="dock-content">
+            <div className="dock-toolbar">
+              {breadcrumbs('project://', projectFolder, setProjectFolder)}
+              <input
+                type="search"
+                placeholder="Filter project…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <button
+                type="button"
+                title={viewMode === 'grid' ? 'List view' : 'Grid view'}
+                onClick={() => setViewMode((m) => (m === 'grid' ? 'list' : 'grid'))}
+              >
+                {viewMode === 'grid' ? <List /> : <LayoutGrid />}
+              </button>
+              {canEditEntities && (
+                <button type="button" title="New folder" onClick={createFolder}>
+                  <FolderPlus />
+                </button>
+              )}
+              {canEditScripts && (
+                <button type="button" title="New Lua script" onClick={createScript}>
+                  <FilePlus2 />
+                </button>
+              )}
+              {canEditEntities && (
+                <>
+                  <UploadFiles
+                    label="Yam"
+                    s={s}
+                    accept=".yml,.yaml"
+                    read={(files) => importYamAsset(s, files)}
+                  />
+                  <UploadFiles
+                    label="Materials"
+                    s={s}
+                    multiple
+                    accept=".yml,.yaml,image/png,image/webp,image/jpeg"
+                    read={(files) => importAtlasAssets(s, files)}
+                  />
+                </>
+              )}
+            </div>
+            <div className={'dock-items ' + viewMode}>
+              {tiles.map((item) => {
+                if (item.kind === 'folder') {
+                  return (
+                    <button
+                      type="button"
+                      key={'folder:' + item.id}
+                      className={'dock-tile folder ' + (dropFolder === item.id ? 'drop-target' : '')}
+                      onClick={() => {
+                        setExpanded((prev) => new Set([...prev, item.id]));
+                        setProjectFolder(item.id);
+                      }}
+                      onDragOver={(e) => {
+                        if (canDropOnProjectFolder(item.id)) {
+                          e.preventDefault();
+                          setDropFolder(item.id);
+                        }
+                      }}
+                      onDragLeave={() => setDropFolder((cur) => (cur === item.id ? null : cur))}
+                      onDrop={(e) => handleDropOnProjectFolder(e, item.id)}
+                    >
+                      <Folder />
+                      <span>{item.label}</span>
+                      {item.badge && <small>{item.badge}</small>}
+                    </button>
+                  );
+                }
+
+                if (item.kind === 'material') {
+                  return (
+                    <button
+                      type="button"
+                      key={'mat:' + item.id}
+                      className="dock-tile"
+                      draggable
+                      title={`${item.label} (${item.layer}) · Click to paint`}
+                      onDragStart={(e) =>
+                        startDrag(e, { kind: 'material', index: item.index, layer: item.layer })
+                      }
+                      onDragEnd={endDrag}
+                      onClick={() => {
+                        s.brush.tool = 'Paint';
+                        s.brush.layer = item.layer;
+                        s.brush.material = item.index;
+                        s.shelf = 'Terrain';
+                        s.notify();
+                      }}
+                    >
+                      <i className="swatch" style={{ background: item.tint }} />
+                      <span>{item.label}</span>
+                      <small>{item.badge}</small>
+                    </button>
+                  );
+                }
+
+                const isRenaming = renaming?.kind === item.kind && renaming.id === item.id;
+                const Icon =
+                  item.kind === 'prefab' ? Boxes : item.kind === 'model' ? Box : FileCode2;
+                const isChosen = item.kind === 'prefab' && s.placement?.ref === item.id;
+                return (
+                  <div
+                    key={item.kind + ':' + item.id}
+                    className={'dock-tile-wrap ' + (isChosen ? 'chosen' : '')}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setMenu({ x: e.clientX, y: e.clientY, item });
+                    }}
+                  >
+                    {isRenaming ? (
+                      <input
+                        ref={renameRef}
+                        className="inline-rename"
+                        value={renaming.value}
+                        onChange={(e) => setRenaming({ ...renaming, value: e.target.value })}
+                        onBlur={commitRename}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitRename();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setRenaming(null);
+                          }
+                        }}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        className={'dock-tile ' + item.kind + (isChosen ? ' chosen' : '')}
+                        aria-label={item.kind === 'prefab' ? item.label : undefined}
+                        draggable
+                        title={
+                          item.kind === 'script'
+                            ? `${item.fullPath} · Double-click to open, drag onto entity to attach`
+                            : `${item.fullPath} · Click to place, drag into viewport`
+                        }
+                        onDragStart={(e) => startDrag(e, { kind: item.kind, id: item.id })}
+                        onDragEnd={endDrag}
+                        onClick={() => {
+                          if (item.kind === 'prefab') beginPlacement(s, z.prefabs[item.id], item.id);
+                          else if (item.kind === 'model')
+                            beginPlacement(s, { name: item.id, nodes: [entity(item.id, {}, item.id)] });
+                        }}
+                        onDoubleClick={() => {
+                          if (item.kind === 'script') onOpenScript(item.id);
+                          else if (item.kind === 'prefab')
+                            beginPlacement(s, z.prefabs[item.id], item.id);
+                          else if (item.kind === 'model')
+                            beginPlacement(s, { name: item.id, nodes: [entity(item.id, {}, item.id)] });
+                        }}
+                      >
+                        <Icon />
+                        <span>
+                          {item.label}
+                          {item.kind === 'script' && item.dirty ? ' *' : ''}
+                        </span>
+                        <small>{item.badge}</small>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              {tiles.length === 0 && <p>No items in this folder.</p>}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!collapsed && tab === 'Catalog' && (
+        <div className="dock-body">
+          <div className="dock-tree">
+            {renderFolderTree(catalogTree, catalogFolder, setCatalogFolder, false)}
+          </div>
+          <div className="dock-content">
+            <div className="dock-toolbar">
+              {breadcrumbs('catalog://', catalogFolder, setCatalogFolder)}
+              <input
+                type="search"
+                placeholder="Filter catalog…"
+                value={catalogQuery}
+                onChange={(e) => setCatalogQuery(e.target.value)}
+              />
+              {canEditEntities && (
+                <UploadFiles
+                  label="Mount ZIP"
+                  s={s}
+                  accept=".zip"
+                  read={async ([file]) => s.mountPack(file)}
+                />
+              )}
+            </div>
+            <div className={'dock-items ' + viewMode}>
+              {catalogItems.slice(0, 80).map((d) => (
+                <button
+                  type="button"
+                  key={d.id}
+                  className="dock-tile catalog"
+                  disabled={!!pending || !canEditEntities}
+                  draggable={canEditEntities}
+                  title={`Import ${s.resources.plan(d).length} resources · rev ${d.revision}`}
+                  onDragStart={(e) => startDrag(e, { kind: 'catalog', id: d.id })}
+                  onDragEnd={endDrag}
+                  onClick={async () => {
+                    try {
+                      setPending(d.id);
+                      await s.install(d);
+                      if (d.kind === 'prefab') beginPlacement(s, z.prefabs[d.id], d.id);
+                      if (d.kind === 'model')
+                        beginPlacement(s, { name: d.id, nodes: [entity(d.id, {}, d.id)] });
+                      s.toast('Added ' + d.id);
+                    } catch (err) {
+                      s.error(err);
+                    } finally {
+                      setPending('');
+                    }
+                  }}
+                >
+                  <Plus />
+                  <span>{baseName(d.id)}</span>
+                  <small>{pending === d.id ? 'Loading…' : d.kind}</small>
+                </button>
+              ))}
+              {catalogItems.length === 0 && (
+                <p>No mounted pack resources. Click Mount ZIP to browse a resource pack.</p>
+              )}
+              {catalogItems.length > 80 && (
+                <p>Showing first 80 of {catalogItems.length} resources. Narrow with a folder or search.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!collapsed && tab === 'Console' && showConsole && (
+        <div className="dock-console">
+          <div className="dock-toolbar">
+            {s.access.can('developer.debug') && <span className="dock-diag">{s.diagnostics()}</span>}
+            <button
+              type="button"
+              className="end"
+              disabled={!s.logs.length}
+              onClick={() => {
+                s.logs = [];
+                s.notify();
+              }}
+            >
+              Clear
+            </button>
+          </div>
+          <pre ref={logRef}>{s.logs.slice(-200).join('\n') || 'No messages'}</pre>
+        </div>
+      )}
+
+      {menu && (
+        <div
+          className="context-menu"
+          style={{
+            left: Math.min(menu.x, window.innerWidth - 180),
+            top: Math.min(menu.y, window.innerHeight - 150),
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              const it = menu.item;
+              setMenu(null);
+              if (it.kind === 'script') onOpenScript(it.id);
+              else if (it.kind === 'prefab') beginPlacement(s, z.prefabs[it.id], it.id);
+              else beginPlacement(s, { name: it.id, nodes: [entity(it.id, {}, it.id)] });
+            }}
+          >
+            {menu.item.kind === 'script' ? 'Open in Lua IDE' : 'Place in scene'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const it = menu.item;
+              setMenu(null);
+              setRenaming({
+                kind: it.kind,
+                id: it.id,
+                value: it.kind === 'prefab' ? z.prefabs[it.id].name : it.id,
+              });
+            }}
+          >
+            Rename / Move
+          </button>
+          <hr />
+          <button
+            type="button"
+            className="danger"
+            onClick={() => {
+              const it = menu.item;
+              setMenu(null);
+              try {
+                if (it.kind === 'script' && confirm(`Delete script "${it.id}"?`)) deleteScript(s, it.id);
+                else if (it.kind === 'model' && confirm(`Delete model "${it.id}"?`)) deleteModel(s, it.id);
+                else if (it.kind === 'prefab' && confirm(`Delete prefab "${it.fullPath}"?`))
+                  deletePrefab(s, it.id);
+              } catch (err) {
+                s.error(err);
+              }
+            }}
+          >
+            <Trash2 /> Delete
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
