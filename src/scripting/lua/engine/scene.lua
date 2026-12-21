@@ -172,8 +172,40 @@ local function ref(id, restricted)
     end
     function e:Parent() return ref(host("parent", id)) end
     function e:Child(name) return ref(host("child", id, name)) end
+    function e:GetChildren()
+        local ids = jsonDecode(host("children", id)) or {}
+        local out = {}
+        for _, cid in ipairs(ids) do out[#out + 1] = ref(cid) end
+        return out
+    end
     function e:Position() return host("position", id) end
     function e:SetPosition(x, y, z) host("move", id, x, y, z) end
+    function e:GetYaw() return host("get_yaw", id) or 0 end
+    function e:SetYaw(yaw) host("set_yaw", id, tonumber(yaw) or 0) end
+    function e:FacePoint(x, yOrZ, z)
+        local px, py, pz
+        if type(x) == "table" then
+            px, py, pz = tonumber(x.x) or 0, tonumber(x.y) or 0, tonumber(x.z) or 0
+        elseif z ~= nil then
+            px, py, pz = tonumber(x) or 0, tonumber(yOrZ) or 0, tonumber(z) or 0
+        else
+            px, py, pz = tonumber(x) or 0, 0, tonumber(yOrZ) or 0
+        end
+        return host("face_point", id, px, py, pz)
+    end
+    function e:FaceEntity(other)
+        local oid = type(other) == "table" and other.id or tostring(other or "")
+        return host("face_entity", id, oid)
+    end
+    function e:GetFaction() return host("faction_get", id) end
+    function e:SetFaction(faction) return host("faction_set", id, faction and tostring(faction) or nil) == true end
+    function e:PlayAnimation(clip, opts)
+        return host("anim_play", id, clip and tostring(clip) or "", opts and jsonEncode(sanitizeValue(opts)) or nil) == true
+    end
+    e.PlayClip = e.PlayAnimation
+    function e:StopAnimation()
+        return host("anim_stop", id) == true
+    end
     function e:Get(key) return host("get", id, key) end
     function e:Set(key, value) host("set", id, key, value) end
     function e:Destroy() host("destroy", id) end
@@ -1043,9 +1075,137 @@ local function makeWorldApi(id, name, restricted)
         OnPlayerJoined = function(fn) return addWorldHook("joined", fn) end,
         OnPlayerLeft = function(fn) return addWorldHook("left", fn) end,
         OnTick = function(fn) return addWorldHook("tick", fn) end,
+        Query = function(opts)
+            local raw = host("world_query", id, jsonEncode(sanitizeValue(opts or {})))
+            local rows = jsonDecode(raw) or {}
+            for _, row in ipairs(rows) do
+                if row.id and row.kind == "entity" then row.entity = ref(row.id) end
+            end
+            return rows
+        end,
+        Los = function(from, to, clearance)
+            local fx, fy, fz = from and from.x or 0, from and from.y or 0, from and from.z or 0
+            local tx, ty, tz = to and to.x or 0, to and to.y or 0, to and to.z or 0
+            return host("world_los", id, fx, fy, fz, tx, ty, tz, clearance) == true
+        end,
+        GetActorPosition = function(actorId)
+            return jsonDecode(host("actor_pos", id, tostring(actorId or "")))
+        end,
+        GetActorFacing = function(actorId)
+            return host("actor_facing", id, tostring(actorId or ""))
+        end,
+        Project = function(x, y, z)
+            if type(x) == "table" then x, y, z = x.x, x.y, x.z end
+            return jsonDecode(host("world_project", id, tonumber(x) or 0, tonumber(y) or 0, tonumber(z) or 0))
+        end,
+        SpawnPrefab = function(prefabId, optsOrX, y, z, yaw)
+            local opts
+            if type(optsOrX) == "table" then
+                opts = sanitizeValue(optsOrX)
+            else
+                opts = {
+                    x = tonumber(optsOrX) or 0,
+                    y = tonumber(y) or 0,
+                    z = tonumber(z) or 0,
+                    yaw = tonumber(yaw) or 0,
+                }
+            end
+            local spawnedId = host("spawn_prefab", id, tostring(prefabId or ""), jsonEncode(opts))
+            return spawnedId and ref(spawnedId) or nil
+        end,
+        GetDialogue = function(convId)
+            return jsonDecode(host("dialogue_def", id, tostring(convId or "")))
+        end,
+        GetNarrativeEntries = function()
+            return jsonDecode(host("narrative_defs", id)) or {}
+        end,
+        GetEncounter = function(encId)
+            return jsonDecode(host("encounter_def", id, tostring(encId or "")))
+        end,
+        _NotifyVitals = function(entityId, actorId, poolId, current, max, kind, sourceId, amount)
+            host("actor_vitals", tostring(entityId or ""), tostring(actorId or ""), tostring(poolId or ""), tonumber(current) or 0, tonumber(max) or 0, tostring(kind or "set"), tostring(sourceId or ""), tonumber(amount) or 0)
+        end,
+        _EmitDialogue = function(actorId, view)
+            host("dialogue_emit", id, tostring(actorId or ""), jsonEncode(sanitizeValue(view)))
+        end,
+        _EmitJournal = function(actorId, view)
+            host("journal_emit", id, tostring(actorId or ""), jsonEncode(sanitizeValue(view)))
+        end,
         Log = log,
     }
+    world.Spawn = world.SpawnPrefab
     return world, log
+end
+
+local Factions = {
+    Set = function(entityOrId, faction)
+        local eid = type(entityOrId) == "table" and entityOrId.id or tostring(entityOrId or "")
+        return host("faction_set", eid, faction and tostring(faction) or nil) == true
+    end,
+    Get = function(entityOrId)
+        local eid = type(entityOrId) == "table" and entityOrId.id or tostring(entityOrId or "")
+        return host("faction_get", eid)
+    end,
+    SetHostile = function(a, b, hostile)
+        return host("faction_set_hostile", "", tostring(a or ""), tostring(b or ""), hostile ~= false) == true
+    end,
+    IsHostile = function(a, b)
+        return host("faction_is_hostile", "", tostring(a or ""), tostring(b or "")) == true
+    end,
+}
+Factions.SetRelation = Factions.SetHostile
+Factions.Hostile = Factions.IsHostile
+
+local Audio = {
+    PlayTone = function(frequency, duration, opts)
+        return host("audio_tone", "", tonumber(frequency) or 440, tonumber(duration) or 0.15, jsonEncode(sanitizeValue(opts or {}))) == true
+    end,
+    PlayAt = function(posOrEntity, frequency, duration, opts)
+        local x, y, z = 0, 0, 0
+        if type(posOrEntity) == "table" then
+            if posOrEntity.Position then
+                local p = posOrEntity:Position()
+                if p then x, y, z = p.x or 0, p.y or 0, p.z or 0 end
+            else
+                x, y, z = tonumber(posOrEntity.x) or 0, tonumber(posOrEntity.y) or 0, tonumber(posOrEntity.z) or 0
+            end
+        elseif type(posOrEntity) == "string" then
+            local p = host("position", posOrEntity)
+            if p then x, y, z = p.x or 0, p.y or 0, p.z or 0 end
+        end
+        return host("audio_at", "", x, y, z, tonumber(frequency) or 440, tonumber(duration) or 0.15, jsonEncode(sanitizeValue(opts or {}))) == true
+    end,
+}
+
+local GUI = {
+    SetHud = function(cfg)
+        return host("gui_set_hud", "", jsonEncode(sanitizeValue(cfg or {}))) == true
+    end,
+    GetHud = function()
+        return jsonDecode(host("gui_get_hud", "")) or {}
+    end,
+    Feedback = function(text, optsOrX, y, z, kind)
+        local opts
+        if type(optsOrX) == "table" then
+            opts = sanitizeValue(optsOrX)
+        elseif type(optsOrX) == "number" then
+            opts = { x = optsOrX, y = tonumber(y) or 0, z = tonumber(z) or 0, kind = kind }
+        elseif type(optsOrX) == "string" then
+            opts = { kind = optsOrX }
+        else
+            opts = {}
+        end
+        return host("gui_feedback", "", tostring(text or ""), jsonEncode(opts)) == true
+    end,
+}
+
+local character, systemOwner, makeEnv
+local function getSystemEnv()
+    if not systemOwner then
+        systemOwner = { id = "__world__", name = "System", timers = {}, enabled = true, connections = 0 }
+        worldScripts[#worldScripts + 1] = systemOwner
+    end
+    return makeEnv(systemOwner)
 end
 
 local function makeRequire(ownerEnv, restricted)
@@ -1068,6 +1228,8 @@ local function makeRequire(ownerEnv, restricted)
         local env = ownerEnv
         if moduleRestricted[mod] and not restricted then
             env = makeEnv({ id = "__mod__:" .. mod, name = mod, timers = {}, enabled = true, restricted = true, connections = 0 })
+        elseif stdlibSources[mod] and not moduleSources[mod] and not restricted then
+            env = getSystemEnv()
         end
         local chunk, err = load(src, "@" .. mod, "t", env)
         if not chunk then error("Failed to load module '" .. mod .. "': " .. tostring(err), 2) end
@@ -1083,7 +1245,7 @@ local function makeRequire(ownerEnv, restricted)
     end
 end
 
-local function makeEnv(i)
+makeEnv = function(i)
     local world, log = makeWorldApi(i.id, i.name, i.restricted)
     local function timer(repeatable, delay, fn)
         assert(type(fn) == "function" and delay >= .001, "Invalid timer")
@@ -1138,6 +1300,8 @@ local function makeEnv(i)
         env.GameKeys = GameKeys
         env.Conditions = Conditions
         env.AI = AI
+        env.Factions = Factions
+        env.Audio = Audio
         env.Sandbox = Sandbox
         env.Tasks = makeTasks(i.timers)
         env.require = makeRequire(env, false)
@@ -1251,14 +1415,10 @@ local function fireWorldHook(bucket, reverse, ...)
     end
 end
 
-local character
 local commands = {
     configure_character = function(raw)
         if not isServer or not stdlibSources["core.Character"] then return end
-        local owner = { id = "__character", name = "Character", timers = {}, enabled = true, connections = 0 }
-        worldScripts[#worldScripts+1]=owner
-        local env = makeEnv(owner)
-        character = env.require("core.Character")
+        character = getSystemEnv().require("core.Character")
         character.Configure(jsonDecode(raw), function() return host("epoch", "") end, function() return host("item_uid", "") end)
     end,
     npc_join = function(entityId, archetypeId)
@@ -1266,14 +1426,57 @@ local commands = {
             character.Join("npc:" .. tostring(entityId), tostring(archetypeId))
         end
     end,
-    character = function(actor, verb, id, uid)
+    npc_leave = function(entityId)
+        if character then
+            character.Leave("npc:" .. tostring(entityId))
+        end
+    end,
+    character = function(actor, verb, id, uid, intentJson)
         if not character then return nil end
-        local ok, result = pcall(character.Request, actor, verb, id, uid)
+        local ok, result = pcall(character.Request, actor, verb, id, uid, intentJson)
         if not ok then
             host("log", "", tostring(result))
             return jsonEncode({error="Character action failed"})
         end
         return jsonEncode(sanitizeValue(result))
+    end,
+    animation_marker = function(entityId, clip, name)
+        emit(entityId, "animation_marker", tostring(clip or ""), tostring(name or ""))
+    end,
+    animation_complete = function(entityId, clip)
+        emit(entityId, "animation_complete", tostring(clip or ""))
+    end,
+    dialogue_start = function(actorId, conversationId, entityId)
+        if not stdlibSources["core.Dialogue"] then return false end
+        local ok, res = pcall(function()
+            return getSystemEnv().require("core.Dialogue").Start(actorId, conversationId, entityId)
+        end)
+        if not ok then host("log", "__dialogue", tostring(res)); return false end
+        return res ~= nil and res ~= false
+    end,
+    dialogue_choose = function(actorId, choiceId)
+        if not stdlibSources["core.Dialogue"] then return false end
+        local ok, res = pcall(function()
+            return getSystemEnv().require("core.Dialogue").Choose(actorId, choiceId)
+        end)
+        if not ok then host("log", "__dialogue", tostring(res)); return false end
+        return res ~= nil and res ~= false
+    end,
+    dialogue_close = function(actorId)
+        if not stdlibSources["core.Dialogue"] then return false end
+        local ok, res = pcall(function()
+            return getSystemEnv().require("core.Dialogue").Close(actorId)
+        end)
+        if not ok then host("log", "__dialogue", tostring(res)); return false end
+        return res == true
+    end,
+    journal_sync = function(actorId)
+        if not stdlibSources["core.Journal"] then return false end
+        local ok, res = pcall(function()
+            return getSystemEnv().require("core.Journal").Sync(actorId)
+        end)
+        if not ok then host("log", "__journal", tostring(res)); return false end
+        return res ~= nil and res ~= false
     end,
     rpc = rpc,
     property = property,

@@ -191,6 +191,9 @@ function WorldEvents.Init(opts)
             "game.harvest.completed",
             "game.loot.granted",
             "game.inventory.equipment_changed",
+            "game.inventory.item_used",
+            "game.vitals.died",
+            "game.dialogue.choice",
         }
         for i = 1, #watched do
             WorldEvents._sessionSubs[#WorldEvents._sessionSubs + 1] =

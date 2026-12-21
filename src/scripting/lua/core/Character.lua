@@ -5,6 +5,7 @@ local Items = require("core.Items")
 local Stats = require("core.Stats")
 local Session = require("core.Session")
 local Containers = require("core.Containers")
+local Vitals = require("core.Vitals")
 local Character = {}
 local catalog, now, uid
 local actors, archetypes, activeTimers, watches = {}, {}, {}, {}
@@ -213,7 +214,18 @@ function Character.ApplyEffect(actor, id, duration)
     return true
 end
 
-function Character.Activate(actor, id)
+local function actorContext(base, intent)
+    base.intent = intent
+    if World and World.GetActorPosition then
+        base.position = World.GetActorPosition(base.actorId)
+    end
+    if World and World.GetActorFacing then
+        base.yaw = World.GetActorFacing(base.actorId)
+    end
+    return base
+end
+
+function Character.Activate(actor, id, intent)
     local d = catalog.powers[id]
     if not (d and Character.Has(actor, id) and (d.effect or d.script or d.toggle)) then return false, "Unavailable power" end
     local p = profile(actor)
@@ -227,23 +239,25 @@ function Character.Activate(actor, id)
             return true
         end
         if (p.cooldowns[id] or 0) > now() then return false, "On cooldown" end
-        if not invoke(d, "onActivate", actor, { id = id, active = true }) then return false, "Cannot activate" end
+        local actCtx = actorContext({ actorId = actor, id = id, active = true }, intent)
+        if not invoke(d, "onActivate", actor, actCtx) then return false, "Cannot activate" end
         p = profile(actor)
         p.toggles[id] = true
         if d.cooldown and d.cooldown > 0 then p.cooldowns[id] = now() + d.cooldown end
         save(actor, p)
         Character.Refresh(actor)
         Session.Dispatch("game.power.toggled", { actorId = actor, id = id, active = true })
-        Session.Dispatch("game.power.activated", { actorId = actor, id = id })
+        Session.Dispatch("game.power.activated", { actorId = actor, id = id, intent = intent })
         return true
     end
     if (p.cooldowns[id] or 0) > now() then return false, "On cooldown" end
-    if not invoke(d, "onActivate", actor, { id = id }) then return false, "Cannot activate" end
+    local actCtx = actorContext({ actorId = actor, id = id }, intent)
+    if not invoke(d, "onActivate", actor, actCtx) then return false, "Cannot activate" end
     if d.effect and not Character.ApplyEffect(actor, d.effect, d.duration) then return false, "Cannot apply effect" end
     p = profile(actor)
     p.cooldowns[id] = now() + (d.cooldown or 0)
     save(actor, p)
-    Session.Dispatch("game.power.activated", { actorId = actor, id = id })
+    Session.Dispatch("game.power.activated", { actorId = actor, id = id, intent = intent })
     return true
 end
 
@@ -322,14 +336,14 @@ function Character.Configure(definitions, clock, idFactory)
     Session.On("game.inventory.equipment_changed", function(ctx) Character.Refresh(ctx.actorId) end, "character")
 end
 
-local function itemAction(actor, verb, index, token)
+local function itemAction(actor, verb, index, token, intent)
     local row = Inventory.GetSlots(actor)[index]
     if not row or token ~= (row.roll and row.roll.uid or row.id) then return false, "Item moved" end
     local spec = Items.Get(row.id)
     if not spec then return false, "Unknown item" end
     local d = catalog.items[row.id] or {}
     local isEquippedWeapon = (equipment(actor)[index] == "mainHand")
-    local ctx = { actorId = actor, id = row.id, index = index, roll = row.roll, action = verb, model = d.model }
+    local ctx = actorContext({ actorId = actor, id = row.id, index = index, roll = row.roll, action = verb, model = d.model }, intent)
     if verb == "equip" and spec.equipSlot then
         return Inventory.Equip(actor, spec.equipSlot, row.id, row.roll and row.roll.uid)
     elseif verb == "unequip" and equipment(actor)[index] then
@@ -360,22 +374,36 @@ local function itemAction(actor, verb, index, token)
     return false, "Unavailable action"
 end
 
-function Character.Request(actor, verb, id, token)
+function Character.Request(actor, verb, id, token, intentJson)
+    local intent = nil
+    if type(intentJson) == "string" and intentJson ~= "" and Json and Json.decode then
+        local ok, parsed = pcall(Json.decode, intentJson)
+        if ok and type(parsed) == "table" then intent = parsed end
+    elseif type(intentJson) == "table" then
+        intent = intentJson
+    end
     local ok, reason = true, nil
     if verb == "activate" then
-        ok, reason = Character.Activate(actor, id)
+        ok, reason = Character.Activate(actor, id, intent)
     elseif verb ~= "view" then
-        ok, reason = itemAction(actor, verb, tonumber(id), token)
+        ok, reason = itemAction(actor, verb, tonumber(id), token, intent)
     end
     local p = profile(actor)
     local bag = Inventory.EnsureActor(actor)
     local equipped = equipment(actor, bag.slots)
     local powers = resolve(actor, p, bag.slots, equipped)
     local rows = {}
+    local missingIds = {}
+    local seenMissing = {}
     for index, row in pairs(bag.slots) do
         local r = row.roll or {}
-        local d = catalog.items[row.id] or {}
+        local d = catalog.items[row.id]
         local spec = Items.Get(row.id) or {}
+        if not d and not seenMissing[row.id] then
+            seenMissing[row.id] = true
+            missingIds[#missingIds + 1] = row.id
+        end
+        d = d or {}
         rows[#rows + 1] = {
             id = row.id,
             index = index,
@@ -386,7 +414,7 @@ function Character.Request(actor, verb, id, token)
             effects = r.effects,
             equipped = equipped[index],
             equipSlot = spec.equipSlot,
-            name = spec.name,
+            name = spec.name or row.id,
             icon = spec.icon,
             description = spec.description,
             usable = (spec.onUse or d.effect or d.teaches or d.script) and true or false,
@@ -401,6 +429,13 @@ function Character.Request(actor, verb, id, token)
     end
     local toggles = {}
     for k, on in pairs(p.toggles or {}) do if on then toggles[k] = true end end
+    local vitalsSnap = Vitals.GetSnapshot(actor)
+    local hasVitals = next(vitalsSnap) ~= nil
+    local diagnostic = nil
+    if #missingIds > 0 then
+        table.sort(missingIds)
+        diagnostic = "Saved inventory references missing item definition(s): " .. table.concat(missingIds, ", ")
+    end
     return {
         actor = actor,
         class = p.class,
@@ -412,6 +447,8 @@ function Character.Request(actor, verb, id, token)
         active = remaining(p.effects),
         cooldowns = remaining(p.cooldowns),
         toggles = toggles,
+        vitals = hasVitals and vitalsSnap or nil,
+        diagnostic = diagnostic,
         error = not ok and reason or nil,
         message = ok and verb ~= "view" and "Action complete" or nil,
     }

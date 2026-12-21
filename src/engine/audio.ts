@@ -51,6 +51,55 @@ class SoundEngine {
       });
     });
   }
+
+  /** Play a spatially attenuated tone using distance rolloff and optional stereo panning. */
+  playPositionalTone(
+    pos: { x: number; y: number; z: number },
+    listener: { x: number; y: number; z: number; yaw?: number },
+    frequency: number,
+    duration: number,
+    options: { type?: OscillatorType; volume?: number; maxDistance?: number } = {},
+  ) {
+    if (!Number.isFinite(frequency) || !Number.isFinite(duration) || duration <= 0) return;
+    const dx = pos.x - listener.x;
+    const dy = pos.y - listener.y;
+    const dz = pos.z - listener.z;
+    const dist = Math.hypot(dx, dy, dz);
+    const maxDist = Math.max(1, options.maxDistance ?? 36);
+    if (dist >= maxDist) return;
+    const falloff = Math.max(0, 1 - dist / maxDist);
+    const volume = Math.max(0, Math.min(1, (options.volume ?? 0.14) * falloff * falloff));
+    if (volume < 0.002) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = options.type ?? 'triangle';
+    osc.frequency.setValueAtTime(Math.max(20, frequency), now);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(volume, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    if (typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      const yaw = listener.yaw ?? 0;
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+      const norm = dist > 0.001 ? dist : 1;
+      const pan = Math.max(-1, Math.min(1, (dx * rightX + dz * rightZ) / norm));
+      panner.pan.setValueAtTime(pan, now);
+      osc.connect(gain);
+      gain.connect(panner);
+      panner.connect(ctx.destination);
+    } else {
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+    }
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  }
 }
 
 export const soundEngine = new SoundEngine();

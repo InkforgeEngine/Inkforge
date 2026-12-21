@@ -27,6 +27,7 @@ import {
   player,
   step,
   readMove,
+  readCharacter,
   check,
   interactionRadius,
   type Avatar,
@@ -421,6 +422,22 @@ export class World {
           return undefined;
         }
       },
+      (name, event, sender, data) => {
+        const rec = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
+        if (name === 'ink:dialogue' && event === 'choose' && typeof rec.choiceId === 'string') {
+          this.sim.dialogueChoose(sender, rec.choiceId);
+          return true;
+        }
+        if (name === 'ink:dialogue' && event === 'close') {
+          this.sim.dialogueClose(sender);
+          return true;
+        }
+        if (name === 'ink:journal' && event === 'sync') {
+          this.sim.journalSync(sender);
+          return true;
+        }
+        return false;
+      },
     );
     this.index = new Map(this.net.ids);
     this.serial = this.index.size;
@@ -458,12 +475,39 @@ export class World {
         onNpcSpeak: (evt) => {
           this.broadcast(encodeChannel('ink:npc', 'speak', evt));
         },
+        onActorVitals: (event) => {
+          const msg = JSON.stringify({ op: 'vitals', event });
+          for (const p of this.peers.values()) p.sendControl(msg);
+        },
+        onFeedback: (event) => {
+          const msg = JSON.stringify({ op: 'feedback', event });
+          if (event.actorId) {
+            this.peers.get(event.actorId)?.sendControl(msg);
+          } else {
+            for (const p of this.peers.values()) p.sendControl(msg);
+          }
+        },
+        onAudio: (event) => {
+          const msg = JSON.stringify({ op: 'audio', event });
+          for (const p of this.peers.values()) p.sendControl(msg);
+        },
+        onDialogueView: (actorId, view) => {
+          this.peers.get(actorId)?.sendControl(JSON.stringify({ op: 'dialogue', view }));
+        },
+        onJournalView: (actorId, view) => {
+          this.peers.get(actorId)?.sendControl(JSON.stringify({ op: 'journal', view }));
+        },
+        onHudConfig: (config) => {
+          const msg = JSON.stringify({ op: 'hud', config });
+          for (const p of this.peers.values()) p.sendControl(msg);
+        },
         approveProject: (id) => approved.has(id),
         playerInfo: (account) => this.peers.get(account)?.state.point,
         getPlayers: () =>
           [...this.peers.values()].map((p) => ({
             actorId: p.grant.account,
             position: { x: p.avatar.x, y: p.avatar.y, z: p.avatar.z },
+            yaw: p.avatar.yaw,
           })),
         can: (account, key) => this.peers.get(account)?.can(key) ?? false,
         hasRole: (account, role) => this.peers.get(account)?.grant.access.roles.includes(role) ?? false,
@@ -600,13 +644,10 @@ export class World {
         break;
       }
       case Op.Character: {
-        const verb = r.str(16) as Verb,
-          id = r.str(80),
-          uid = r.str(100);
-        r.end();
-        check(verbs.includes(verb));
+        const { verb, id, uid, intent } = readCharacter(r);
+        check(verbs.includes(verb as Verb));
         const allowed = verb === 'view' || p.can('server.interact');
-        const sheet = this.sim.character(p.grant.account, allowed ? verb : 'view', id, uid);
+        const sheet = this.sim.character(p.grant.account, allowed ? (verb as Verb) : 'view', id, uid, intent);
         if (!allowed) sheet.error = 'Missing server.interact permission';
         p.sendControl(JSON.stringify({ op: 'character', sheet }));
         break;

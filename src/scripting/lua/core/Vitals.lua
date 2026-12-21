@@ -52,6 +52,17 @@ local function pushToActor(actorId)
     Vitals._channel:EmitTo(actor, "sync", { actorId = actor, values = readData(actor) })
 end
 
+local function entityFor(actor)
+    return resolveActor(actor):match("^npc:(.+)$") or ""
+end
+
+local function notifyHost(actor, poolId, kind, sourceId, amount)
+    if not (World and World._NotifyVitals and poolId) then return end
+    local id = resolveActor(actor)
+    local src = sourceId and tostring(sourceId) or ""
+    World._NotifyVitals(entityFor(id), id, poolId, Vitals.Get(id, poolId), Vitals.GetMax(id, poolId), kind or "set", src, tonumber(amount) or 0)
+end
+
 function Vitals.GetScope() return Vitals._scope end
 
 function Vitals.RegisterPool(spec)
@@ -97,6 +108,8 @@ function Vitals.GetSnapshot(actorId)
     return out
 end
 
+Vitals.GetAll = Vitals.GetSnapshot
+
 function Vitals.IsDead(actorId)
     for id, pool in pairs(Vitals._pools) do
         if pool.isHealth and Vitals.Get(actorId, id) <= 0 then return true end
@@ -104,7 +117,7 @@ function Vitals.IsDead(actorId)
     return false
 end
 
-function Vitals.Set(actorId, poolId, value)
+function Vitals.Set(actorId, poolId, value, quiet)
     if not Session.IsAuthoritative() then return Vitals.Get(actorId, poolId) end
     local actor = resolveActor(actorId)
     local maxVal = Vitals.GetMax(actor, poolId)
@@ -118,6 +131,9 @@ function Vitals.Set(actorId, poolId, value)
         Session.Dispatch("game.vitals.changed", {
             actorId = actor, poolId = poolId, oldValue = oldVal, newValue = nextVal, max = maxVal,
         }, false)
+        if not quiet then
+            notifyHost(actor, poolId, "set", nil, nextVal - oldVal)
+        end
     end
     return nextVal
 end
@@ -150,13 +166,17 @@ function Vitals.Damage(actorId, amount, opts)
         return false, ctx.reason or "cancelled"
     end
     local prev = Vitals.Get(actor, poolId)
-    local nextVal = Vitals.Set(actor, poolId, prev - ctx.amount)
+    local nextVal = Vitals.Set(actor, poolId, prev - ctx.amount, true)
     local applied = prev - nextVal
     Session.Dispatch("game.vitals.damaged", {
         actorId = actor, poolId = poolId, amount = applied, source = ctx.source, damageType = ctx.damageType,
     }, false)
-    if prev > 0 and nextVal <= 0 and Vitals._pools[poolId].isHealth then
+    local killed = prev > 0 and nextVal <= 0 and Vitals._pools[poolId].isHealth
+    if killed then
         Session.Dispatch("game.vitals.died", { actorId = actor, source = ctx.source, damageType = ctx.damageType }, false)
+        notifyHost(actor, poolId, "death", ctx.source, applied)
+    else
+        notifyHost(actor, poolId, "damage", ctx.source, applied)
     end
     return true, applied
 end
@@ -174,9 +194,10 @@ function Vitals.Heal(actorId, amount, opts)
         return false, ctx.reason or "cancelled"
     end
     local prev = Vitals.Get(actor, poolId)
-    local nextVal = Vitals.Set(actor, poolId, prev + ctx.amount)
+    local nextVal = Vitals.Set(actor, poolId, prev + ctx.amount, true)
     local applied = nextVal - prev
     Session.Dispatch("game.vitals.healed", { actorId = actor, poolId = poolId, amount = applied, source = ctx.source }, false)
+    notifyHost(actor, poolId, "heal", ctx.source, applied)
     return true, applied
 end
 
@@ -196,7 +217,10 @@ function Vitals.Respawn(actorId, opts, callback)
     if not Session.Dispatch("game.vitals.before_respawn", ctx, true) then
         return false, ctx.reason or "cancelled"
     end
-    for id in pairs(Vitals._pools) do Vitals.Set(actor, id, Vitals.GetMax(actor, id)) end
+    for id in pairs(Vitals._pools) do
+        Vitals.Set(actor, id, Vitals.GetMax(actor, id), true)
+        notifyHost(actor, id, "revive", actor, Vitals.GetMax(actor, id))
+    end
     if ctx.spawn and Net and Net.Teleport then Net.Teleport(actor, ctx.spawn.x, ctx.spawn.z) end
     Session.Dispatch("game.vitals.respawned", { actorId = actor, spawn = ctx.spawn }, false)
     if type(callback) == "function" then callback(actor) end

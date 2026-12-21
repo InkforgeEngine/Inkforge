@@ -6,12 +6,19 @@ import {
   type Sheet,
   type Verb,
 } from './gameplay/catalog';
+import {
+  applyLibraries,
+  librariesFor,
+  type DialogueView,
+  type JournalView,
+} from './gameplay/library';
+import { heightfieldLos } from './gameplay/los';
 import type { EngineBridge } from '../scripting/runtime';
 import { walk, advance } from './movement';
 import type { Network } from '../../Server/packages/shared/network';
-import { interactionRadius } from '../../Server/packages/shared/protocol';
+import { interactionRadius, type CharacterIntent } from '../../Server/packages/shared/protocol';
 import { localClock } from '../scripting/clock';
-import { SceneData, entity, type Entity, type InteractionAction, type Script, type Value } from './scene';
+import { SceneData, entity, uid, type Entity, type InteractionAction, type Script, type Value } from './scene';
 import type { Zone, Destination } from './world';
 import type { Point } from './terrain';
 import { PlayerDataStore, type PlayerDataScope } from './gameplay/playerData';
@@ -41,6 +48,67 @@ export interface InteractionOption {
   worldPos: Point;
 }
 
+export type ActorVitalsEvent = {
+  entityId: string;
+  actorId: string;
+  poolId: string;
+  current: number;
+  max: number;
+  kind: string;
+  sourceId: string;
+  amount: number;
+};
+
+export type FeedbackEvent = {
+  text: string;
+  kind?: string;
+  x?: number;
+  y?: number;
+  z?: number;
+  actorId?: string;
+};
+
+export type AudioEvent = {
+  frequency: number;
+  duration: number;
+  type?: OscillatorType;
+  volume?: number;
+  maxDistance?: number;
+  x?: number;
+  y?: number;
+  z?: number;
+};
+
+export type HudConfig = {
+  vitals?: boolean;
+  target?: boolean;
+  feedback?: boolean;
+  dialogue?: boolean;
+  journal?: boolean;
+  hotbar?: boolean;
+  interactions?: boolean;
+};
+
+type ActiveAnim = {
+  clip: string;
+  elapsed: number;
+  duration: number;
+  loop: boolean;
+  markers: { time: number; name: string; fired: boolean }[];
+};
+
+type SpawnPrefabOptions = {
+  x?: number;
+  y?: number;
+  z?: number;
+  yaw?: number;
+  parent?: string;
+  name?: string;
+  faction?: string;
+  tags?: string[];
+  persistent?: boolean;
+};
+
 /** Authority is supplied by the host, independently of catalog or ownership. */
 export interface ExecutionContext {
   side: SimulationSide;
@@ -50,7 +118,7 @@ export interface ExecutionContext {
   hasRole?: (account: string, role: string) => boolean;
   clock?: typeof localClock;
   playerInfo?: (account: string) => Point | undefined;
-  getPlayers?: () => { actorId: string; position: Vec3 }[];
+  getPlayers?: () => { actorId: string; position: Vec3; yaw?: number }[];
   teleport?: (account: string, x: number, z: number) => void;
   travel?: (account: string, key: string) => void;
   approveProject?: (id: string, s: Script) => boolean;
@@ -61,6 +129,13 @@ export interface ExecutionContext {
   stdlibModules?: Record<string, string>;
   onNpcSpeak?: (evt: NpcDialogueSpokenEvent) => void;
   initialNpcState?: Record<string, SavedNpcState>;
+  projectWorld?: (x: number, y: number, z: number) => { x: number; y: number; visible: boolean } | undefined;
+  onActorVitals?: (evt: ActorVitalsEvent) => void;
+  onFeedback?: (evt: FeedbackEvent) => void;
+  onAudio?: (evt: AudioEvent) => void;
+  onDialogueView?: (actorId: string, view: DialogueView | null) => void;
+  onJournalView?: (actorId: string, view: JournalView) => void;
+  onHudConfig?: (cfg: HudConfig) => void;
 }
 
 function scriptRunsOnSide(script: Script, side: SimulationSide): boolean {
@@ -88,6 +163,11 @@ export class Simulation {
   readonly playerData: PlayerDataStore;
   readonly gameKeys: GameKeyStore;
   readonly ai: AiSimulationManager;
+  readonly actorVitals = new Map<string, Record<string, { current: number; max: number }>>();
+  readonly transientEntities = new Set<string>();
+  hudConfig: HudConfig = {};
+  private factions = new Map<string, Set<string>>();
+  private activeAnimations = new Map<string, ActiveAnim>();
   private rpgCatalog?: Catalog;
   private triggers = new Set<string>();
   private pending = new Set<string>();
@@ -116,12 +196,27 @@ export class Simulation {
     spawn = zone.spawns.start,
     readonly context: ExecutionContext = { side: 'standalone' },
   ) {
+    const remembered = librariesFor(zone);
+    if (remembered?.length) {
+      this.zone = applyLibraries(zone, remembered);
+      zone = this.zone;
+    }
     this.player = {
       ...spawn,
       y: Math.max(zone.environment.water - 0.65, zone.terrain.sample(spawn.x, spawn.z)?.y ?? spawn.y),
     };
     this.playerData = context.playerData ?? new PlayerDataStore();
     this.gameKeys = context.gameKeys ?? new GameKeyStore();
+    for (const [fac, hostiles] of Object.entries(zone.factions ?? {})) {
+      const k = fac.trim().toLowerCase();
+      if (!k) continue;
+      let set = this.factions.get(k);
+      if (!set) this.factions.set(k, (set = new Set()));
+      for (const h of hostiles) {
+        const hk = h.trim().toLowerCase();
+        if (hk) set.add(hk);
+      }
+    }
     this.scene = new SceneData(zone.entities);
     if (context.side === 'server') this.scene.changed.clear();
 
@@ -375,11 +470,202 @@ export class Simulation {
     return this.ai.exportState();
   }
 
-  character(actor: string, verb: Verb = 'view', id = '', uid = ''): Sheet {
+  character(actor: string, verb: Verb = 'view', id = '', uid = '', intent?: CharacterIntent): Sheet {
     if (!this.isAuthoritative || this.disposed) throw Error('Character unavailable');
-    const raw = this.dispatch('character', actor, verb, id, uid);
+    const raw = this.dispatch('character', actor, verb, id, uid, JSON.stringify(intent ?? {}));
     if (!raw) throw Error('Character module unavailable');
     return JSON.parse(raw);
+  }
+
+  dialogueStart(actorId: string, conversationId: string, entityId = ''): boolean {
+    if (!this.isAuthoritative || this.disposed) return false;
+    return Boolean(this.dispatch('dialogue_start', actorId, conversationId, entityId));
+  }
+
+  dialogueChoose(actorId: string, choiceId: string): boolean {
+    if (!this.isAuthoritative || this.disposed) return false;
+    return Boolean(this.dispatch('dialogue_choose', actorId, choiceId));
+  }
+
+  dialogueClose(actorId: string): boolean {
+    if (!this.isAuthoritative || this.disposed) return false;
+    return Boolean(this.dispatch('dialogue_close', actorId));
+  }
+
+  journalSync(actorId: string): boolean {
+    if (!this.isAuthoritative || this.disposed) return false;
+    return Boolean(this.dispatch('journal_sync', actorId));
+  }
+
+  private isFactionHostile(a?: string, b?: string): boolean {
+    const ka = a?.trim().toLowerCase();
+    const kb = b?.trim().toLowerCase();
+    if (!ka || !kb || ka === kb) return false;
+    return Boolean(this.factions.get(ka)?.has(kb));
+  }
+
+  private spawnPrefab(prefabId: string, opts: SpawnPrefabOptions): string | undefined {
+    if (!this.isAuthoritative) return undefined;
+    const prefab = this.zone.prefabs[prefabId];
+    if (!prefab?.nodes?.length) return undefined;
+    const idMap = new Map<string, string>();
+    for (const node of prefab.nodes) idMap.set(node.id, uid());
+    const rootOldIds = new Set(
+      prefab.nodes.filter((n) => !n.parent || !idMap.has(n.parent)).map((n) => n.id),
+    );
+    const hasCoords = Number.isFinite(opts.x) || Number.isFinite(opts.z);
+    const baseY = (() => {
+      if (Number.isFinite(opts.y)) return opts.y!;
+      if (hasCoords) {
+        const s = this.zone.terrain.sample(opts.x ?? 0, opts.z ?? 0);
+        return s ? Math.max(s.y, this.zone.environment.water - 0.65) : 0;
+      }
+      return 0;
+    })();
+    const spawned: Entity[] = prefab.nodes.map((src) => {
+      const cloned = structuredClone(src);
+      const newId = idMap.get(src.id)!;
+      const isRoot = rootOldIds.has(src.id);
+      cloned.id = newId;
+      cloned.prefab = prefabId;
+      cloned.parent = src.parent && idMap.has(src.parent) ? idMap.get(src.parent) : isRoot ? opts.parent : undefined;
+      if (isRoot) {
+        if (opts.name) cloned.name = opts.name;
+        if (opts.faction) cloned.faction = opts.faction;
+        if (opts.tags?.length) {
+          const merged = [...(cloned.tags ?? [])];
+          for (const t of opts.tags) {
+            if (!merged.some((x) => x.toLowerCase() === t.toLowerCase())) merged.push(t);
+          }
+          cloned.tags = merged;
+        }
+        if (hasCoords) {
+          cloned.transform.x += opts.x ?? 0;
+          cloned.transform.y = Number.isFinite(opts.y) ? opts.y! : baseY + cloned.transform.y;
+          cloned.transform.z += opts.z ?? 0;
+        }
+        if (Number.isFinite(opts.yaw)) cloned.transform.yaw = opts.yaw!;
+      }
+      if (cloned.npc && this.rpgCatalog?.npcs[cloned.npc]?.tags?.length) {
+        const merged = [...(cloned.tags ?? [])];
+        for (const t of this.rpgCatalog.npcs[cloned.npc].tags!) {
+          if (!merged.some((x) => x.toLowerCase() === t.toLowerCase())) merged.push(t);
+        }
+        cloned.tags = merged;
+      }
+      cloned.wires = (cloned.wires ?? []).map((w) => ({
+        ...w,
+        target: idMap.get(w.target) ?? w.target,
+      }));
+      cloned.interactive =
+        cloned.interactive ||
+        cloned.scripts.length > 0 ||
+        (cloned.interactions?.length ?? 0) > 0 ||
+        !!cloned.npc;
+      if (!opts.persistent) this.transientEntities.add(newId);
+      return cloned;
+    });
+
+    const prevChanged = new Set(this.scene.changed);
+    this.zone.entities.push(...spawned);
+    this.scene = new SceneData(this.zone.entities);
+    if (this.context.side === 'server') {
+      this.scene.changed.clear();
+      for (const id of prevChanged) if (this.scene.nodes.has(id)) this.scene.changed.add(id);
+    }
+    for (const e of spawned) this.scene.changed.add(e.id);
+
+    const spawnedScripted: string[] = [];
+    for (const e of spawned) {
+      if (e.npc && this.rpgCatalog?.npcs[e.npc]) {
+        this.dispatch('npc_join', e.id, e.npc);
+      }
+      if (e.scripts.length || e.wires.length) {
+        this.scripted.push(e.id);
+        spawnedScripted.push(e.id);
+      }
+      for (const a of e.scripts) {
+        const s = this.zone.scripts[a.script];
+        if (!s) {
+          this.log(e.name + ' · Missing ' + a.script);
+          continue;
+        }
+        if ((s.kind ?? 'behaviour') !== 'behaviour') continue;
+        if (!scriptRunsOnSide(s, this.context.side)) continue;
+        const restricted = !!(s.profile === 'restricted' || e.build || this.zone.imports?.[a.script]);
+        if (!restricted && this.context.approveProject && !this.context.approveProject(a.script, s)) continue;
+        if (restricted && !this.context.allowRestricted?.(a.script, s, e)) continue;
+        const props = { ...s.defaults, ...a.props };
+        if (
+          restricted &&
+          Object.values(props).some((v) => !['boolean', 'string', 'number'].includes(typeof v))
+        )
+          continue;
+        this.dispatch(
+          'attach',
+          e.id,
+          a.script,
+          s.source,
+          restricted ? undefined : props,
+          restricted,
+          ...(restricted ? Object.entries(props).flat() : []),
+        );
+      }
+      for (const w of e.wires) {
+        const target = this.scene.nodes.get(w.target);
+        if (
+          e.build &&
+          (target?.build?.space !== e.build.space || target.build.creator !== e.build.creator)
+        )
+          continue;
+        this.dispatch('wire', e.id, w.signal, w.target, w.method);
+      }
+    }
+    this.ai.syncEntities();
+    for (const id of spawnedScripted) this.dispatch('ready', id);
+    for (const id of spawnedScripted) {
+      if (this.scene.enabled.has(id)) {
+        this.enabled.add(id);
+        this.dispatch('enable', id, true);
+      }
+    }
+    this.count = this.dispatch('count');
+    const rootNode = spawned.find((n) => rootOldIds.has([...idMap.entries()].find(([, v]) => v === n.id)?.[0] ?? '')) ?? spawned[0];
+    return rootNode?.id;
+  }
+
+  private resolveActorPos(actorId: string): Point | undefined {
+    const npcEntityId = actorId.startsWith('npc:') ? actorId.slice(4) : undefined;
+    if (npcEntityId && this.scene.nodes.has(npcEntityId)) {
+      return this.scene.position(npcEntityId);
+    }
+    if (this.scene.nodes.has(actorId)) {
+      return this.scene.position(actorId);
+    }
+    if (this.context.playerInfo) {
+      const p = this.context.playerInfo(actorId);
+      if (p) return p;
+    }
+    const found = this.context.getPlayers?.().find((pl) => pl.actorId === actorId);
+    if (found) return { x: found.position.x, y: found.position.y, z: found.position.z };
+    if (this.context.side === 'standalone') {
+      const local = this.context.localActorId ?? 'player:local';
+      if (!actorId || actorId === local || actorId === 'player') return { ...this.player };
+    }
+    return undefined;
+  }
+
+  private resolveActorYawDeg(actorId: string): number {
+    const npcEntityId = actorId.startsWith('npc:') ? actorId.slice(4) : undefined;
+    if (npcEntityId && this.scene.nodes.has(npcEntityId)) {
+      return this.scene.nodes.get(npcEntityId)!.transform.yaw;
+    }
+    if (this.scene.nodes.has(actorId)) {
+      return this.scene.nodes.get(actorId)!.transform.yaw;
+    }
+    const found = this.context.getPlayers?.().find((pl) => pl.actorId === actorId);
+    if (found && Number.isFinite(found.yaw)) return (found.yaw! * 180) / Math.PI;
+    return 0;
   }
 
   private api = (op: string, id: string, ...args: any[]): unknown => {
@@ -447,6 +733,11 @@ export class Simulation {
         return e?.parent;
       case 'child':
         return s.child(id, a);
+      case 'children': {
+        const list: string[] = [];
+        for (const node of s.nodes.values()) if (node.parent === id) list.push(node.id);
+        return JSON.stringify(list);
+      }
       case 'position':
         return s.nodes.has(id)
           ? s.position(id)
@@ -461,6 +752,336 @@ export class Simulation {
           if (s.nodes.has(id)) s.refresh(id);
         }
         break;
+      case 'get_yaw':
+        return e?.transform.yaw ?? 0;
+      case 'set_yaw':
+        if (e && Number.isFinite(a)) {
+          e.transform.yaw = a;
+          if (s.nodes.has(id)) s.refresh(id);
+        }
+        break;
+      case 'face_point':
+        if (e && Number.isFinite(a) && Number.isFinite(c)) {
+          const pos = s.nodes.has(id) ? s.position(id) : e.transform;
+          const dx = a - pos.x;
+          const dz = c - pos.z;
+          if (Math.hypot(dx, dz) > 0.001) {
+            e.transform.yaw = (Math.atan2(dx, dz) * 180) / Math.PI;
+            if (s.nodes.has(id)) s.refresh(id);
+          }
+          return e.transform.yaw;
+        }
+        return e?.transform.yaw ?? 0;
+      case 'face_entity':
+        if (e && typeof a === 'string' && s.nodes.has(a)) {
+          const pos = s.nodes.has(id) ? s.position(id) : e.transform;
+          const other = s.position(a);
+          const dx = other.x - pos.x;
+          const dz = other.z - pos.z;
+          if (Math.hypot(dx, dz) > 0.001) {
+            e.transform.yaw = (Math.atan2(dx, dz) * 180) / Math.PI;
+            if (s.nodes.has(id)) s.refresh(id);
+          }
+          return e.transform.yaw;
+        }
+        return e?.transform.yaw ?? 0;
+      case 'faction_get':
+        return e?.faction;
+      case 'faction_set':
+        if (e && this.isAuthoritative) {
+          const nextFac = typeof a === 'string' && a.trim() ? a.trim() : undefined;
+          e.faction = nextFac;
+          if (s.nodes.has(id)) s.changed.add(id);
+          return true;
+        }
+        return false;
+      case 'faction_set_hostile':
+        if (this.isAuthoritative && typeof a === 'string' && typeof b === 'string') {
+          const ka = a.trim().toLowerCase();
+          const kb = b.trim().toLowerCase();
+          if (!ka || !kb) return false;
+          let set = this.factions.get(ka);
+          if (!set) this.factions.set(ka, (set = new Set()));
+          if (c !== false) set.add(kb);
+          else set.delete(kb);
+          return true;
+        }
+        return false;
+      case 'faction_is_hostile':
+        return this.isFactionHostile(typeof a === 'string' ? a : undefined, typeof b === 'string' ? b : undefined);
+      case 'anim_play': {
+        if (!e || typeof a !== 'string' || !a.trim()) return false;
+        const clip = a.trim();
+        const opts = safeJsonParse<{
+          loop?: boolean;
+          duration?: number;
+          markers?: { time: number; name: string }[];
+        }>(b) ?? {};
+        e.clip = clip;
+        if (s.nodes.has(id)) s.changed.add(id);
+        const duration = Number.isFinite(opts.duration) && opts.duration! > 0 ? opts.duration! : 0;
+        const markers = Array.isArray(opts.markers)
+          ? opts.markers
+              .filter((m) => m && Number.isFinite(m.time) && typeof m.name === 'string')
+              .map((m) => ({ time: Math.max(0, m.time), name: m.name, fired: false }))
+          : [];
+        if (duration > 0 || markers.length > 0) {
+          this.activeAnimations.set(id, {
+            clip,
+            elapsed: 0,
+            duration: duration > 0 ? duration : Math.max(0.05, ...markers.map((m) => m.time)) + 0.05,
+            loop: opts.loop === true,
+            markers,
+          });
+        } else {
+          this.activeAnimations.delete(id);
+        }
+        return true;
+      }
+      case 'anim_stop':
+        if (!e) return false;
+        this.activeAnimations.delete(id);
+        e.clip = undefined;
+        if (s.nodes.has(id)) s.changed.add(id);
+        return true;
+      case 'world_query': {
+        const opts = safeJsonParse<{
+          x?: number;
+          y?: number;
+          z?: number;
+          radius?: number;
+          faction?: string;
+          hostileTo?: string;
+          tag?: string;
+          npc?: string;
+          kind?: 'entity' | 'player' | 'all';
+          excludeId?: string;
+          limit?: number;
+        }>(a) ?? {};
+        const ox = Number.isFinite(opts.x) ? opts.x! : this.player.x;
+        const oy = Number.isFinite(opts.y) ? opts.y! : this.player.y;
+        const oz = Number.isFinite(opts.z) ? opts.z! : this.player.z;
+        const radius = Number.isFinite(opts.radius) && opts.radius! > 0 ? opts.radius! : 12;
+        const kindFilter = opts.kind ?? 'entity';
+        const tagLow = opts.tag?.toLowerCase();
+        const facLow = opts.faction?.toLowerCase();
+        const out: Record<string, unknown>[] = [];
+        if (kindFilter === 'entity' || kindFilter === 'all') {
+          for (const eid of s.spatial.near(ox, oz, radius)) {
+            if (!s.enabled.has(eid) || eid === opts.excludeId) continue;
+            const node = s.nodes.get(eid);
+            if (!node) continue;
+            const pos = s.position(eid);
+            const dist = Math.hypot(pos.x - ox, pos.y - oy, pos.z - oz);
+            if (dist > radius) continue;
+            if (facLow && node.faction?.toLowerCase() !== facLow) continue;
+            if (opts.hostileTo && !this.isFactionHostile(opts.hostileTo, node.faction)) continue;
+            if (opts.npc && node.npc !== opts.npc) continue;
+            if (tagLow && !node.tags?.some((t) => t.toLowerCase() === tagLow)) continue;
+            out.push({
+              id: eid,
+              kind: 'entity',
+              name: node.name,
+              x: pos.x,
+              y: pos.y,
+              z: pos.z,
+              distance: dist,
+              faction: node.faction,
+              npc: node.npc,
+              tags: node.tags ?? [],
+              actorId: node.npc ? 'npc:' + eid : undefined,
+            });
+          }
+        }
+        if (kindFilter === 'player' || kindFilter === 'all') {
+          const players = this.context.getPlayers
+            ? this.context.getPlayers()
+            : this.context.side === 'standalone'
+              ? [{ actorId: this.context.localActorId ?? 'player:local', position: { ...this.player } }]
+              : [];
+          for (const pl of players) {
+            if (pl.actorId === opts.excludeId) continue;
+            const dist = Math.hypot(pl.position.x - ox, pl.position.y - oy, pl.position.z - oz);
+            if (dist > radius) continue;
+            out.push({
+              id: pl.actorId,
+              actorId: pl.actorId,
+              kind: 'player',
+              x: pl.position.x,
+              y: pl.position.y,
+              z: pl.position.z,
+              distance: dist,
+            });
+          }
+        }
+        out.sort((l, r) => (l.distance as number) - (r.distance as number));
+        const limit = Number.isFinite(opts.limit) && opts.limit! > 0 ? Math.floor(opts.limit!) : 64;
+        return JSON.stringify(out.slice(0, limit));
+      }
+      case 'world_los': {
+        const [fx, fy, fz, tx, ty, tz, clearance] = args;
+        if (![fx, fy, fz, tx, ty, tz].every(Number.isFinite)) return false;
+        const from = { x: fx, y: fy, z: fz };
+        const to = { x: tx, y: ty, z: tz };
+        if (!heightfieldLos(this.zone.terrain, from, to, Number.isFinite(clearance) ? clearance : 0.4)) {
+          return false;
+        }
+        const dx = tx - fx;
+        const dy = ty - fy;
+        const dz = tz - fz;
+        const lenSq = dx * dx + dy * dy + dz * dz;
+        if (lenSq > 1e-4) {
+          const midX = (fx + tx) * 0.5;
+          const midZ = (fz + tz) * 0.5;
+          const halfLen = Math.sqrt(lenSq) * 0.5 + 2;
+          for (const cid of s.spatial.near(midX, midZ, halfLen)) {
+            const node = s.nodes.get(cid);
+            if (!node?.collider || !s.enabled.has(cid)) continue;
+            const pos = s.position(cid);
+            const r = node.collider * s.world.get(cid)!.getMaxScaleOnAxis();
+            const dFrom = Math.hypot(pos.x - fx, pos.z - fz);
+            const dTo = Math.hypot(pos.x - tx, pos.z - tz);
+            if (dFrom <= r + 0.5 || dTo <= r + 0.5) continue;
+            const t = Math.max(0, Math.min(1, ((pos.x - fx) * dx + (pos.y - fy) * dy + (pos.z - fz) * dz) / lenSq));
+            const px = fx + dx * t;
+            const py = fy + dy * t;
+            const pz = fz + dz * t;
+            if (Math.hypot(pos.x - px, pos.y - py, pos.z - pz) < r) return false;
+          }
+        }
+        return true;
+      }
+      case 'actor_pos': {
+        const pos = this.resolveActorPos(String(a ?? ''));
+        return pos ? JSON.stringify(pos) : undefined;
+      }
+      case 'actor_facing':
+        return this.resolveActorYawDeg(String(a ?? ''));
+      case 'world_project': {
+        if (!this.context.projectWorld || ![a, b, c].every(Number.isFinite)) return undefined;
+        const proj = this.context.projectWorld(a, b, c);
+        return proj ? JSON.stringify(proj) : undefined;
+      }
+      case 'spawn_prefab': {
+        const opts = safeJsonParse<SpawnPrefabOptions>(b) ?? {};
+        return this.spawnPrefab(String(a ?? ''), opts);
+      }
+      case 'dialogue_def': {
+        const def = this.zone.dialogue?.conversations[String(a ?? '')];
+        return def ? JSON.stringify(def) : undefined;
+      }
+      case 'narrative_defs':
+        return JSON.stringify(this.zone.narrative?.entries ?? {});
+      case 'encounter_def': {
+        const def = this.zone.encounters?.[String(a ?? '')];
+        return def ? JSON.stringify(def) : undefined;
+      }
+      case 'actor_vitals': {
+        const [entityId, actorId, poolId, current, max, kind, sourceId, amount] = [
+          id,
+          String(a ?? ''),
+          String(b ?? ''),
+          Number(c) || 0,
+          Number(d) || 0,
+          String(f ?? 'set'),
+          String(g ?? ''),
+          Number(args[6]) || 0,
+        ];
+        if (!actorId || !poolId) break;
+        let bucket = this.actorVitals.get(actorId);
+        if (!bucket) this.actorVitals.set(actorId, (bucket = {}));
+        bucket[poolId] = { current, max };
+        if (entityId) {
+          const ag = this.ai.getAgent(entityId);
+          if (ag && max > 0) ag.hpRatio = Math.min(1, Math.max(0, current / max));
+          if (this.isAuthoritative && (kind === 'damage' || kind === 'death')) {
+            const pos = s.nodes.has(entityId) ? s.position(entityId) : undefined;
+            if (pos) {
+              this.ai.emitStimulus(kind === 'death' ? 'actor_killed' : 'actor_damaged', {
+                worldPos: pos,
+                entityId,
+                actorId: sourceId || undefined,
+                targetId: actorId,
+                radius: 18,
+                intensity: kind === 'death' ? 1 : Math.min(1, Math.max(0.25, amount / Math.max(1, max))),
+                loud: kind === 'death',
+              });
+              if (kind === 'damage' && sourceId) {
+                this.ai.emitStimulus('combat_threat', {
+                  worldPos: pos,
+                  entityId,
+                  actorId: sourceId,
+                  targetId: actorId,
+                  radius: 18,
+                  intensity: 0.8,
+                });
+              }
+            }
+          }
+        }
+        this.context.onActorVitals?.({
+          entityId,
+          actorId,
+          poolId,
+          current,
+          max,
+          kind,
+          sourceId,
+          amount,
+        });
+        break;
+      }
+      case 'dialogue_emit': {
+        const view = safeJsonParse<DialogueView | null>(b) ?? null;
+        if (view && !Array.isArray(view.choices)) view.choices = [];
+        this.context.onDialogueView?.(String(a ?? ''), view);
+        break;
+      }
+      case 'journal_emit': {
+        const parsed = safeJsonParse<unknown>(b);
+        const view: JournalView = Array.isArray(parsed) ? (parsed as JournalView) : [];
+        this.context.onJournalView?.(String(a ?? ''), view);
+        break;
+      }
+      case 'audio_tone': {
+        const opts = safeJsonParse<{ type?: OscillatorType; volume?: number }>(c) ?? {};
+        this.context.onAudio?.({
+          frequency: Number(a) || 440,
+          duration: Number(b) || 0.15,
+          type: opts.type,
+          volume: opts.volume,
+        });
+        return true;
+      }
+      case 'audio_at': {
+        const [px, py, pz, freq, dur, rawOpts] = args;
+        const opts = safeJsonParse<{ type?: OscillatorType; volume?: number; maxDistance?: number }>(rawOpts) ?? {};
+        this.context.onAudio?.({
+          x: Number(px) || 0,
+          y: Number(py) || 0,
+          z: Number(pz) || 0,
+          frequency: Number(freq) || 440,
+          duration: Number(dur) || 0.15,
+          type: opts.type,
+          volume: opts.volume,
+          maxDistance: opts.maxDistance,
+        });
+        return true;
+      }
+      case 'gui_set_hud': {
+        const cfg = safeJsonParse<HudConfig>(a);
+        if (!cfg || typeof cfg !== 'object') return false;
+        this.hudConfig = { ...this.hudConfig, ...cfg };
+        this.context.onHudConfig?.(this.hudConfig);
+        return true;
+      }
+      case 'gui_get_hud':
+        return JSON.stringify(this.hudConfig);
+      case 'gui_feedback': {
+        const opts = safeJsonParse<Omit<FeedbackEvent, 'text'>>(b) ?? {};
+        this.context.onFeedback?.({ text: String(a ?? ''), ...opts });
+        return true;
+      }
       case 'get':
         if (
           e &&
@@ -764,15 +1385,6 @@ export class Simulation {
       let actions: InteractionAction[];
       if (n.interactions?.length) {
         actions = n.interactions;
-      } else if (n.npc) {
-        const role = catalog?.npcs[n.npc]?.ai?.role;
-        actions =
-          role === 'merchant'
-            ? [
-                { id: 'talk', label: 'Talk' },
-                { id: 'trade', label: 'Trade' },
-              ]
-            : [{ id: 'talk', label: 'Talk' }];
       } else if (n.transfer) {
         actions = [{ id: 'travel', label: 'Travel' }];
       } else {
@@ -811,10 +1423,11 @@ export class Simulation {
       this.context.interact(target, action);
     }
     if (target) {
+      const actor = this.context.localActorId ?? 'player:local';
       if (action !== undefined) {
-        this.emit(target, 'interacted', this.context.localActorId ?? 'player', action);
+        this.emit(target, 'interacted', actor, action);
       } else {
-        this.emit(target, 'interacted', this.context.localActorId ?? 'player');
+        this.emit(target, 'interacted', actor);
       }
     }
   }
@@ -830,6 +1443,10 @@ export class Simulation {
       for (const id of this.pending) for (const n of this.scene.branch(id)) removed.add(n.id);
       this.pending.clear();
       for (const id of [...removed].reverse()) {
+        this.transientEntities.delete(id);
+        this.activeAnimations.delete(id);
+        this.actorVitals.delete('npc:' + id);
+        this.dispatch('npc_leave', id);
         this.dispatch('remove', id);
         this.context.network?.remove(id);
       }
@@ -839,6 +1456,7 @@ export class Simulation {
       this.zone.entities = this.zone.entities.filter((n) => !removed.has(n.id)).concat(this.created);
       this.created = [];
       this.scene = new SceneData(this.zone.entities);
+      if (this.isAuthoritative) this.ai.syncEntities();
       if (this.context.side === 'server') {
         this.scene.changed.clear();
         for (const id of changed) if (this.scene.nodes.has(id)) this.scene.changed.add(id);
@@ -886,6 +1504,30 @@ export class Simulation {
       );
     }
     if (this.isAuthoritative) this.ai.tick(dt);
+    if (this.activeAnimations.size) {
+      for (const [id, anim] of [...this.activeAnimations]) {
+        if (!this.scene.nodes.has(id)) {
+          this.activeAnimations.delete(id);
+          continue;
+        }
+        anim.elapsed += dt;
+        for (const m of anim.markers) {
+          if (!m.fired && anim.elapsed >= m.time) {
+            m.fired = true;
+            this.dispatch('animation_marker', id, anim.clip, m.name);
+          }
+        }
+        if (anim.elapsed >= anim.duration) {
+          if (anim.loop) {
+            anim.elapsed %= anim.duration;
+            for (const m of anim.markers) m.fired = false;
+          } else {
+            this.activeAnimations.delete(id);
+            this.dispatch('animation_complete', id, anim.clip);
+          }
+        }
+      }
+    }
     const start = performance.now();
     (this.context.clock ?? localClock).tickClock(dt);
     this.dispatch('tick', true, dt);

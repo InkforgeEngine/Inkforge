@@ -1,6 +1,6 @@
 import type { Verb, Sheet } from '../engine/gameplay/catalog';
 import { can, type Access, type AccessRequest } from '../../Server/packages/shared/permissions';
-import { Network } from '../../Server/packages/shared/network';
+import { channel as encodeChannel, Network } from '../../Server/packages/shared/network';
 import type { MaintenanceRequest, WorldSummary } from '../../Server/packages/shared/authoring';
 import {
   Reader,
@@ -11,7 +11,9 @@ import {
   step,
   movement,
   readPlayer,
+  writeCharacter,
   socketURL,
+  type CharacterIntent,
   type Input,
   type Avatar,
   type Control,
@@ -229,8 +231,17 @@ export class Multiplayer {
   private timeout?: ReturnType<typeof setTimeout>;
   private buffered: Uint8Array<ArrayBuffer>[] = [];
   sheet?: Sheet;
-  character(verb: Verb = 'view', id = '', uid = '') {
-    if (this.ready) this.send(new Writer(Op.Character).str(verb, 16).str(id, 80).str(uid, 100).finish());
+  character(verb: Verb = 'view', id = '', uid = '', intent?: CharacterIntent) {
+    if (this.ready) this.send(writeCharacter(verb, id, uid, intent));
+  }
+  chooseDialogue(choiceId: string) {
+    if (this.ready) this.send(encodeChannel('ink:dialogue', 'choose', { choiceId }));
+  }
+  closeDialogue() {
+    if (this.ready) this.send(encodeChannel('ink:dialogue', 'close', {}));
+  }
+  requestJournalSync() {
+    if (this.ready) this.send(encodeChannel('ink:journal', 'sync', {}));
   }
   private ready = false;
 
@@ -290,7 +301,22 @@ export class Multiplayer {
           if (c.op === 'redirect') this.connect(c.route);
           else if (c.op === 'character') {
             this.sheet = c.sheet;
+            if (c.sheet.vitals) {
+              this.session.setActorVitals(c.sheet.actor, c.sheet.vitals);
+            }
             this.session.notify();
+          } else if (c.op === 'vitals') {
+            this.session.handleVitalsEvent(c.event);
+          } else if (c.op === 'feedback') {
+            this.session.handleFeedbackEvent(c.event);
+          } else if (c.op === 'audio') {
+            this.session.handleAudioEvent(c.event);
+          } else if (c.op === 'dialogue') {
+            this.session.setDialogueView(c.view);
+          } else if (c.op === 'journal') {
+            this.session.setJournalView(c.view);
+          } else if (c.op === 'hud') {
+            this.session.setHudConfig(c.config);
           } else if (c.op === 'zone')
             void this.load(ws, route.endpoint, c).catch((e) => {
               if (ws === this.ws) this.session.leave(String(e));

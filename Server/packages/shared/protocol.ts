@@ -1,9 +1,11 @@
 import type { Sheet } from '../../../src/engine/gameplay/catalog';
+import type { DialogueView, JournalView } from '../../../src/engine/gameplay/library';
+import type { ActorVitalsEvent, AudioEvent, FeedbackEvent, HudConfig } from '../../../src/engine/simulation';
 import type { Point } from '../../../src/engine/terrain';
 import type { Ref } from '../../../src/resources/catalog';
 import type { Access } from './permissions';
 export type Capabilities = Pick<Access, 'roles' | 'effective'>;
-export const version = 2;
+export const version = 3;
 export const step = 1 / 20;
 export const interactionRadius = 7;
 export const maxPacket = 16384;
@@ -26,6 +28,12 @@ export type Control =
   | { op: 'character'; sheet: Sheet }
   | { op: 'access'; capabilities: Capabilities }
   | { op: 'redirect'; route: Route }
+  | { op: 'vitals'; event: ActorVitalsEvent }
+  | { op: 'feedback'; event: FeedbackEvent }
+  | { op: 'audio'; event: AudioEvent }
+  | { op: 'dialogue'; view: DialogueView | null }
+  | { op: 'journal'; view: JournalView }
+  | { op: 'hud'; config: HudConfig }
   | {
       op: 'notice';
       kind: 'maintenance' | 'info';
@@ -202,6 +210,41 @@ export function readPlayer(r: Reader): Avatar {
   r.end();
   return p;
 }
+export type CharacterIntent = {
+  targetId?: string;
+  aim?: { x: number; y: number; z: number };
+  yaw?: number;
+};
+
+const INTENT_BYTES = 512;
+
+export function writeCharacter(verb: string, id: string, uid: string, intent?: CharacterIntent) {
+  const body = JSON.stringify(intent ?? {});
+  return new Writer(Op.Character)
+    .str(verb, 16)
+    .str(id, 80)
+    .str(uid, 100)
+    .str(body, INTENT_BYTES)
+    .finish();
+}
+
+export function readCharacter(r: Reader) {
+  const verb = r.str(16),
+    id = r.str(80),
+    uid = r.str(100),
+    raw = r.str(INTENT_BYTES);
+  r.end();
+  let intent: CharacterIntent = {};
+  if (raw) {
+    const parsed = JSON.parse(raw) as unknown;
+    check(parsed && typeof parsed === 'object' && !Array.isArray(parsed), 'Invalid character intent');
+    const rec = parsed as Record<string, unknown>;
+    check(!['__proto__', 'prototype', 'constructor'].some((k) => Object.hasOwn(rec, k)));
+    intent = parsed as CharacterIntent;
+  }
+  return { verb, id, uid, intent };
+}
+
 export function socketURL(origin: string, path: string) {
   const url = new URL(path, origin);
   check(['http:', 'https:'].includes(url.protocol));

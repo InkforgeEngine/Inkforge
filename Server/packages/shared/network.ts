@@ -77,8 +77,15 @@ export class Network {
     private channels: Record<string, string[]> = {},
     private changed?: (id: string, slot: number, name: string, value: Scalar) => void,
     private restore?: (id: string, slot: number, name: string) => Scalar | undefined,
+    private onSystemChannel?: (name: string, event: string, sender: string, data: unknown) => boolean,
   ) {
     nodes.forEach((e, i) => this.bind(e.id, i + 1));
+    if (side === 'server') {
+      this.allowChannel('ink:dialogue', 'choose');
+      this.allowChannel('ink:dialogue', 'close');
+      this.allowChannel('ink:journal', 'sync');
+      this.allowChannel('ink:vitals', 'request_sync');
+    }
   }
   bind(id: string, index: number) {
     check(!this.keys.has(index) && !this.ids.has(id));
@@ -201,6 +208,7 @@ export class Network {
         this.dispatch('response', request, data);
         return;
       }
+      if (this.onSystemChannel?.(name, event, sender, data)) return;
       this.dispatch('channel', name, event, sender, data, request);
       return;
     }
