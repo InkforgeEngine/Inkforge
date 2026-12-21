@@ -16,3 +16,5 @@ output/playwright/
 .neutralino/
 *.tmp
 output/
+.slim/deepwork/
+.slim/deepwork/
