@@ -22,6 +22,7 @@ materials:
     { ...defaults, width: 192, depth: 160 },
   );
   z.metadata.project = 'vale';
+  z.libraryRefs = ['vale:shared/library'];
   z.camera = { distance: 16, pitch: 7, yaw: 0, min: 3, max: 39 };
   z.environment.distance = 116;
   const t = z.terrain;
@@ -145,6 +146,23 @@ return Signal`,
   a.scripts = [{ script: 'Signal.lua', props: { label: 'West' } }];
   b.scripts = [{ script: 'Signal.lua', props: { label: 'East', lift: 1.7 } }];
   a.wires = [{ signal: 'changed', target: b.id, method: 'SetLit' }];
+  const mira = place('waypost', 82.5, 84.8, 0.92, 160);
+  mira.name = 'Warden Mira';
+  mira.npc = 'warden_mira';
+  mira.faction = 'vale';
+  mira.collider = 0.55;
+  mira.interactive = true;
+  mira.interactions = [{ id: 'talk', label: 'Talk to Mira' }];
+  mira.tags = ['vale', 'questgiver'];
+  mira.scripts = [{ script: 'vale_mira', props: {} }];
+  const ambush = entity('Briar Road Ambush', { x: 86, y: t.sample(86, 81)!.y, z: 81 });
+  ambush.trigger = 6;
+  ambush.scripts = [{ script: 'vale_encounter_trigger', props: {} }];
+  const roadPost = place('waypost', 91, 82, 0.72, -35);
+  roadPost.name = 'Road to Old Mill';
+  roadPost.interactive = true;
+  roadPost.interactions = [{ id: 'travel', label: 'Travel to Old Mill' }];
+  roadPost.transfer = { key: 'mill', zone: 'mill', spawn: 'start' };
   const spawns = entity('Spawns');
   const startSpawn = entity('start', { x: 82, y: t.sample(82, 90)!.y, z: 90 });
   startSpawn.spawn = 'start';
@@ -154,7 +172,7 @@ return Signal`,
   millSpawn.parent = spawns.id;
   const grove = entity('Woodland'),
     meadow = entity('Meadow');
-  z.entities.push(spawns, startSpawn, millSpawn, grove, meadow);
+  z.entities.push(ambush, spawns, startSpawn, millSpawn, grove, meadow);
   let k = 0;
   const random = () => hash(++k, 1, 456);
   for (let i = 0; i < 3500; i++) {
@@ -204,6 +222,59 @@ return Signal`,
     if (p.y > 0.7 && p.material !== 4 && Math.hypot(x - 82, j - 90) > 2)
       place(random() < 0.3 ? 'flowers' : 'grass', x, j, 0.58 + random(), random() * 360, meadow);
   }
+  syncLandmarks(z);
+  return z;
+}
+
+export function oldMill() {
+  const z = starter();
+  z.id = 'mill';
+  z.name = 'Old Mill';
+  z.libraryRefs = ['vale:shared/library'];
+  const t = z.terrain;
+  const keepNames = new Set([
+    'Windmill',
+    'Cottage',
+    'West signal',
+    'East signal',
+    'Woodland',
+    'Meadow',
+    'Spawns',
+    'start',
+  ]);
+  z.entities = z.entities.filter(
+    (e) =>
+      keepNames.has(e.name) ||
+      (e.parent && z.entities.some((p) => p.id === e.parent && (p.name === 'Woodland' || p.name === 'Meadow'))),
+  );
+  const startNode = z.entities.find((e) => e.spawn === 'start');
+  if (startNode) {
+    startNode.transform.x = 75.5;
+    startNode.transform.z = 84;
+    startNode.transform.y = t.sample(75.5, 84)!.y;
+  }
+  const miller = entity(
+    'Old Miller',
+    { x: 70.5, y: t.sample(70.5, 76.2)!.y, z: 76.2, yaw: 180, scale: 0.9 },
+    'waypost',
+  );
+  miller.npc = 'old_miller';
+  miller.faction = 'vale';
+  miller.collider = 0.55;
+  miller.interactive = true;
+  miller.interactions = [{ id: 'talk', label: 'Talk to Old Miller' }];
+  miller.tags = ['vale', 'villager'];
+  miller.scripts = [{ script: 'vale_miller', props: {} }];
+  const backPost = entity(
+    'Road to Amberwind',
+    { x: 71.5, y: t.sample(71.5, 80.5)!.y, z: 80.5, scale: 0.72, yaw: 145 },
+    'waypost',
+  );
+  backPost.interactive = true;
+  backPost.interactions = [{ id: 'travel', label: 'Return to Amberwind' }];
+  backPost.transfer = { key: 'amberwind', zone: 'amberwind', spawn: 'start' };
+  z.entities.push(miller, backPost);
+  z.transitions = {};
   syncLandmarks(z);
   return z;
 }

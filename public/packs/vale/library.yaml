@@ -1,0 +1,407 @@
+version: 1
+id: vale:shared/library
+name: Amberwind Vale Shared Content
+factions:
+  player:
+    - briar
+  vale:
+    - briar
+  briar:
+    - player
+    - vale
+scriptFiles:
+  vale_init:
+    file: scripts/init.lua
+    kind: init
+    audience: server
+  vale_strike:
+    file: scripts/strike.lua
+    kind: module
+    audience: server
+  vale_wolf:
+    file: scripts/wolf.lua
+    kind: behaviour
+    audience: server
+  vale_mira:
+    file: scripts/mira.lua
+    kind: behaviour
+    audience: server
+  vale_miller:
+    file: scripts/miller.lua
+    kind: behaviour
+    audience: server
+  vale_encounter_trigger:
+    file: scripts/encounter.lua
+    kind: behaviour
+    audience: server
+prefabFiles:
+  briar_wolf: prefabs/briar_wolf.prefab.yaml
+rpg: |
+  player:
+    class: warden
+    items:
+      duskblade: 1
+      helm: 1
+      pilgrim: 1
+      shield: 1
+      pendant: 1
+      boots: 1
+      ember: 5
+      tome: 1
+      shard: 12
+    equip: [helm, pilgrim, duskblade]
+  classes:
+    warden:
+      name: Warden
+      stats: { Vitality: 14, Might: 8, Agility: 6, Guard: 2 }
+      grants: [resolve, brace, cleave]
+  npcs:
+    vale_guard:
+      name: Vale Guard
+      description: Watchful patrol protecting the crossroads.
+      class: warden
+      stats: { Guard: 2 }
+      grants: [resolve]
+      items: { duskblade: 1, helm: 1, shield: 1 }
+      equip: [duskblade, helm, shield]
+      tags: [vale, guard]
+      ai:
+        enabled: true
+        role: guard
+        dialogueRole: guard
+        sightRadius: 22
+        hearingRadius: 30
+        moveSpeed: 3.4
+        decisionCooldown: 1.8
+        useBuiltInLocomotion: true
+        traitBiases: { courage: 20, patience: 10 }
+    warden_mira:
+      name: Warden Mira
+      description: Keeper of the western watch along the Briar Road.
+      class: warden
+      stats: { Insight: 5, Guard: 3 }
+      tags: [vale, questgiver]
+      ai:
+        enabled: true
+        role: guard
+        dialogueRole: leader
+        sightRadius: 20
+        hearingRadius: 26
+        moveSpeed: 1.0
+        decisionCooldown: 3.0
+        useBuiltInLocomotion: false
+        traitBiases: { courage: 15, patience: 20 }
+    old_miller:
+      name: Old Miller
+      description: Tends the creaking sails overlooking the eastern valley.
+      class: warden
+      stats: { Insight: 4 }
+      tags: [vale, villager]
+      ai:
+        enabled: true
+        role: villager
+        dialogueRole: elder
+        sightRadius: 16
+        hearingRadius: 22
+        moveSpeed: 1.0
+        decisionCooldown: 3.0
+        useBuiltInLocomotion: false
+        traitBiases: { patience: 20, teamwork: 15 }
+    wandering_merchant:
+      name: Wandering Merchant
+      description: Traveling trader carrying tonics and curios.
+      class: warden
+      stats: { Insight: 4 }
+      items: { pilgrim: 1, ember: 3 }
+      equip: [pilgrim]
+      tags: [vale, merchant]
+      ai:
+        enabled: true
+        role: merchant
+        dialogueRole: merchant
+        sightRadius: 16
+        hearingRadius: 24
+        moveSpeed: 2.8
+        decisionCooldown: 2.2
+        useBuiltInLocomotion: true
+        traitBiases: { greed: 15, teamwork: 15 }
+    briar_wolf:
+      name: Briar Wolf
+      description: A lean wolf prowling the road between Amberwind and the Old Mill.
+      stats: { Might: 6, Agility: 8, Vitality: 4 }
+      tags: [enemy, beast, briar]
+      ai:
+        enabled: true
+        role: beast
+        dialogueRole: none
+        sightRadius: 18
+        hearingRadius: 24
+        moveSpeed: 4.0
+        decisionCooldown: 1.2
+        useBuiltInLocomotion: true
+        traitBiases: { courage: 25 }
+  rarities:
+    common: { name: Common, color: "#b5bdc7", weight: 60, rolls: 0 }
+    rare: { name: Rare, color: "#69bbeb", weight: 30, rolls: 1 }
+    epic: { name: Epic, color: "#c5a0ff", weight: 10, rolls: 2 }
+  effects:
+    fortified: { name: Fortified, stats: { Guard: 4 } }
+    celerity: { name: Celerity, stats: { Agility: 6 } }
+    keen: { name: Keen, ranges: { Might: [2, 6] } }
+    fleet: { name: Fleet, ranges: { Agility: [1, 4] } }
+  powers:
+    resolve:
+      name: Iron Resolve
+      kind: feat
+      stats: { Vitality: 3 }
+      description: Stand steady in the face of danger.
+    brace:
+      name: Brace
+      kind: skill
+      effect: fortified
+      duration: 12
+      cooldown: 25
+      description: Raise your guard for 12 seconds.
+    step:
+      name: Windstep
+      kind: ability
+      effect: celerity
+      duration: 10
+      cooldown: 20
+      description: Call the wind to quicken your step.
+    cleave:
+      name: Warden Cleave
+      kind: ability
+      icon: engine:icons/sword
+      cooldown: 3
+      script: vale_strike
+      description: Deliver a sweeping strike against nearby foes along the road.
+    lore:
+      name: Lorekeeper
+      kind: feat
+      stats: { Insight: 5 }
+      description: Learn to read the inscriptions of the Vale.
+  items:
+    duskblade:
+      name: Duskblade
+      description: A light, single-edged sword tempered in the west forge.
+      icon: engine:icons/sword
+      equipSlot: mainHand
+      stats: { Might: 5 }
+      rarities: [rare, epic]
+      effects: [keen, fleet]
+      grants: [step]
+      script: vale_strike
+    helm:
+      name: Warden Helm
+      icon: engine:icons/helm
+      equipSlot: head
+      stats: { Guard: 2 }
+    pilgrim:
+      name: Pilgrim Coat
+      icon: engine:icons/coat
+      equipSlot: chest
+      stats: { Guard: 3 }
+    shield:
+      name: Briar Shield
+      icon: engine:icons/shield
+      equipSlot: offHand
+      stats: { Guard: 4 }
+    pendant:
+      name: Sunstone
+      icon: engine:icons/pendant
+      equipSlot: neck
+      stats: { Vitality: 2 }
+      rarities: [rare]
+      effects: [keen]
+    boots:
+      name: Trail Boots
+      icon: engine:icons/boots
+      equipSlot: feet
+      stats: { Agility: 2 }
+    ember:
+      name: Ember Tonic
+      icon: engine:icons/potion
+      description: Fortifies your guard for 20 seconds.
+      maxStack: 10
+      effect: fortified
+      duration: 20
+      consume: true
+    tome:
+      name: Book of Runes
+      icon: engine:icons/tome
+      description: Read to learn the Lorekeeper feat permanently.
+      teaches: lore
+      consume: true
+    shard:
+      name: Amber Shard
+      icon: engine:icons/shard
+      description: A warm crystal used in local crafts.
+      model: beacon
+      maxStack: 64
+    wolf_pelt:
+      name: Briar Wolf Pelt
+      icon: engine:icons/shield
+      description: Thick dark pelt taken from a wolf along the Briar Road.
+      maxStack: 10
+    warden_seal:
+      name: Warden Seal
+      icon: engine:icons/pendant
+      description: A bronze seal vouching that you cleared the Briar Road.
+      maxStack: 1
+dialogue:
+  conversations:
+    mira_watch:
+      speaker: Warden Mira
+      start: intro
+      nodes:
+        intro:
+          line: A briar wolf has been prowling the road to Old Mill. Will you clear it so the supply cart can pass?
+          choices:
+            - id: accept
+              text: I'll clear the Briar Road.
+              next: accepted
+              actions:
+                - { type: lore, id: quest.briar.accepted, value: true }
+                - { type: event, id: vale_briar_start }
+                - { type: signal, id: spawn_wolf }
+            - id: decline
+              text: Not right now.
+              end: true
+        accepted:
+          line: Follow the path just ahead. Bring back its pelt when the deed is done.
+          choices:
+            - id: leave
+              text: I'm on my way.
+              end: true
+    mira_return:
+      speaker: Warden Mira
+      start: status
+      nodes:
+        status:
+          line: Have you dealt with the wolf along the Briar Road?
+          choices:
+            - id: turn_in
+              text: The road is clear. Here is the wolf pelt.
+              next: rewarded
+              require:
+                item: wolf_pelt
+                itemCount: 1
+              actions:
+                - { type: take_item, id: wolf_pelt, count: 1 }
+                - { type: give_item, id: warden_seal, count: 1 }
+                - { type: give_item, id: ember, count: 2 }
+                - { type: lore, id: quest.briar.completed, value: true }
+                - { type: relationship, id: warden_mira, value: 3 }
+                - { type: event, id: vale_briar_complete }
+            - id: still_hunting
+              text: Not yet. I'll keep looking.
+              end: true
+        rewarded:
+          line: Take this Warden Seal and show it to the Old Miller up the road. He'll want to thank you personally.
+          choices:
+            - id: done
+              text: I'll head to Old Mill.
+              end: true
+    mira_after:
+      speaker: Warden Mira
+      start: done
+      nodes:
+        done:
+          line: The road to Old Mill is holding clear, thanks to you. Another wolf may slip down from the ridge if you want to keep watch.
+          choices:
+            - id: repeat
+              text: I'll patrol the road again.
+              next: restarted
+              actions:
+                - { type: callback, id: reset_briar_hunt }
+                - { type: signal, id: spawn_wolf }
+            - id: leave
+              text: Safe watch, Mira.
+              end: true
+        restarted:
+          line: Good hunting. Watch your footing near the bend.
+          choices:
+            - id: ok
+              text: I'll handle it.
+              end: true
+    miller_welcome:
+      speaker: Old Miller
+      start: greet
+      nodes:
+        greet:
+          line: Steady breeze today. Mind the sails if you're passing through from Amberwind.
+          choices:
+            - id: show_seal
+              text: Warden Mira sent me — the Briar Road is clear.
+              next: thanks
+              require:
+                loreKey: quest.briar.completed
+                item: warden_seal
+                itemCount: 1
+              actions:
+                - { type: lore, id: quest.mill.greeted, value: true }
+                - { type: relationship, id: old_miller, value: 2 }
+            - id: goodbye
+              text: Just passing through.
+              end: true
+        thanks:
+          line: By the stones, that's welcome news! Tell Mira the next flour wagon rolls at dawn.
+          choices:
+            - id: farewell
+              text: I'll let her know.
+              end: true
+narrative:
+  entries:
+    briar_hunt:
+      title: Clear the Briar Road
+      description: Warden Mira asked you to deal with a wolf stalking the road to Old Mill.
+      journal: true
+      repeatable: true
+      showWhen:
+        loreKey: quest.briar.accepted
+      objectives:
+        - id: slay_wolf
+          text: Defeat the Briar Wolf near the road
+          loreKey: quest.briar.slain
+        - id: collect_pelt
+          text: Obtain a Briar Wolf Pelt
+          item: wolf_pelt
+          itemCount: 1
+        - id: report_mira
+          text: Return to Warden Mira
+          loreKey: quest.briar.completed
+    mill_road:
+      title: Word for the Old Miller
+      description: Bring Warden Mira's seal along the eastern road to Old Mill.
+      journal: true
+      repeatable: false
+      showWhen:
+        loreKey: quest.briar.completed
+      objectives:
+        - id: speak_miller
+          text: Report to the Old Miller in Old Mill
+          loreKey: quest.mill.greeted
+    hidden_wolf_sighting:
+      title: Ridge Patrol Note
+      description: Internal tracking note not shown in player journals.
+      journal: false
+      showWhen:
+        loreKey: quest.briar.accepted
+      objectives:
+        - id: track
+          text: Hidden wolf sighting event
+          event: vale_briar_start
+encounters:
+  briar_ambush:
+    name: Briar Road Ambush
+    prefab: briar_wolf
+    count: 1
+    radius: 6
+    faction: briar
+    hostileTo:
+      - player
+      - vale
+    repeatable: true
+    cooldown: 5
+    lootTable: briar_wolf_loot

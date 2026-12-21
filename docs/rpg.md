@@ -129,6 +129,28 @@ During runtime and playtest, the bottom action hotbar provides **3 persistent la
 - Multiple actions (or multiple nearby entities) open a compact menu navigated with `↑`/`↓`, mouse hover, click, or `E`.
 - Configure static actions under **Scene → Inspector → Interactions**, or update them dynamically from Lua via `entity:SetInteractions({{ id = "toggle", label = "Extinguish" }})` and `entity:GetInteractions()`. The selected action ID is passed as the second argument to the entity's `"interacted"` signal both locally and over multiplayer.
 
+## Shared game libraries
+
+A realm containing multiple regions can share RPG definitions, Lua modules/behaviours, prefabs, factions, dialogue, narrative entries, and encounters via a **`GameLibrary`** (`version: 1`) mounted through Inkforge's existing namespaced `Resources` / `pack.yaml` / SHA-256 download cache infrastructure:
+
+- **Pack layout:** Place a `pack.yaml` (`format: 1`, namespaced `id`, string `revision`) declaring a `kind: library` resource pointing to `library.yaml` (or JSON). `library.yaml` supports `scriptFiles`, `prefabFiles`, `rpg`, `factions`, `dialogue`, `narrative`, and `encounters`.
+- **Sample pack:** `public/packs/vale/` (`vale:shared/library`) supplies the shared content for both **Amberwind Vale** (`public/starter.inkforge`) and **Old Mill** (`public/mill.inkforge`). Both zones store only `libraryRefs: ['vale:shared/library']` — no duplicated catalog bodies.
+- **Studio scope switcher:** Inside **F2 → RPG**, switch between **This Zone (Local)** and any attached shared library (or click **+ New shared library**). Remote authoring uses `GET /libraries`, `GET /libraries/:id`, and `PUT /libraries/:id`, reporting `affectedZones` and warning if online zones keep their active snapshot until reloaded.
+- **Zone attachment:** Manage attached `libraryRefs` in **F2 → Zone → Shared libraries**.
+- **Overrides & privacy:** Local zone definitions override shared definitions by ID. Server-only scripts (`audience: server`) and their prefab attachments are stripped automatically before libraries reach clients.
+- **Catalog integrity:** Limits support real catalogs (up to 8 MiB RPG YAML, 8,192 entries per group). Saved items whose definition IDs are removed remain intact in player inventories with a `diagnostic` message rather than being silently dropped.
+
+## Targeting, combat, factions, spawning, and presentation
+
+Engine primitives stay game-agnostic; creators implement combat rules, damage formulas, and encounters in Lua:
+
+- **Spatial & targeting:** `World.Query({ x, y, z, radius, faction, hostileTo, tag, npc, kind, limit })`, `World.Los(from, to, clearance)`, `World.GetActorPosition(actorId)`, `World.GetActorFacing(actorId)` (degrees), `World.Project(x, y, z)`. Action callbacks (`onUse`, `onAlternate`, `onActivate`) receive client `intent` (`targetId`, `aim`, `yaw`) as hints only alongside authoritative `position` and `yaw`.
+- **Factions & entity control:** `Factions.Set`, `Factions.Get`, `Factions.SetHostile`, `Factions.IsHostile` (seeded from `zone.factions`; empty by default). Entities expose `GetYaw`, `SetYaw`, `FacePoint`, `FaceEntity`, `GetFaction`, `SetFaction`, `GetChildren`, `PlayAnimation(clip, { loop, duration, markers })`, and `StopAnimation()`.
+- **Unified vitals & AI:** `Vitals.Damage` / `Heal` / `Set` / `Respawn` notify the host via `World._NotifyVitals`, keeping NPC AI `hpRatio` synchronized and emitting `actor_damaged`, `combat_threat`, and `actor_killed` stimuli. `Vitals.GetSnapshot` / `Vitals.GetAll` expose pools on `Character.Request`.
+- **Runtime prefabs:** `World.SpawnPrefab(prefabId, opts)` (alias `World.Spawn`) instantiates full hierarchies, transforms, meshes, colliders, triggers, lights, tags, affordances, `npc`, `ai`, `faction`, `interactions`, approved scripts with defaults/overrides, and remapped internal `wires`. Instances are transient by default (`persistent: true` opts in) and replicate via `Op.Node` / `Op.Destroy`.
+- **Dialogue & narrative journal:** `core.Dialogue` and `core.Journal` evaluate per-actor conversations, requirements (`loreKey`, `item`, `key`, `actorState`, `relationship`, custom `predicate`), actions (`lore`, `event`, `give_item`, `take_item`, `relationship`, `key`, `signal`, `callback`), and journal visibility (`journal: false` keeps background world events hidden). Author them in Studio under **F2 → RPG → Dialogue / Narrative / Encounters**.
+- **HUD, feedback, and audio:** `PlayHud` displays player vitals, target frame (`Tab` or click-to-target), world-projected floating damage/heal feedback, `1`–`9` conversation dialog, and the `J` journal drawer. Toggle stock panels from Lua with `GUI.SetHud({ vitals, target, feedback, dialogue, journal })`, show floating text with `GUI.Feedback(text, opts)`, and play sounds with `Audio.PlayTone` / `Audio.PlayAt(pos, freq, dur, opts)`.
+
 ## Persistence
 
-The server stores account character state and inventory in **realm** `PlayerData`. NPC character profiles and inventories use **world** `PlayerData`. Definitions live in each authored zone. Saving definitions does not regenerate existing gear, reset earned powers, or give starting items twice. **Playtest** creates a fresh character. See [remote maintenance](../Server/README.md#editing-a-connected-zone) to publish changes.
+The server stores account character state and inventory in **realm** `PlayerData`. NPC character profiles and inventories use **world** `PlayerData`. Local runtime saves `realm` and per-zone `world` `PlayerData` atomically to `playerdata.json` (or `localStorage`), swapping world scope on zone travel while keeping **Playtest** completely disposable. Shared definitions live in `GameLibrary` packs referenced via `libraryRefs`. Saving definitions does not regenerate existing gear, reset earned powers, or give starting items twice. See [remote maintenance](../Server/README.md#editing-a-connected-zone) to publish changes.

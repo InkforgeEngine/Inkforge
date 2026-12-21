@@ -1,0 +1,42 @@
+name: Briar Wolf
+nodes:
+  - id: briar_wolf_root
+    name: Briar Wolf
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 0.9
+    mesh: boulder
+    collider: 0.8
+    npc: briar_wolf
+    faction: briar
+    interactive: true
+    interactions:
+      - id: inspect
+        label: Inspect
+    tags:
+      - enemy
+      - beast
+      - briar
+    ai:
+      enabled: true
+      role: beast
+      dialogueRole: none
+      sightRadius: 18
+      hearingRadius: 24
+      moveSpeed: 4
+      decisionCooldown: 1.2
+      softmaxTemperature: 10
+      conspicuous: true
+      useBuiltInLocomotion: true
+      traitBiases:
+        courage: 25
+    scripts:
+      - script: vale_wolf
+        props: {}
+    wires: []

@@ -26,9 +26,9 @@ In Studio, press **F2** to open the editor. Select **West signal** and open **Lu
 
 ## Character and RPG authoring
 
-Press **C**, **I**, or **Esc → Character**. In Amberwind, select the Book of Runes and choose **Learn**. Open **Skills & feats** to see Lorekeeper listed as earned. Unequip Duskblade to see its Windstep grant disappear. Inspect the Amber Shard with **View model**.
+Press **C**, **I**, or **Esc → Character**. Press **J** for the **Journal**, and **Tab** (or click an NPC/enemy) to target. In Amberwind Vale, talk to **Warden Mira** (`E`) to accept **Clear the Briar Road**, fight the dynamically spawned **Briar Wolf** with **Duskblade** (`LMB` / `RMB`) or **Warden Cleave**, collect its pelt, turn it in for the **Warden Seal**, and travel to **Old Mill** to complete the dispatch with the **Old Miller**.
 
-In Studio use **F2 → RPG**. Search by title, description or ID, tick powers, then choose **Playtest** and press **C**. See the [RPG guide](docs/rpg.md) for loot rolls, NPCs, Lua callbacks and persistence.
+In Studio use **F2 → RPG**. Switch between **This Zone (Local)** and shared libraries (such as `vale:shared/library` from `public/packs/vale/`), and author **Items**, **Skills & feats**, **Effects**, **Rarities**, **Classes**, **NPC archetypes**, **Starting loadout**, **Dialogue**, **Narrative**, and **Encounters**. See the [RPG guide](docs/rpg.md) for shared libraries, targeting/combat primitives, runtime prefabs, dialogue, journal, HUD customization, and persistence.
 
 ## Host a multiplayer realm
 

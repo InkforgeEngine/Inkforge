@@ -62,7 +62,7 @@ On Linux:
 
 | Listener | Role |
 | --- | --- |
-| `127.0.0.1:7310` | Gateway HTTP API (`/register`, `/login`, `/me`, `/enter`, `/access`, `/health`) and `/control` WebSocket |
+| `127.0.0.1:7310` | Gateway HTTP API (`/register`, `/login`, `/me`, `/enter`, `/access`, `/worlds`, `/libraries`, `/health`) and `/control` WebSocket |
 | `127.0.0.1:7311` | West game server (`amberwind`, `mill`) |
 | `127.0.0.1:7312` | East game server (`harbor`) |
 

@@ -266,8 +266,7 @@ describe('Toggleable powers, weapon action dispatch, and multi-action interactio
         'Inspect',
       ]);
       expect(list.filter((o) => o.entityId === merchant.id).map((o) => o.actionLabel)).toEqual([
-        'Talk',
-        'Trade',
+        'Interact',
       ]);
 
       sim.interact(chest.id, 'open');

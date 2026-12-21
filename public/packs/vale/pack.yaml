@@ -1,0 +1,9 @@
+format: 1
+id: vale:shared
+revision: "1"
+resources:
+  - id: vale:shared/library
+    kind: library
+    audience: client
+    revision: "1"
+    file: library.yaml

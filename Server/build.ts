@@ -3,6 +3,8 @@ import { mkdir, copyFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { decode, encode } from '../src/engine/world';
 import { sha256 } from '../src/resources/catalog';
+import { openDirectoryPack } from '../src/resources/directory';
+import { parseLibrary } from '../src/engine/gameplay/library';
 import type { Deployment } from './packages/shared/deployment';
 import { DEFAULT_SERVER_SETTINGS, stringifyServerSettings } from './packages/shared/settings';
 
@@ -40,6 +42,17 @@ await copyFile('../src/scripting/lua/engine/scene.lua', join(runtimeDir, 'scene.
 await copyTree('../src/scripting/lua', join(runtimeDir, 'lua'));
 await copyFile('../node_modules/wasmoon/dist/glue.wasm', join(runtimeDir, 'glue.wasm'));
 
+// Seed shared starter content pack into assets/vale (preserve operator edits on rebuild).
+const valeAssetDir = join(assetsDir, 'vale');
+if (resetSample || !existsSync(join(valeAssetDir, 'pack.yaml'))) {
+  if (existsSync('../public/packs/vale')) {
+    await copyTree('../public/packs/vale', valeAssetDir);
+    console.log('Seeded', valeAssetDir);
+  }
+} else {
+  console.log('Preserved', valeAssetDir);
+}
+
 // Seed server.yaml once; preserve operator edits across rebuilds.
 const settingsPath = join(output, 'server.yaml');
 if (resetSample || !existsSync(settingsPath)) {
@@ -57,14 +70,30 @@ if (resetSample || !existsSync(realmPath)) {
     (await Bun.file('example/signal.' + side + '.lua').text()).replaceAll('\r\n', '\n');
   const client = await script('client'),
     server = await script('server');
+  const sharedHashes: string[] = [await sha256(new Blob([server]))];
+  if (existsSync(join(valeAssetDir, 'pack.yaml'))) {
+    const valePack = await openDirectoryPack(valeAssetDir, { allowServer: true });
+    const libEntry = valePack.catalog.resources.find((r) => r.kind === 'library');
+    if (libEntry) {
+      const lib = parseLibrary(await (await valePack.read(libEntry)).text());
+      for (const s of Object.values(lib.scripts ?? {})) {
+        if (s.audience !== 'client') {
+          sharedHashes.push(await sha256(new Blob([s.source])));
+        }
+      }
+    }
+  }
+  const uniqueApprovals = [...new Set(sharedHashes)];
   console.log('Client approval', await sha256(new Blob([client])));
   for (const node of realm.nodes)
     for (const config of node.zones) {
-      const z = await decode(Bun.file('../public/starter.inkforge'));
+      const srcFile = config.id === 'mill' ? '../public/mill.inkforge' : '../public/starter.inkforge';
+      const z = await decode(Bun.file(srcFile));
       z.id = config.id;
       z.name = (
         { amberwind: 'Amberwind Vale', mill: 'Old Mill', harbor: 'Harbor' } as Record<string, string>
       )[z.id];
+      z.libraryRefs = ['vale:shared/library'];
       z.transitions = Object.fromEntries(
         ['amberwind', 'mill', 'harbor'].filter((id) => id !== z.id).map((zone) => [zone, { zone }]),
       );
@@ -73,18 +102,20 @@ if (resetSample || !existsSync(realmPath)) {
         authority: { audience: 'server', source: server, defaults: {} },
       };
       for (const e of z.entities) {
-        e.wires = [];
-        e.scripts =
-          e.name === 'West signal'
-            ? [
-                { script: 'signal', props: {} },
-                { script: 'authority', props: {} },
-              ]
-            : [];
+        if (e.name === 'West signal') {
+          e.wires = [];
+          e.scripts = [
+            { script: 'signal', props: {} },
+            { script: 'authority', props: {} },
+          ];
+        } else if (e.name === 'East signal') {
+          e.wires = [];
+          e.scripts = [];
+        }
       }
       config.publicExits = Object.keys(z.transitions);
       config.channels = { 'world.events': ['inspect'] };
-      config.approve = [await sha256(new Blob([server]))];
+      config.approve = uniqueApprovals;
       const worldOut = join(worldsDir, config.file);
       if (resetSample || !existsSync(worldOut)) {
         await Bun.write(worldOut, encode(z));

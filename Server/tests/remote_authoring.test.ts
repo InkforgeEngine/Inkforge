@@ -104,6 +104,8 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     mkdir(assetsDir, { recursive: true }),
     mkdir(dataDir, { recursive: true }),
   ]);
+  const { cp } = await import('node:fs/promises');
+  await cp(join(build, 'assets', 'vale'), join(assetsDir, 'vale'), { recursive: true });
 
   const config: Deployment = await Bun.file(join(build, 'realm.json')).json();
   config.port = 24000 + Math.floor(Math.random() * 15000);
@@ -476,9 +478,10 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     // AND preserved persistent entity state (`West signal` still active=true despite authored file change!).
     const p2 = await connectPlayer(await enter(url, playerAuth2.session));
     expect(p2.active.id).toBe('amberwind');
-    expect(p2.active.rpg).toBe(rpg);
+    expect(p2.active.rpg).toContain('Guard: 42');
+    expect(p2.active.rpg).toContain('wolf_pelt');
     p2.remote!.character();
-    await until(() => p2.remote?.sheet?.stats.Guard === 42, 'published class stats');
+    await until(() => p2.remote?.sheet?.stats.Guard === 47, 'published class stats + shared gear bonuses');
     expect(p2.active.entities.some((e) => e.name === 'Remote Lamp')).toBe(true);
     expect(p2.sim!.player.x).toBeCloseTo(preMaintX, 2);
     await until(

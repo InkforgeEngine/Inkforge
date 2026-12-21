@@ -1,4 +1,7 @@
 version: 1
 start: amberwind
+packs:
+  - /packs/vale/pack.yaml
 zones:
   amberwind: /starter.inkforge
+  mill: /mill.inkforge

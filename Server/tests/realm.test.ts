@@ -75,6 +75,8 @@ test('compiled realm: admission, HTTP cache, loose & ZIP assets, world persisten
     mkdir(assetsDir, { recursive: true }),
     mkdir(dataDir, { recursive: true }),
   ]);
+  const { cp } = await import('node:fs/promises');
+  await cp(join(build, 'assets', 'vale'), join(assetsDir, 'vale'), { recursive: true });
 
   const config: Deployment = await Bun.file(join(build, 'realm.json')).json();
   config.port = 20000 + Math.floor(Math.random() * 20000);
@@ -136,7 +138,7 @@ resources:
     local marker = World.Create("Transient",p.x,p.y,p.z)
     Clock.after(0.6,function() marker:Destroy() end)`,
   );
-  mill.approve = [await sha256(new Blob([script.source]))];
+  mill.approve = [...(mill.approve ?? []), await sha256(new Blob([script.source]))];
   await Bun.write(join(worldsDir, mill.file), encode(zone));
 
   const settings = structuredClone(DEFAULT_SERVER_SETTINGS);
@@ -251,8 +253,8 @@ resources:
     const b = await client(
       await enter(url, (await account(url, 'register', 'watcher', password)).session),
     );
-    expect(puts).toBe(1);
-    expect(hits).toBe(1);
+    expect(puts).toBe(2);
+    expect(hits).toBe(2);
     a.remote!.character();
     await until(() => a.remote?.sheet, 'private character sheet');
     const blade = a.remote!.sheet!.items.find((i) => i.id === 'duskblade')!;
@@ -297,7 +299,7 @@ resources:
     expect(c.active.scripts['fixtures:required'].profile).toBe('restricted');
     expect(c.active.scripts['fixtures:shared'].profile).toBe('restricted');
     expect(c.active.scripts['fixtures:unused']).toBeUndefined();
-    expect(puts).toBe(4);
+    expect(puts).toBe(5);
     const start = c.sim!.player.x;
     expect(c.remote!.can('world.signal.toggle')).toBe(false);
     c.sim!.interact();
