@@ -36,7 +36,7 @@ import {
 import { attachScriptToEntity, baseName } from './vfs';
 
 const isFolder = (e: Entity) =>
-  !e.mesh && !e.spawn && !e.transfer && !e.light && !e.collider && !e.trigger && !e.scripts.length;
+  !e.solid && !e.mesh && !e.spawn && !e.transfer && !e.light && !e.collider && !e.trigger && !e.scripts.length;
 
 export function duplicateSelected(s: Session) {
   const e = s.current;
@@ -982,6 +982,12 @@ export function Inspector({
         Snap to ground
       </button>
       <h3>Components</h3>
+      {e.solid ? <fieldset><legend>Structural box · top pivot</legend>
+      {(['width','height','depth'] as const).map(k=><Num key={k} label={k} min={0.02} max={1024} value={e.solid![k]} set={v=>tryEdit(()=>s.edit({solid:{...e.solid!,[k]:v}}))}/>)}
+      <label>Finish<input type="color" value={e.solid.color} onChange={ev=>tryEdit(()=>s.edit({solid:{...e.solid!,color:ev.target.value}}))}/></label>
+      <label><input type="checkbox" checked={!!e.solid.hidden} onChange={ev=>tryEdit(()=>s.edit({solid:{...e.solid!,hidden:ev.target.checked}}))}/>Collision only</label>
+      <button onClick={()=>tryEdit(()=>s.edit({solid:undefined}))}>Remove box</button></fieldset>:
+      <button onClick={()=>tryEdit(()=>s.edit({solid:{width:4,height:0.25,depth:4,color:'#998774'}}))}><Plus/>Walkable box</button>}
       <ResourcePicker
         compact
         label="Mesh"

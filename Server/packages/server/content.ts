@@ -1,3 +1,5 @@
+import {support} from '../../../src/engine/surfaces'
+import {SceneData} from '../../../src/engine/scene'
 import { parseCatalog, validateBindings } from '../../../src/engine/gameplay/catalog';
 import {
   applyLibraries,
@@ -53,7 +55,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   if (zone.id !== config.id) {
     diagnostics.push(`Zone ID mismatch: expected "${config.id}", got "${zone.id}"`);
   }
-  if (!zone.spawns.start || !zone.terrain.sample(zone.spawns.start.x, zone.spawns.start.z)) {
+  if (!zone.spawns.start || support(zone,new SceneData(zone.entities),zone.spawns.start)===undefined) {
     diagnostics.push(`Missing or out-of-bounds 'start' spawn in zone "${config.id}"`);
   }
 

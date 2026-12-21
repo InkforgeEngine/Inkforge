@@ -1,3 +1,4 @@
+import {surfaces} from './surfaces'
 import { step as networkStep } from '../../Server/packages/shared/protocol';
 import * as T from 'three';
 import { Atlas } from '../render/atlas';
@@ -329,6 +330,8 @@ export class EngineViewport {
     );
     const { origin, direction } = this.ray.ray;
     this.pointer = this.session.active.terrain.raycast(origin, direction);
+    const hit=surfaces(this.session.graph).hit(origin,direction,this.pointer?origin.distanceTo(this.pointer):Infinity)
+    if(hit)this.pointer={x:hit.x,y:hit.y,z:hit.z}
     return this.pointer;
   }
   private down = (e: PointerEvent) => {
@@ -429,7 +432,7 @@ export class EngineViewport {
       const t = this.session.zone.terrain;
       c.focus.x = clamp(c.focus.x + dx, 0, t.width);
       c.focus.z = clamp(c.focus.z + dz, 0, t.depth);
-      c.focus.y = t.sample(c.focus.x, c.focus.z)?.y ?? 0;
+      c.focus.y = t.sample(c.focus.x, c.focus.z)?.y ?? c.focus.y;
     }
   }
   private cameraFrame(dt: number) {
@@ -466,7 +469,7 @@ export class EngineViewport {
       if (s.remote && Math.hypot(this.avatar.position.x - p.x, this.avatar.position.z - p.z) < 2)
         this.avatar.position.lerp(p, 1 - Math.exp(-dt * 36));
       else this.avatar.position.copy(p);
-      c.focus.lerp(new T.Vector3(p.x, p.y + 2.45, p.z), 1 - Math.exp(-dt * 14));
+      c.focus.lerp(new T.Vector3(p.x, p.y + (s.active.terrain.grid.empty?1.4:2.45), p.z), 1 - Math.exp(-dt * 14));
     }
     const players = s.remote?.others;
     for (const [id, avatar] of this.replicas)
@@ -495,6 +498,11 @@ export class EngineViewport {
       .add(c.focus);
     const ground = s.active.terrain.sample(this.camera.position.x, this.camera.position.z);
     if (ground) this.camera.position.y = Math.max(ground.y + 0.8, this.camera.position.y);
+    if(s.sim){
+    const delta=this.camera.position.clone().sub(c.focus)
+    const hit=surfaces(s.graph).hit(c.focus,delta,delta.length())
+    if(hit)this.camera.position.copy(hit).addScaledVector(delta.normalize(),-0.18)
+    }
     this.camera.lookAt(c.focus);
     this.camera.updateMatrixWorld();
   }
@@ -652,7 +660,7 @@ export class EngineViewport {
         this.rig.yaw = T.MathUtils.degToRad(c.yaw);
         this.rig.pitch = T.MathUtils.degToRad(c.pitch);
         this.rig.distance = clamp(c.distance, c.min, c.max);
-        this.rig.focus.y += 2.45;
+        this.rig.focus.y += a.terrain.grid.empty?1.4:2.45;
         this.lastPlayer.copy(s.sim.player);
         this.avatar.position.copy(s.sim.player);
       }

@@ -9,6 +9,7 @@ import {
 
 export type Point = { x: number; y: number; z: number };
 export type Grid = {
+  empty?: boolean;
   width: number;
   depth: number;
   cell: number;
@@ -41,11 +42,11 @@ export class Terrain {
       !(cell > 0 && Number.isFinite(cell))
     )
       throw Error('Invalid terrain dimensions');
-    this.heights = new Float32Array((w + 1) * (d + 1));
-    this.materials = new Uint16Array(w * d);
-    this.resources = new Uint16Array(w * d);
-    this.covers = new Uint16Array(w * d);
-    this.effects = new Uint16Array(w * d);
+    this.heights = new Float32Array(grid.empty ? 0 : (w + 1) * (d + 1));
+    this.materials = new Uint16Array(grid.empty ? 0 : w * d);
+    this.resources = new Uint16Array(grid.empty ? 0 : w * d);
+    this.covers = new Uint16Array(grid.empty ? 0 : w * d);
+    this.effects = new Uint16Array(grid.empty ? 0 : w * d);
   }
   clone() {
     const t = new Terrain({ ...this.grid });
@@ -130,7 +131,7 @@ export class Terrain {
     }
   }
   sample(x: number, z: number) {
-    if (!this.inside(x, z)) return;
+    if (this.grid.empty || !this.inside(x, z)) return;
     const { cell: s, width: w, depth: d } = this.grid;
     const i = Math.min(w - 1, Math.floor(x / s)),
       j = Math.min(d - 1, Math.floor(z / s));
@@ -179,6 +180,7 @@ export class Terrain {
 
   /** Traverse XZ cells in ray order. Split each interval at its triangle diagonal. */
   raycast(o: Point, r: Point, limit = Infinity): Point | undefined {
+    if (this.grid.empty) return;
     if (!r.x && !r.z && !r.y) return;
     let t = 0,
       end = limit;

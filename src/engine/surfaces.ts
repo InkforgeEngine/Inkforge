@@ -1,0 +1,81 @@
+import { Box3, BoxGeometry, Ray, Triangle, Vector3 as V, type BufferGeometry } from 'three';
+import type { SceneData } from './scene';
+import type { Point } from './terrain';
+import type { Zone } from './world';
+
+type Face = { tri: Triangle; normal: V; box: Box3 };
+export class Surfaces {
+  faces: Face[] = [];
+  add(geometry: BufferGeometry) {
+    const p = geometry.getAttribute('position'),
+      idx = geometry.index;
+    const vertex = (i: number) => new V().fromBufferAttribute(p, idx ? idx.getX(i) : i);
+    for (let i = 0; i < (idx?.count ?? p.count); i += 3) {
+      const tri = new Triangle(vertex(i), vertex(i + 1), vertex(i + 2));
+      this.faces.push({
+        tri,
+        normal: tri.getNormal(new V()),
+        box: new Box3().setFromPoints([tri.a, tri.b, tri.c]),
+      });
+    }
+  }
+  hit(o: Point, d: Point, limit = Infinity, minY = -2) {
+    if (!this.faces.length) return;
+    const ray = new Ray(new V().copy(o), new V().copy(d).normalize()),
+      tmp = new V();
+    let best: V | undefined;
+    for (const { tri, normal, box } of this.faces) {
+      if (normal.y < minY || !ray.intersectsBox(box)) continue;
+      if (ray.intersectTriangle(tri.a, tri.b, tri.c, false, tmp)) {
+        const dist = tmp.distanceTo(ray.origin);
+        if (dist <= limit) {
+          limit = dist;
+          best = tmp.clone();
+        }
+      }
+    }
+    return best;
+  }
+}
+const cache = new WeakMap<SceneData, { revision: number; value: Surfaces }>();
+export function surfaces(s: SceneData) {
+  const old = cache.get(s);
+  if (old?.revision === s.solidRevision) return old.value;
+  const value = new Surfaces();
+  for (const id of s.enabled) {
+    const shape = s.nodes.get(id)?.solid;
+    if (!shape) continue;
+    const { width, height, depth } = shape;
+    const geometry = new BoxGeometry(width, height, depth)
+      .translate(0, -height / 2, 0)
+      .applyMatrix4(s.world.get(id)!);
+    value.add(geometry);
+    geometry.dispose();
+  }
+  cache.set(s, { revision: s.solidRevision, value });
+  return value;
+}
+export function clearSight(s: SceneData, a: Point, b: Point, lift = 0) {
+  const delta = new V().subVectors(b, a);
+  return !surfaces(s).hit({ ...a, y: a.y + lift }, delta, delta.length() - 0.01);
+}
+export function support(z: Zone, s: SceneData, p: Point, slope = 46) {
+  const land = z.terrain.sample(p.x, p.z);
+  const floor = surfaces(s).hit(
+    { ...p, y: p.y + 0.36 },
+    { x: 0, y: -1, z: 0 },
+    Infinity,
+    Math.cos((slope * Math.PI) / 180),
+  );
+  const y = land ? Math.max(land.y, z.environment.water - 0.65) : undefined;
+  if (floor && (y === undefined || floor.y >= y)) return floor.y;
+  if (land && (land.slope <= slope || land.y <= z.environment.water - 0.65)) return y;
+}
+export function settle(z: Zone, s: SceneData, p: Point, dt: number): Point {
+  if (!s.solidRevision && !z.terrain.grid.empty) return p;
+  const floor = support(z, s, p);
+  if (floor !== undefined && Math.abs(floor - p.y) < 0.0001) return p;
+  const y = Math.max(floor ?? -Infinity, p.y - 9 * dt);
+  if (y < z.spawns.start.y - 128 && floor === undefined) return { ...z.spawns.start };
+  return { x: p.x, y, z: p.z };
+}

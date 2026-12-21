@@ -105,6 +105,8 @@ export class Landscape {
     this.sun.intensity = e.sun;
     this.sun.target.position.copy(target);
     this.sun.position.copy(target).add(new T.Vector3(-36, 55, 23));
+    this.water.visible=this.sky.visible=!this.zone.terrain.grid.empty;
+    if(this.zone.terrain.grid.empty){this.scene.background=new T.Color(e.sky);return}
     this.water.position.y = e.water;
     const u = this.water.material.uniforms;
     u.time.value = time;

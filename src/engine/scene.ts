@@ -32,6 +32,7 @@ export interface Entity {
   /** Projected interaction target, even if only a private behaviour is attached. */
   interactive?: boolean;
   interactions?: InteractionAction[];
+  solid?: {width:number; height:number; depth:number; color:string; hidden?:boolean};
   collider?: number;
   trigger?: number;
   light?: string;
@@ -136,6 +137,7 @@ export class SceneData {
   spatial = new Sectors();
   enabled = new Set<string>();
   changed = new Set<string>();
+  solidRevision = 0;
   maxRadius = 0;
   constructor(nodes: Entity[]) {
     for (const e of nodes) {
@@ -156,6 +158,11 @@ export class SceneData {
   }
   refresh(id: string) {
     const e = this.nodes.get(id)!;
+    if(e.solid){
+      const {width,height,depth,color}=e.solid;
+      if(![width,height,depth].every(n=>Number.isFinite(n)&&n>=0.02&&n<=1024)||!/^#[0-9a-f]{6}$/i.test(color)) throw Error("Invalid structural solid")
+      this.solidRevision++
+    }
     const m = matrix(e.transform);
     if (e.parent) m.premultiply(this.world.get(e.parent)!);
     this.world.set(id, m);

@@ -1,3 +1,4 @@
+import {support,settle,clearSight} from './surfaces'
 import {
   isCallbackModule,
   parseCatalog,
@@ -201,10 +202,7 @@ export class Simulation {
       this.zone = applyLibraries(zone, remembered);
       zone = this.zone;
     }
-    this.player = {
-      ...spawn,
-      y: Math.max(zone.environment.water - 0.65, zone.terrain.sample(spawn.x, spawn.z)?.y ?? spawn.y),
-    };
+    this.player = {...spawn};
     this.playerData = context.playerData ?? new PlayerDataStore();
     this.gameKeys = context.gameKeys ?? new GameKeyStore();
     for (const [fac, hostiles] of Object.entries(zone.factions ?? {})) {
@@ -218,6 +216,7 @@ export class Simulation {
       }
     }
     this.scene = new SceneData(zone.entities);
+    this.player.y=support(zone,this.scene,spawn)??spawn.y;
     if (context.side === 'server') this.scene.changed.clear();
 
     if (this.isAuthoritative) {
@@ -710,12 +709,12 @@ export class Simulation {
       case 'teleport':
         if (this.context.teleport) return this.context.teleport(a, b, c);
         if (this.context.side === 'standalone' && Number.isFinite(b) && Number.isFinite(c)) {
-          const ground = this.zone.terrain.sample(b, c);
-          if (ground) {
+          const ground = support(this.zone,this.scene,{x:b,z:c,y:this.player.y});
+          if (ground!==undefined) {
             this.player = {
               x: b,
               z: c,
-              y: Math.max(ground.y, this.zone.environment.water - 0.65),
+              y: ground,
             };
           }
         }
@@ -923,7 +922,7 @@ export class Simulation {
         if (![fx, fy, fz, tx, ty, tz].every(Number.isFinite)) return false;
         const from = { x: fx, y: fy, z: fz };
         const to = { x: tx, y: ty, z: tz };
-        if (!heightfieldLos(this.zone.terrain, from, to, Number.isFinite(clearance) ? clearance : 0.4)) {
+        if (!clearSight(s,from,to)||!heightfieldLos(this.zone.terrain, from, to, Number.isFinite(clearance) ? clearance : 0.4)) {
           return false;
         }
         const dx = tx - fx;
@@ -1419,7 +1418,7 @@ export class Simulation {
     if (target && this.context.interact) {
       if (!this.scene.enabled.has(target)) return;
       const q = this.scene.position(target);
-      if (Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) > interactionRadius) return;
+      if (Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) > interactionRadius||!clearSight(this.scene,p,q,1)) return;
       this.context.interact(target, action);
     }
     if (target) {
@@ -1434,7 +1433,7 @@ export class Simulation {
 
   private distance(id: string) {
     const p = this.scene.position(id);
-    return Math.hypot(this.player.x - p.x, this.player.z - p.z);
+    return Math.hypot(this.player.x - p.x,this.player.y-p.y, this.player.z - p.z);
   }
 
   private flush() {
@@ -1486,6 +1485,7 @@ export class Simulation {
   }
 
   private step(dt: number) {
+    if(!this.context.network)this.player=settle(this.zone,this.scene,this.player,dt)
     if (!this.context.network && this.goal) {
       const p = this.player,
         dx = this.goal.x - p.x,
@@ -1542,7 +1542,7 @@ export class Simulation {
       const r = s.nodes.get(id)!.trigger;
       if (!r) continue;
       const q = s.position(id);
-      if (Math.hypot(p.x - q.x, p.z - q.z) <= r * s.world.get(id)!.getMaxScaleOnAxis()) {
+      if (Math.hypot(p.x - q.x,p.y-q.y, p.z - q.z) <= r * s.world.get(id)!.getMaxScaleOnAxis()) {
         next.add(id);
         if (!prior.has(id)) this.emit(id, 'entered', actor);
       }

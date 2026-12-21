@@ -6,7 +6,7 @@ import { Yam, disposeMeshes } from './mesh';
 import type { Atlas } from './atlas';
 
 export type Provider = (asset: Asset, e: Entity) => T.Group;
-const signature = (e: Entity) => JSON.stringify([e.mesh, e.active, e.clip, e.light]);
+const signature = (e: Entity) => JSON.stringify([e.solid,e.mesh, e.active, e.clip, e.light]);
 export class Visuals {
   root = new T.Group();
   private prototypes = new Map<string, T.Group>();
@@ -38,6 +38,11 @@ export class Visuals {
         this.log(e.name + ' · ' + error);
       }
       source ??= new T.Group();
+      if(e.solid && !e.solid.hidden){
+        const {width,height,depth,color}=e.solid;
+        const box = new T.BoxGeometry(width,height,depth).translate(0,-height/2,0)
+        source.add(new T.Mesh(box,new T.MeshStandardMaterial({color})))
+      }
       if (e.light) {
         const light = new T.PointLight(e.light, 12, 9);
         light.position.y = 1.8;
@@ -78,7 +83,7 @@ export class Visuals {
       this.graph = s;
       const groups = new Map<string, Entity[]>();
       for (const e of s.nodes.values()) {
-        if (!e.mesh && !e.light) continue;
+        if (!e.mesh && !e.light && !e.solid) continue;
         const k = signature(e);
         if (!groups.has(k)) groups.set(k, []);
         groups.get(k)!.push(e);

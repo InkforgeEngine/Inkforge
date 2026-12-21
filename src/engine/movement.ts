@@ -1,3 +1,4 @@
+import { support, surfaces } from './surfaces';
 import type { SceneData } from './scene';
 import type { Zone } from './world';
 import type { Point } from './terrain';
@@ -10,20 +11,40 @@ export function walk(
   z: number,
   maxSlope = 46,
 ): Point | undefined {
-  const p = zone.terrain.sample(x, z);
-  if (!p || (p.slope > maxSlope && p.y > zone.environment.water - 0.65)) return;
+  if (!zone.terrain.inside(x, z)) return;
+  const floor = support(zone, s, { x, y: from.y, z }, maxSlope);
+  if (floor === undefined && (!zone.terrain.grid.empty || !s.solidRevision)) return;
+  const y = Math.max(floor ?? -Infinity, from.y - 0.14);
+  if (s.solidRevision) {
+    const mesh = surfaces(s),
+      dx = x - from.x,
+      dz = z - from.z;
+    const start = Math.max(from.y, y);
+    if (mesh.hit({ x, y: start + 0.37, z }, { x: 0, y: 1, z: 0 }, 1.36)) return;
+    for (const h of [0.37, 0.9, 1.68]) {
+      if (
+        mesh.hit(
+          { x: from.x, y: start + h, z: from.z },
+          { x: dx, y: 0, z: dz },
+          Math.hypot(dx, dz) + 0.26,
+        )
+      )
+        return;
+    }
+  }
   for (const id of s.spatial.near(x, z, s.maxRadius + 0.28)) {
     const radius = s.nodes.get(id)!.collider;
     if (!radius) continue;
     const q = s.position(id),
       d = Math.hypot(x - q.x, z - q.z);
     if (
+      Math.abs(q.y - y) < 1.75 &&
       d < radius * s.world.get(id)!.getMaxScaleOnAxis() + 0.28 &&
       d < Math.hypot(from.x - q.x, from.z - q.z)
     )
       return;
   }
-  return { x, y: Math.max(zone.environment.water - 0.65, p.y), z };
+  return { x, y, z };
 }
 /** Slide along obstructions. Short substeps keep movement below collider skin width. */
 export function advance(zone: Zone, scene: SceneData, p: Point, dx: number, dz: number, maxSlope = 46) {
@@ -40,4 +61,32 @@ export function advance(zone: Zone, scene: SceneData, p: Point, dx: number, dz: 
     p = next;
   }
   return p;
+}
+
+/** A bounded local search. Height is part of the key so landings above the start remain reachable. */
+export function detour(zone: Zone, scene: SceneData, start: Point, goal: Point) {
+  const distance = (p: Point) => Math.hypot(p.x - goal.x, p.y - goal.y, p.z - goal.z);
+  const queue = [{ p: start, path: [] as Point[], score: distance(start) }],
+    seen = new Set<string>();
+  let best = queue[0];
+  for (let i = 0; queue.length && i < 128; i++) {
+    queue.sort((a, b) => b.score - a.score);
+    const item = queue.pop()!;
+    if (distance(item.p) < distance(best.p)) best = item;
+    if (distance(item.p) < 1) break;
+    for (const [x, z] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]) {
+      const p = advance(zone, scene, item.p, x, z);
+      if (Math.hypot(p.x - item.p.x - x, p.z - item.p.z - z) > 0.01 || p.y < item.p.y - 1) continue;
+      const key = [p.x, p.y, p.z].map((v) => Math.round(v * 2)).join();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      queue.push({ p, path: [...item.path, p], score: item.path.length + 1.25 * distance(p) });
+    }
+  }
+  return best.path;
 }

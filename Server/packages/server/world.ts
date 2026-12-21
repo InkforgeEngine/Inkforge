@@ -1,3 +1,4 @@
+import {support,settle,clearSight} from '../../../src/engine/surfaces'
 import { parseCatalog, sourceFor, verbs, type Verb } from '../../../src/engine/gameplay/catalog';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -69,12 +70,12 @@ export class Participant {
     const { state } = grant,
       z = world.content.zone;
     let p = state.point ?? z.spawns[state.spawn ?? 'start'];
-    if (!p || !z.terrain.sample(p.x, p.z)) p = z.spawns.start;
+    if (!p || support(z,world.sim.scene,p)===undefined) p = z.spawns.start;
     this.avatar = {
       id,
       x: p.x,
       z: p.z,
-      y: Math.max(z.environment.water - 0.65, z.terrain.sample(p.x, p.z)!.y),
+      y: support(z,world.sim.scene,p)??p.y,
       yaw: state.yaw ?? 0,
       moving: false,
       ack: 0,
@@ -127,7 +128,7 @@ export class World {
   private latest = new Map<number, Packet>();
   private authored = 0;
   private net!: Network;
-  private sim!: Simulation;
+  sim!: Simulation;
   private bridge!: EngineBridge;
   private db!: Database;
   private playerData!: PlayerDataStore;
@@ -513,12 +514,12 @@ export class World {
         hasRole: (account, role) => this.peers.get(account)?.grant.access.roles.includes(role) ?? false,
         teleport: (account, x, z) => {
           const p = this.peers.get(account),
-            ground = zone.terrain.sample(x, z);
-          if (!p || !ground) return;
+            ground = p&&support(zone,this.sim.scene,{x,z,y:p.avatar.y});
+          if (!p || ground===undefined) return;
           Object.assign(p.avatar, {
             x,
             z,
-            y: Math.max(ground.y, zone.environment.water - 0.65),
+            y: ground,
             ack: p.seq,
           });
           p.inputs.length = 0;
@@ -583,7 +584,7 @@ export class World {
   private nearby(p: Participant, id: string) {
     if (!this.sim.scene.enabled.has(id)) return false;
     const q = this.sim.scene.position(id);
-    return Math.hypot(p.avatar.x - q.x, p.avatar.z - q.z, p.avatar.y - q.y) <= interactionRadius;
+    return Math.hypot(p.avatar.x - q.x, p.avatar.z - q.z, p.avatar.y - q.y) <= interactionRadius && clearSight(this.sim.scene,p.avatar,q,1);
   }
   attach(p: Participant) {
     check(!p.ready && !this.peers.has(p.grant.account));
@@ -695,6 +696,8 @@ export class World {
           Object.assign(a, q);
         }
       }
+      const grounded=settle(sim.zone,sim.scene,a,step)
+      if(grounded!==a){Object.assign(a,grounded);this.dirty.add(a.id)}
       if (input || old !== a.moving) this.dirty.add(a.id);
       p.triggers = sim.checkTriggers(p.grant.account, a, p.triggers);
     }
