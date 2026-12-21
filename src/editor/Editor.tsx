@@ -15,6 +15,7 @@ import {
 import type { Session, Shelf } from '../engine/session';
 import type { EngineViewport } from '../engine/viewport';
 import { Tree, Inspector } from './Scene';
+import { Markers } from './Markers';
 import { ZonePanel, Sculpt } from './Terrain';
 import { Scripts, Library } from './Resources';
 import './editor.css';
@@ -28,9 +29,10 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
     ? 'Click to place   ·   R rotate   ·   Esc finish'
     : pane === 'Terrain'
       ? 'Drag to ' + s.brush.tool.toLowerCase()
-      : 'Click to select   ·   F focus';
+      : 'Click to select   ·   Double-click a row or press F to focus';
   return (
     <div className="editor">
+      <Markers zone={z} view={view} />
       <header>
         <div className="brand">
           <img src="/mark.svg" alt="" />
@@ -99,11 +101,11 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
       </nav>
       <aside key={z.id + pane} className={'left ' + (pane === 'Lua' ? 'code' : '')}>
         {pane === 'Scene' ? (
-          <Tree s={s} />
+          <Tree s={s} view={view} />
         ) : pane === 'Terrain' ? (
           <Sculpt s={s} />
         ) : pane === 'Zone' ? (
-          <ZonePanel s={s} />
+          <ZonePanel s={s} view={view} />
         ) : pane === 'Library' ? (
           <Library s={s} />
         ) : (

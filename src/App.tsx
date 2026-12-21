@@ -1,3 +1,4 @@
+import { MultiplayerMenu } from './multiplayer/MultiplayerMenu';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Compass, MousePointer2, Orbit, PencilRuler, Square, Terminal } from 'lucide-react';
 import { UiAnchorSlot } from './components/declarative/UiAnchorSlot';
@@ -6,7 +7,7 @@ import { uiStore } from './ui/declarative/store';
 import { presentation } from './project/art';
 import { EngineViewport } from './engine/viewport';
 import { Session } from './engine/session';
-import { startZone, ready, access, storage, resources } from './host';
+import { startZone, ready, access, storage, resources, loadSettings, settingsManager } from './host';
 import { Settings } from './Settings';
 import getBridge, { resetBridge } from './scripting/runtime';
 import { VFS_FILES } from './scripting/vfs';
@@ -14,7 +15,9 @@ import { Editor } from './editor/Editor';
 
 function Interface({ s, view }: { s: Session; view: EngineViewport }) {
   useSyncExternalStore(s.subscribe, () => s.version);
+  useSyncExternalStore(settingsManager.subscribe, () => settingsManager.version);
   const editing = s.mode === 'editor';
+  const showHints = settingsManager.current.gameplay.showHudHints;
   useEffect(() => {
     function shortcuts(e: KeyboardEvent) {
       if (e.repeat || e.defaultPrevented || document.querySelector('dialog[open]')) return;
@@ -63,6 +66,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
       ) : (
         <>
           <Settings />
+          {s.mode === 'runtime' && <MultiplayerMenu s={s} />}
           <div className="engine-ui">
             <UiAnchorSlot name="viewport-top" />
             <UiAnchorSlot name="viewport-left" />
@@ -79,17 +83,19 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
                   <h1>{s.active.name}</h1>
                 </div>
               </div>
-              <div className="hints">
-                <span>
-                  <MousePointer2 /> Move
-                </span>
-                <span>
-                  <Orbit /> Right drag to orbit
-                </span>
-                <span>
-                  <kbd>E</kbd> Signal stone
-                </span>
-              </div>
+              {showHints && (
+                <div className="hints">
+                  <span>
+                    <MousePointer2 /> Move
+                  </span>
+                  <span>
+                    <Orbit /> Right drag to orbit
+                  </span>
+                  <span>
+                    <kbd>E</kbd> Signal stone
+                  </span>
+                </div>
+              )}
             </div>
           )}
           {s.mode === 'playtest' ? (
@@ -98,6 +104,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
               Stop playtest <kbd>Esc</kbd>
             </button>
           ) : (
+            !s.remote &&
             access.can('editor.access') && (
               <button className="entry" onClick={() => s.modeTo('editor')}>
                 <PencilRuler size={16} />
@@ -136,9 +143,10 @@ export default function App() {
   useEffect(() => {
     let stopped = false,
       s: Session | undefined,
-      view: EngineViewport | undefined;
-    Promise.all([getBridge(), startZone()])
-      .then(([bridge, zone]) => {
+      view: EngineViewport | undefined,
+      unsubscribeSettings: (() => void) | undefined;
+    Promise.all([getBridge(), startZone(), loadSettings()])
+      .then(([bridge, zone, initialSettings]) => {
         if (stopped) return;
         s = new Session(
           zone,
@@ -148,10 +156,22 @@ export default function App() {
           storage,
           () => uiStore.reset(),
           resources,
+          {
+            undoLimit: () => settingsManager.current.gameplay.editorUndoLimit,
+            defaultSnap: initialSettings.gameplay.editorDefaultSnap,
+            networkTimeouts: () => ({
+              connectTimeoutMs: settingsManager.current.online.connectTimeoutMs,
+              requestTimeoutMs: settingsManager.current.online.requestTimeoutMs,
+              downloadTimeoutMs: settingsManager.current.online.downloadTimeoutMs,
+            }),
+          },
         );
-        view = new EngineViewport(canvas.current!, s, presentation());
+        view = new EngineViewport(canvas.current!, s, presentation(), initialSettings);
+        unsubscribeSettings = settingsManager.subscribe(() => {
+          view?.applySettings(settingsManager.current);
+        });
         setLive({ s, view });
-        void ready(zone).catch(s.error);
+        void ready(s).catch(s.error);
       })
       .catch((err) => {
         console.error(err);
@@ -159,6 +179,7 @@ export default function App() {
       });
     return () => {
       stopped = true;
+      unsubscribeSettings?.();
       view?.dispose();
       s?.dispose();
       resetBridge();

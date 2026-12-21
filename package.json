@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite --port=3000 --host=127.0.0.1",
     "build": "vite build",
+    "build:all": "bun run build:studio && bun run build:desktop && bun run --cwd Server build windows && bun run --cwd Server build linux",
+    "smoke:multiplayer": "bun desktop/multiplayer.ts",
     "build:desktop": "bun desktop/build.ts",
     "build:studio": "bun desktop/build.ts --studio",
     "preview": "vite preview",

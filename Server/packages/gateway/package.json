@@ -1,0 +1,8 @@
+{
+  "name": "@inkforge/gateway",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@inkforge/shared": "workspace:*"
+  }
+}

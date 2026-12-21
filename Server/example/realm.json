@@ -1,0 +1,38 @@
+{
+  "realm": "vale",
+  "host": "127.0.0.1",
+  "port": 7310,
+  "database": "accounts.sqlite",
+  "start": "amberwind",
+  "registration": true,
+  "nodes": [
+    {
+      "id": "west",
+      "host": "127.0.0.1",
+      "port": 7311,
+      "endpoint": "http://127.0.0.1:7311",
+      "zones": [
+        {
+          "id": "amberwind",
+          "file": "amberwind.inkforge"
+        },
+        {
+          "id": "mill",
+          "file": "mill.inkforge"
+        }
+      ]
+    },
+    {
+      "id": "east",
+      "host": "127.0.0.1",
+      "port": 7312,
+      "endpoint": "http://127.0.0.1:7312",
+      "zones": [
+        {
+          "id": "harbor",
+          "file": "harbor.inkforge"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "name": "inkforge-realm",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "bun build.ts",
+    "test": "bun test",
+    "typecheck": "bun run --cwd .. typecheck"
+  }
+}

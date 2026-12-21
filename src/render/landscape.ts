@@ -1,5 +1,6 @@
 import * as T from 'three';
 import type { Zone } from '../engine/world';
+import type { ClientSettings } from '../settingManager';
 import { key, type Point } from '../engine/terrain';
 import { Atlas } from './atlas';
 import { chunkMesh, disposeMeshes } from './mesh';
@@ -7,6 +8,7 @@ export class Landscape {
   chunks = new Map<string, T.Group>();
   meshMS = 0;
   visible = 0;
+  maxChunkRadius = 16;
   water: T.Mesh<T.PlaneGeometry, T.ShaderMaterial>;
   sky: T.Mesh<T.SphereGeometry, T.ShaderMaterial>;
   sun = new T.DirectionalLight(0xffecd0);
@@ -80,6 +82,19 @@ export class Landscape {
     scene.add(this.water, this.sky);
     scene.fog = new T.Fog(0xffffff, 10, 120);
   }
+  applySettings(graphics: ClientSettings['graphics']) {
+    this.maxChunkRadius = graphics.maxChunkRadius;
+    this.sun.castShadow = graphics.shadows;
+    if (
+      this.sun.shadow.mapSize.x !== graphics.shadowMapSize ||
+      this.sun.shadow.mapSize.y !== graphics.shadowMapSize
+    ) {
+      this.sun.shadow.dispose();
+      this.sun.shadow.map = null;
+      this.sun.shadow.mapSize.set(graphics.shadowMapSize, graphics.shadowMapSize);
+      this.sun.shadow.camera.updateProjectionMatrix();
+    }
+  }
   frame(camera: T.Camera, target: Point, time: number) {
     const e = this.zone.environment;
     const fog = this.scene.fog as T.Fog;
@@ -104,7 +119,7 @@ export class Landscape {
     const size = chunk * cell;
     const x = Math.floor(camera.position.x / size),
       z = Math.floor(camera.position.z / size);
-    const radius = Math.min(16, Math.ceil(e.distance / size));
+    const radius = Math.min(this.maxChunkRadius, Math.ceil(e.distance / size));
     for (const [k, group] of this.chunks) {
       const [i, j] = group.userData.coord;
       if (Math.max(Math.abs(i - x), Math.abs(j - z)) > radius || t.dirty.has(k)) {

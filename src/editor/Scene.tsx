@@ -15,7 +15,9 @@ import {
 } from 'lucide-react';
 import { entity, instantiate, uid, type Entity, type Properties } from '../engine/scene';
 import { Field, Num, nameFor, type Props } from './fields';
-export function Tree({ s }: { s: Props['s'] }) {
+import type { EngineViewport } from '../engine/viewport';
+import { locations } from './Markers';
+export function Tree({ s, view }: Props & { view: EngineViewport }) {
   const [open, toggle] = useState<Set<string>>(new Set());
   const [query, search] = useState('');
   const graph = s.scene;
@@ -43,7 +45,11 @@ export function Tree({ s }: { s: Props['s'] }) {
           ) : (
             <i />
           )}
-          <button onClick={() => s.select(id)} title={e.name}>
+          <button
+            onClick={() => s.select(id)}
+            onDoubleClick={view.focus}
+            title={e.name + ' · Double-click to focus'}
+          >
             {children?.size ? <Folder /> : <Box />}
             <span>{e.name}</span>
             {e.scripts.length > 0 && <Code2 />}
@@ -78,6 +84,20 @@ export function Tree({ s }: { s: Props['s'] }) {
         onChange={(e) => search(e.target.value)}
       />
       <div className="tree">
+        {locations(s.zone)
+          .filter((m) => m.name.toLowerCase().includes(query.toLowerCase()))
+          .map(({ kind, name, point, Icon }) => (
+            <button
+              className={'item landmark ' + kind}
+              key={kind + name}
+              onClick={() => view.focusPoint(point)}
+              title={'Focus ' + kind + ' ' + name}
+            >
+              <Icon />
+              {name}
+              <small>{kind}</small>
+            </button>
+          ))}
         {query
           ? s.zone.entities
               .filter((e) => e.name.toLowerCase().includes(query.toLowerCase()))

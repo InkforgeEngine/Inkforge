@@ -62,9 +62,13 @@ Each attachment evaluates its source with a fresh environment and must return a 
 
 Built-in signals include `interacted`, `entered` and `exited`. The latter two track the runtime player against an entity's trigger radius. Project code has no direct engine bindings for host files, editor commands or raw Three objects. Run trusted Lua only. The in-process interpreter is shared and is unsuitable for hostile code.
 
+## Realm permissions
+
+In approved server behaviours, check `Access.Can(sender, "vale.housing.place")` before changing a protected object. Use the engine-supplied sender of a method or channel event. `Access.HasRole(sender, "builder")` reports group membership. An account may have a role and still be denied a particular action. See [realm access](../Server/README.md#roles-and-permissions) for assignment, overrides and Lua examples.
+
 ## Restricted behaviours
 
-The Lua panel's **Execution side** controls where project code runs. Client simulation skips server scripts. A host can supply a server execution context to run authoritative scripts separately. Only client projections belong in the public build.
+The Lua panel's **Execution side** controls where project code runs. Client simulation skips server scripts. The [game server](../Server/README.md#lua-networking) runs reviewed server attachments in a separate VM for each zone. The guide shows paired behaviours, typed calls, replicated properties and channel requests. Only client projections belong in the public build.
 
 A [pack script](../examples/beacons/pulse.lua) starts disabled. Review the source, apply any changes and tick **Allow in playtest** to try it. This requires both script editing and developer execution rights. Approval is local to the open document and exact source text. Changing the text invalidates the approval for that version. Author saves and published revisions never carry approvals.
 

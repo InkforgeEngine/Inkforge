@@ -81,7 +81,7 @@ export class Visuals {
           proto.children.length === 1 &&
           m instanceof T.Mesh &&
           !proto.userData.animate &&
-          !list.some((e) => e.scripts.length)
+          !list.some((e) => e.scripts.length || e.interactive)
         ) {
           const batch = new T.InstancedMesh(m.geometry, m.material, list.length);
           batch.castShadow = batch.receiveShadow = true;
@@ -150,7 +150,9 @@ export class Visuals {
       if (
         id &&
         this.graph?.enabled.has(id) &&
-        (!interactive || this.graph.nodes.get(id)!.scripts.length)
+        (!interactive ||
+          this.graph.nodes.get(id)!.scripts.length ||
+          this.graph.nodes.get(id)!.interactive)
       )
         return id as string;
     }

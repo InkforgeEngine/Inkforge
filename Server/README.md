@@ -1,0 +1,506 @@
+# Inkforge Multiplayer Server Guide
+
+This document is the complete operator and configuration reference for running, configuring, maintaining, and extending an Inkforge multiplayer realm.
+
+## Installation structure
+
+`Server/build/` holds both Windows and Linux x64 executables together, sharing a single set of runtime dependencies, configuration files, worlds, assets, and persistent data.
+
+```text
+Server/build/
+  gateway             Linux x64 gateway binary
+  gateway.exe         Windows x64 gateway binary
+  server              Linux x64 game server binary
+  server.exe          Windows x64 game server binary
+  server.yaml         Server application settings (paths, limits, timeouts, logging)
+  realm.json          Realm topology, listeners, node assignments and zone config
+
+  runtime/
+    glue.wasm         Wasmoon WebAssembly runtime
+    scene.lua         Engine Lua bootstrap script
+
+  worlds/
+    *.inkforge        Authoritative world files (private server scripts kept here)
+
+  assets/
+    *.zip             Packaged client asset collections (with manifest.json)
+    <pack-dir>/       Loose asset pack folders (pack.yaml or manifest.json)
+
+  data/
+    accounts.sqlite   Accounts, sessions, characters, roles, overrides and audit log
+    <world-id>/
+      properties.sqlite   Persistent declared ServerProperties for that world
+```
+
+- **Shared cross-platform layout:** Do not duplicate `runtime/`, `worlds/`, `assets/`, or `data/` per platform. On Linux x64, ensure `./gateway` and `./server` are executable (`chmod +x gateway server`).
+- **World-owned persistence:** Persistent declared Lua properties live under `data/<world-id>/properties.sqlite`, not beside or named after a hosting node. Reassigning a world from one server process to another preserves its persisted data automatically.
+- **Realm-owned persistence:** Accounts, character locations, roles, permission overrides, and access audit logs live in `data/accounts.sqlite` (or the path configured by `realm.json`'s `database` field).
+
+## Quick start (sample realm)
+
+With the binaries built (`bun run build:all` from the repository root):
+
+```powershell
+.\Server\build\gateway.exe
+```
+
+On Linux:
+
+```bash
+./Server/build/gateway
+```
+
+1. Wait for **Ready west** and **Ready east**. The gateway automatically discovers `server.yaml` and `realm.json` beside the executable and spawns one local `server` process per node without `remoteKeyEnv`.
+2. Launch `build/Windows x64/InkforgeEngine.exe` or `build/Studio x64/InkforgeEngine.exe`.
+3. Open **Multiplayer → Local Vale**, enter an account name (3–32 characters) and password (10–128 characters), and click **Create account**.
+4. Open the other desktop client with a different account. Press **E** beside the west signal to verify replicated state. Use **Online → mill** and **Online → harbor** to travel between zones and server processes.
+5. Press **Ctrl+C** in the gateway terminal to shut down cleanly.
+
+| Listener | Role |
+| --- | --- |
+| `127.0.0.1:7310` | Gateway HTTP API (`/register`, `/login`, `/me`, `/enter`, `/access`, `/health`) and `/control` WebSocket |
+| `127.0.0.1:7311` | West game server (`amberwind`, `mill`) |
+| `127.0.0.1:7312` | East game server (`harbor`) |
+
+`GET /health` returns `{ realm, zones, version }`. HTTP `200` means all configured zones are online; HTTP `503` means at least one zone is unavailable (ready zones keep serving players).
+
+## Configuration file discovery & CLI flags
+
+Both `gateway` and `server` resolve configuration consistently without needing repeated path arguments.
+
+### Gateway CLI
+
+```text
+gateway [--settings <server.yaml>] [--realm <realm.json>]
+gateway [realm.json]
+gateway [--settings <server.yaml>] [--realm <realm.json>] access <command>
+gateway [realm.json] access <command>
+gateway --help | -h
+```
+
+### Game server CLI
+
+```text
+server [--settings <server.yaml>] [--node <node.json>]
+server [node.json]
+server --help | -h
+```
+
+### Resolution order
+
+1. **Settings file (`server.yaml`):**
+   1. Explicit `--settings <path>` flag (fails if missing).
+   2. `INK_SETTINGS` environment variable (fails if missing).
+   3. If an explicit `realm.json` / `node.json` path is given: `server.yaml` beside that file (if absent, defaults are used with that file's directory as `baseDir`).
+   4. Otherwise, if the current working directory contains `server.yaml` or `realm.json` / `node.json`, use `server.yaml` from the current directory (if present).
+   5. Otherwise, use `server.yaml` beside the executable (`installDir`).
+2. **Base directory (`baseDir`):** `INK_BASE_DIR` (passed to child servers by the gateway) → directory containing `server.yaml` → directory containing explicit config file → current working directory (if it holds `realm.json` / `node.json`) → executable directory.
+3. **Relative paths:** All relative paths inside `server.yaml` resolve against `baseDir`:
+   - `paths.realm` → `realmFile` (unless overridden by `--realm` or positional arg).
+   - `node.json` → `nodeFile` (unless overridden by `--node` or positional arg).
+   - `paths.worlds` → `worldsDir` (`zone.file` values resolve here unless absolute).
+   - `paths.assets` → `assetsDir` (`zone.packs` values resolve here unless absolute).
+   - `paths.data` → `dataDir` (`realm.json`'s `database` and `<world-id>/properties.sqlite` resolve here unless absolute or `:memory:`).
+   - `paths.runtime` → `runtimeDir` (`INK_RUNTIME_DIR` overrides; otherwise `baseDir/<paths.runtime>` if absolute or present, else `installDir/runtime`).
+
+This means you can run `.\Server\build\gateway.exe` or `.\Server\build\gateway.exe access roles` from **any directory** and it discovers `Server/build/server.yaml` and `Server/build/realm.json` automatically. You can also run multiple independent realms sharing one set of binaries by placing separate `server.yaml`, `realm.json`, `worlds/`, `assets/`, and `data/` folders and pointing `--settings` at each.
+
+## `server.yaml` reference
+
+`server.yaml` holds application-level operational settings. It does **not** duplicate realm topology (which lives in `realm.json`). Partial YAML files are merged onto defaults; unknown keys, wrong types, and out-of-range values fail startup immediately.
+
+```yaml
+# Inkforge server application settings (realm topology lives in realm.json)
+version: 1
+paths:
+  realm: realm.json
+  runtime: runtime
+  worlds: worlds
+  assets: assets
+  data: data
+gateway:
+  sessionTTLSeconds: 3600
+  ticketTTLSeconds: 15
+  authRateLimitPerMinute: 30
+  maxConcurrentHashes: 4
+  nodeStartTimeoutMs: 45000
+  nodeHeartbeatTimeoutMs: 10000
+  shutdownTimeoutMs: 5000
+  corsOrigin: "*"
+server:
+  maxClients: 1024
+  saveIntervalMs: 5000
+  joinTimeoutMs: 120000
+  visibilityRadius: 120
+  luaTimeoutMs: 100
+  backpressureLimitBytes: 2097152
+  autoloadAssets: true
+logging:
+  level: info
+```
+
+### `paths`
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `version` | integer | `1` | Schema version (must be `1`) |
+| `paths.realm` | string | `"realm.json"` | Path to the gateway's realm configuration file |
+| `paths.runtime` | string | `"runtime"` | Directory holding `glue.wasm` and `scene.lua` |
+| `paths.worlds` | string | `"worlds"` | Base directory for relative `zone.file` paths |
+| `paths.assets` | string | `"assets"` | Base directory for asset auto-discovery and relative `zone.packs` |
+| `paths.data` | string | `"data"` | Base directory for `accounts.sqlite` and `<world-id>/properties.sqlite` |
+
+### `gateway`
+
+| Key | Range / Values | Default | Description |
+| --- | --- | --- | --- |
+| `sessionTTLSeconds` | `60..2592000` | `3600` | Bearer session lifetime after login or registration |
+| `ticketTTLSeconds` | `5..120` | `15` | Single-use server admission ticket lifetime |
+| `authRateLimitPerMinute` | `1..10000` | `30` | Max `/register` and `/login` requests per IP per minute |
+| `maxConcurrentHashes` | `1..64` | `4` | Max concurrent Argon2id password hashes |
+| `nodeStartTimeoutMs` | `5000..300000` | `45000` | Time allowed for a managed child server to report ready before restart |
+| `nodeHeartbeatTimeoutMs` | `3000..120000` | `10000` | Elapsed time without a node heartbeat before dropping the node |
+| `shutdownTimeoutMs` | `1000..60000` | `5000` | Grace period waiting for child servers to exit on shutdown |
+| `corsOrigin` | `"*"`, `""`, or `http(s)://origin` | `"*"` | Value for `Access-Control-Allow-Origin` (`""` omits header) |
+
+### `server`
+
+| Key | Range / Values | Default | Description |
+| --- | --- | --- | --- |
+| `maxClients` | `1..16384` | `1024` | Max simultaneous WebSocket connections per game server process |
+| `saveIntervalMs` | `1000..300000` | `5000` | Interval between periodic character state saves to the gateway |
+| `joinTimeoutMs` | `5000..600000` | `120000` | Max time allowed for a claimed player to finish downloading and send `Ready` |
+| `visibilityRadius` | `16..1024` | `120` | Spatial radius (world units) for remote player replication |
+| `luaTimeoutMs` | `10..5000` | `100` | Per-call Wasmoon execution timeout for server Lua scripts |
+| `backpressureLimitBytes` | `65536..67108864` | `2097152` | Per-socket WebSocket send backpressure cap before disconnecting |
+| `autoloadAssets` | boolean | `true` | Automatically discover all `.zip` and loose packs in `paths.assets` |
+
+### `logging`
+
+| Key | Values | Default | Description |
+| --- | --- | --- | --- |
+| `level` | `debug`, `info`, `warn`, `error` | `info` | Minimum log verbosity emitted by gateway and game servers |
+
+## `realm.json` and `node.json` reference
+
+`realm.json` defines the realm topology, gateway listener, database filename, and node/zone assignments:
+
+```json
+{
+  "realm": "vale",
+  "host": "127.0.0.1",
+  "port": 7310,
+  "database": "accounts.sqlite",
+  "start": "amberwind",
+  "registration": true,
+  "nodes": [
+    {
+      "id": "west",
+      "host": "127.0.0.1",
+      "port": 7311,
+      "endpoint": "http://127.0.0.1:7311",
+      "zones": [
+        {
+          "id": "amberwind",
+          "file": "amberwind.inkforge",
+          "publicExits": ["mill", "harbor"],
+          "packs": [],
+          "dependencies": [],
+          "channels": { "world.events": ["inspect"] },
+          "approve": ["<sha256-of-server-lua>"]
+        }
+      ]
+    }
+  ]
+}
+```
+
+### Realm fields
+
+| Field | Description |
+| --- | --- |
+| `realm` | Persistent realm identifier used to scope roles, permissions, audit entries, and characters |
+| `host` | Gateway bind address (e.g., `127.0.0.1`, LAN IP, or `0.0.0.0`) |
+| `port` | Gateway listening TCP port |
+| `database` | SQLite database filename relative to `paths.data` (or absolute path, or `:memory:`) |
+| `start` | Zone ID where newly registered accounts spawn (must exist in `nodes[].zones`) |
+| `registration` | Allow `POST /register` to create new accounts (`true` / `false`) |
+| `nodes` | Array of game server node objects |
+
+### Node fields
+
+| Field | Description |
+| --- | --- |
+| `id` | Unique node identifier (`[A-Za-z0-9_-]{1,64}`) |
+| `host` | Listening bind address for this game server |
+| `port` | Listening TCP port for this game server |
+| `endpoint` | Client-reachable HTTP(S) origin (WS/WSS URL is derived automatically from it) |
+| `remoteKeyEnv` | Optional env var name holding a shared secret (32–256 URL-safe chars). Omit for gateway-managed local child processes |
+| `zones` | Non-empty array of zone configs hosted by this node. Duplicate zone IDs fail startup |
+
+### Zone fields
+
+| Field | Description |
+| --- | --- |
+| `id` | Must match the internal zone ID stored inside `file` and `[a-zA-Z0-9_-]{1,64}` |
+| `file` | Authoritative `.inkforge` file path relative to `paths.worlds` (or absolute) |
+| `publicExits` | Transition keys players may trigger directly from the client **Online** menu |
+| `packs` | Optional explicit asset packs (`.zip` or folder paths relative to `paths.assets`) always exposed for this zone |
+| `dependencies` | Optional namespaced root resource IDs (`namespace:path`) resolved and imported into the zone |
+| `channels` | Map of channel name → allowed event names clients may send to the server |
+| `approve` | Array of lowercase SHA-256 hex digests for every non-restricted `audience: "server"` Lua script in the zone |
+
+## Configure a realm from scratch
+
+To set up a completely independent realm without relying on the sample deployment:
+
+1. Create a realm directory, for example `C:\Realms\MyWorld` (or `/srv/myworld`):
+   ```text
+   MyWorld/
+     server.yaml
+     realm.json
+     worlds/
+     assets/
+     data/
+   ```
+2. Export your authoritative world file from Studio (**Zone → Back up author file**), name it `garden.inkforge`, and place it in `MyWorld/worlds/garden.inkforge`. Note the zone's ID shown in Studio.
+3. Place any required client asset `.zip` packs or loose `pack.yaml` folders in `MyWorld/assets/`.
+4. Write `MyWorld/server.yaml`:
+   ```yaml
+   version: 1
+   paths:
+     realm: realm.json
+     runtime: C:\Inkforge\Server\build\runtime   # or copy runtime/ into MyWorld/runtime/
+     worlds: worlds
+     assets: assets
+     data: data
+   ```
+5. Write `MyWorld/realm.json`:
+   ```json
+   {
+     "realm": "myworld",
+     "host": "127.0.0.1",
+     "port": 7310,
+     "database": "accounts.sqlite",
+     "start": "<zone-id>",
+     "registration": true,
+     "nodes": [
+       {
+         "id": "main",
+         "host": "127.0.0.1",
+         "port": 7311,
+         "endpoint": "http://127.0.0.1:7311",
+         "zones": [
+           {
+             "id": "<zone-id>",
+             "file": "garden.inkforge",
+             "publicExits": [],
+             "dependencies": [],
+             "channels": {},
+             "approve": []
+           }
+         ]
+       }
+     ]
+   }
+   ```
+   If the world has server-only Lua scripts, the first startup prints the exact missing script ID and SHA-256 digest. Review the script source, then add its digest to `approve`.
+6. Start the gateway pointing at your realm:
+   ```powershell
+   .\Server\build\gateway.exe --settings C:\Realms\MyWorld\server.yaml
+   ```
+   Or copy the binaries and `runtime/` into `MyWorld/` and run `gateway.exe` with no arguments.
+7. Add `http://127.0.0.1:7310` (plus any approved client script hashes) to each desktop client's `gateways.json`. See [client configuration](../docs/configuration.md).
+
+## Adding, configuring, and hosting worlds
+
+1. Author the zone locally in Studio (or pack from source control with `bun run zone pack`).
+2. Keep the authoritative `.inkforge` file (including `audience: "server"` scripts) in `worlds/`. Never serve `worlds/` as a static website.
+3. Add a zone entry under the desired node in `realm.json` with its matching `id`, `file`, optional `publicExits`, `dependencies`, `channels`, and `approve` digests.
+4. For zone-to-zone travel, define matching transitions inside the authored zone file. List only player-selectable exits in `publicExits`; gated exits should call `Net.Travel(sender, key)` from an approved server behaviour after checking permissions or game state.
+5. Restart the gateway (or the affected remote game server) to load the new or updated world. At startup the server automatically derives the stripped client projection using `clientZone` and `publish`.
+
+## Assets: loose folders and ZIP packages
+
+Inkforge reuses the same unified resource system (`src/resources/catalog.ts`, `resolver.ts`, `zip.ts`, `directory.ts`) on both client and server. There is no separate server asset format.
+
+Inside `assets/`, you may place any mix of:
+
+- **Packaged `.zip` archives** built with `bun run pack:assets <folder> <output.zip>` (containing `manifest.json`).
+- **Loose source directories** containing `pack.yaml` (same format as `examples/beacons/pack.yaml`).
+- **Loose published directories** containing `manifest.json` (extracted ZIP layout).
+- **Grouping subfolders** (directories without `pack.yaml` or `manifest.json` are walked recursively; hidden entries starting with `.` are ignored).
+
+### Example loose asset pack (`assets/beacons/pack.yaml`)
+
+```yaml
+id: workshop:beacons
+revision: "1"
+requires:
+  - { id: engine:foundation, revision: "1" }
+resources:
+  - id: workshop:scripts/pulse
+    revision: "1"
+    kind: script
+    file: pulse.lua
+    dependencies: []
+  - id: workshop:prefabs/beacon
+    revision: "1"
+    kind: prefab
+    file: beacon.yaml
+    dependencies:
+      - { id: engine:models/marker, revision: "1" }
+      - { id: workshop:scripts/pulse, revision: "1" }
+```
+
+### Discovery and selective exposure
+
+- When `server.autoloadAssets` is `true` (default), each game server scans `paths.assets` once at startup, validates manifests/hashes, topologically orders collections by `requires`, and rejects duplicate catalog IDs, missing prerequisites, path traversal, zones, or server-audience entries inside asset packs.
+- Each zone exposes **only**:
+  - Collections explicitly listed in that zone's `packs` array (relative to `paths.assets` or absolute), **and**
+  - Auto-discovered collections actually referenced by that zone's `dependencies` graph (plus their transitive `requires`).
+- Unused packs in `assets/` are not served to clients joining a zone that doesn't depend on them.
+- Set `server.autoloadAssets: false` in `server.yaml` to disable scanning and load only explicit `zone.packs`.
+- Bytes are read lazily from disk on download and protected by each connection's zone-specific bearer token.
+
+## Local and remote game server processes
+
+### Local (gateway-managed)
+
+Leave `remoteKeyEnv` unset on a node in `realm.json`. The gateway generates a unique per-child secret, spawns `server` (`server.exe` on Windows) passing `INK_NODE`, `INK_GATEWAY`, `INK_KEY`, `INK_BASE_DIR`, `INK_RUNTIME_DIR`, and `INK_SETTINGS`, monitors heartbeats, kills a hung startup after `nodeStartTimeoutMs`, and restarts exited children with exponential backoff (500 ms to 30 s).
+
+### Remote (independently hosted)
+
+1. On the gateway's `realm.json`, set `remoteKeyEnv` on the remote node to an env var name (e.g. `"EAST_NODE_KEY"`).
+2. Generate a random secret (32–256 URL-safe characters matching `^[\w.-]{32,256}$`) and export it in that variable before starting the gateway.
+3. On the game server machine, create a directory containing `node.json` (that single node object), `server.yaml` (optional), `worlds/`, `assets/`, `data/`, and access to `runtime/`.
+4. Set `INK_GATEWAY` to the gateway origin and `INK_KEY` to the matching secret, then start:
+   ```powershell
+   $env:INK_GATEWAY = "https://gateway.example.com:7310"
+   $env:INK_KEY = "<shared-secret>"
+   .\server.exe
+   ```
+   The server auto-discovers `server.yaml` and `node.json` (or accepts `--settings` / `--node`). Use an OS service manager (systemd, NSSM, Windows Service) to restart remote processes after gateway restarts.
+
+### LAN and public deployment notes
+
+- For LAN testing, bind `host` fields in `realm.json` to your server's LAN IP (or `0.0.0.0`), set each node's `endpoint` to the client-reachable IP/port (e.g., `http://192.168.1.20:7311`), allow the TCP ports through your firewall, and update each client's `gateways.json`.
+- Before exposing to the internet, terminate TLS for HTTPS/WSS in front of both gateway and game servers, restrict `/control` to trusted hosts, set `gateway.corsOrigin` to your specific web origin (or `""` for native-only), disable open `registration` if not needed, and keep secrets, session tokens, and backups out of logs.
+
+## Administrative commands and permissions
+
+When running inside or beside a realm installation, omit `realm.json` — the gateway auto-discovers `server.yaml` and `realm.json`:
+
+```powershell
+# From the repository root or Server\build:
+.\Server\build\gateway.exe access roles
+.\Server\build\gateway.exe access inspect alice
+.\Server\build\gateway.exe access add alice admin
+.\Server\build\gateway.exe access remove alice gm
+.\Server\build\gateway.exe access create-role builder
+.\Server\build\gateway.exe access delete-role builder
+.\Server\build\gateway.exe access apply builder.json
+```
+
+Target a different realm with `--settings` or `--realm` (or positional `gateway <realm.json> access ...`):
+
+```powershell
+.\Server\build\gateway.exe --settings C:\Realms\MyWorld\server.yaml access add alice admin
+```
+
+A running gateway polls `access_versions` every second and pushes permission changes made via CLI to connected game servers and clients automatically.
+
+### Default roles and resolution
+
+- Existing accounts automatically belong to `player`.
+- Resolution applies `player` → assigned roles (in assignment order) → per-account overrides. **Last matching layer wins**, including explicit `false`. Within one layer: exact key → longest wildcard prefix (`vale.housing.*`) → `*`. Missing permissions default to deny.
+
+| Default role | Permissions |
+| --- | --- |
+| `player` | `account.login`, `account.read`, `server.connect`, `server.move`, `server.interact`, `server.channels`, `server.travel` |
+| `gm` | `gm.inspect`, `gm.kick` |
+| `admin` | `account.*`, `server.*`, `gm.*`, `admin.*` (includes `admin.roles.read`, `admin.access.manage`, `admin.protected`) |
+
+### Custom permissions via `access apply`
+
+Save `builder.json` and run `gateway.exe access apply builder.json`:
+
+```json
+{
+  "op": "role",
+  "role": "builder",
+  "permissions": {
+    "vale.housing.place": true,
+    "vale.housing.remove": false
+  }
+}
+```
+
+Supported `access apply` and `POST /access` operations: `createRole`, `deleteRole`, `add`, `remove`, `rule`, `role`, `override` (plus HTTP-only `roles`, `inspect`, `kick`).
+
+In-game management: open **Online → My roles** for your effective permissions, or **Online → Realm access** (for `gm` / `admin`) to inspect accounts, manage roles, assign memberships, edit rules, and set overrides.
+
+## Persistence, backup, restoration, and relocation
+
+| Data | Location | Scope |
+| --- | --- | --- |
+| Accounts, password hashes (Argon2id), characters (zone, position, yaw), roles, memberships, overrides, audit log | `data/accounts.sqlite` (configurable via `realm.json`'s `database`) | Realm-wide |
+| Declared Lua `ServerProperties` (keyed by zone, authoritative file SHA-256, entity, slot, property name) | `data/<world-id>/properties.sqlite` | World-scoped |
+
+### Backup
+
+- **Cold backup (recommended):** Stop the gateway cleanly (`Ctrl+C`), wait for all server processes to exit, then copy the entire `data/` directory (plus `server.yaml`, `realm.json`, `worlds/`, and `assets/`).
+- **Online backup:** Use SQLite-aware backup tools (e.g. `sqlite3 accounts.sqlite ".backup backup.sqlite"`). Do not copy live `.sqlite` files without their `-wal`/`-shm` sidecars.
+
+### Restore
+
+Stop the gateway and servers, replace the target database file(s) inside `data/` (removing stale `-wal`/`-shm` files from an earlier database), and restart the gateway.
+
+### Reassign a world to another game server
+
+1. Stop the gateway (and any affected remote servers).
+2. Move the zone entry from one node's `zones` array to another node's `zones` array in `realm.json` (and update `node.json` on remote hosts).
+3. If the new server is on a different machine, copy `data/<world-id>/` and `worlds/<world-file>` to that machine. On the same machine sharing `data/`, nothing needs to be moved!
+4. Restart the gateway/servers. Because persistence lives under `data/<world-id>/properties.sqlite`, all declared properties remain intact.
+
+### Relocate persistence
+
+Change `paths.data` in `server.yaml` (relative to `baseDir` or absolute), move the existing `data/` contents to the new path while stopped, and restart. Avoid placing SQLite WAL files on network shares.
+
+## Build, initialization, updates, and test isolation
+
+- **Build command:** `bun run build:all` (from repo root) or `bun run build windows` / `bun run build linux` (inside `Server/`).
+- **Non-destructive rebuilds:** Rebuilding always updates `gateway(.exe)`, `server(.exe)`, `runtime/glue.wasm`, and `runtime/scene.lua`. It **preserves** existing `server.yaml`, `realm.json`, `worlds/*`, `assets/*`, and `data/*`.
+- **Re-seeding the sample:** Pass `--reset-sample` (`bun run --cwd Server build windows --reset-sample`) only when you explicitly want to overwrite `server.yaml`, `realm.json`, and the sample worlds in `worlds/`.
+- **Custom output dir:** Set `INK_OUTPUT_DIR` to compile into a separate directory without touching `Server/build/`.
+- **Test isolation:** Automated tests (`bun test`) compile disposable binaries into an OS temp directory via `INK_OUTPUT_DIR` and clean them up automatically. `bun run smoke:multiplayer` creates a disposable temp `server.yaml`, `realm.json`, and `data/` directory and cleans everything up on exit.
+
+## Lua networking summary
+
+Attach paired `audience: "client"` and `audience: "server"` behaviours to the same entity (see `Server/example/signal.server.lua` and `signal.client.lua`):
+
+```lua
+Net.Expose({
+    Slot = 0,
+    ServerMethods = { Toggle = {} },
+    ClientMethods = { Changed = { STRING } },
+    ServerProperties = { lit = BOOL },
+})
+```
+
+- `Net.Side` is `"server"` or `"client"`.
+- `Net.Set(name, value)` (server only) persists and replicates declared `ServerProperties`; `Net.Get(name)` and `OnProperty(name, value)` read them on both sides.
+- `Access.Can(sender, permission)` and `Access.HasRole(sender, role)` enforce authorization inside server methods and channel handlers using the engine-supplied authenticated `sender`.
+- `Net.Player(sender)`, `Net.Teleport(sender, x, z)`, and `Net.Travel(sender, key)` control players server-side.
+- `Net.Channel(name)` supports JSON-compatible events and single-response requests (`On`, `Emit`, `Request`), restricted on incoming client messages to the zone's `channels` allowlist.
+- Payloads: `BOOL`, `INT`, `FLOAT`, `STRING` (≤1,024 bytes) for RPCs; ≤8 KiB and 12 nesting levels for channel JSON; 16 KiB binary frame limit.
+
+## Known limitations and unsupported functionality
+
+- **No live multiplayer world editing:** Studio edits worlds locally. Deploy the updated `.inkforge` file into `worlds/` and restart the host to publish changes.
+- **No persistence of arbitrary runtime mutations:** Only character state (`zone`, `point`, `yaw`) and declared `ServerProperties` persist automatically. Arbitrary spawned entities, transforms, and timers are transient.
+- **Property migration on map edit:** Declared properties are keyed by the authoritative world file's SHA-256 digest; changing a world file creates a new revision key and does not automatically migrate old property rows.
+- **Single gateway per realm:** Gateways do not discover or federate with each other. Sharing account storage across multiple machines requires replacing the local SQLite adapter.
+- **No automatic sharding, load balancing, or live migration:** Zone-to-node placement is static in `realm.json`.
+- **Script sandboxing:** Server zones run in separate Wasmoon VMs with `luaTimeoutMs` per-call timeouts and no GUI bindings, but there is no hard per-script memory quota or isolation against hostile Lua. Deploy only reviewed server scripts.
+- **Network transport & scale:** Reliable ordered WebSocket delivery at 20 Hz ticks (can stall under packet loss). MMO-scale concurrency and public TLS deployments have not been load-tested.

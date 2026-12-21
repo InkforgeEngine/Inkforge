@@ -27,7 +27,7 @@ Changing generator controls only prepares the next operation. **Regenerate** ask
 
 ## Storage and publishing
 
-Studio saves each zone in `%USERPROFILE%\InkforgeEngine\Zones`. Browser saves are in IndexedDB for the current origin. The two stores are independent. A saved zone has a stable ID displayed below **Zone**. Open an exported file to move between hosts.
+Studio saves each zone in `%USERPROFILE%\InkforgeEngine\Zones` by default (configurable via `paths.zones` in `settings.yaml` — see [client configuration](configuration.md)). Browser saves are in IndexedDB for the current origin. The two stores are independent. A saved zone has a stable ID displayed below **Zone**. Open an exported file to move between hosts.
 
 To make an exported zone the starting area, put its client file under `public/` and edit `public/project.yaml`. Replace the example ID with the ID shown in the editor.
 
@@ -39,7 +39,11 @@ zones:
   5ae6a247-f4a8-4e90-a927-05a7670f7dbe: /ridge.inkforge
 ```
 
-For travel, create a spawn at a selection in the destination zone and save it. Open the source, choose **Zone → Spawns & transitions**, select the destination, set the spawn and add a transition called `ridge`. Call `World.Transition("ridge")` from a Lua callback. Include both files in the published manifest. Runtime always starts with the bundled starting file. The editor can resolve other saved zones locally when testing. The distribution reads bundled resources only.
+In **Scene**, click an entity to select it. Double-click its row or press **F** to frame it and its children. Click a named spawn or transfer in the hierarchy to center its marker. Teal pins mark spawns and gold arrows mark transfers. These labels appear only in the editor.
+
+For travel, create a spawn at a selection in the destination zone and save it. Open the source, select the departure location, choose **Zone → Spawns & transitions**, select the destination, set the spawn and add a transition called `ridge`. Without a selection, the editor places markers at the view center. You can place or move a departure marker later in the same panel. Older same-zone links initially show the arrival location. Older cross-zone links need a marker placed in the source zone.
+
+Markers are visual guides. Call `World.Transition("ridge")` from a local Lua callback or `Net.Travel(sender, "ridge")` from an approved server behaviour to start travel. Include both files in the local manifest or configure both [hosted zones](../Server/README.md). Local runtime starts with the bundled starting file. The editor can resolve other saved zones locally when testing.
 
 ## Work in source control
 

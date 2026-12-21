@@ -40,6 +40,7 @@ async (tab) => {
   try {
     await page.goto(tab.url());
     await click('Settings');
+    await page.getByRole('tab', { name: 'Online', exact: true }).click();
     const limit = page.getByLabel('Limit in MiB');
     await limit.fill('32');
     await click('Apply limit');
@@ -52,6 +53,7 @@ async (tab) => {
     if ((await remote()) !== 1) throw Error('Expected one download');
     await page.reload();
     await click('Settings');
+    await page.getByRole('tab', { name: 'Online', exact: true }).click();
     if ((await limit.inputValue()) !== '32' || (await remote()) !== 0)
       throw Error('Cache persistence failed');
     await click('Clear cache');

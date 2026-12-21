@@ -21,7 +21,8 @@ export interface Zone {
   generator: Settings;
   environment: Environment;
   spawns: Record<string, Point>;
-  transitions: Record<string, Destination>;
+  /** The editor marker is local to this map. Destination.point is in the arrival map. */
+  transitions: Record<string, Destination & { marker?: Point }>;
   metadata: Record<string, string>;
   entities: Entity[];
   prefabs: Record<string, Prefab>;

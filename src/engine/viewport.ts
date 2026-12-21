@@ -1,3 +1,4 @@
+import { step as networkStep } from '../../Server/packages/shared/protocol';
 import * as T from 'three';
 import { Atlas } from '../render/atlas';
 import { Visuals, type Provider } from '../render/entities';
@@ -7,6 +8,7 @@ import { disposeMeshes } from '../render/mesh';
 import { clamp, type Point } from './terrain';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { matrix, transform } from './scene';
+import { DEFAULT_CLIENT_SETTINGS, type ClientSettings } from '../settingManager';
 import type { Session } from './session';
 import type { Zone } from './world';
 
@@ -43,6 +45,7 @@ export class EngineViewport {
     depthWrite: false,
   });
   private ghostSource?: Session['placement'];
+  private replicas = new Map<number, T.Group>();
   private avatar: T.Group;
   private lastStats = performance.now();
   private frames = 0;
@@ -57,15 +60,18 @@ export class EngineViewport {
   private editZone?: Zone;
   private lastPlayer = new T.Vector3();
   private report: (s: string) => void;
+  private settings: ClientSettings = structuredClone(DEFAULT_CLIENT_SETTINGS);
   constructor(
     private canvas: HTMLCanvasElement,
     private session: Session,
     private presentation: { avatar: T.Group; providers: Map<string, Provider>; dispose: () => void },
+    initialSettings?: ClientSettings,
   ) {
+    if (initialSettings) this.settings = initialSettings;
     this.avatar = presentation.avatar;
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: false });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.65));
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.settings.graphics.pixelRatioCap));
+    this.renderer.shadowMap.enabled = this.settings.graphics.shadows;
     this.renderer.shadowMap.type = T.PCFShadowMap;
     this.circle.renderOrder = 5;
     this.circle.frustumCulled = false;
@@ -107,7 +113,7 @@ export class EngineViewport {
         const c = this.rig;
         const camera = session.sim?.zone.camera;
         c.distance = clamp(
-          c.distance * Math.exp(e.deltaY * 0.001),
+          c.distance * Math.exp(e.deltaY * 0.001 * this.settings.controls.zoomSensitivity),
           camera?.min ?? 3,
           session.sim ? (camera?.max ?? 39) : Math.max(60, session.active.environment.distance * 0.84),
         );
@@ -126,6 +132,13 @@ export class EngineViewport {
     );
     this.render();
   }
+  applySettings(next: ClientSettings) {
+    this.settings = next;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, next.graphics.pixelRatioCap));
+    this.renderer.shadowMap.enabled = next.graphics.shadows;
+    this.landscape?.applySettings(next.graphics);
+    this.resize();
+  }
   get rig() {
     return this.session.sim ? this.runtime : this.editor;
   }
@@ -136,11 +149,30 @@ export class EngineViewport {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
+  drawMarkers?: () => void;
+  focusPoint = (point: Point, distance = 12) => {
+    if (this.session.mode !== 'editor') return;
+    this.editor.focus.copy(point);
+    // Very large groups can span farther than the zone fog permits.
+    this.editor.distance = Math.min(
+      distance,
+      Math.max(5, this.session.zone.environment.distance * 0.65),
+    );
+  };
   focus = () => {
     const s = this.session;
     if (!s.sim && s.current) {
-      this.editor.focus.copy(s.scene.position(s.selected));
-      this.editor.distance = 10;
+      // Include child geometry even when the selected parent is an empty grouping node.
+      const bounds = new T.Box3();
+      for (const node of s.scene.branch(s.selected)) {
+        const matrix = s.scene.world.get(node.id)!;
+        const box = new T.Box3().setFromObject(this.visuals.prototype(node));
+        if (box.isEmpty()) bounds.expandByPoint(new T.Vector3().setFromMatrixPosition(matrix));
+        else bounds.union(box.applyMatrix4(matrix));
+      }
+      const { center, radius } = bounds.getBoundingSphere(new T.Sphere());
+      const halfFov = T.MathUtils.degToRad(this.camera.fov / 2);
+      this.focusPoint(center, Math.max(5, (1.3 * radius) / Math.sin(halfFov)));
     }
   };
   private key = (e: KeyboardEvent) => {
@@ -218,8 +250,10 @@ export class EngineViewport {
     d.x = e.clientX;
     d.y = e.clientY;
     if (d.button === 2) {
-      c.yaw -= dx * 0.006;
-      c.pitch = clamp(c.pitch - dy * 0.005, 0.11, 1.53);
+      const s = this.settings.controls.orbitSensitivity;
+      const flip = this.settings.controls.invertY ? -1 : 1;
+      c.yaw -= dx * 0.006 * s;
+      c.pitch = clamp(c.pitch - dy * 0.005 * s * flip, 0.11, 1.53);
     } else if (d.button === 1 && !s.sim) this.pan(-dx, -dy, c.distance / this.canvas.clientHeight);
     else if (d.button === 0) {
       const p = this.hit(e);
@@ -251,9 +285,19 @@ export class EngineViewport {
     const x = Number(this.keys.has('KeyD')) - Number(this.keys.has('KeyA')),
       z = Number(this.keys.has('KeyS')) - Number(this.keys.has('KeyW'));
     if (s.sim && this.held) s.sim.goal = this.hit({ clientX: this.held.x, clientY: this.held.y });
-    if (x || z) this.pan(x, z, s.sim ? Math.max(0.12, s.sim.speed * dt) : dt * c.distance * 0.74);
+    if (x || z)
+      this.pan(
+        x,
+        z,
+        s.sim
+          ? s.remote
+            ? s.sim.speed * networkStep
+            : Math.max(0.12, s.sim.speed * dt)
+          : dt * c.distance * 0.74,
+      );
     if (s.sim) {
       const sim = s.sim;
+      s.remote?.update(dt);
       sim.update(dt);
       if (sim.transfer) {
         const dest = sim.transfer;
@@ -264,9 +308,32 @@ export class EngineViewport {
       if (this.lastPlayer.distanceToSquared(p as T.Vector3) > 0.00001)
         this.avatar.rotation.y = Math.atan2(this.lastPlayer.x - p.x, this.lastPlayer.z - p.z);
       this.lastPlayer.copy(p);
-      this.avatar.position.copy(p);
+      if (s.remote && Math.hypot(this.avatar.position.x - p.x, this.avatar.position.z - p.z) < 2)
+        this.avatar.position.lerp(p, 1 - Math.exp(-dt * 36));
+      else this.avatar.position.copy(p);
       c.focus.lerp(new T.Vector3(p.x, p.y + 2.45, p.z), 1 - Math.exp(-dt * 14));
     }
+    const players = s.remote?.others;
+    for (const [id, avatar] of this.replicas)
+      if (!players?.has(id)) {
+        this.scene.remove(avatar);
+        this.replicas.delete(id);
+      }
+    if (players)
+      for (const [id, p] of players) {
+        let avatar = this.replicas.get(id);
+        if (!avatar) {
+          avatar = this.avatar.clone();
+          avatar.position.copy(p);
+          this.replicas.set(id, avatar);
+          this.scene.add(avatar);
+        }
+        avatar.position.lerp(
+          p,
+          Math.hypot(avatar.position.x - p.x, avatar.position.z - p.z) > 5 ? 1 : 1 - Math.exp(-dt * 18),
+        );
+        avatar.rotation.y = p.yaw;
+      }
     const h = Math.cos(c.pitch) * c.distance;
     this.camera.position
       .set(Math.sin(c.yaw) * h, Math.sin(c.pitch) * c.distance, Math.cos(c.yaw) * h)
@@ -367,6 +434,7 @@ export class EngineViewport {
         this.rig.distance = clamp(c.distance, c.min, c.max);
         this.rig.focus.y += 2.45;
         this.lastPlayer.copy(s.sim.player);
+        this.avatar.position.copy(s.sim.player);
       }
       if (!s.sim) this.editZone = a;
       this.avatar.visible = !!s.sim;
@@ -385,11 +453,13 @@ export class EngineViewport {
       this.assets = a.assets;
       this.atlas = new Atlas(a.library, this.report);
       this.landscape = new Landscape(this.scene, a, this.atlas);
+      this.landscape.applySettings(this.settings.graphics);
       this.visuals = new Visuals(a, this.atlas, this.report, this.presentation.providers);
       this.scene.add(this.visuals.root);
     }
     if (s.sim) this.time += dt;
     this.cameraFrame(dt);
+    if (!s.sim) this.drawMarkers?.();
     this.landscape.frame(this.camera, this.rig.focus, this.time);
     this.visuals.sync(s.graph, this.time);
     this.overlays();

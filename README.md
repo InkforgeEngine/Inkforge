@@ -1,28 +1,43 @@
 # InkforgeEngine
 
-Build a landscape, attach Lua to objects and test the result without closing the world editor. Inkforge is a runtime-first 3D engine for Windows and the browser with a Three.js renderer, editable heightfields and YamAssetStudio models.
+Build a landscape, attach Lua to objects and test the result without closing the world editor. Inkforge is a Buntralino desktop app for Windows with a Three.js renderer, editable heightfields and YamAssetStudio models.
 
 ![Amberwind Vale, the bundled starter zone](docs/amberwind.png)
 
 ## Take a first walk
 
-Install Bun, then run these commands from the repository.
+Open **`build/Studio x64/InkforgeEngine.exe`** to play and edit. Use **`build/Windows x64/InkforgeEngine.exe`** for the player build. Both support multiplayer. Each starts in local play and needs no server for offline use.
+
+To build from source on Windows x64, install Bun and run these commands in the repository root.
 
 ```powershell
 bun install --frozen-lockfile
-bun run dev
+bun install --cwd Server --frozen-lockfile
+bun run build:all
 ```
 
-Open the loopback URL printed by Vite in a WebGL 2 browser. For the native development window run `bun run desktop` instead. The first desktop build or launch downloads the Neutralino binaries.
+For a desktop development window run `bun run desktop`. The first desktop build or launch downloads the Neutralino binaries. `bun run dev` offers a browser preview of the same client for development.
 
 Click the path or use WASD. Drag with the right button to orbit and scroll to zoom. Press **E** at the starting point. The west signal lifts and calls the east signal through an authored connection. Their heights differ because each instance overrides its own properties.
 
-Press **F2** to open the editor. Select **West signal** and open **Lua** to inspect the behaviour. Change `lift` in the inspector. Choose **Playtest**, press **E**, then press **Esc**. The authored stone stays at its original position. Click **Save** to keep your edits. **Exit** returns to runtime.
+In Studio, press **F2** to open the editor. Select **West signal** and open **Lua** to inspect the behaviour. Change `lift` in the inspector. Choose **Playtest**, press **E**, then press **Esc**. The authored stone stays at its original position. Click **Save** to keep your edits. **Exit** returns to runtime.
 
 ![Inkforge Studio with a selected signal and move gizmo](docs/studio.png)
 
+## Host a multiplayer realm
+
+1. Start **`Server/build/gateway.exe`** and leave it open. It launches both game servers from `realm.json` automatically. Look for **Ready west** and **Ready east**.
+2. Launch either desktop app. Choose **Multiplayer → Local Vale**, enter an account name and password, then click **Create account**. Use **Sign in** on later visits.
+3. For a second player, open the other app and create a different account. Press **E** beside the west signal. Both clients see the change.
+4. Choose **Online → mill**, then **Online → harbor** to travel across servers. **Online → Disconnect** returns to local play. Rejoin to resume in Harbor.
+5. Stop the gateway with **Ctrl+C**. See the [server guide](Server/README.md) for custom worlds, `server.yaml`, assets, persistence and roles. Studio editing stays local.
+
+Each Windows build reads `settings.yaml` and `gateways.json` beside its executable (see [client and Studio configuration](docs/configuration.md)). Open **Settings** for tabbed `Gameplay | Controls | Graphics | Online` options. Reopen **Multiplayer** after changing `gateways.json`. The sample uses ports 7310–7312 on this machine.
+
 ## Build a project
 
+- [Configure client and Studio (`settings.yaml`, `gateways.json`, portable paths)](docs/configuration.md)
+- [Configure and operate a multiplayer realm (`server.yaml`, `realm.json`, assets, persistence)](Server/README.md)
 - [Create a zone, save it and publish a world](docs/README.md)
 - [Import models, texture atlases and relief maps](docs/assets.md)
 - [Build a ZIP pack, configure download caching and scope player edits](docs/resources.md)
@@ -32,6 +47,8 @@ Press **F2** to open the editor. Select **West signal** and open **Lua** to insp
 | Command | Result |
 | --- | --- |
 | `bun run pack:assets examples/beacons build/beacons.zip` | Build the sample pack for **Library → Mount ZIP pack** |
+| `bun run build:all` | Both Windows desktop builds and Windows and Linux x64 server packages |
+| `bun run smoke:multiplayer` | Launch both packaged desktop clients in a temporary realm with ports 7310–7312 free |
 | `bun run build:studio` | Trusted local authoring host in `build/Studio x64` |
 | `bun run build:desktop` | Runtime distribution in `build/Windows x64` |
 | `bun run build` | Web output in `app/` |

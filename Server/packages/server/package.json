@@ -1,0 +1,8 @@
+{
+  "name": "@inkforge/server",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@inkforge/shared": "workspace:*"
+  }
+}

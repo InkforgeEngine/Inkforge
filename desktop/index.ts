@@ -1,30 +1,107 @@
 import { create, events, exit, isConnectionOpen, registerMethod } from 'buntralino';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { parseClientSettings } from '../src/settingManager';
 import { cacheHandler } from './cache';
+import {
+  loadDesktopSettings,
+  resolveDesktopPath,
+  resolveDesktopSettingsPath,
+  saveDesktopSettings,
+} from './settings';
 import { registerStorage } from './storage';
 
 declare const INKFORGE_STUDIO: boolean;
 const development = typeof INKFORGE_STUDIO === 'undefined';
 const url = development ? process.argv.find((v) => v.startsWith('--vitehost='))?.slice(11) : undefined;
-if (!url) process.chdir(dirname(process.execPath));
+const initialCwd = process.cwd();
+const execDir = dirname(process.execPath);
+if (!url) process.chdir(execDir);
+
 const verify = process.env.INKFORGE_VERIFY === '1';
-registerMethod(
-  'downloads',
-  cacheHandler(verify ? join(process.cwd(), 'verification', 'cache') : undefined),
-);
-if (development || INKFORGE_STUDIO)
-  registerStorage(verify ? join(process.cwd(), 'verification') : undefined);
+const testRealm = verify && process.env.INKFORGE_TEST_REALM;
+const verifyRoot = verify
+  ? (process.env.INKFORGE_VERIFY_DIR ?? join(tmpdir(), 'inkforge-verify-' + process.pid))
+  : undefined;
+
+const settingsPath = resolveDesktopSettingsPath({
+  argv: process.argv.slice(2),
+  env: process.env,
+  development,
+  execDir,
+  cwd: initialCwd,
+});
+const activeSettingsPath = verifyRoot ? join(verifyRoot, 'settings.yaml') : settingsPath;
+const loaded = await loadDesktopSettings(settingsPath);
+const settingsDir = dirname(settingsPath);
+
+registerMethod('settings.load', async () => {
+  const result = await loadDesktopSettings(verifyRoot && !loaded.error ? settingsPath : activeSettingsPath);
+  return {
+    settings: result.settings,
+    path: activeSettingsPath,
+    error: result.error,
+  };
+});
+registerMethod('settings.save', async (payload: { text?: string }) => {
+  if (typeof payload?.text !== 'string') throw Error('Invalid settings payload');
+  const validated = parseClientSettings(payload.text);
+  await saveDesktopSettings(activeSettingsPath, validated);
+  return { path: activeSettingsPath };
+});
+
+registerMethod('gateways', async () => {
+  if (development) return null;
+  const target = resolveDesktopPath(
+    settingsDir,
+    loaded.settings.paths.gateways,
+    join(settingsDir, 'gateways.json'),
+  );
+  const file = Bun.file(target);
+  return (await file.exists()) ? file.text() : null;
+});
+
+const cacheDir = verifyRoot
+  ? join(verifyRoot, 'cache')
+  : resolveDesktopPath(
+      settingsDir,
+      loaded.settings.paths.cache,
+      join(homedir(), 'InkforgeEngine', 'Cache'),
+    );
+registerMethod('downloads', cacheHandler(cacheDir));
+
+if (development || INKFORGE_STUDIO) {
+  const zonesDir = verifyRoot
+    ? join(verifyRoot, 'zones')
+    : resolveDesktopPath(
+        settingsDir,
+        loaded.settings.paths.zones,
+        join(homedir(), 'InkforgeEngine', 'Zones'),
+      );
+  registerStorage(zonesDir);
+}
+
 registerMethod('ready', (payload) => {
   if (verify) {
     console.log('INKFORGE_READY ' + JSON.stringify(payload));
+    if (testRealm) return { testRealm };
     setTimeout(() => void exit('main'), 100);
   }
   return true;
 });
+if (testRealm)
+  registerMethod('multiplayerResult', (payload) => {
+    console.log('INKFORGE_MULTIPLAYER ' + JSON.stringify(payload));
+    setTimeout(() => void exit('main'), 100);
+    return true;
+  });
 if (verify)
-  setTimeout(() => {
-    if (isConnectionOpen('main')) void exit('main');
-    setTimeout(() => process.exit(1), 1000);
-  }, 25000);
+  setTimeout(
+    () => {
+      if (isConnectionOpen('main')) void exit('main');
+      setTimeout(() => process.exit(1), 1000);
+    },
+    testRealm ? 60000 : 25000,
+  );
 events.on('close', () => process.exit());
 await create(url ?? '/', { name: 'main', injectGlobals: true, hidden: verify });

@@ -1,0 +1,360 @@
+import { can, type Access, type AccessRequest } from '../../Server/packages/shared/permissions';
+import { Network } from '../../Server/packages/shared/network';
+import {
+  Reader,
+  Writer,
+  Op,
+  check,
+  version,
+  step,
+  movement,
+  readPlayer,
+  socketURL,
+  type Input,
+  type Avatar,
+  type Control,
+  type Welcome,
+  type Capabilities,
+  type Route,
+} from '../../Server/packages/shared/protocol';
+import { readNode } from '../../Server/packages/shared/entity';
+import { discover, checkExternalNamespaces, sha256 } from '../resources/catalog';
+import { foundation } from '../resources/foundation';
+import { Resources } from '../resources/resolver';
+import { loadPublishedZone, zoneId } from '../resources/project';
+import type { DownloadCache } from '../resources/cache';
+import type { Session } from '../engine/session';
+import type { Simulation } from '../engine/simulation';
+import { advance } from '../engine/movement';
+import type { Point } from '../engine/terrain';
+import { DEFAULT_CLIENT_SETTINGS } from '../settingManager';
+
+export type NetworkTimeouts = {
+  connectTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  downloadTimeoutMs?: number;
+};
+
+export type Gateway = { name: string; url: string; approvedScripts?: string[] };
+export async function account(
+  url: string,
+  path: 'login' | 'register',
+  name: string,
+  password: string,
+  timeoutMs = DEFAULT_CLIENT_SETTINGS.online.requestTimeoutMs,
+) {
+  const res = await fetch(new URL('/' + path, url), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, password }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const data = await res.json();
+  if (!res.ok) throw Error(data.error);
+  return data as { session: string; account: string } & Partial<Access>;
+}
+export async function gatewayAccess(
+  url: string,
+  session: string,
+  request?: AccessRequest,
+  timeoutMs = DEFAULT_CLIENT_SETTINGS.online.requestTimeoutMs,
+) {
+  const res = await fetch(new URL(request ? '/access' : '/me', url), {
+    method: request ? 'POST' : 'GET',
+    redirect: 'error',
+    headers: { Authorization: 'Bearer ' + session, 'Content-Type': 'application/json' },
+    body: request ? JSON.stringify(request) : undefined,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const data = await res.json();
+  if (!res.ok) throw Error(data.error);
+  return data;
+}
+export async function enter(
+  url: string,
+  session: string,
+  timeoutMs = DEFAULT_CLIENT_SETTINGS.online.requestTimeoutMs,
+) {
+  const res = await fetch(new URL('/enter', url), {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + session },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const data = await res.json();
+  if (!res.ok) throw Error(data.error);
+  return data as Route;
+}
+export async function downloadZone(
+  endpoint: string,
+  w: Welcome,
+  cache?: DownloadCache,
+  approvedScripts: string[] = [],
+  bundled?: Resources,
+  timeoutMs = DEFAULT_CLIENT_SETTINGS.online.downloadTimeoutMs,
+) {
+  const registry = new Resources();
+  registry.mount(await foundation());
+  async function get(path: string, id: string) {
+    const url = new URL('/' + path, endpoint);
+    url.searchParams.set('id', id);
+    const response = await fetch(url, {
+      headers: { Authorization: 'Bearer ' + w.access },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    check(response.ok, 'Content unavailable');
+    return response;
+  }
+  for (const ref of w.catalogs) {
+    const collection = await discover(
+      {
+        catalog: async (r) => (await get('catalog', r.id)).json(),
+        download: async (r) => {
+          if (bundled) {
+            const key = r.id === w.root.id ? zoneId(w.zone) : r.id;
+            const entry = bundled
+              .list()
+              .find((d) => d.id === key && (d.sha256 === r.sha256 || key === zoneId(w.zone)));
+            if (entry) {
+              const local = await bundled.read(entry).catch(() => undefined);
+              if (local && (await sha256(local)) === r.sha256) return local;
+            }
+          }
+          return (await get('resource', r.sha256!)).blob();
+        },
+      },
+      ref,
+      cache,
+    );
+    checkExternalNamespaces(collection.catalog);
+    registry.mount(collection);
+  }
+  const zone = await loadPublishedZone(registry, w.root, async (script) =>
+    approvedScripts.includes(await sha256(new Blob([script.source]))),
+  );
+  check(zone.id === w.zone, 'Unexpected zone');
+  return zone;
+}
+
+export class Multiplayer {
+  private ws?: WebSocket;
+  private sim?: Simulation;
+  private net?: Network;
+  private pending: Input[] = [];
+  private elapsed = 0;
+  private seq = 0;
+  private self = 0;
+  private timeout?: ReturnType<typeof setTimeout>;
+  private buffered: Uint8Array<ArrayBuffer>[] = [];
+  private ready = false;
+
+  private generation = 0;
+  readonly others = new Map<number, Avatar>();
+  exits: string[] = [];
+  capabilities: Capabilities = { roles: [], effective: { permissions: {} } };
+  can(key: string) {
+    return can(this.capabilities, key);
+  }
+  manage(request: AccessRequest) {
+    check(this.token, 'Sign in again to manage access');
+    return gatewayAccess(this.gateway.url, this.token, request, this.timeouts.requestTimeoutMs);
+  }
+  private timeouts: Required<NetworkTimeouts>;
+  constructor(
+    private session: Session,
+    private gateway: Gateway,
+    private cache?: DownloadCache,
+    private token?: string,
+    timeouts: NetworkTimeouts = {},
+  ) {
+    this.timeouts = {
+      connectTimeoutMs: timeouts.connectTimeoutMs ?? DEFAULT_CLIENT_SETTINGS.online.connectTimeoutMs,
+      requestTimeoutMs: timeouts.requestTimeoutMs ?? DEFAULT_CLIENT_SETTINGS.online.requestTimeoutMs,
+      downloadTimeoutMs: timeouts.downloadTimeoutMs ?? DEFAULT_CLIENT_SETTINGS.online.downloadTimeoutMs,
+    };
+  }
+  connect(route: Route) {
+    this.generation++;
+    this.wait();
+    const old = this.ws;
+    const ws = (this.ws = new WebSocket(socketURL(route.endpoint, '/play')));
+    old?.close();
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => ws.send(JSON.stringify({ version, ticket: route.ticket }));
+    ws.onclose = (event) => {
+      if (ws === this.ws) this.session.leave(event.reason || 'Disconnected');
+    };
+    ws.onmessage = ({ data }) => {
+      if (ws !== this.ws) return;
+      try {
+        if (typeof data === 'string') {
+          const c: Control = JSON.parse(data);
+          if (c.op === 'redirect') this.connect(c.route);
+          else if (c.op === 'zone')
+            void this.load(ws, route.endpoint, c).catch((e) => {
+              if (ws === this.ws) this.session.leave(String(e));
+            });
+          else if (c.op === 'access') {
+            this.capabilities = c.capabilities;
+            this.session.notify();
+          } else throw Error(c.reason);
+        } else this.packet(new Reader(new Uint8Array(data)));
+      } catch (e) {
+        this.session.leave(String(e));
+      }
+    };
+  }
+  private wait() {
+    this.ready = false;
+    this.buffered = [];
+    this.others.clear();
+    this.session.loading = true;
+    this.session.notify();
+    clearTimeout(this.timeout);
+    this.timeout = setTimeout(
+      () => this.session.leave('Connection timed out'),
+      this.timeouts.connectTimeoutMs,
+    );
+  }
+  private async load(ws: WebSocket, endpoint: string, w: Welcome) {
+    check(w.version === version);
+    this.capabilities = w.capabilities;
+    this.wait();
+    const generation = ++this.generation;
+    const zone = await downloadZone(
+      endpoint,
+      w,
+      this.cache,
+      this.gateway.approvedScripts,
+      this.session.resources,
+      this.timeouts.downloadTimeoutMs,
+    );
+    if (ws !== this.ws || generation !== this.generation) return;
+    this.self = w.player;
+    this.seq = this.elapsed = 0;
+    this.pending = [];
+    this.exits = w.exits;
+    const net = (this.net = new Network('client', zone.entities, (packet) => {
+      if (this.net !== net) return;
+      if (this.ready) this.send(packet);
+      else {
+        check(this.buffered.length < 64);
+        this.buffered.push(packet);
+      }
+    }));
+    this.sim = this.session.join(zone, w.spawn, net, (id) => {
+      if (this.ready && net.ids.has(id)) this.send(new Writer(Op.Use).u32(net.ids.get(id)!).finish());
+    });
+    this.send(new Writer(Op.Ready).finish());
+  }
+  private send(data: Uint8Array<ArrayBuffer>) {
+    if (
+      (data[1] === Op.Channel && !this.can('server.channels')) ||
+      ((data[1] === Op.Use || data[1] === Op.Call) && !this.can('server.interact'))
+    )
+      return;
+    if (this.ws?.readyState === 1 && this.ws.bufferedAmount < 262144) this.ws.send(data);
+    else this.session.leave('Connection stalled');
+  }
+  private packet(r: Reader) {
+    const sim = this.sim!,
+      net = this.net!;
+    switch (r.op) {
+      case Op.Sync:
+        r.end();
+        clearTimeout(this.timeout);
+        this.ready = true;
+        for (const packet of this.buffered) this.send(packet);
+        this.buffered = [];
+        this.session.loading = false;
+        this.session.notify();
+        break;
+      case Op.Node: {
+        const { index, id, patch } = readNode(r);
+        if (id) {
+          net.bind(id, index);
+          sim.replicate([{ id, ...patch, scripts: [], wires: [] }], []);
+        } else {
+          const key = net.keys.get(index)!;
+          Object.assign(sim.scene.nodes.get(key)!, patch);
+          sim.scene.refresh(key);
+        }
+        break;
+      }
+      case Op.Destroy: {
+        const key = net.keys.get(r.u32());
+        r.end();
+        if (key) sim.replicate([], [key]);
+        break;
+      }
+      case Op.Player: {
+        const a = readPlayer(r);
+        if (a.id === this.self) {
+          while (this.pending.length && this.pending[0].seq <= a.ack) this.pending.shift();
+          sim.player = this.pending.reduce((p: Point, input) => this.predict(p, input), {
+            x: a.x,
+            y: a.y,
+            z: a.z,
+          });
+        } else this.others.set(a.id, a);
+        break;
+      }
+      case Op.Leave: {
+        const id = r.u32();
+        r.end();
+        this.others.delete(id);
+        break;
+      }
+      default:
+        net.receive(r, 'server', () => true);
+    }
+  }
+  private predict(p: Point, i: Input) {
+    if (!this.can('server.move')) return p;
+    const s = this.sim!;
+    return advance(s.zone, s.scene, p, i.x * s.speed * step, i.z * s.speed * step);
+  }
+  update(dt: number) {
+    if (!this.ready || !this.sim) return;
+    const s = this.sim;
+    if (!this.can('server.move')) {
+      s.goal = undefined;
+      return;
+    }
+    this.elapsed += Math.min(0.15, dt);
+    while (this.elapsed >= step) {
+      this.elapsed -= step;
+      if (this.pending.length >= 16 || !s.goal) continue;
+      const dx = s.goal.x - s.player.x,
+        dz = s.goal.z - s.player.z,
+        dist = Math.hypot(dx, dz);
+      if (dist < 0.001) {
+        s.goal = undefined;
+        continue;
+      }
+      const scale = Math.max(dist, s.speed * step);
+      const input = { seq: ++this.seq, x: dx / scale, z: dz / scale };
+      this.pending.push(input);
+      this.send(movement(input));
+      const p = this.predict(s.player, input);
+      if (p === s.player) s.goal = undefined;
+      s.player = p;
+    }
+  }
+  travel(key: string) {
+    if (this.ready && this.can('server.travel') && this.exits.includes(key)) {
+      this.wait();
+      this.send(new Writer(Op.Travel).str(key, 64).finish());
+    }
+  }
+  dispose() {
+    clearTimeout(this.timeout);
+    this.generation++;
+    this.ready = false;
+    this.token = undefined;
+    const socket = this.ws;
+    this.ws = undefined;
+    socket?.close();
+    this.others.clear();
+    this.net = undefined;
+  }
+}

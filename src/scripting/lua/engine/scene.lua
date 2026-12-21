@@ -89,6 +89,102 @@ local function ref(id,restricted)
     function e:Destroy() host("destroy",id) end
     return e
 end
+-- A scope belongs to an attachment. Only the host chooses the side and sender.
+local side = host("side","")
+local subscriptions,requests={},{}
+local function network(i,env)
+    local id=i.id
+    local net={Side=side}
+    env.Net=net
+    env.BOOL="bool"; env.INT="int"; env.FLOAT="float"; env.STRING="string"
+    local function send(op,...)
+        assert(not i.dead,"Detached behaviour")
+        return host("net",id,op,i.slot or 0,...)
+    end
+    function net.Expose(layout)
+        assert(not i.slot,"Already exposed")
+        i.slot=layout.Slot or 0
+        assert(send("expose","",layout))
+        i.values={}
+        if side=="server" then
+            for name in pairs(layout.ServerProperties or {}) do
+                i.values[name]=send("saved",name)
+            end
+        end
+    end
+    function net.Get(name) return i.values[name] end
+    if side=="server" then
+        env.Access={
+            Can=function(actor,key) return host("can",id,actor,key) end,
+            HasRole=function(actor,role) return host("role",id,actor,role) end
+        }
+        function net.Set(name,value)
+            assert(send("set",name,value))
+            i.values[name]=value
+        end
+        function net.Player(account) return host("player",id,account) end
+        function net.Teleport(account,x,z) host("teleport",id,account,x,z) end
+        function net.Travel(account,key) host("travel",id,account,key) end
+    end
+    function net.Channel(name)
+        local channel={}
+        function channel:On(event,fn)
+            assert(type(fn)=="function")
+            local sub={owner=i,name=name,event=event,fn=fn}
+            subscriptions[sub]=true
+            return function() subscriptions[sub]=nil end
+        end
+        function channel:Emit(event,data,target) send("emit",name,event,data,target) end
+        if side=="client" then
+            function channel:Request(event,data,callback)
+                assert(type(callback)=="function")
+                local n=send("request",name,event,data)
+                requests[n]={owner=i,fn=callback}
+            end
+        end
+        return channel
+    end
+    i.proxy=setmetatable({}, {__index=function(_,method)
+        return function(_,...) return send("call",method,...) end
+    end})
+end
+local function deliver(name,event,sender,data,request)
+    local reply
+    if request~=0 then
+        local answered=false
+        reply=function(value)
+            assert(not answered and running and not running.dead and not running.restricted)
+            answered=true
+            host("net",running.id,"reply",0,name,event,value,sender,request)
+        end
+    end
+    for sub in pairs(subscriptions) do
+        if sub.owner.enabled and name==sub.name and event==sub.event then
+            invoke(sub.owner,sub.fn,event,sender,data,reply)
+        end
+    end
+end
+local function response(n,value,err)
+    local r=requests[n]; requests[n]=nil
+    if r and r.owner.enabled then invoke(r.owner,r.fn,"response",value,err) end
+end
+local function rpc(id,slot,name,sender,...)
+    for _,i in ipairs(instances[id] or {}) do
+        if i.slot==slot and i.enabled then invoke(i,i.obj[name],name,i.obj,sender,...) end
+    end
+end
+local function property(id,slot,name,sender,value)
+    for _,i in ipairs(instances[id] or {}) do
+        if i.slot==slot then
+            i.values[name]=value
+            if i.enabled then invoke(i,i.obj.OnProperty,"OnProperty",i.obj,name,value) end
+        end
+    end
+end
+local function cleanup(i)
+    for sub in pairs(subscriptions) do if sub.owner==i then subscriptions[sub]=nil end end
+    for n,r in pairs(requests) do if r.owner==i then requests[n]=nil end end
+end
 local function attach(id,name,source,props,restricted,...)
     local i={id=id,name=name,timers={},enabled=false,restricted=restricted,connections=0}
     if restricted then
@@ -142,14 +238,17 @@ local function attach(id,name,source,props,restricted,...)
         env.string.dump=nil
         env.math.randomseed=nil
     end
+    if side and not restricted then network(i,env) end
     local chunk,err=load(source,"@"..name,"t",env)
     if not chunk then report(i,"load",err); return end
     local ok,obj=pcall(chunk)
     if not ok or type(obj)~="table" then
+        cleanup(i)
         report(i,"load",ok and "Return a behavior table" or obj)
         for k in pairs(i.timers) do Clock.cancel(k) end
         return
     end
+    if i.proxy then obj[side=="client" and "server" or "allClients"]=i.proxy end
     obj.entity=ref(id,restricted); obj.props=props; obj.world=world; i.obj=obj
     instances[id]=instances[id] or {}
     table.insert(instances[id],i)
@@ -171,6 +270,7 @@ local function remove(id)
     for _,i in ipairs(instances[id] or {}) do
         invoke(i,i.obj.OnDestroy,"OnDestroy",i.obj)
         i.dead=true
+        cleanup(i)
         for k in pairs(i.timers) do Clock.cancel(k) end
         count=count-1
     end
@@ -183,6 +283,7 @@ local function remove(id)
     end
 end
 local commands={
+    rpc=rpc, property=property, channel=deliver, response=response,
     attach=attach, emit=emit, enable=activate, remove=remove,
     count=function()return count end,
     wire=function(id,signal,target,method)

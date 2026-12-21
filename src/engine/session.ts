@@ -1,3 +1,7 @@
+import { Multiplayer, type Gateway, type NetworkTimeouts } from '../multiplayer/client';
+import type { DownloadCache } from '../resources/cache';
+import type { Route } from '../../Server/packages/shared/protocol';
+import type { Network } from '../../Server/packages/shared/network';
 import { Resources } from '../resources/resolver';
 import { content, importContent } from '../resources/project';
 import type { Descriptor } from '../resources/catalog';
@@ -69,9 +73,15 @@ export class Session extends EventTarget {
     private store: Store,
     private resetUI: () => void,
     readonly resources = new Resources(),
+    private readonly options: {
+      undoLimit?: () => number;
+      defaultSnap?: boolean;
+      networkTimeouts?: () => NetworkTimeouts;
+    } = {},
   ) {
     super();
-    this.history = new History(access);
+    this.history = new History(access, options.undoLimit);
+    this.snap = options.defaultSnap ?? false;
     this.scene = new SceneData(zone.entities);
     this.run(zone);
   }
@@ -142,11 +152,44 @@ export class Session extends EventTarget {
     this.sim = undefined;
     this.resetUI();
   }
+  remote?: Multiplayer;
+  connect(gateway: Gateway, route: Route, cache?: DownloadCache, token?: string) {
+    if (this.mode !== 'runtime' || this.loading || this.remote)
+      throw Error('Return to local runtime to connect');
+    this.remote = new Multiplayer(this, gateway, cache, token, this.options.networkTimeouts?.());
+    try {
+      this.remote.connect(route);
+    } catch (e) {
+      this.leave();
+      throw e;
+    }
+  }
+  join(zone: Zone, spawn: Point, network: Network, interact: (id: string) => void) {
+    this.stop();
+    return (this.sim = new Simulation(zone, this.bridge, this.bootstrap, this.log, spawn, {
+      side: 'client',
+      network,
+      interact,
+    }));
+  }
+  leave(reason?: string) {
+    if (!this.remote) return;
+    this.remote.dispose();
+    this.remote = undefined;
+    this.loading = false;
+    this.stop();
+    this.run(this.zone);
+    if (reason) this.toast(reason);
+    else this.notify();
+  }
   dispose() {
+    this.remote?.dispose();
+    this.remote = undefined;
     clearTimeout(this.timer);
     this.stop();
   }
   modeTo(mode: Mode) {
+    if (this.remote) return;
     this.finish();
     if (this.mode === 'editor' && !this.applyDrafts()) return;
     this.access.change(mode);
@@ -156,7 +199,7 @@ export class Session extends EventTarget {
   }
   async transition(dest: Destination) {
     const prior = this.sim;
-    if (!prior || this.loading) return;
+    if (!prior || this.loading || this.remote) return;
     this.loading = true;
     this.dispatchEvent(new Event('loading'));
     this.notify();

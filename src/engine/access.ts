@@ -46,12 +46,16 @@ export class History {
   past: Command[] = [];
   future: Command[] = [];
   revision = 0;
-  constructor(private access: Modes) {}
+  constructor(
+    private access: Modes,
+    private limit: () => number = () => 100,
+  ) {}
   commit(command: Command, applied = false) {
     this.access.edit(command.grant);
     if (!applied) command.apply();
     this.past.push(command);
-    if (this.past.length > 100) this.past.shift();
+    const max = Math.max(1, this.limit());
+    if (this.past.length > max) this.past.splice(0, this.past.length - max);
     this.future = [];
     this.revision++;
   }

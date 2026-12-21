@@ -6,3 +6,5 @@ dist/
 output/
 bun.lock
 tests/workflow.js
+Server/tests/browser.js
+tests/markers.workflow.js

@@ -13,6 +13,79 @@
 .editor button {
   pointer-events: auto;
 }
+.editor .world-markers {
+  pointer-events: none;
+  isolation: isolate;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  user-select: none;
+}
+.editor .landmark.spawn {
+  --pin: #74ead3;
+}
+.editor .landmark.transfer {
+  --pin: #ffc676;
+}
+.editor .landmark svg,
+.editor .item.landmark svg {
+  color: var(--pin);
+}
+.editor .world-markers .landmark {
+  position: absolute;
+  color: var(--pin);
+  width: 0;
+  height: 0;
+  filter: drop-shadow(0 1px 3px #0009);
+}
+.world-markers .landmark::before,
+.world-markers .landmark::after {
+  content: '';
+  position: absolute;
+  background: currentColor;
+  left: -1px;
+  width: 2px;
+  height: var(--stem);
+  bottom: 0;
+}
+.world-markers .landmark::after {
+  width: 9px;
+  height: 9px;
+  left: -4.5px;
+  bottom: -4.5px;
+  border: 2px solid #19232c;
+  border-radius: 50%;
+}
+.world-markers .landmark span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  position: absolute;
+  bottom: var(--stem);
+  transform: translateX(-50%);
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  border-radius: 6px;
+  background: #101923ed;
+  border: 1px solid currentColor;
+}
+.editor button.landmark {
+  justify-content: flex-start;
+  text-align: left;
+}
+.editor .transfer-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+}
+.editor .transfer-row .place-marker {
+  grid-column: 1/-1;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 0;
+}
 .editor header,
 .editor footer,
 .editor nav,

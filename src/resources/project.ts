@@ -51,7 +51,13 @@ export function clientZone(zone: Zone) {
   const imports = Object.fromEntries(
     Object.entries(zone.imports ?? {}).filter(([key]) => zone.scripts[key]?.audience !== 'server'),
   );
-  return encode({ ...zone, scripts, entities: filter(zone.entities), prefabs, imports });
+  const transitions = Object.fromEntries(
+    Object.entries(zone.transitions).map(([id, { marker: _marker, ...destination }]) => [
+      id,
+      destination,
+    ]),
+  );
+  return encode({ ...zone, scripts, entities: filter(zone.entities), prefabs, imports, transitions });
 }
 
 function required(d: Descriptor, id: string, kind: Kind, resources: Resources) {
@@ -60,14 +66,18 @@ function required(d: Descriptor, id: string, kind: Kind, resources: Resources) {
     throw Error(d.id + ' needs declared ' + kind + ' ' + id);
 }
 /** Published worlds are untrusted data. Execution approval belongs to the simulation host. */
-export async function loadPublishedZone(resources: Resources, ref: Ref | ResourceId) {
+export async function loadPublishedZone(
+  resources: Resources,
+  ref: Ref | ResourceId,
+  approved?: (script: Script) => Promise<boolean>,
+) {
   const root = resources.describe(ref);
   if (root.kind !== 'zone' || !root.sha256 || root.audience !== 'client')
     throw Error('Expected a published client zone');
   const zone = await decode(await resources.read(root));
   for (const script of Object.values(zone.scripts)) {
     if (script.audience === 'server') throw Error('Private script in client zone');
-    script.profile = 'restricted';
+    if (!approved || !(await approved(script))) script.profile = 'restricted';
   }
   for (const dep of root.dependencies) Object.assign(zone, await importContent(zone, resources, dep));
   return zone;

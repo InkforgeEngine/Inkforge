@@ -1,3 +1,5 @@
+import { parseGateways } from './multiplayer/gateways';
+import type { Session } from './engine/session';
 import { encode, type Zone } from './engine/world';
 import { Resources } from './resources/resolver';
 import { projectZones, loadZone, clientZone } from './resources/project';
@@ -5,12 +7,48 @@ import { foundation } from './resources/foundation';
 import { checkExternalNamespaces, discover, type Ref, type Transport } from './resources/catalog';
 import { browserCache, DownloadCache, type CacheStats } from './resources/cache';
 import { Modes, grants } from './engine/access';
+import { soundEngine } from './engine/audio';
+import { SettingManager, browserSettingsBackend, type ClientSettings } from './settingManager';
+import { MiB } from './resources/cache';
 import { parse } from 'yaml';
 const trusted =
   import.meta.env.VITE_INKFORGE_EDITOR === '1' ||
   (import.meta.env.DEV && import.meta.env.VITE_INKFORGE_EDITOR !== '0');
 export const access = new Modes(trusted ? grants : []);
 const native = 'NL_PORT' in window ? import('buntralino-client') : undefined;
+export const settingsManager = new SettingManager(
+  native
+    ? {
+        async load() {
+          return (await (await native).run('settings.load')) as {
+            settings: ClientSettings;
+            path?: string;
+            error?: string;
+          };
+        },
+        async save(text) {
+          return (await (await native).run('settings.save', { text })) as { path?: string };
+        },
+      }
+    : browserSettingsBackend(),
+);
+settingsManager.subscribe(() => {
+  soundEngine.enabled = settingsManager.current.gameplay.audioEnabled;
+});
+export async function loadSettings() {
+  const settings = await settingsManager.load();
+  soundEngine.enabled = settings.gameplay.audioEnabled;
+  await downloads.resize(settings.online.cacheLimitMiB * MiB).catch(() => undefined);
+  return settings;
+}
+export async function gatewayList() {
+  const local = native ? await (await native).run('gateways') : null;
+  const data =
+    typeof local === 'string'
+      ? JSON.parse(local.replace(/^\uFEFF/, ''))
+      : await (await fetch('/gateways.json')).json();
+  return parseGateways(data);
+}
 export const resources = new Resources();
 export const downloads = new DownloadCache(
   native
@@ -36,7 +74,7 @@ export async function mountRemote(transport: Transport, identity: Ref) {
   checkExternalNamespaces(remote.catalog);
   return resources.mount(remote);
 }
-export async function ready(zone: Zone) {
+export async function ready(session: Session) {
   if (!native) return;
   const client = await native;
   const editor = access.can('editor.access');
@@ -45,14 +83,24 @@ export async function ready(zone: Zone) {
     (result) => Number.isSafeInteger(result.limit),
     () => false,
   );
-  await client.run('ready', {
+  const verification = (await client.run('ready', {
     cache,
+    settings: !settingsManager.error,
     title: document.title,
-    zone: zone.id,
+    zone: session.zone.id,
     mode: access.mode,
     editor,
     storage,
-  });
+  })) as { testRealm?: string };
+  if (verification?.testRealm) {
+    try {
+      const { exerciseRealm } = await import('../desktop/verifyRealm');
+      const result = await exerciseRealm(session, verification.testRealm, editor, downloads);
+      await client.run('multiplayerResult', result);
+    } catch (error) {
+      await client.run('multiplayerResult', { error: String(error) });
+    }
+  }
 }
 let project: { version: number; start: string; zones: Record<string, string> };
 async function bundledData(id: string) {

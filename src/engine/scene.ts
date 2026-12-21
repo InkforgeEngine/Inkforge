@@ -21,6 +21,8 @@ export interface Entity {
   mesh?: string;
   clip?: string;
   active?: boolean;
+  /** Projected interaction target, even if only a private behaviour is attached. */
+  interactive?: boolean;
   collider?: number;
   trigger?: number;
   light?: string;

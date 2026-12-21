@@ -1,0 +1,31 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "inkforge-realm",
+    },
+    "packages/gateway": {
+      "name": "@inkforge/gateway",
+      "dependencies": {
+        "@inkforge/shared": "workspace:*",
+      },
+    },
+    "packages/server": {
+      "name": "@inkforge/server",
+      "dependencies": {
+        "@inkforge/shared": "workspace:*",
+      },
+    },
+    "packages/shared": {
+      "name": "@inkforge/shared",
+    },
+  },
+  "packages": {
+    "@inkforge/gateway": ["@inkforge/gateway@workspace:packages/gateway"],
+
+    "@inkforge/server": ["@inkforge/server@workspace:packages/server"],
+
+    "@inkforge/shared": ["@inkforge/shared@workspace:packages/shared"],
+  }
+}

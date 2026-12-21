@@ -87,7 +87,7 @@ bun run zone publish work/world public/world-v2.inkforge
 
 `zone.yaml` carries `scriptPolicies` through this round trip. Legacy scripts default to the client project profile. Avoid putting secrets in client-visible metadata, script properties or other assets.
 
-A future host can implement `RevisionStore` and `Transport` around these contracts. This sequence assumes a trusted catalog service and authorized dependency collections.
+The [multiplayer host](../Server/README.md) serves approved zone projections and ZIP entries through authenticated HTTP. Each join mounts a fresh resolver with the bundled foundation, then uses `discover` and the shared download cache. The following sequence describes a separate publishing workflow for a host implementing `RevisionStore` with authorized dependency collections.
 
 ```ts
 const candidate = await publish(identity, drafts, requires)
@@ -103,9 +103,9 @@ On a client, implement `Transport.catalog` and `Transport.download`. Call `mount
 
 ### Download cache
 
-Open **Settings** in runtime or Studio. The default is 256 MiB. Enter 0 to disable persistence or a whole number up to 16,384 MiB. Lowering the limit evicts least-recently-used entries immediately. **Clear cache** leaves local projects, mounted ZIPs and the running scene intact.
+Open **Settings → Online** in runtime or Studio. The default limit is 256 MiB (`online.cacheLimitMiB` in `settings.yaml`). Enter 0 to disable persistence or a whole number up to 16,384 MiB. Lowering the limit evicts least-recently-used entries immediately. **Clear cache** leaves local projects, mounted ZIPs and the running scene intact.
 
-The limit counts downloaded payload bytes. Database metadata, decoded objects and live renderer memory are separate. The cache also caps the index at 16,384 entries. Browser storage uses IndexedDB per origin. Desktop uses `%USERPROFILE%\InkforgeEngine\Cache\downloads.sqlite` across launches. Matching hashes share verified bytes across revisions. Damaged entries trigger another download. Oversized assets and unavailable storage fall back to direct use. Bundled and editable local resources bypass this cache.
+The limit counts downloaded payload bytes. Database metadata, decoded objects and live renderer memory are separate. The cache also caps the index at 16,384 entries. Browser storage uses IndexedDB per origin. Desktop uses `%USERPROFILE%\InkforgeEngine\Cache\downloads.sqlite` across launches by default (configurable via `paths.cache` in `settings.yaml`). Matching hashes share verified bytes across revisions. Damaged entries trigger another download. Oversized assets and unavailable storage fall back to direct use. Bundled and editable local resources bypass this cache.
 
 ## Author in a scoped space
 

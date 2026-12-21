@@ -8,6 +8,9 @@ import {
   Layers,
   Plus,
   RefreshCw,
+  ArrowRightLeft,
+  MapPin,
+  Crosshair,
   X,
 } from 'lucide-react';
 import { brushes, defaults, type Grid } from '../engine/terrain';
@@ -16,6 +19,8 @@ import { settings, type Settings } from '../engine/generator';
 import { decode, makeZone } from '../engine/world';
 import { storage } from '../host';
 import { Field, Num, Range, UploadFiles, type Props } from './fields';
+import type { EngineViewport } from '../engine/viewport';
+import { transferMarker } from './Markers';
 
 const icons = [ArrowUp, ArrowDown, AlignVerticalJustifyEnd, Blend, Layers, Paintbrush];
 export function Sculpt({ s }: Props) {
@@ -119,8 +124,13 @@ export function Sculpt({ s }: Props) {
   );
 }
 
-export function ZonePanel({ s }: Props) {
+export function ZonePanel({ s, view }: Props & { view: EngineViewport }) {
   const z = s.zone;
+  const placement = () => {
+    if (s.current) return s.scene.position(s.selected);
+    const { x, z: depth, y } = view.rig.focus;
+    return { x, y: z.terrain.sample(x, depth)?.y ?? y, z: depth };
+  };
   const [g, config] = useState<Settings>({ ...settings, ...z.generator });
   const [grid, size] = useState<Grid>({ ...defaults, ...z.terrain.grid });
   const [zones, setZones] = useState<{ name: string; id: string }[]>([]);
@@ -290,7 +300,15 @@ export function ZonePanel({ s }: Props) {
           <summary>Spawns &amp; transitions</summary>
           {Object.entries(z.spawns).map(([name, p]) => (
             <div key={name}>
-              {name}
+              <button
+                className="landmark spawn"
+                title={'Focus spawn ' + name}
+                onClick={() => view.focusPoint(p)}
+              >
+                <MapPin />
+                {name}
+                <Crosshair className="end" />
+              </button>
               <div className="axes">
                 {(['x', 'y', 'z'] as const).map((k) => (
                   <Num
@@ -315,28 +333,55 @@ export function ZonePanel({ s }: Props) {
                   'spawns',
                   {
                     ...z.spawns,
-                    [key]: s.current ? s.scene.position(s.selected) : { ...z.spawns.start },
+                    [key]: placement(),
                   },
                   'editor.terrain',
                 );
             }}
           >
-            Add spawn at selection
+            Add spawn at {s.current ? 'selection' : 'view center'}
           </button>
-          {Object.entries(z.transitions).map(([id, t]) => (
-            <div className="row" key={id}>
-              {id} → {t.spawn}
-              <button
-                onClick={() => {
-                  const next = { ...z.transitions };
-                  delete next[id];
-                  s.change('transitions', next, 'editor.terrain');
-                }}
-              >
-                <X />
-              </button>
-            </div>
-          ))}
+          <h3>Transfers</h3>
+          {Object.entries(z.transitions).map(([id, t]) => {
+            const point = transferMarker(z, id);
+            return (
+              <div className="transfer-row" key={id}>
+                <button
+                  className="landmark transfer"
+                  title={'Focus transfer ' + id}
+                  disabled={!point}
+                  onClick={() => point && view.focusPoint(point)}
+                >
+                  <ArrowRightLeft />
+                  {id} → {t.spawn ?? 'start'}
+                </button>
+                <button
+                  title={'Remove transfer ' + id}
+                  onClick={() => {
+                    const next = { ...z.transitions };
+                    delete next[id];
+                    s.change('transitions', next, 'editor.terrain');
+                  }}
+                >
+                  <X />
+                </button>
+                <button
+                  className="place-marker"
+                  onClick={() => {
+                    const marker = placement();
+                    s.change(
+                      'transitions',
+                      { ...z.transitions, [id]: { ...t, marker } },
+                      'editor.terrain',
+                    );
+                    view.focusPoint(marker);
+                  }}
+                >
+                  {t.marker ? 'Move' : 'Place'} marker at {s.current ? 'selection' : 'view center'}
+                </button>
+              </div>
+            );
+          })}
           <label>
             Destination
             <select value={destination} onChange={(e) => setDestination(e.target.value)}>
@@ -355,12 +400,12 @@ export function ZonePanel({ s }: Props) {
               if (key)
                 s.change(
                   'transitions',
-                  { ...z.transitions, [key]: { zone: destination || z.id, spawn } },
+                  { ...z.transitions, [key]: { zone: destination || z.id, spawn, marker: placement() } },
                   'editor.terrain',
                 );
             }}
           >
-            Add transition
+            Add transition at {s.current ? 'selection' : 'view center'}
           </button>
         </details>
       </fieldset>
