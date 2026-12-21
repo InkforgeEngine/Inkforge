@@ -1,6 +1,7 @@
+import { CharacterPanel } from './CharacterPanel';
 import { MultiplayerMenu } from './multiplayer/MultiplayerMenu';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Compass, MousePointer2, Orbit, PencilRuler, Square, Terminal } from 'lucide-react';
+import { Compass, MousePointer2, Orbit, Square, Terminal } from 'lucide-react';
 import { UiAnchorSlot } from './components/declarative/UiAnchorSlot';
 import { UiModalHost } from './components/declarative/UiModalHost';
 import { uiStore } from './ui/declarative/store';
@@ -8,7 +9,6 @@ import { presentation } from './project/art';
 import { EngineViewport } from './engine/viewport';
 import { Session } from './engine/session';
 import { startZone, ready, access, storage, resources, loadSettings, settingsManager } from './host';
-import { Settings } from './Settings';
 import getBridge, { resetBridge } from './scripting/runtime';
 import { VFS_FILES } from './scripting/vfs';
 import { Editor } from './editor/Editor';
@@ -23,7 +23,8 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
       if (e.repeat || e.defaultPrevented || document.querySelector('dialog[open]')) return;
       if (e.key === 'F2' && access.can('editor.access')) {
         e.preventDefault();
-        s.modeTo(editing ? 'runtime' : 'editor');
+        if (s.mode === 'runtime' && s.realm) s.dispatchEvent(new Event('realmEditor'));
+        else s.modeTo(editing ? 'runtime' : 'editor');
         return;
       }
       if (e.key === 'Escape' && s.mode === 'playtest') {
@@ -39,7 +40,11 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
         s.consoleOpen = !s.consoleOpen;
         s.notify();
       }
-      if (!editing) return;
+      if (!editing) {
+        if (!e.altKey && !e.ctrlKey && !e.metaKey && ['KeyC', 'KeyI'].includes(e.code))
+          s.dispatchEvent(new Event('character'));
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && ['KeyZ', 'KeyY', 'KeyS'].includes(e.code)) {
         e.preventDefault();
         if (e.code === 'KeyS') void s.save().catch(s.error);
@@ -65,8 +70,10 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
         <Editor s={s} view={view} />
       ) : (
         <>
-          <Settings />
-          {s.mode === 'runtime' && <MultiplayerMenu s={s} />}
+          {s.mode === 'runtime' && <MultiplayerMenu s={s} view={view} />}
+          {!s.loading && (!s.realm || s.remote || s.mode === 'playtest') && (
+            <CharacterPanel s={s} view={view} />
+          )}
           <div className="engine-ui">
             <UiAnchorSlot name="viewport-top" />
             <UiAnchorSlot name="viewport-left" />
@@ -74,6 +81,11 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
             <UiAnchorSlot name="viewport-bottom" />
             <UiModalHost />
           </div>
+          {s.remote?.notice && (
+            <div className={'maintenance-banner ' + s.remote.notice.state} role="status">
+              {s.remote.notice.message}
+            </div>
+          )}
           {s.active.metadata.project === 'vale' && (
             <div className="hud">
               <div className="location">
@@ -83,13 +95,17 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
                   <h1>{s.active.name}</h1>
                 </div>
               </div>
-              {s.remote?.notice && (
-                <div className={`maintenance-banner ${s.remote.notice.state ?? ''}`} role="status">
-                  {s.remote.notice.message}
-                </div>
-              )}
+
               {showHints && (
                 <div className="hints">
+                  {s.mode === 'runtime' && (
+                    <span>
+                      <kbd>Esc</kbd> Menu
+                    </span>
+                  )}
+                  <span>
+                    <kbd>C</kbd> Character
+                  </span>
                   <span>
                     <MousePointer2 /> Move
                   </span>
@@ -108,15 +124,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
               <Square size={14} />
               Stop playtest <kbd>Esc</kbd>
             </button>
-          ) : (
-            !s.remote &&
-            access.can('editor.access') && (
-              <button className="entry" onClick={() => s.modeTo('editor')}>
-                <PencilRuler size={16} />
-                Editor <kbd>F2</kbd>
-              </button>
-            )
-          )}
+          ) : null}
         </>
       )}
       {s.consoleOpen && s.mode === 'playtest' && access.can('developer.console') && (

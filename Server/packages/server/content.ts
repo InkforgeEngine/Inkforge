@@ -1,3 +1,4 @@
+import { parseCatalog, validateBindings } from '../../../src/engine/gameplay/catalog';
 import { decode } from '../../../src/engine/world';
 import { clientZone, importContent } from '../../../src/resources/project';
 import { openAssetPack, orderCollections } from '../../../src/resources/directory';
@@ -153,6 +154,13 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     }
   }
 
+  if (zone.rpg !== undefined) {
+    try {
+      validateBindings(parseCatalog(zone.rpg), zone);
+    } catch (e) {
+      diagnostics.push('RPG catalog: ' + (e as Error).message);
+    }
+  }
   const allowedDigests = new Set([...(config.approve ?? []), ...(options.extraApprovals ?? [])]);
   const approved = new Set<string>();
   for (const [id, script] of Object.entries(zone.scripts)) {

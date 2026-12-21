@@ -1,3 +1,4 @@
+import type { Sheet } from '../../../src/engine/gameplay/catalog';
 import type { Point } from '../../../src/engine/terrain';
 import type { Ref } from '../../../src/resources/catalog';
 import type { Access } from './permissions';
@@ -22,6 +23,7 @@ export type Welcome = {
 export type WorldStatus = 'online' | 'closing' | 'maintenance';
 export type Control =
   | Welcome
+  | { op: 'character'; sheet: Sheet }
   | { op: 'access'; capabilities: Capabilities }
   | { op: 'redirect'; route: Route }
   | {
@@ -47,6 +49,7 @@ export enum Op {
   Node,
   Destroy,
   Sync,
+  Character,
 }
 export type Field = 'bool' | 'int' | 'float' | 'string';
 export type Scalar = number | string | boolean;

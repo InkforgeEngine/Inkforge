@@ -1,0 +1,277 @@
+.game-menu,
+.realm.connected {
+  padding: 0;
+  overflow: auto;
+  max-height: 90dvh;
+  border-color: #ffffff26;
+  background: linear-gradient(150deg, #222830, #181c22 65%);
+  border-radius: 16px;
+  box-shadow: 0 26px 90px #0009;
+}
+.game-menu {
+  width: min(346px, 91vw);
+  padding: 26px;
+}
+.game-menu .menu-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 11px;
+  color: var(--gold);
+  letter-spacing: 0.22em;
+  font-weight: 650;
+  margin-bottom: 18px;
+}
+.menu-brand img {
+  width: 25px;
+  height: 25px;
+}
+.game-menu h2 {
+  font-size: 24px;
+  line-height: 1.2;
+}
+.game-menu p {
+  margin: 6px 0 23px;
+  color: #b1bbc9;
+}
+.game-menu > button {
+  justify-content: flex-start;
+  width: 100%;
+  gap: 12px;
+  padding: 12px 15px;
+  border-radius: 8px;
+  margin-top: 6px;
+  font-size: 14px;
+  font-weight: 550;
+}
+.game-menu > button:not(.confirm) {
+  background: #ffffff0a;
+}
+.game-menu > button:not(.confirm):hover,
+.realm button:not(.confirm):hover {
+  background: #ffffff16;
+}
+.game-menu kbd {
+  margin-left: auto;
+  border-color: currentColor;
+  opacity: 0.7;
+}
+.realm.connected {
+  width: min(570px, 94vw);
+}
+.realm header,
+.realm footer,
+.zone-heading,
+.access-panel div,
+.zone-actions,
+.role-badges,
+.realm header p,
+.zone-stats {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.realm header,
+.realm footer,
+.zone-heading,
+.access-panel div {
+  justify-content: space-between;
+}
+.realm header {
+  padding-bottom: 18px;
+}
+.realm.connected header {
+  padding: 21px 24px 17px;
+}
+.realm header p {
+  font-size: 12px;
+  color: #adb9c8;
+  margin-top: 4px;
+}
+.realm header > button {
+  padding: 7px;
+  border-radius: 50%;
+  background: transparent;
+}
+.realm button {
+  padding: 8px 12px;
+  font-weight: 550;
+  border-radius: 7px;
+}
+.realm button:disabled {
+  opacity: 0.42;
+}
+.realm .online-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--line);
+  overflow: auto;
+}
+.realm .online-tabs button {
+  background: none;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  color: #b8c0cc;
+  padding: 10px 14px;
+  white-space: nowrap;
+}
+.realm .online-tabs button[aria-selected='true'] {
+  color: var(--gold);
+  border-bottom-color: var(--gold);
+}
+.realm .online-content,
+.realm.connected > .zone-panel {
+  padding: 19px 24px 23px;
+  display: grid;
+  gap: 10px;
+  min-height: 196px;
+  align-content: start;
+}
+.realm h3 {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 11px;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+.realm .destination {
+  justify-content: flex-start;
+  gap: 11px;
+  padding: 13px 15px;
+  text-transform: capitalize;
+  background: #ffffff09;
+  border: 1px solid #ffffff0c;
+  font-size: 14px;
+}
+.realm .destination svg:last-child {
+  margin-left: auto;
+  color: var(--gold);
+}
+.realm footer {
+  padding: 14px 24px;
+  border-top: 1px solid var(--line);
+}
+.realm footer button:first-child {
+  background: transparent;
+  color: #efb6a7;
+}
+.realm.connected > [role='alert'] {
+  padding: 12px 24px;
+  background: #ffb6a410;
+}
+.realm [role='alert'] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.role-badges {
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.role-badges span {
+  border-radius: 5px;
+  background: #ffc67617;
+  color: var(--gold);
+  padding: 3px 10px;
+}
+.realm .access-panel div {
+  display: flex;
+}
+.realm .access-panel fieldset {
+  padding: 0;
+  gap: 12px;
+}
+.realm .access-panel h3:not(:first-child) {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.zone-panel {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.zone-grid {
+  display: grid;
+  grid-template-columns: minmax(130px, 32%) minmax(0, 1fr);
+  gap: 20px;
+}
+.zone-picker,
+.zone-details,
+.zone-confirm {
+  display: grid;
+  align-content: start;
+  gap: 9px;
+  min-width: 0;
+}
+.zone-picker button {
+  display: flex;
+  text-align: left;
+  justify-content: space-between;
+  background: transparent;
+  border: 1px solid transparent;
+  min-width: 0;
+}
+.zone-picker button[aria-pressed='true'] {
+  background: #ffc67610;
+  border-color: #ffc67648;
+}
+.zone-panel strong {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.zone-state {
+  display: block;
+  font-weight: 500;
+}
+.zone-panel .online,
+.zone-panel .zone-success {
+  color: #90dcba;
+}
+.zone-panel .closing {
+  color: var(--gold);
+}
+.zone-panel .maintenance {
+  color: #efb6a7;
+}
+.zone-details {
+  padding: 12px 15px;
+  border: 1px solid var(--line);
+  background: #0f141a66;
+  border-radius: 10px;
+}
+.zone-stats {
+  font-size: 12px;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.zone-actions {
+  flex-wrap: wrap;
+}
+.zone-confirm label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.realm .zone-confirm input {
+  width: 100%;
+  min-width: 0;
+}
+.realm .zone-confirm label input {
+  width: 90px;
+}
+@media (max-width: 560px) {
+  .zone-grid {
+    grid-template-columns: 1fr;
+  }
+  .zone-picker {
+    grid-auto-flow: column;
+    overflow: auto;
+  }
+  .realm .online-tabs button {
+    padding: 10px;
+  }
+  .realm .online-tabs svg {
+    display: none;
+  }
+}

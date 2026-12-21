@@ -16,9 +16,24 @@ export async function exerciseRealm(s: Session, realm: string, studio: boolean, 
     }
   }
   async function click(text: string) {
+    if (text === 'Online' || text === 'Multiplayer') {
+      document
+        .querySelector('canvas')!
+        .dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            code: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      await wait('Game menu', () => document.querySelector('.game-menu[open]'));
+    }
     const button = () =>
       Array.from(
-        document.querySelectorAll<HTMLButtonElement>('button.multiplayer, .realm[open] button'),
+        document.querySelectorAll<HTMLButtonElement>(
+          '.game-menu[open] button.multiplayer, .realm[open] button',
+        ),
       ).find((b) => !b.disabled && b.textContent?.trim() === text);
     await wait(text, button);
     button()!.click();
@@ -45,6 +60,17 @@ export async function exerciseRealm(s: Session, realm: string, studio: boolean, 
   await cache.clear();
   await login('Create account', 'amberwind');
   await wait('Other avatar', () => s.remote?.others.size === 1);
+  document
+    .querySelector('canvas')!
+    .dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', bubbles: true }));
+  await wait('Private inventory', () =>
+    document.querySelector('.char-dialog[open] button[aria-label="Book of Runes"]'),
+  );
+  document.querySelector<HTMLButtonElement>('.char-dialog button[aria-label="Book of Runes"]')!.click();
+  await wait('Learn action', () => document.querySelector('.char-dialog footer .primary'));
+  document.querySelector<HTMLButtonElement>('.char-dialog footer .primary')!.click();
+  await wait('Learned power', () => s.remote?.sheet?.powers.lore?.includes('earned'));
+  document.querySelector<HTMLDialogElement>('.char-dialog')!.close();
   const signal = () => s.active.entities.find((e) => e.name === 'West signal')?.active;
   if (!studio) {
     const canvas = document.querySelector('canvas')!;
@@ -65,6 +91,8 @@ export async function exerciseRealm(s: Session, realm: string, studio: boolean, 
   if (count < 3) throw Error('Expected three cached zones, found ' + count);
   await disconnect();
   await login('Sign in', 'harbor');
+  s.remote!.character();
+  await wait('Persistent power', () => s.remote?.sheet?.powers.lore?.includes('earned'));
   await disconnect();
   return {
     name,

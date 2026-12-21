@@ -10,11 +10,12 @@ async (page) => {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.setViewportSize({ width: 1360, height: 800 });
-  await page.getByText('Amberwind Vale').waitFor();
+  await page.getByRole('heading',{name:'Amberwind Vale',level:1}).waitFor();
   const trial = 'Sunward'+Date.now();
   await page.evaluate((name) => {
     window.prompt = (msg) => (msg.includes('zone') ? name : 'Arm tower');
   }, trial);
+  await page.keyboard.press('Escape');
   await click('Editor F2');
   await click('West signal');
   const original = await page.getByLabel('Y', { exact: true }).inputValue();

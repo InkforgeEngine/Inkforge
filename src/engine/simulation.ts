@@ -1,3 +1,4 @@
+import { isCallbackModule, parseCatalog, sourceFor, type Sheet, type Verb } from './gameplay/catalog';
 import type { EngineBridge } from '../scripting/runtime';
 import { walk, advance } from './movement';
 import type { Network } from '../../Server/packages/shared/network';
@@ -131,7 +132,12 @@ export class Simulation {
         const raw = this.dispatch(
           'ai_candidates',
           entityId,
-          JSON.stringify(this.ai.getAgentStateSnapshot(entityId) ?? { traits: agent.traits, emotion: agent.mind.emotion }),
+          JSON.stringify(
+            this.ai.getAgentStateSnapshot(entityId) ?? {
+              traits: agent.traits,
+              emotion: agent.mind.emotion,
+            },
+          ),
         );
         return safeJsonParse<UtilityActionCandidate[]>(raw) ?? [];
       },
@@ -141,7 +147,12 @@ export class Simulation {
           'ai_decision',
           entityId,
           JSON.stringify(action),
-          JSON.stringify(this.ai.getAgentStateSnapshot(entityId) ?? { traits: agent.traits, emotion: agent.mind.emotion }),
+          JSON.stringify(
+            this.ai.getAgentStateSnapshot(entityId) ?? {
+              traits: agent.traits,
+              emotion: agent.mind.emotion,
+            },
+          ),
         );
         if (raw === '__CANCEL__') return null;
         return safeJsonParse<UtilityActionCandidate>(raw) ?? action;
@@ -194,6 +205,20 @@ export class Simulation {
       this.dispatch('register_module', id, s.source, restricted);
     }
 
+    if (this.isAuthoritative && context.stdlibModules?.['core.Character']) {
+      const catalog = parseCatalog(sourceFor(zone));
+      for (const group of [catalog.items, catalog.effects, catalog.powers]) {
+        for (const d of Object.values(group)) {
+          if (
+            d.script &&
+            (!isCallbackModule(zone, d.script) ||
+              (context.approveProject && !context.approveProject(d.script, zone.scripts[d.script])))
+          )
+            throw Error('Invalid RPG callback module ' + d.script);
+        }
+      }
+      this.dispatch('configure_character', JSON.stringify(catalog));
+    }
     // 3. Execute eligible `init` scripts (`init.lua` first, then alphabetical).
     const initScripts = sortedScripts
       .filter(([, s]) => s.kind === 'init' && scriptRunsOnSide(s, context.side))
@@ -311,11 +336,22 @@ export class Simulation {
     return this.ai.exportState();
   }
 
+  character(actor: string, verb: Verb = 'view', id = '', uid = ''): Sheet {
+    if (!this.isAuthoritative || this.disposed) throw Error('Character unavailable');
+    const raw = this.dispatch('character', actor, verb, id, uid);
+    if (!raw) throw Error('Character module unavailable');
+    return JSON.parse(raw);
+  }
+
   private api = (op: string, id: string, ...args: any[]): unknown => {
     const s = this.scene,
       e = s.nodes.get(id) ?? this.created.find((n) => n.id === id),
       [a, b, c, d, f, g] = args;
     switch (op) {
+      case 'epoch':
+        return Date.now() / 1000;
+      case 'item_uid':
+        return crypto.randomUUID();
       case 'mode':
         return this.context.side;
       case 'localActorId':
@@ -516,7 +552,9 @@ export class Simulation {
       }
       case 'ai_emit_entity_stimulus': {
         if (!e || !this.isAuthoritative) return false;
-        const pos = s.nodes.has(id) ? s.position(id) : { x: e.transform.x, y: e.transform.y, z: e.transform.z };
+        const pos = s.nodes.has(id)
+          ? s.position(id)
+          : { x: e.transform.x, y: e.transform.y, z: e.transform.z };
         const opts = safeJsonParse<Record<string, any>>(b) ?? {};
         this.ai.emitStimulus(a, {
           worldPos: pos,
@@ -698,7 +736,11 @@ export class Simulation {
       this.player = next;
     }
     if (!this.context.network) {
-      this.triggers = this.checkTriggers(this.context.localActorId ?? 'player:local', this.player, this.triggers);
+      this.triggers = this.checkTriggers(
+        this.context.localActorId ?? 'player:local',
+        this.player,
+        this.triggers,
+      );
     }
     if (this.isAuthoritative) this.ai.tick(dt);
     const start = performance.now();

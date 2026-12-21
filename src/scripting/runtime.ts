@@ -33,6 +33,8 @@ async function setupBridge(): Promise<EngineBridge> {
     {
       wasmUri: isNode ? undefined : wasmUrl,
       functionTimeout: 1000,
+      // World scripts and PlayerData expect plain Lua tables, including nested slot arrays.
+      enableProxy: false,
       files: VFS_FILES,
       bindings: [globalBindings, jsonBindings, regexBindings, timersBindings, ...customBindings],
     },

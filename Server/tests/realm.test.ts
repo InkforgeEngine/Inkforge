@@ -253,6 +253,13 @@ resources:
     );
     expect(puts).toBe(1);
     expect(hits).toBe(1);
+    a.remote!.character();
+    await until(() => a.remote?.sheet, 'private character sheet');
+    const blade = a.remote!.sheet!.items.find((i) => i.id === 'duskblade')!;
+    expect(blade.uid).toBeTruthy();
+    expect(b.remote!.sheet).toBeUndefined();
+    a.remote!.character('unequip', String(blade.index), blade.uid);
+    await until(() => !a.remote!.sheet!.powers.step, 'gear grant removed');
     await until(() => a.remote?.others.size === 1 && b.remote?.others.size === 1, 'presence');
     const signal = (s: Session) => s.active.entities.find((e) => e.name === 'West signal')!;
     expect(signal(a).active).toBe(false);
@@ -278,6 +285,10 @@ resources:
     await until(() => !b.remote!.others.size, 'despawn');
     const c = await client(await enter(url, auth.session));
     expect(c.sim!.player.x).toBeCloseTo(saved, 3);
+    c.remote!.character();
+    await until(() => c.remote?.sheet, 'reconnected character');
+    expect(c.remote!.sheet!.items.find((i) => i.id === 'duskblade')?.uid).toBe(blade.uid);
+    expect(c.remote!.sheet!.powers.step).toBeUndefined();
     c.remote!.travel('mill');
     await until(() => c.active.id === 'mill' && !c.loading, 'local transition');
     expect(c.active.scripts['fixtures:required'].profile).toBe('restricted');

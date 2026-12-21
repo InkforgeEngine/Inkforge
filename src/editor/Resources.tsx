@@ -367,10 +367,11 @@ export function Scripts({
   const [menu, setMenu] = useState<ScriptMenu | null>(null);
   const renameRef = useRef<HTMLInputElement>(null);
 
-  const requested = activeScript ?? internalId;
+  // The active script is always one of the open tabs; with no tabs open, nothing is active.
+  const requested = activeScript || internalId;
   const activeId = Object.hasOwn(scripts, requested)
     ? requested
-    : openTabs.find((t) => Object.hasOwn(scripts, t)) ?? scriptKeys[0] ?? '';
+    : openTabs.find((t) => Object.hasOwn(scripts, t)) ?? '';
 
   useEffect(() => {
     if (!activeId) return;
@@ -410,16 +411,15 @@ export function Scripts({
   };
 
   const closeTab = (key: string) => {
-    setOpenTabs((prev) => {
-      const next = prev.filter((t) => t !== key && Object.hasOwn(scripts, t));
-      if (activeId === key) {
-        const idx = prev.indexOf(key);
-        const fallback = next[Math.min(idx, next.length - 1)] ?? '';
-        setInternalId(fallback);
-        onSelectScript?.(fallback);
-      }
-      return next;
-    });
+    const live = openTabs.filter((t) => Object.hasOwn(scripts, t));
+    const idx = live.indexOf(key);
+    const next = live.filter((t) => t !== key);
+    setOpenTabs(next);
+    if (activeId === key) {
+      const fallback = next[Math.min(idx, next.length - 1)] ?? '';
+      setInternalId(fallback);
+      onSelectScript?.(fallback);
+    }
   };
 
   const script = activeId ? scripts[activeId] : undefined;

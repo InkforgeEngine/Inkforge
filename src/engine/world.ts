@@ -1,3 +1,4 @@
+import { parseCatalog } from './gameplay/catalog';
 import { Terrain, defaults, type Point, type Grid, HOLE } from './terrain';
 import { settings, generate, type Settings } from './generator';
 import { entity, type Entity, type Prefab, type Script, SceneData, uid } from './scene';
@@ -15,6 +16,8 @@ export type Environment = {
   waterColor: string;
 };
 export interface Zone {
+  /** Project YAML for items, powers, classes, NPCs and shared effects. */
+  rpg?: string;
   imports?: Record<string, import('../resources/catalog').Ref>;
   id: string;
   name: string;

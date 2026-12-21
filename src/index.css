@@ -252,10 +252,7 @@ kbd {
     display: none;
   }
 }
-.settings-toggle {
-  top: 76px;
-  z-index: 2;
-}
+
 .cache-dialog {
   margin: auto;
   color: #e9ebef;
@@ -377,15 +374,12 @@ kbd {
     animation: none !important;
   }
 }
-.multiplayer {
-  top: 126px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  z-index: 2;
-}
+
 .realm form input,
-.realm form select {
+.realm form select,
+.realm .access-panel input,
+.realm .access-panel select,
+.realm .zone-panel input {
   width: 64%;
   background: #101318;
   color: white;
@@ -411,11 +405,7 @@ kbd {
   max-height: 90dvh;
   overflow: auto;
 }
-.realm .access-panel {
-  min-width: 0;
-  border-block-start: 1px solid #ffffff20;
-  padding-top: 10px;
-}
+
 .access-panel summary {
   cursor: pointer;
   color: var(--gold);

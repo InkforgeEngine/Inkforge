@@ -164,6 +164,7 @@ let serial = 0,
 let loop: ReturnType<typeof setInterval> | undefined;
 
 function evictZonePlayers(zoneId: string, reason: string) {
+  const releases: Promise<void>[] = [];
   for (const ws of [...clients]) {
     if (ws.data.player?.world.content.zone.id !== zoneId) continue;
     try {
@@ -171,11 +172,13 @@ function evictZonePlayers(zoneId: string, reason: string) {
     } catch {
       // Ignore send failure during close
     }
-    void disconnect(ws);
-    ws.close(1001, reason.slice(0, 120));
+    releases.push(disconnect(ws));
+    ws.close(1001, 'Zone in maintenance');
   }
+  return Promise.all(releases);
 }
 
+const draining = new Map<string, Promise<unknown>>();
 async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
   switch (action.op) {
     case 'maintenanceList':
@@ -197,13 +200,20 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
 
     case 'enterMaintenance': {
       maintenanceZones.add(action.zone);
-      evictZonePlayers(action.zone, action.reason);
+      const pending = evictZonePlayers(action.zone, action.reason);
+      draining.set(action.zone, pending);
+      try {
+        await pending;
+      } finally {
+        draining.delete(action.zone);
+      }
       return { ok: true };
     }
 
     case 'bringOnline': {
       const room = rooms.get(action.zone);
       if (!room) return { ok: false, error: 'Unknown zone on server', diagnostics: [] };
+      await draining.get(action.zone);
       const res = await room.validateAndActivate();
       if (res.ok) maintenanceZones.delete(action.zone);
       return res;
@@ -385,6 +395,11 @@ const http = Bun.serve<PlayPeerData | AuthorPeerData>({
         check(typeof raw !== 'string');
         const packet = new Reader(raw);
         if (!p.ready && packet.op !== Op.Ready && d.rejoining) return;
+        // Full private sheets cost more than movement. Share the existing per-peer budget.
+        if (packet.op === Op.Character) {
+          d.budget -= 4;
+          check(d.budget >= 0);
+        }
         p.world.receive(p, packet);
       } catch {
         pws.close(1008, 'Invalid gameplay message');

@@ -56,8 +56,8 @@ On Linux:
 
 1. Wait for **Ready west** and **Ready east**. The gateway automatically discovers `server.yaml` and `realm.json` beside the executable and spawns one local `server` process per node without `remoteKeyEnv`.
 2. Launch `build/Windows x64/InkforgeEngine.exe` or `build/Studio x64/InkforgeEngine.exe`.
-3. Open **Multiplayer → Local Vale**, enter an account name (3–32 characters) and password (10–128 characters), and click **Create account**.
-4. Open the other desktop client with a different account. Press **E** beside the west signal to verify replicated state. Use **Online → mill** and **Online → harbor** to travel between zones and server processes.
+3. Open **Esc → Multiplayer → Local Vale**, enter an account name (3–32 characters) and password (10–128 characters), and click **Create account**.
+4. Open the other desktop client with a different account. Press **E** beside the west signal to verify replicated state. Use **Esc → Online → Travel** to visit **mill** and **harbor** to travel between zones and server processes.
 5. Press **Ctrl+C** in the gateway terminal to shut down cleanly.
 
 | Listener | Role |
@@ -259,11 +259,19 @@ logging:
 
 Authorized Studio users can browse, maintain, edit, save, and reactivate live server-hosted worlds directly through the existing editor, authentication, permission, and resource systems.
 
+### Editing a connected zone
+
+1. Give a Studio account access, for example with `.\Server\build\gateway.exe access add alice admin` for a trusted local test administrator. Use the narrower world grants below for collaborators.
+2. In Studio press **F2** while playing online or open **Esc → Online → Zones**. You can also use **Manage zones without joining** at sign-in.
+3. Select the zone. Choose **Take offline** and confirm, or use **Schedule** for a countdown. **Restart zone** requires both maintenance and publish rights. It disconnects players and reloads the saved zone. Failed validation leaves it offline.
+4. Once offline, choose **Open in Studio**. **F2** can reopen your last offline zone. The player-only client cannot enter Studio. In Studio, **Save** persists changes to the server. Review new server modules under **Zone** before approving them.
+5. Use **Worlds → Bring online**, then exit the editor and join the game again. Editing [RPG definitions](../docs/rpg.md) requires edit, scripts and scripts.server on the world and is unavailable in player spaces.
+
 ### Operational states
 
 Each world has its own independent lifecycle state persisted in the gateway's `world_lifecycle` table (surviving both gateway and game server restarts):
 
-- **`online`** — Open for normal gameplay. Editors with `read` access can inspect the world read-only.
+- **`online`** — Open for normal gameplay. Studio blocks editing until maintenance starts.
 - **`closing`** — Maintenance scheduled with a countdown managed by the gateway (continues even if Studio disconnects). Countdown announcements are broadcast at `300, 180, 120, 60, 30, 15, 10, 5, 4, 3, 2, 1` seconds.
 - **`maintenance`** — Gameplay admissions and travel targeting this world are blocked for all accounts (including admins). Connected players have their position/state saved and are disconnected with a maintenance notice. Other worlds hosted on the same server remain online. Authorized editors can modify, save, and validate/reactivate the world.
 
@@ -273,7 +281,7 @@ Each world has its own independent lifecycle state persisted in the gateway's `w
 | --- | --- | --- |
 | `/worlds` | `GET` | List worlds visible to the authenticated account with state, revision, counts, permissions, and space info |
 | `/worlds/:id/author` | `POST` | Issue a single-use authoring ticket for the hosting game server |
-| `/worlds/:id/maintenance` | `POST` | `{ op: "schedule", delaySeconds, reason }` / `{ op: "cancel" }` / `{ op: "enter", reason }` / `{ op: "online" }` (returns HTTP `422` with `diagnostics` on failed activation) |
+| `/worlds/:id/maintenance` | `POST` | `{ op: "schedule", delaySeconds, reason }` / `{ op: "cancel" }` / `{ op: "enter", reason }` / `{ op: "online" }` / `{ op: "restart" }` (returns HTTP `422` with `diagnostics` on failed activation) |
 | `/author` | `WS` | Delta-based collaborative authoring (`apply`, `save`, `approveScript`, `revert`) |
 | `/author/zone` | `GET` | Download authoritative `.inkforge` bytes (verified with `X-Inkforge-Hash`, cached in Studio's `DownloadCache`) |
 | `/author/resource?sha256=...` | `HEAD`/`GET`/`PUT` | Content-addressed binary asset and terrain blob storage (`data/<world-id>/blobs/`) |
@@ -503,7 +511,7 @@ Save `builder.json` and run `gateway.exe access apply builder.json`:
 
 Supported `access apply` and `POST /access` operations: `createRole`, `deleteRole`, `add`, `remove`, `rule`, `role`, `override` (plus HTTP-only `roles`, `inspect`, `kick`).
 
-In-game management: open **Online → My roles** for your effective permissions, or **Online → Realm access** (for `gm` / `admin`) to inspect accounts, manage roles, assign memberships, edit rules, and set overrides.
+In-game management: open **Esc → Online → Account** for your effective permissions, or **Esc → Online → Admin** (for `gm` / `admin`) to inspect accounts, manage roles, assign memberships, edit rules, and set overrides.
 
 ## Persistence, backup, restoration, and relocation
 
@@ -562,9 +570,8 @@ Net.Expose({
 
 ## Known limitations and unsupported functionality
 
-- **No live multiplayer world editing:** Studio edits worlds locally. Deploy the updated `.inkforge` file into `worlds/` and restart the host to publish changes.
-- **No persistence of arbitrary runtime mutations:** Only character state (`zone`, `point`, `yaw`) and declared `ServerProperties` persist automatically. Arbitrary spawned entities, transforms, and timers are transient.
-- **Property migration on map edit:** Declared properties are keyed by the authoritative world file's SHA-256 digest; changing a world file creates a new revision key and does not automatically migrate old property rows.
+- **Editing requires maintenance.** Studio collaborators can edit and save the server copy while players are out. Bring the zone online to validate and activate changes.
+- **Persistence has limits.** Character location, realm and world PlayerData, GameKeys, NPC minds and declared server properties have storage. Spawned objects, arbitrary transforms and Lua timers are transient. Surviving entity properties persist across edits.
 - **Single gateway per realm:** Gateways do not discover or federate with each other. Sharing account storage across multiple machines requires replacing the local SQLite adapter.
 - **No automatic sharding, load balancing, or live migration:** Zone-to-node placement is static in `realm.json`.
 - **Script sandboxing:** Server zones run in separate Wasmoon VMs with `luaTimeoutMs` per-call timeouts and no GUI bindings, but there is no hard per-script memory quota or isolation against hostile Lua. Deploy only reviewed server scripts.

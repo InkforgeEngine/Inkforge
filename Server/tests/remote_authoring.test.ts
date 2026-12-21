@@ -198,12 +198,16 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     const collabAuth = await account(url, 'register', 'collabuser', pw);
 
     // Bootstrap adminuser via CLI.
-    expect(await Bun.spawn([gatewayExe, 'access', 'add', 'adminuser', 'admin'], { cwd: realmDir }).exited).toBe(0);
+    expect(
+      await Bun.spawn([gatewayExe, 'access', 'add', 'adminuser', 'admin'], { cwd: realmDir }).exited,
+    ).toBe(0);
     const manage = gatewayAccess.bind(null, url, adminAuth.session);
 
     // 1. Unauthorized player cannot see, open, or maintain worlds.
     expect((await listWorlds(url, playerAuth.session)).worlds).toEqual([]);
-    await expect(requestAuthorRoute(url, playerAuth.session, 'amberwind')).rejects.toThrow('Access denied');
+    await expect(requestAuthorRoute(url, playerAuth.session, 'amberwind')).rejects.toThrow(
+      'Access denied',
+    );
     await expect(
       worldMaintenance(url, playerAuth.session, 'amberwind', { op: 'enter' }),
     ).rejects.toThrow('Access denied');
@@ -219,7 +223,17 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
       },
     });
     expect((await listWorlds(url, scopedAuth.session)).worlds.map((w) => w.id)).toEqual(['harbor']);
-    await expect(requestAuthorRoute(url, scopedAuth.session, 'amberwind')).rejects.toThrow('Access denied');
+    await expect(requestAuthorRoute(url, scopedAuth.session, 'amberwind')).rejects.toThrow(
+      'Access denied',
+    );
+
+    // Restart requires both permissions and targets one zone, even on a shared node.
+    await expect(worldMaintenance(url, scopedAuth.session, 'harbor', { op: 'restart' })).rejects.toThrow(
+      'Access denied',
+    );
+    expect((await worldMaintenance(url, adminAuth.session, 'mill', { op: 'restart' })).state).toBe(
+      'online',
+    );
 
     // Admin sees all worlds.
     expect((await listWorlds(url, adminAuth.session)).worlds.map((w) => w.id).sort()).toEqual([
@@ -234,7 +248,10 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     const signalEntity = p1.active.entities.find((e) => e.name === 'West signal')!;
     expect(signalEntity.active).toBe(false);
     p1.sim!.interact();
-    await until(() => p1.active.entities.find((e) => e.name === 'West signal')?.active === true, 'signal lit');
+    await until(
+      () => p1.active.entities.find((e) => e.name === 'West signal')?.active === true,
+      'signal lit',
+    );
 
     // Move player slightly to verify position save on maintenance disconnect.
     const movedX = p1.sim!.player.x + 0.6;
@@ -309,7 +326,14 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     const sampleBlob = new Uint8Array([1, 2, 3, 4, 5, 6]);
     const sampleHash = await sha256(new Blob([sampleBlob]));
     const blobUrl = new URL('/author/resource?sha256=' + sampleHash, route1.endpoint);
-    expect((await fetch(blobUrl, { method: 'HEAD', headers: { Authorization: 'Bearer ' + ed1.welcome.access } })).status).toBe(404);
+    expect(
+      (
+        await fetch(blobUrl, {
+          method: 'HEAD',
+          headers: { Authorization: 'Bearer ' + ed1.welcome.access },
+        })
+      ).status,
+    ).toBe(404);
     expect(
       (
         await fetch(blobUrl, {
@@ -319,12 +343,24 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
         })
       ).ok,
     ).toBe(true);
-    expect((await fetch(blobUrl, { method: 'HEAD', headers: { Authorization: 'Bearer ' + ed1.welcome.access } })).status).toBe(200);
+    expect(
+      (
+        await fetch(blobUrl, {
+          method: 'HEAD',
+          headers: { Authorization: 'Bearer ' + ed1.welcome.access },
+        })
+      ).status,
+    ).toBe(200);
 
     // Editor 1 adds a landmark entity -> Editor 2 receives live delta!
     const lamp = entity('Remote Lamp', { x: 80, y: 3, z: 88 }, 'beacon');
     const baseRev = ed1.welcome.revision;
-    ed1.send({ op: 'apply', clientSeq: 1, baseRevision: baseRev, delta: { kind: 'entities', upsert: [lamp] } });
+    ed1.send({
+      op: 'apply',
+      clientSeq: 1,
+      baseRevision: baseRev,
+      delta: { kind: 'entities', upsert: [lamp] },
+    });
     const d1 = (await ed1.next((m) => m.op === 'delta', 'ed1 delta ack')) as Extract<
       AuthorServerMessage,
       { op: 'delta' }
@@ -361,6 +397,26 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
       { op: 'delta' }
     >;
 
+    // Rapid selections from one Studio window share a base revision until the first ack.
+    const rpg = 'classes: { warden: { stats: { Guard: 42 } } }';
+    for (const [i, value] of ['classes: { warden: {} }', rpg].entries()) {
+      ed1.send({
+        op: 'apply',
+        clientSeq: i + 3,
+        baseRevision: terrainAck.revision,
+        delta: { kind: 'field', field: 'rpg', value },
+      });
+    }
+    for (const seq of [3, 4]) {
+      await ed1.next((m) => m.op === 'delta' && m.clientSeq === seq, 'RPG authoring ack');
+    }
+    ed2.send({
+      op: 'apply',
+      clientSeq: 2,
+      baseRevision: terrainAck.revision,
+      delta: { kind: 'field', field: 'rpg', value: '{}' },
+    });
+    await ed2.next((m) => m.op === 'conflict', 'stale RPG change from a second window');
     // 8. Save without ending maintenance; disconnect and resume (cache hit check!).
     ed1.send({ op: 'save' });
     const savedMsg = (await ed1.next((m) => m.op === 'saved', 'saved')) as Extract<
@@ -385,7 +441,7 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     ed3.send({
       op: 'apply',
       clientSeq: 1,
-      baseRevision: terrainAck.revision,
+      baseRevision: savedMsg.revision,
       delta: {
         kind: 'scripts',
         upsert: {
@@ -405,9 +461,9 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     }
     expect(caught).toBeInstanceOf(MaintenanceError);
     expect(caught!.diagnostics.some((d) => d.includes('custom_srv.lua'))).toBe(true);
-    expect((await listWorlds(url, adminAuth2.session)).worlds.find((w) => w.id === 'amberwind')?.state).toBe(
-      'maintenance',
-    );
+    expect(
+      (await listWorlds(url, adminAuth2.session)).worlds.find((w) => w.id === 'amberwind')?.state,
+    ).toBe('maintenance');
 
     // Approve the script via AuthorRoom and bring the world online!
     ed3.send({ op: 'approveScript', script: 'custom_srv.lua', sha256: customHash });
@@ -420,6 +476,9 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     // AND preserved persistent entity state (`West signal` still active=true despite authored file change!).
     const p2 = await connectPlayer(await enter(url, playerAuth2.session));
     expect(p2.active.id).toBe('amberwind');
+    expect(p2.active.rpg).toBe(rpg);
+    p2.remote!.character();
+    await until(() => p2.remote?.sheet?.stats.Guard === 42, 'published class stats');
     expect(p2.active.entities.some((e) => e.name === 'Remote Lamp')).toBe(true);
     expect(p2.sim!.player.x).toBeCloseTo(preMaintX, 2);
     await until(
@@ -457,10 +516,18 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     const scriptErr = await spaceEd.next((m) => m.op === 'error', 'space server script denied');
     expect(scriptErr.op === 'error' && scriptErr.message).toContain('world.scripts.server');
 
-    // Space collaborator can place entity inside bounds and bring space back online.
     spaceEd.send({
       op: 'apply',
       clientSeq: 3,
+      baseRevision: spaceEd.welcome.revision,
+      delta: { kind: 'field', field: 'rpg', value: 'player: {}' },
+    });
+    const balanceErr = await spaceEd.next((m) => m.op === 'error', 'space RPG editing denied');
+    expect(balanceErr.op === 'error' && balanceErr.message).toContain('server script editing');
+    // Space collaborator can place entity inside bounds and bring space back online.
+    spaceEd.send({
+      op: 'apply',
+      clientSeq: 4,
       baseRevision: spaceEd.welcome.revision,
       delta: { kind: 'entities', upsert: [entity('Owner Bench', { x: 80, y: 3, z: 85 })] },
     });

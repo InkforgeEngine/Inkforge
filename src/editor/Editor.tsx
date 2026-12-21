@@ -1,6 +1,8 @@
+import { RpgEditor } from './RpgEditor';
 import { useEffect, useRef, useState } from 'react';
 import {
   Boxes,
+  Swords,
   Cloud,
   Code2,
   Globe2,
@@ -34,6 +36,7 @@ const tools: Record<Shelf, typeof Layers3> = {
   Terrain: Mountain,
   Library: Boxes,
   Lua: Code2,
+  RPG: Swords,
   Zone: Globe2,
 };
 
@@ -72,7 +75,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
   // Sync `` ` `` console toggle in Editor mode with the docked Console tab.
   useEffect(() => {
     if (s.consoleOpen) {
-      if (pane === 'Lua') {
+      if (pane === 'Lua' || pane === 'RPG') {
         s.shelf = 'Scene';
         s.notify();
       }
@@ -201,14 +204,16 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
   };
 
   const showInspector = pane === 'Scene' || pane === 'Lua';
-  const showDock = pane !== 'Lua';
+  const showDock = pane !== 'Lua' && pane !== 'RPG';
   const hint = s.placement
     ? 'Click viewport to place   ·   R rotate   ·   Esc finish'
     : pane === 'Terrain'
       ? 'Drag to ' + s.brush.tool.toLowerCase()
-      : pane === 'Lua'
-        ? 'Ctrl+S apply & save   ·   Drag scripts onto entities or folders'
-        : 'Click select   ·   Double-click or F focus   ·   Drag assets into viewport';
+      : pane === 'RPG'
+        ? 'RPG definitions   ·   Ctrl+S save   ·   Playtest to try the starting loadout'
+        : pane === 'Lua'
+          ? 'Ctrl+S apply & save   ·   Drag scripts onto entities or folders'
+          : 'Click select   ·   Double-click or F focus   ·   Drag assets into viewport';
 
   return (
     <div
@@ -221,7 +226,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
         } as React.CSSProperties
       }
     >
-      {pane !== 'Lua' && <Markers s={s} view={view} />}
+      {showDock && <Markers s={s} view={view} />}
       <header>
         <div className="brand">
           <img src="/mark.svg" alt="" />
@@ -252,7 +257,19 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
             <button type="button" onClick={() => setRemoteOpen(true)}>
               Worlds
             </button>
-            <button type="button" onClick={() => s.closeRemote()}>
+            <button
+              type="button"
+              onClick={() => {
+                if (
+                  (s.dirty || ra.syncStatus === 'syncing' || ra.syncStatus === 'saving') &&
+                  !window.confirm(
+                    'Disconnect with pending edits? Local drafts will be lost and server edits may still need saving.',
+                  )
+                )
+                  return;
+                s.closeRemote();
+              }}
+            >
               Disconnect
             </button>
           </div>
@@ -308,6 +325,10 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
               className={isSelected ? 'selected' : ''}
               title={hasDrafts ? `${k} (${s.drafts.size} unapplied)` : k}
               disabled={
+                (k === 'RPG' &&
+                  (!s.access.can('editor.scripts') ||
+                    (!!ra &&
+                      (!ra.permissions.edit || !ra.permissions['scripts.server'] || !!ra.space)))) ||
                 (k === 'Lua' && !s.access.can('editor.scripts')) ||
                 (k === 'Terrain' && !s.access.can('editor.terrain'))
               }
@@ -334,13 +355,13 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
         })}
       </nav>
 
-      {pane === 'Lua' ? (
+      {pane === 'RPG' ? (
+        <section className="lua-ide-shell" aria-label="RPG workspace">
+          <RpgEditor key={z.id} s={s} />
+        </section>
+      ) : pane === 'Lua' ? (
         <section className="lua-ide-shell" aria-label="Lua script workspace">
-          <Scripts
-            s={s}
-            activeScript={activeScript}
-            onSelectScript={setActiveScript}
-          />
+          <Scripts s={s} activeScript={activeScript} onSelectScript={setActiveScript} />
         </section>
       ) : (
         <aside key={z.id} className="left">
@@ -376,7 +397,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
         </aside>
       )}
 
-      {pane !== 'Lua' && s.placement && (
+      {showDock && s.placement && (
         <div className="placement-bar" role="region" aria-label="Placement controls">
           <strong>Placing {baseName(s.placement.prefab.name)}</strong>
           <Num

@@ -1,9 +1,13 @@
-import { Multiplayer, type Gateway, type NetworkTimeouts } from '../multiplayer/client';
-import { RemoteAuthorSession } from '../multiplayer/author';
+import { sourceFor, validateBindings, parseCatalog } from './gameplay/catalog';
+import { PlayerDataStore } from './gameplay/playerData';
 import {
-  extractStrokePatch,
-  type AuthorDelta,
-} from '../../Server/packages/shared/authoring';
+  Multiplayer,
+  type RealmSession,
+  type Gateway,
+  type NetworkTimeouts,
+} from '../multiplayer/client';
+import { RemoteAuthorSession } from '../multiplayer/author';
+import { extractStrokePatch, type AuthorDelta } from '../../Server/packages/shared/authoring';
 import type { DownloadCache } from '../resources/cache';
 import type { Route } from '../../Server/packages/shared/protocol';
 import type { Network } from '../../Server/packages/shared/network';
@@ -19,7 +23,7 @@ import { Stroke, type Brush, type Point } from './terrain';
 import { Simulation } from './simulation';
 import type { EngineBridge } from '../scripting/runtime';
 import { getStdlibModules } from '../scripting/vfs';
-export type Shelf = 'Scene' | 'Terrain' | 'Library' | 'Zone' | 'Lua';
+export type Shelf = 'Scene' | 'Terrain' | 'Library' | 'Zone' | 'Lua' | 'RPG';
 type Store = { load(id: string): Promise<Zone>; save(zone: Zone): Promise<void> };
 export class Session extends EventTarget {
   history: History;
@@ -118,7 +122,8 @@ export class Session extends EventTarget {
     return this.access.mode;
   }
   get dirty() {
-    if (this.remoteAuthor) return this.remoteAuthor.dirty || this.drafts.size > 0 || !!this.stroke?.hasChanges;
+    if (this.remoteAuthor)
+      return this.remoteAuthor.dirty || this.drafts.size > 0 || !!this.stroke?.hasChanges;
     return this.drafts.size > 0 || this.history.revision !== this.saved || !!this.stroke?.hasChanges;
   }
   get current() {
@@ -161,9 +166,11 @@ export class Session extends EventTarget {
     else this.approvals.delete(id);
     this.notify();
   }
+  private localData = new PlayerDataStore();
   private run(zone: Zone, spawn?: Point) {
     this.sim = new Simulation(instance(zone), this.bridge, this.bootstrap, this.log, spawn, {
       side: 'standalone',
+      playerData: this.mode === 'runtime' ? this.localData : undefined,
       localActorId: 'player:local',
       stdlibModules: getStdlibModules(),
       allowRestricted: (id, script) =>
@@ -178,7 +185,9 @@ export class Session extends EventTarget {
     this.sim = undefined;
     this.resetUI();
   }
+  realm?: RealmSession;
   remote?: Multiplayer;
+  private restoreLocal?: () => void;
   remoteAuthor?: RemoteAuthorSession;
   private applyingRemote = false;
   emitRemoteDelta(delta: AuthorDelta) {
@@ -196,8 +205,17 @@ export class Session extends EventTarget {
     realmName?: string,
   ) {
     if (this.remote) throw Error('Disconnect from gameplay before opening a remote world');
-    this.remoteAuthor?.dispose();
-    const localBackup = this.zone;
+    this.access.require('editor.access');
+    if (this.remoteAuthor) throw Error('Close the current remote zone first');
+    if (this.dirty) throw Error('Save local changes before opening a remote zone');
+    const { zone, history, saved, selected, shelf, scene, approvals, brush } = this;
+    this.restoreLocal = () => {
+      Object.assign(this, { zone, history, saved, selected, shelf, scene, approvals, brush });
+      this.drafts.clear();
+      this.placement = undefined;
+    };
+    this.approvals = new Map();
+    this.brush = { ...brush };
     const author = (this.remoteAuthor = new RemoteAuthorSession(
       gateway,
       token,
@@ -206,6 +224,7 @@ export class Session extends EventTarget {
       realmName,
       {
         onLoaded: (zone) => {
+          if (this.remoteAuthor !== author) return;
           this.applyingRemote = true;
           try {
             this.syncRemoteGrants();
@@ -219,6 +238,7 @@ export class Session extends EventTarget {
           }
         },
         onDelta: (_delta, nextZone, nextScene) => {
+          if (this.remoteAuthor !== author) return;
           this.applyingRemote = true;
           try {
             this.zone = nextZone;
@@ -229,6 +249,7 @@ export class Session extends EventTarget {
           }
         },
         onUpdate: () => {
+          if (this.remoteAuthor !== author) return;
           this.syncRemoteGrants();
           this.notify();
         },
@@ -245,9 +266,7 @@ export class Session extends EventTarget {
       this.syncRemoteGrants();
       this.notify();
     } catch (err) {
-      this.remoteAuthor = undefined;
-      this.syncRemoteGrants();
-      if (this.zone === localBackup) this.notify();
+      if (this.remoteAuthor === author) this.closeRemote();
       throw err;
     }
   }
@@ -256,10 +275,12 @@ export class Session extends EventTarget {
     this.remoteAuthor.dispose();
     this.remoteAuthor = undefined;
     this.syncRemoteGrants();
+    this.restoreLocal?.();
+    this.restoreLocal = undefined;
     this.notify();
   }
   connect(gateway: Gateway, route: Route, cache?: DownloadCache, token?: string) {
-    if (this.mode !== 'runtime' || this.loading || this.remote)
+    if (this.mode !== 'runtime' || this.loading || this.remote || this.remoteAuthor)
       throw Error('Return to local runtime to connect');
     this.remote = new Multiplayer(this, gateway, cache, token, this.options.networkTimeouts?.());
     try {
@@ -278,8 +299,12 @@ export class Session extends EventTarget {
       stdlibModules: getStdlibModules(),
     }));
   }
-  leave(reason?: string) {
-    if (!this.remote) return;
+  leave(reason?: string, keepRealm = false) {
+    if (!keepRealm) this.realm = undefined;
+    if (!this.remote) {
+      this.notify();
+      return;
+    }
     this.remote.dispose();
     this.remote = undefined;
     this.loading = false;
@@ -289,6 +314,7 @@ export class Session extends EventTarget {
     else this.notify();
   }
   dispose() {
+    this.realm = undefined;
     this.remote?.dispose();
     this.remote = undefined;
     this.remoteAuthor?.dispose();
@@ -298,9 +324,24 @@ export class Session extends EventTarget {
     this.stop();
   }
   modeTo(mode: Mode) {
-    if (this.remote) return;
+    if (this.remote || this.loading || (this.mode === 'runtime' && this.realm)) return;
     this.finish();
     if (this.mode === 'editor' && !this.applyDrafts()) return;
+    if (mode === 'runtime' && this.remoteAuthor) {
+      if (this.dirty || ['saving', 'syncing'].includes(this.remoteAuthor.syncStatus)) {
+        this.toast('Save the remote zone and wait for sync before exiting.');
+        return;
+      }
+      this.closeRemote();
+    }
+    if (mode !== 'editor' && this.zone.rpg !== undefined) {
+      try {
+        validateBindings(parseCatalog(this.zone.rpg), this.zone);
+      } catch (e) {
+        this.error(e);
+        return;
+      }
+    }
     this.access.change(mode);
     this.stop();
     if (mode !== 'editor') this.run(this.zone);
@@ -357,6 +398,7 @@ export class Session extends EventTarget {
     this.finish();
     this.drafts.clear();
     this.approvals.clear();
+    if (!this.remoteAuthor) this.localData = new PlayerDataStore();
     this.zone = zone;
     this.scene = scene;
     this.selected = '';
@@ -384,6 +426,7 @@ export class Session extends EventTarget {
       | 'name'
       | 'spawns'
       | 'transitions'
+      | 'rpg'
       | 'scripts'
       | 'prefabs'
       | 'library'
@@ -391,7 +434,7 @@ export class Session extends EventTarget {
   >(key: K, value: Zone[K], grant: Grant) {
     this.access.edit(grant);
     const expected: Grant =
-      key === 'scripts'
+      key === 'scripts' || key === 'rpg'
         ? 'editor.scripts'
         : ['terrain', 'camera', 'environment', 'generator', 'name', 'spawns', 'transitions'].includes(
               key,
@@ -406,7 +449,9 @@ export class Session extends EventTarget {
     const emit = () => {
       if (!this.remoteAuthor || this.applyingRemote) return;
       const cur = this.zone[key];
-      if (key === 'name' || key === 'camera' || key === 'environment' || key === 'generator') {
+      if (key === 'rpg') {
+        this.emitRemoteDelta({ kind: 'field', field: 'rpg', value: sourceFor(this.zone) });
+      } else if (key === 'name' || key === 'camera' || key === 'environment' || key === 'generator') {
         this.emitRemoteDelta({ kind: 'field', field: key, value: cur as Zone['name'] });
       } else if (key === 'transitions') {
         this.emitRemoteDelta({ kind: 'transitions', transitions: cur as Zone['transitions'] });
@@ -559,7 +604,10 @@ export class Session extends EventTarget {
   }
   step(redo = false) {
     this.finish();
+    const rpg = this.zone.rpg;
     this.history.step(redo);
+    if (this.zone.rpg !== rpg)
+      this.emitRemoteDelta({ kind: 'field', field: 'rpg', value: sourceFor(this.zone) });
     if (
       this.placement &&
       !this.placement.ref &&

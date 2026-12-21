@@ -80,7 +80,7 @@ export class RemoteAuthorSession {
 
   effectiveGrants(): Grant[] {
     const out: Grant[] = ['editor.access', 'developer.console', 'developer.debug', 'developer.inspect'];
-    const writable = this.state === 'maintenance';
+    const writable = this.state === 'maintenance' && this.syncStatus !== 'error' && !this.disposed;
     if (writable && this.permissions.edit && (!this.space || this.space.allowTerrain !== false)) {
       out.push('editor.terrain');
     }
@@ -188,6 +188,7 @@ export class RemoteAuthorSession {
     }
 
     const zone = await decode(blob);
+    if (this.disposed || this.ws?.readyState !== 1) throw Error('Authoring connection closed');
     this.conflictReason = '';
     this.lastError = '';
     this.syncStatus = 'ready';

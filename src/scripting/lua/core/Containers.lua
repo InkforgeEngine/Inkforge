@@ -12,7 +12,7 @@ local function copySlots(slots)
     if type(slots) == "table" then
         for i, s in pairs(slots) do
             if type(s) == "table" and s.id and (tonumber(s.count) or 0) > 0 then
-                out[i] = { id = s.id, count = math.floor(tonumber(s.count) or 0) }
+                out[tonumber(i) or i] = { id = s.id, count = math.floor(tonumber(s.count) or 0), roll = s.roll }
             end
         end
     end
@@ -110,11 +110,9 @@ local function maxStackFor(itemId)
     return spec and spec.maxStack or 64
 end
 
-function Containers.Add(containerId, itemId, amount)
-    if not Session.IsAuthoritative() then return 0, tonumber(amount) or 0 end
+local function insertSlots(slots, capacity, itemId, amount)
     local remaining = math.floor(tonumber(amount) or 0)
     if remaining <= 0 then return 0, 0 end
-    local slots, capacity = readSlots(containerId)
     local maxStack = maxStackFor(itemId)
     local added = 0
 
@@ -133,24 +131,47 @@ function Containers.Add(containerId, itemId, amount)
         for i = 1, capacity do
             if not slots[i] then
                 local take = math.min(maxStack, remaining)
-                slots[i] = { id = itemId, count = take }
+                local spec = Items.Get(itemId)
+                slots[i] = { id = itemId, count = take, roll = spec and spec.roll and spec.roll() }
                 remaining = remaining - take
                 added = added + take
                 if remaining == 0 then break end
             end
         end
     end
+    return added, remaining
+end
+
+-- Stage a complete loadout locally. A full container must not receive half a grant.
+function Containers.AddMany(containerId, amounts)
+    if not Session.IsAuthoritative() then return nil end
+    local slots, capacity = readSlots(containerId)
+    local order = {}
+    for id in pairs(amounts) do order[#order+1] = id end
+    table.sort(order)
+    for _,id in ipairs(order) do
+        local _, overflow = insertSlots(slots, capacity, id, amounts[id])
+        if overflow > 0 then return nil end
+    end
+    if #order > 0 then writeSlots(containerId, slots, capacity) end
+    return slots
+end
+
+function Containers.Add(containerId, itemId, amount)
+    if not Session.IsAuthoritative() then return 0, tonumber(amount) or 0 end
+    local slots, capacity = readSlots(containerId)
+    local added, remaining = insertSlots(slots, capacity, itemId, amount)
     if added > 0 then writeSlots(containerId, slots, capacity) end
     return added, remaining
 end
 
-function Containers.Remove(containerId, itemId, amount)
+function Containers.Remove(containerId, itemId, amount, index)
     if not Session.IsAuthoritative() then return 0 end
     local remaining = math.floor(tonumber(amount) or 0)
     if remaining <= 0 then return 0 end
     local slots, capacity = readSlots(containerId)
     local removed = 0
-    for i = capacity, 1, -1 do
+    for i = index or capacity, index or 1, -1 do
         local s = slots[i]
         if s and s.id == itemId then
             local take = math.min(s.count, remaining)
@@ -219,6 +240,30 @@ function Containers.Transfer(fromId, toId, itemId, amount, actorId)
     if not Session.Dispatch("game.container.before_transfer", ctx, true) then
         return false, ctx.reason or "cancelled"
     end
+    -- Preserve the actual instances when transferring rolled gear.
+    local spec = Items.Get(itemId)
+    if spec and spec.roll then
+        local source, sourceCap = readSlots(fromId)
+        local dest, destCap = readSlots(toId)
+        local moved = 0
+        for i = sourceCap, 1, -1 do
+            if source[i] and source[i].id == itemId then
+                for j = 1, destCap do
+                    if not dest[j] then
+                        dest[j], source[i] = source[i], nil
+                        moved = moved + 1
+                        break
+                    end
+                end
+            end
+            if moved == qty then break end
+        end
+        if moved == 0 then return false, "destination full" end
+        writeSlots(fromId, source, sourceCap)
+        writeSlots(toId, dest, destCap)
+        Session.Dispatch("game.container.transferred", { fromId=fromId, toId=toId, itemId=itemId, amount=moved, overflow=qty-moved, actorId=actorId }, false)
+        return true, moved, qty-moved
+    end
     local added, overflow = Containers.Add(toId, itemId, qty)
     if added <= 0 then return false, "destination full" end
     Containers.Remove(fromId, itemId, added)
@@ -235,7 +280,10 @@ function Containers.MoveSlot(fromId, fromIndex, toId, toIndex, amount, actorId)
     if not src then return false, "empty slot" end
     local qty = amount and math.min(src.count, math.floor(tonumber(amount) or 0)) or src.count
     if qty <= 0 then return false, "invalid amount" end
-    local dstSlots, dstCap = (fromId == toId) and srcSlots or readSlots(toId)
+    if fromId == toId and fromIndex == toIndex then return false, "same slot" end
+    local dstSlots, dstCap = srcSlots, srcCap
+    if fromId ~= toId then dstSlots, dstCap = readSlots(toId) end
+    if not toIndex or toIndex < 1 or toIndex > dstCap or toIndex % 1 ~= 0 then return false, "invalid slot" end
     local dst = dstSlots[toIndex]
     if dst and dst.id ~= src.id then return false, "slot occupied" end
     local maxStack = maxStackFor(src.id)
@@ -248,7 +296,7 @@ function Containers.MoveSlot(fromId, fromIndex, toId, toIndex, amount, actorId)
     end
     src.count = src.count - move
     if src.count <= 0 then srcSlots[fromIndex] = nil end
-    if dst then dst.count = dst.count + move else dstSlots[toIndex] = { id = src.id, count = move } end
+    if dst then dst.count = dst.count + move else dstSlots[toIndex] = { id = src.id, count = move, roll = src.roll } end
     writeSlots(fromId, srcSlots, srcCap)
     if fromId ~= toId then writeSlots(toId, dstSlots, dstCap) end
     return true, move

@@ -86,6 +86,7 @@ export class Realm {
   private occupied = new Map<string, string>();
   private zoneConfigs = new Map<string, { nodeId: string; zone: ZoneConfig }>();
   private worldStats = new Map<string, WorldStatEntry>();
+  private activating = new Set<string>();
   private lastMilestone = new Map<string, number>();
   private activeEditors = new Map<string, Set<string>>();
   private closed = false;
@@ -133,10 +134,17 @@ export class Realm {
     for (const node of config.nodes) {
       for (const z of node.zones) {
         this.zoneConfigs.set(z.id, { nodeId: node.id, zone: z });
-        this.db.run(
-          'INSERT OR IGNORE INTO world_lifecycle VALUES (?,?,?,?,?,?,?,?,?)',
-          [config.realm, z.id, 'online', 1, null, null, null, null, now],
-        );
+        this.db.run('INSERT OR IGNORE INTO world_lifecycle VALUES (?,?,?,?,?,?,?,?,?)', [
+          config.realm,
+          z.id,
+          'online',
+          1,
+          null,
+          null,
+          null,
+          null,
+          now,
+        ]);
       }
     }
     // Any scheduled closing deadline that already passed while stopped becomes maintenance immediately.
@@ -159,9 +167,7 @@ export class Realm {
 
   private getLifecycle(zoneId: string): WorldMaintenance {
     const row = this.db
-      .query<LifecycleRow, [string, string]>(
-        'SELECT * FROM world_lifecycle WHERE realm=? AND zone=?',
-      )
+      .query<LifecycleRow, [string, string]>('SELECT * FROM world_lifecycle WHERE realm=? AND zone=?')
       .get(this.config.realm, zoneId);
     if (!row) {
       return { state: 'online', revision: 1, updatedAt: Date.now() };
@@ -304,7 +310,10 @@ export class Realm {
     const access = this.access.resolve(account);
     check(can(access, 'account.login'));
     const session = token();
-    this.sessions.set(session, { account, expires: Date.now() + this.settings.sessionTTLSeconds * 1000 });
+    this.sessions.set(session, {
+      account,
+      expires: Date.now() + this.settings.sessionTTLSeconds * 1000,
+    });
     return { session, account, ...(can(access, 'account.read') ? access : {}) };
   }
 
@@ -330,7 +339,8 @@ export class Realm {
       const canSee =
         canWorld(access, account, zoneId, 'list', meta.zone.space) ||
         canWorld(access, account, zoneId, 'read', meta.zone.space) ||
-        canWorld(access, account, zoneId, 'maintenance', meta.zone.space);
+        canWorld(access, account, zoneId, 'maintenance', meta.zone.space) ||
+        canWorld(access, account, zoneId, 'publish', meta.zone.space);
       if (!canSee) continue;
       out.push(this.summary(zoneId, account, access));
     }
@@ -397,6 +407,7 @@ export class Realm {
     check(meta, 'Unknown world');
     const lc = this.getLifecycle(zoneId);
 
+    check(!this.activating.has(zoneId), 'World activation in progress');
     switch (req.op) {
       case 'schedule': {
         check(canWorld(access, account, zoneId, 'maintenance', meta.zone.space), 'Access denied');
@@ -464,30 +475,41 @@ export class Realm {
         return this.summary(zoneId, account, access);
       }
 
+      case 'restart':
       case 'online': {
         check(canWorld(access, account, zoneId, 'publish', meta.zone.space), 'Access denied');
-        check(lc.state === 'maintenance', 'World is not in maintenance');
+        if (req.op === 'restart') {
+          check(canWorld(access, account, zoneId, 'maintenance', meta.zone.space), 'Access denied');
+          check(lc.state === 'online', 'Only an online world can be restarted');
+        } else check(lc.state === 'maintenance', 'World is not in maintenance');
         const node = this.zones.get(zoneId);
         const freshness = Math.max(1000, this.settings.nodeHeartbeatTimeoutMs - 1000);
         check(node?.data.ready && Date.now() - node.data.last < freshness, 'World server unavailable');
-        const res = await this.callNode(node, { op: 'bringOnline', zone: zoneId });
-        if (!res.ok) {
-          throw new MaintenanceValidationError(
-            res.error ?? 'World validation failed',
-            res.diagnostics ?? [],
-          );
+        this.activating.add(zoneId);
+        try {
+          // Fence new admissions before requesting a reload. A failed reload stays offline.
+          if (req.op === 'restart') this.transitionToMaintenance(zoneId, 'Zone restarting', account);
+          const res = await this.callNode(node, { op: 'bringOnline', zone: zoneId });
+          if (!res.ok) {
+            throw new MaintenanceValidationError(
+              res.error ?? 'World validation failed',
+              res.diagnostics ?? [],
+            );
+          }
+          this.setLifecycle(zoneId, {
+            state: 'online',
+            revision: res.revision ?? lc.revision,
+            authoredHash: res.authoredHash ?? lc.authoredHash,
+            endsAt: undefined,
+            reason: undefined,
+            actor: account,
+          });
+          this.pushMaintenanceList();
+          this.pushLifecycle(zoneId);
+          return this.summary(zoneId, account, access);
+        } finally {
+          this.activating.delete(zoneId);
         }
-        this.setLifecycle(zoneId, {
-          state: 'online',
-          revision: res.revision ?? lc.revision,
-          authoredHash: res.authoredHash ?? lc.authoredHash,
-          endsAt: undefined,
-          reason: undefined,
-          actor: account,
-        });
-        this.pushMaintenanceList();
-        this.pushLifecycle(zoneId);
-        return this.summary(zoneId, account, access);
       }
 
       default:

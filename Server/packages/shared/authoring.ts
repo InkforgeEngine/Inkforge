@@ -1,3 +1,4 @@
+import { parseCatalog, validateBindings } from '../../../src/engine/gameplay/catalog';
 import type { Settings } from '../../../src/engine/generator';
 import { surfaceRole, type Library } from '../../../src/engine/materials';
 import { SceneData, type Entity, type Prefab, type Script } from '../../../src/engine/scene';
@@ -43,6 +44,7 @@ export type MaintenanceRequest =
   | { op: 'schedule'; delaySeconds: number; reason?: string }
   | { op: 'cancel' }
   | { op: 'enter'; reason?: string }
+  | { op: 'restart' }
   | { op: 'online' };
 
 export type TerrainCellPatch = {
@@ -72,7 +74,7 @@ export type AuthorDelta =
     }
   | {
       kind: 'field';
-      field: 'name' | 'environment' | 'generator' | 'camera';
+      field: 'rpg' | 'name' | 'environment' | 'generator' | 'camera';
       value: Zone['name'] | Zone['environment'] | Zone['generator'] | Zone['camera'];
     }
   | {
@@ -498,6 +500,15 @@ export async function applyAuthorDelta(
 
     case 'field': {
       check(perms.edit, 'Missing world edit permission');
+      if (delta.field === 'rpg') {
+        check(
+          perms.scripts && unrestricted && !space,
+          'Requires script and server script editing on a world',
+        );
+        check(typeof delta.value === 'string');
+        validateBindings(parseCatalog(delta.value as string), zone);
+        return { zone: { ...zone, rpg: delta.value as string }, scene };
+      }
       if (delta.field === 'name') {
         check(typeof delta.value === 'string' && delta.value.trim().length > 0 && delta.value.length <= 128);
         return { zone: { ...zone, name: delta.value.trim() }, scene };

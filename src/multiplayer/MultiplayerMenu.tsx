@@ -1,182 +1,292 @@
-import { AccessPanel } from './AccessPanel';
-import { useRef, useState } from 'react';
-import { Cloud, Users, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowUpRight,
+  Compass,
+  Globe2,
+  LogOut,
+  Map,
+  Play,
+  PencilRuler,
+  Shield,
+  UserRound,
+  Users,
+  X,
+} from 'lucide-react';
 import type { Session } from '../engine/session';
-import { downloads, gatewayList, settingsManager } from '../host';
-import { account, enter, type Gateway } from './client';
-import { RemoteDialog } from '../editor/RemoteDialog';
+import type { EngineViewport } from '../engine/viewport';
+import { downloads } from '../host';
+import { Settings } from '../Settings';
+import { enter, type RealmSession } from './client';
+import { AccessPanel, Grants } from './AccessPanel';
+import { RealmLogin } from './RealmLogin';
+import { ZonePanel, editZone } from './ZonePanel';
+import './menu.css';
 
-export function MultiplayerMenu({ s }: { s: Session }) {
+const tabs = { Travel: Compass, Zones: Map, Account: UserRound, Admin: Shield };
+type Tab = keyof typeof tabs;
+export function MultiplayerMenu({ s, view }: { s: Session; view: EngineViewport }) {
+  const pause = useRef<HTMLDialogElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const [gateways, set] = useState<Gateway[]>([]);
-  const [selected, select] = useState('0');
+  const [opened, show] = useState(false);
+  const [tab, choose] = useState<Tab>('Travel');
   const [error, report] = useState('');
   const [busy, wait] = useState(false);
-  const [remoteOpen, setRemoteOpen] = useState(false);
-  const remote = s.remote;
-  async function open() {
+  const [hasZones, visible] = useState(false);
+  const realm = s.realm,
+    remote = s.remote;
+  const studio = s.access.can('editor.access');
+  const admin =
+    realm &&
+    ['gm.inspect', 'gm.kick', 'admin.roles.read', 'admin.access.manage'].some((k) => realm.can(k));
+  const zoneTab = hasZones || realm?.can('world.list') || (!remote && !!realm);
+  const allowed = (Object.keys(tabs) as Tab[]).filter((k) =>
+    k === 'Admin' ? admin : k === 'Zones' ? zoneTab : k === 'Travel' ? remote : true,
+  );
+  const current = allowed.includes(tab) ? tab : allowed[0];
+  const close = () => dialog.current?.close();
+  function open(next: Tab) {
+    pause.current?.close();
     report('');
+    choose(next);
+    show(true);
     dialog.current?.showModal();
-    if (remote) return;
-    set([]);
-    try {
-      const list = await gatewayList();
-      set(list);
-      const preferred = settingsManager.current.online.defaultGateway.trim().toLowerCase();
-      const idx = preferred
-        ? list.findIndex(
-            (g) => g.name.toLowerCase() === preferred || g.url.toLowerCase() === preferred,
-          )
-        : 0;
-      select(String(idx >= 0 ? idx : 0));
-    } catch {
-      report(
-        'Could not load gateways.json. Check each gateway name, HTTP or HTTPS address and script hash.',
-      );
+  }
+  useEffect(() => {
+    if (!opened || !realm) return;
+    let active = true;
+    void realm
+      .worlds()
+      .then((data) => {
+        if (active) visible(data.worlds.length > 0);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [opened, realm, realm?.capabilities]);
+  useEffect(() => {
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || document.querySelector('dialog[open]'))
+        return;
+      e.preventDefault();
+      view.releaseInput();
+      pause.current?.showModal();
+    };
+    async function editor() {
+      if (!realm || s.loading || busy) return;
+      view.releaseInput();
+      if (!s.remote && realm.zone) {
+        wait(true);
+        try {
+          const w = (await realm.worlds()).worlds.find((item) => item.id === realm.zone);
+          if (s.realm !== realm) return;
+          if (w?.state === 'maintenance' && w.permissions.read) {
+            await editZone(s, realm, w);
+            return;
+          }
+        } catch (e) {
+          s.error(e);
+          return;
+        } finally {
+          wait(false);
+        }
+      }
+      visible(true);
+      open('Zones');
     }
+    window.addEventListener('keydown', escape);
+    s.addEventListener('realmEditor', editor);
+    return () => {
+      window.removeEventListener('keydown', escape);
+      s.removeEventListener('realmEditor', editor);
+    };
+  }, [s, view, realm, busy]);
+  async function join(login: RealmSession, manage = false) {
+    wait(true);
+    report('');
+    try {
+      if (!manage) {
+        const route = await enter(login.gateway.url, login.token, login.timeout);
+        if (!dialog.current?.open) return;
+        s.realm = login;
+        s.connect(login.gateway, route, downloads, login.token);
+        close();
+        return;
+      }
+    } catch (e) {
+      if (!(e as Error).message.toLowerCase().includes('maintenance')) throw e;
+      report('Your last zone is offline for maintenance. You can manage zones or try joining later.');
+    } finally {
+      wait(false);
+    }
+    if (!dialog.current?.open) return;
+    s.realm = login;
+    s.notify();
+    choose('Zones');
   }
   return (
     <>
-      <button className="entry multiplayer" onClick={() => void open()}>
-        <Users size={16} />
-        {remote ? 'Online' : 'Multiplayer'}
-      </button>
-      <dialog className="cache-dialog realm" ref={dialog} aria-label="Multiplayer">
-        <form
-          onSubmit={async (event) => {
-            event.preventDefault();
-            if (remote) return;
-            const form = event.currentTarget;
-            const data = new FormData(form),
-              gateway = gateways[Number(data.get('gateway'))];
-            const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value');
-            report('');
-            wait(true);
-            try {
-              const auth = await account(
-                gateway.url,
-                action === 'register' ? 'register' : 'login',
-                String(data.get('name')),
-                String(data.get('password')),
-                settingsManager.current.online.requestTimeoutMs,
-              );
-              const route = await enter(
-                gateway.url,
-                auth.session,
-                settingsManager.current.online.requestTimeoutMs,
-              );
-              if (!dialog.current?.open) return;
-              s.connect(gateway, route, downloads, auth.session);
-              form.reset();
-              dialog.current?.close();
-            } catch (e) {
-              report(
-                e instanceof TypeError
-                  ? 'Cannot reach ' +
-                      gateway.name +
-                      ' at ' +
-                      gateway.url +
-                      '. Check that the gateway is running.'
-                  : String(e),
-              );
-            } finally {
-              wait(false);
-            }
-          }}
-        >
+      <dialog className="cache-dialog game-menu" ref={pause} aria-label="Game menu">
+        <div className="menu-brand">
+          <img src="/mark.svg" alt="" />
+          INKFORGE
+        </div>
+        <h2>{s.active.name}</h2>
+        <p>
+          {remote
+            ? realm?.gateway.name + ' · Online'
+            : realm
+              ? 'Signed in · Outside gameplay'
+              : 'Local play'}
+        </p>
+        <button className="confirm" onClick={() => pause.current?.close()}>
+          <Play size={16} />
+          Resume<kbd>Esc</kbd>
+        </button>
+        {!s.loading && (!realm || remote) && (
+          <button
+            aria-label="Character"
+            onClick={() => {
+              pause.current?.close();
+              s.dispatchEvent(new Event('character'));
+            }}
+          >
+            <UserRound size={17} />
+            Character <kbd>C</kbd>
+          </button>
+        )}
+        <button className="multiplayer" onClick={() => open(remote ? 'Travel' : 'Zones')}>
+          <Users size={17} />
+          {realm ? 'Online' : 'Multiplayer'}
+        </button>
+        {studio && !realm && (
+          <button
+            disabled={s.loading}
+            onClick={() => {
+              pause.current?.close();
+              s.modeTo('editor');
+            }}
+          >
+            <PencilRuler size={17} />
+            Editor <kbd>F2</kbd>
+          </button>
+        )}
+        <Settings onOpen={() => pause.current?.close()} />
+      </dialog>
+      <dialog
+        className={'cache-dialog realm' + (realm ? ' connected' : '')}
+        ref={dialog}
+        aria-label={realm ? 'Online' : 'Multiplayer'}
+        onClose={() => {
+          if (dialog.current?.open) return;
+          show(false);
+          visible(false);
+          report('');
+        }}
+      >
+        <header>
           <div>
-            <h2>{remote ? s.active.name : 'Multiplayer'}</h2>
-            <button type="button" aria-label="Close multiplayer" onClick={() => dialog.current?.close()}>
-              <X size={17} />
-            </button>
+            <h2>{realm ? (remote ? s.active.name : realm.gateway.name) : 'Multiplayer'}</h2>
+            {realm && (
+              <p>
+                <Globe2 size={13} />
+                {realm.gateway.name} · {realm.account} · {remote ? 'Playing' : 'Outside gameplay'}
+              </p>
+            )}
           </div>
-          {remote ? (
+          <button aria-label="Close multiplayer" onClick={close}>
+            <X size={18} />
+          </button>
+        </header>
+        {opened &&
+          (realm ? (
             <>
-              <AccessPanel remote={remote} />
-              {remote.can('server.travel') && remote.exits.length > 0 && <h3>Travel</h3>}
-              {remote.can('server.travel') &&
-                remote.exits.map((key) => (
+              <div role="tablist" aria-label="Online sections" className="online-tabs">
+                {allowed.map((k) => {
+                  const Icon = tabs[k];
+                  return (
+                    <button
+                      key={k}
+                      role="tab"
+                      aria-selected={current === k}
+                      onClick={() => {
+                        report('');
+                        choose(k);
+                      }}
+                    >
+                      <Icon size={15} />
+                      {k}
+                    </button>
+                  );
+                })}
+              </div>
+              <section className="online-content" role="tabpanel" aria-label={current}>
+                {current === 'Travel' && remote && (
+                  <>
+                    <h3>Destinations</h3>
+                    {remote.can('server.travel') && remote.exits.length ? (
+                      remote.exits.map((key) => (
+                        <button
+                          className="destination"
+                          key={key}
+                          disabled={s.loading}
+                          onClick={() => {
+                            close();
+                            remote.travel(key);
+                          }}
+                        >
+                          <Map size={16} />
+                          {key}
+                          <ArrowUpRight size={16} />
+                        </button>
+                      ))
+                    ) : (
+                      <p>No destinations available here.</p>
+                    )}
+                  </>
+                )}
+                {current === 'Zones' && <ZonePanel s={s} realm={realm} onDone={close} />}
+                {current === 'Account' && (
+                  <>
+                    <h3>My roles</h3>
+                    <div className="role-badges">
+                      {realm.capabilities.roles.map((role) => (
+                        <span key={role}>{role}</span>
+                      ))}
+                    </div>
+                    <h3>Effective permissions</h3>
+                    <Grants rules={realm.capabilities.effective.permissions} />
+                  </>
+                )}
+                {current === 'Admin' && <AccessPanel remote={realm} />}
+              </section>
+              <footer>
+                <button
+                  onClick={() => {
+                    s.leave();
+                    close();
+                  }}
+                  disabled={busy}
+                >
+                  <LogOut size={15} />
+                  {remote ? 'Disconnect' : 'Sign out'}
+                </button>
+                {!remote && (
                   <button
-                    type="button"
-                    key={key}
-                    disabled={s.loading}
-                    onClick={() => {
-                      dialog.current?.close();
-                      remote.travel(key);
-                    }}
+                    className="confirm"
+                    disabled={busy}
+                    onClick={() => void join(realm).catch((e) => report(e.message))}
                   >
-                    {key}
+                    Join game
                   </button>
-                ))}
-              <button
-                type="button"
-                className="confirm"
-                onClick={() => {
-                  s.leave();
-                  dialog.current?.close();
-                }}
-              >
-                Disconnect
-              </button>
+                )}
+              </footer>
             </>
           ) : (
-            <>
-              <label>
-                Gateway
-                <select name="gateway" value={selected} onChange={(e) => select(e.target.value)}>
-                  {gateways.map((g, i) => (
-                    <option key={g.url} value={i} data-url={g.url}>
-                      {g.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Account
-                <input required name="name" pattern="[A-Za-z0-9_\-]{3,32}" autoComplete="username" />
-              </label>
-              <label>
-                Password
-                <input
-                  required
-                  name="password"
-                  minLength={10}
-                  maxLength={128}
-                  type="password"
-                  autoComplete="current-password"
-                />
-              </label>
-              <small>
-                Use 3–32 letters, numbers, underscores or hyphens for your account and at least 10
-                characters for your password.
-              </small>
-              <div>
-                <button disabled={busy || !gateways.length} value="login" className="confirm">
-                  Sign in
-                </button>
-                <button disabled={busy || !gateways.length} value="register">
-                  Create account
-                </button>
-              </div>
-              {s.access.can('editor.access') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    dialog.current?.close();
-                    setRemoteOpen(true);
-                  }}
-                >
-                  <Cloud size={15} /> Open Remote Worlds in Studio
-                </button>
-              )}
-            </>
-          )}
-          {error && <p role="alert">{error}</p>}
-        </form>
+            <RealmLogin onLogin={join} />
+          ))}
+        {error && <p role="alert">{error}</p>}
       </dialog>
-      {s.access.can('editor.access') && (
-        <RemoteDialog s={s} open={remoteOpen} onClose={() => setRemoteOpen(false)} />
-      )}
     </>
   );
 }

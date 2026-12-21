@@ -24,7 +24,7 @@ Keep `InkforgeEngine.exe`, `neutralino.exe`, and `resources.neu` together in the
 
 ## Settings screen (`Gameplay | Controls | Graphics | Online`)
 
-Click the **Settings** gear button (top-right in runtime, or in the Studio toolbar) to open the multi-tab settings dialog backed by `SettingManager`:
+Use **Esc → Settings** in runtime or click the settings icon in the Studio toolbar to open the multi-tab settings dialog backed by `SettingManager`:
 
 | Tab | Controls |
 | --- | --- |

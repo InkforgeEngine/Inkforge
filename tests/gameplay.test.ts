@@ -524,3 +524,108 @@ describe('NPC AI, Conditions, Narrative WorldEvents, and Core gameplay modules',
     expect(logs.some((l) => l.includes('ALL_CORE_OK'))).toBe(true);
   });
 });
+test('RPG grants stack by source, rolled equipment is stable, learned feats persist and callbacks run', async () => {
+  const bridge = await makeBridge();
+  const clock = createClock();
+  bindClock(bridge, clock);
+  const zone = makeTestZone('Vale');
+  zone.metadata.project = 'vale';
+  const logs: string[] = [];
+  const sim = new Simulation(zone, bridge, sceneLua, (msg) => logs.push(msg), undefined, {
+    side: 'standalone',
+    clock,
+    stdlibModules,
+  });
+  const actor = 'player:local';
+  try {
+    const first = sim.character(actor);
+    expect(first.class).toBe('warden');
+    expect(first.powers.step).toEqual(['gear:mainHand']);
+    const blade = first.items.find((r) => r.id === 'duskblade')!;
+    expect(blade.equipped).toBe('mainHand');
+    expect(blade.uid).toBeTruthy();
+    expect(blade.rarity).toMatch(/rare|epic/);
+    expect(sim.character(actor, 'unequip', String(blade.index), 'fake').error).toBeTruthy();
+    const before = sim.character(actor, 'unequip', String(blade.index), blade.uid);
+    expect(before.powers.step).toBeUndefined();
+    expect(before.stats.Might).toBe(8);
+    const after = sim.character(actor, 'equip', String(blade.index), blade.uid);
+    expect(after.stats.Might).toBe(first.stats.Might);
+    const tome = after.items.find((r) => r.id === 'tome')!;
+    const learned = sim.character(actor, 'use', String(tome.index), 'tome');
+    expect(learned.powers.lore).toEqual(['earned']);
+    expect(learned.items.some((row) => row.id === 'tome')).toBe(false);
+    expect(sim.character(actor, 'activate', 'brace').stats.Guard).toBe(first.stats.Guard + 4);
+    expect(sim.character(actor, 'activate', 'brace').error).toBeTruthy();
+    sim.playerLeft(actor);
+    sim.playerJoined(actor);
+    expect(sim.character(actor).powers.lore).toEqual(['earned']);
+    expect(sim.character(actor).items.find((r) => r.id === 'duskblade')!.uid).toBe(blade.uid);
+  } finally {
+    sim.dispose();
+    bridge.close();
+  }
+});
+test('one passive from class, NPC, gear and earned sources, Lua hooks and independent removal', async () => {
+  const bridge = await makeBridge();
+  const clock = createClock();
+  bindClock(bridge, clock);
+  const zone = makeTestZone('Grants');
+  const guard = entity('Gatekeeper');
+  zone.entities.push(guard);
+  zone.rpg = JSON.stringify({
+    player: { class: 'warden', items: { badge: 1 }, equip: ['badge'] },
+    classes: { warden: { grants: ['veteran', 'rally'] } },
+    npcs: { [guard.id]: { class: 'warden', grants: ['veteran'], stats: { Guard: 1 } } },
+    items: { badge: { equipSlot: 'neck', grants: ['veteran'], script: 'badge.lua' } },
+    powers: {
+      veteran: { kind: 'feat', stats: { Guard: 5 } },
+      rally: { kind: 'ability', script: 'badge.lua', effect: 'focus', duration: 10 },
+    },
+    effects: { focus: { stats: { Insight: 4 }, script: 'badge.lua' } },
+  });
+  zone.scripts['badge.lua'] = {
+    kind: 'module',
+    audience: 'server',
+    defaults: {},
+    source: `
+ local C=require("core.Character")
+ return {
+   onAlternate=function(actor,ctx)
+     assert(ctx.id=="badge" and ctx.roll.uid)
+     return C.Grant(actor,"veteran","quest:watch")
+   end,
+   onUse=function(actor) return C.Revoke(actor,"veteran","quest:watch") end,
+   onActivate=function(actor) return C.SetClass(actor,nil) end,
+   onApply=function(actor,ctx) return ctx.id=="focus" end,
+ }`,
+  };
+  const sim = new Simulation(zone, bridge, sceneLua, () => {}, undefined, {
+    side: 'standalone',
+    clock,
+    stdlibModules,
+  });
+  try {
+    const npc = 'npc:' + guard.id,
+      actor = 'player:local';
+    expect(sim.character(npc).powers.veteran).toEqual(['class:warden', 'npc']);
+    expect(sim.character(npc).stats.Guard).toBe(6);
+    const first = sim.character(actor),
+      badge = first.items[0];
+    expect(first.stats.Guard).toBe(5);
+    const grant = sim.character(actor, 'alternate', String(badge.index), badge.uid);
+    expect(grant.powers.veteran).toEqual(['class:warden', 'gear:neck', 'quest:watch']);
+    expect(grant.stats.Guard).toBe(5);
+    const activated = sim.character(actor, 'activate', 'rally');
+    expect(activated.stats.Insight).toBe(4);
+    expect(activated.powers.rally).toBeUndefined();
+    expect(sim.character(actor, 'unequip', String(badge.index), badge.uid).powers.veteran).toEqual([
+      'quest:watch',
+    ]);
+    expect(sim.character(actor, 'use', String(badge.index), badge.uid).powers.veteran).toBeUndefined();
+    expect(sim.character(npc).stats.Guard).toBe(6);
+  } finally {
+    sim.dispose();
+    bridge.close();
+  }
+});

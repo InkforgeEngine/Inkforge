@@ -7,7 +7,7 @@ import { Landscape } from '../render/landscape';
 import { disposeMeshes } from '../render/mesh';
 import { clamp, type Point } from './terrain';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { matrix, transform } from './scene';
+import { entity, matrix, transform } from './scene';
 import { DEFAULT_CLIENT_SETTINGS, type ClientSettings } from '../settingManager';
 import type { Session } from './session';
 import type { Zone } from './world';
@@ -29,6 +29,9 @@ export class EngineViewport {
   private zone?: Zone;
   private landscape!: Landscape;
   private atlas!: Atlas;
+  itemModel(id: string) {
+    return this.visuals.prototype(entity(id, {}, id)).clone();
+  }
   private visuals!: Visuals;
   private ray = new T.Raycaster();
   private pointer?: Point;
@@ -70,7 +73,9 @@ export class EngineViewport {
     if (initialSettings) this.settings = initialSettings;
     this.avatar = presentation.avatar;
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: false });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.settings.graphics.pixelRatioCap));
+    this.renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio || 1, this.settings.graphics.pixelRatioCap),
+    );
     this.renderer.shadowMap.enabled = this.settings.graphics.shadows;
     this.renderer.shadowMap.type = T.PCFShadowMap;
     this.circle.renderOrder = 5;
@@ -190,6 +195,11 @@ export class EngineViewport {
       this.focusPoint(center, Math.max(5, (1.3 * radius) / Math.sin(halfFov)));
     }
   };
+  releaseInput() {
+    this.keys.clear();
+    this.up();
+    if (this.session.sim) this.session.sim.goal = undefined;
+  }
   private key = (e: KeyboardEvent) => {
     if (document.querySelector('dialog[open]')) return;
     if (
@@ -215,7 +225,13 @@ export class EngineViewport {
         s.select('');
       }
     }
-    if (e.code === 'Delete' && s.mode === 'editor' && s.shelf === 'Scene' && s.current && s.access.can('editor.entities')) {
+    if (
+      e.code === 'Delete' &&
+      s.mode === 'editor' &&
+      s.shelf === 'Scene' &&
+      s.current &&
+      s.access.can('editor.entities')
+    ) {
       if (!s.scene.children.get(s.selected)?.size || confirm('Delete this hierarchy?')) {
         try {
           s.remove();

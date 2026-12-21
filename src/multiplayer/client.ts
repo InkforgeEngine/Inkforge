@@ -1,9 +1,7 @@
+import type { Verb, Sheet } from '../engine/gameplay/catalog';
 import { can, type Access, type AccessRequest } from '../../Server/packages/shared/permissions';
 import { Network } from '../../Server/packages/shared/network';
-import type {
-  MaintenanceRequest,
-  WorldSummary,
-} from '../../Server/packages/shared/authoring';
+import type { MaintenanceRequest, WorldSummary } from '../../Server/packages/shared/authoring';
 import {
   Reader,
   Writer,
@@ -195,6 +193,31 @@ export async function downloadZone(
   return zone;
 }
 
+/** Gateway identity survives a maintenance eviction. Gameplay and authoring have separate sockets. */
+export class RealmSession {
+  zone?: string;
+  capabilities: Capabilities;
+  readonly token: string;
+  readonly account: string;
+  constructor(
+    readonly gateway: Gateway,
+    auth: Awaited<ReturnType<typeof account>>,
+    readonly timeout: number,
+  ) {
+    this.token = auth.session;
+    this.account = auth.account;
+    this.capabilities = { roles: auth.roles ?? [], effective: auth.effective ?? { permissions: {} } };
+  }
+  can(key: string) {
+    return can(this.capabilities, key);
+  }
+  manage(request: AccessRequest) {
+    return gatewayAccess(this.gateway.url, this.token, request, this.timeout);
+  }
+  worlds() {
+    return listWorlds(this.gateway.url, this.token, this.timeout);
+  }
+}
 export class Multiplayer {
   private ws?: WebSocket;
   private sim?: Simulation;
@@ -205,6 +228,10 @@ export class Multiplayer {
   private self = 0;
   private timeout?: ReturnType<typeof setTimeout>;
   private buffered: Uint8Array<ArrayBuffer>[] = [];
+  sheet?: Sheet;
+  character(verb: Verb = 'view', id = '', uid = '') {
+    if (this.ready) this.send(new Writer(Op.Character).str(verb, 16).str(id, 80).str(uid, 100).finish());
+  }
   private ready = false;
 
   private generation = 0;
@@ -248,7 +275,12 @@ export class Multiplayer {
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => ws.send(JSON.stringify({ version, ticket: route.ticket }));
     ws.onclose = (event) => {
-      if (ws === this.ws) this.session.leave(event.reason || 'Disconnected');
+      if (ws !== this.ws) return;
+      const maintenance = event.code === 1001 && this.notice?.state === 'maintenance';
+      this.session.leave(
+        maintenance ? this.notice!.message : event.reason || 'Disconnected',
+        maintenance,
+      );
     };
     ws.onmessage = ({ data }) => {
       if (ws !== this.ws) return;
@@ -256,12 +288,16 @@ export class Multiplayer {
         if (typeof data === 'string') {
           const c: Control = JSON.parse(data);
           if (c.op === 'redirect') this.connect(c.route);
-          else if (c.op === 'zone')
+          else if (c.op === 'character') {
+            this.sheet = c.sheet;
+            this.session.notify();
+          } else if (c.op === 'zone')
             void this.load(ws, route.endpoint, c).catch((e) => {
               if (ws === this.ws) this.session.leave(String(e));
             });
           else if (c.op === 'access') {
             this.capabilities = c.capabilities;
+            if (this.session.realm) this.session.realm.capabilities = c.capabilities;
             this.session.notify();
           } else if (c.op === 'notice') {
             this.notice = {
@@ -281,6 +317,8 @@ export class Multiplayer {
     };
   }
   private wait() {
+    this.notice = undefined;
+    this.sheet = undefined;
     this.ready = false;
     this.buffered = [];
     this.others.clear();
@@ -294,7 +332,12 @@ export class Multiplayer {
   }
   private async load(ws: WebSocket, endpoint: string, w: Welcome) {
     check(w.version === version);
+    this.notice = undefined;
     this.capabilities = w.capabilities;
+    if (this.session.realm) {
+      this.session.realm.capabilities = w.capabilities;
+      this.session.realm.zone = w.zone;
+    }
     this.wait();
     const generation = ++this.generation;
     const zone = await downloadZone(

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<defs>
+<linearGradient id="steel" x2=".9" y2=".4"><stop stop-color="#658699"/><stop offset=".38" stop-color="#edffff"/><stop offset=".62" stop-color="#aebcd1"/><stop offset="1" stop-color="#48627e"/></linearGradient>
+<linearGradient id="gold" x2=".7" y2="1"><stop stop-color="#d57a34"/><stop offset=".38" stop-color="#fff3ae"/><stop offset="1" stop-color="#cb7630"/></linearGradient>
+</defs>
+<g stroke="#171722" stroke-width="1.2" stroke-linejoin="round"><path fill="url(#steel)" d="M9 45V26Q9 6 32 6T55 26V45L42 55 32 47 22 55Z"/><path fill="#131f2a" d="M14 25 32 30 50 25V32L41 37 42 54 32 49 22 54 23 37 14 32Z"/><path fill="url(#gold)" d="M27 9 32 3 37 9 35 26 55 20 55 26 36 32 34 48 32 52 30 48 28 32 9 26V20L29 26Z"/><path fill="#34445a" d="M32 12 34 19 32 24 30 19Z"/></g></svg>

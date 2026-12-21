@@ -39,6 +39,8 @@ async (tab) => {
     });
   try {
     await page.goto(tab.url());
+    await page.locator('.hud').waitFor();
+    await page.keyboard.press('Escape');
     await click('Settings');
     await page.getByRole('tab', { name: 'Online', exact: true }).click();
     const limit = page.getByLabel('Limit in MiB');
@@ -46,12 +48,14 @@ async (tab) => {
     await click('Apply limit');
     await page.waitForFunction(
       () =>
-        document.querySelector('.cache-dialog .confirm')?.disabled &&
-        !document.querySelector('.cache-dialog [role=alert]'),
+        document.querySelector('.settings-dialog .confirm')?.disabled &&
+        !document.querySelector('.settings-dialog [role=alert]'),
     );
     await click('Close settings');
     if ((await remote()) !== 1) throw Error('Expected one download');
     await page.reload();
+    await page.locator('.hud').waitFor();
+    await page.keyboard.press('Escape');
     await click('Settings');
     await page.getByRole('tab', { name: 'Online', exact: true }).click();
     if ((await limit.inputValue()) !== '32' || (await remote()) !== 0)
@@ -59,6 +63,7 @@ async (tab) => {
     await click('Clear cache');
     await page.getByText(/0 B used · 0 files/).waitFor({ timeout: 3000 });
     await click('Close settings');
+    await page.keyboard.press('Escape');
     await click('Editor F2');
     await click('Library');
     await page.locator('input[accept=".zip"]').setInputFiles('build/beacons.zip');

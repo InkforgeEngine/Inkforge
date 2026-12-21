@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Access, Permissions } from '../../Server/packages/shared/permissions';
-import type { Multiplayer } from './client';
+import type { RealmSession } from './client';
 
-function Grants({ rules }: { rules: Permissions }) {
+export function Grants({ rules }: { rules: Permissions }) {
   return (
     <ul className="grant-list">
       {Object.entries(rules)
@@ -68,25 +68,17 @@ function Rules({
   );
 }
 
-export function AccessPanel({ remote }: { remote: Multiplayer }) {
-  const { roles, effective } = remote.capabilities;
-  const inspect = remote.can('gm.inspect'),
-    kick = remote.can('gm.kick'),
-    read = remote.can('admin.roles.read'),
-    write = remote.can('admin.access.manage');
+export function AccessPanel({ remote }: { remote: RealmSession }) {
   return (
-    <>
-      <details className="access-panel">
-        <summary>My roles · {roles.join(', ')}</summary>
-        <Grants rules={effective.permissions} />
-      </details>
-      {(inspect || kick || read) && (
-        <Management remote={remote} inspect={inspect} kick={kick} read={read} write={write} />
-      )}
-    </>
+    <Management
+      remote={remote}
+      inspect={remote.can('gm.inspect')}
+      kick={remote.can('gm.kick')}
+      read={remote.can('admin.roles.read')}
+      write={remote.can('admin.access.manage')}
+    />
   );
 }
-
 function Management({
   remote,
   inspect,
@@ -94,7 +86,7 @@ function Management({
   read,
   write,
 }: {
-  remote: Multiplayer;
+  remote: RealmSession;
   inspect: boolean;
   kick: boolean;
   read: boolean;
@@ -126,14 +118,11 @@ function Management({
     }
   }
   const load = () => void run(refresh);
+  useEffect(() => {
+    if (read) void run(async () => setGroups(await remote.manage({ op: 'roles' })));
+  }, [read, remote]);
   return (
-    <details
-      className="access-panel"
-      onToggle={(e) => {
-        if (e.currentTarget.open) load();
-      }}
-    >
-      <summary>Realm access</summary>
+    <section className="access-panel">
       <fieldset disabled={busy}>
         {(inspect || kick) && (
           <>
@@ -273,6 +262,6 @@ function Management({
         {notice && <p>{notice}</p>}
         {error && <p role="alert">{error}</p>}
       </fieldset>
-    </details>
+    </section>
   );
 }

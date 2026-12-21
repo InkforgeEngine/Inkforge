@@ -39,7 +39,7 @@ export type AuthorRoomOptions = {
   onSaved: (revision: number, authoredHash: string) => void;
 };
 
-type DeltaEntry = { revision: number; delta: AuthorDelta };
+type DeltaEntry = { revision: number; delta: AuthorDelta; editor: symbol };
 
 const MAX_HISTORY = 256;
 const MAX_DEFAULT_BLOB_BYTES = 16 * 1024 * 1024;
@@ -55,6 +55,7 @@ export class AuthorRoom {
   private endsAt?: number;
   private reason?: string;
   private history: DeltaEntry[] = [];
+  private identities = new WeakMap<EditorSocket, symbol>();
   private editors = new Set<EditorSocket>();
   private loading?: Promise<void>;
   private readonly worldPath: string;
@@ -159,7 +160,11 @@ export class AuthorRoom {
     });
   }
 
-  updateAccess(account: string, permissions: AuthorGrant['permissions'] | null, access?: AuthorGrant['access']) {
+  updateAccess(
+    account: string,
+    permissions: AuthorGrant['permissions'] | null,
+    access?: AuthorGrant['access'],
+  ) {
     for (const ws of this.editors) {
       if (ws.data.grant.account !== account) continue;
       if (!permissions) {
@@ -197,6 +202,7 @@ export class AuthorRoom {
   }
 
   async join(ws: EditorSocket) {
+    this.identities.set(ws, Symbol());
     await this.ensureLoaded();
     this.editors.add(ws);
     const approved = this.opts.world.approvedHashes();
@@ -226,7 +232,20 @@ export class AuthorRoom {
     if (this.editors.delete(ws)) this.broadcastEditors();
   }
 
-  async message(ws: EditorSocket, raw: string) {
+  // Serialize writes and activation so an in-flight blob or save cannot race a reload.
+  private operations = Promise.resolve();
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.operations.then(fn);
+    this.operations = next.then(
+      () => {},
+      () => {},
+    );
+    return next;
+  }
+  message(ws: EditorSocket, raw: string) {
+    return this.enqueue(() => this.applyMessage(ws, raw));
+  }
+  private async applyMessage(ws: EditorSocket, raw: string) {
     let msg: AuthorClientMessage;
     try {
       msg = JSON.parse(raw);
@@ -251,13 +270,15 @@ export class AuthorRoom {
           });
           return;
         }
-        // Check for conflicts against any deltas committed after client's baseRevision.
+        // Sequential ticks from the same socket may arrive before the first ack reaches Studio.
+        // Two windows belonging to the same account are still independent editors.
+        const editor = this.identities.get(ws)!;
         if (msg.baseRevision < this.revision) {
           const intervening = this.history.filter((h) => h.revision > msg.baseRevision);
           const hasGap =
-            this.history.length >= MAX_HISTORY &&
-            this.history[0].revision > msg.baseRevision + 1;
-          const conflict = hasGap || intervening.some((h) => deltasConflict(h.delta, msg.delta));
+            this.history.length >= MAX_HISTORY && this.history[0].revision > msg.baseRevision + 1;
+          const conflict =
+            hasGap || intervening.some((h) => h.editor !== editor && deltasConflict(h.delta, msg.delta));
           if (conflict) {
             this.send(ws, {
               op: 'conflict',
@@ -281,7 +302,7 @@ export class AuthorRoom {
           this.scene = updated.scene;
           this.revision++;
           this.dirty = true;
-          this.history.push({ revision: this.revision, delta: msg.delta });
+          this.history.push({ revision: this.revision, delta: msg.delta, editor });
           if (this.history.length > MAX_HISTORY) this.history.shift();
           const unapprovedScripts =
             msg.delta.kind === 'scripts'
@@ -398,7 +419,10 @@ export class AuthorRoom {
     }
   }
 
-  async validateAndActivate(): Promise<NodeActionResult> {
+  validateAndActivate() {
+    return this.enqueue(() => this.activate());
+  }
+  private async activate(): Promise<NodeActionResult> {
     await this.ensureLoaded();
     if (this.dirty) {
       return {
@@ -419,6 +443,7 @@ export class AuthorRoom {
       const bytes = new Uint8Array(await Bun.file(this.worldPath).arrayBuffer());
       this.authoredHash = await sha256(new Blob([bytes]));
       this.savedRevision = this.revision;
+      this.state = 'online';
       return { ok: true, revision: this.revision, authoredHash: this.authoredHash };
     } catch (err) {
       if (err instanceof ValidationError) {

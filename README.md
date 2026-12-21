@@ -24,15 +24,21 @@ In Studio, press **F2** to open the editor. Select **West signal** and open **Lu
 
 ![Inkforge Studio with a selected signal and move gizmo](docs/studio.png)
 
+## Character and RPG authoring
+
+Press **C**, **I**, or **Esc → Character**. In Amberwind, select the Book of Runes and choose **Learn**. Open **Skills & feats** to see Lorekeeper listed as earned. Unequip Duskblade to see its Windstep grant disappear. Inspect the Amber Shard with **View model**.
+
+In Studio use **F2 → RPG**. Search by title, description or ID, tick powers, then choose **Playtest** and press **C**. See the [RPG guide](docs/rpg.md) for loot rolls, NPCs, Lua callbacks and persistence.
+
 ## Host a multiplayer realm
 
 1. Start **`Server/build/gateway.exe`** and leave it open. It launches both game servers from `realm.json` automatically. Look for **Ready west** and **Ready east**.
-2. Launch either desktop app. Choose **Multiplayer → Local Vale**, enter an account name and password, then click **Create account**. Use **Sign in** on later visits.
+2. Launch either desktop app. Choose **Esc → Multiplayer → Local Vale**, enter an account name and password, then click **Create account**. Use **Sign in** on later visits.
 3. For a second player, open the other app and create a different account. Press **E** beside the west signal. Both clients see the change.
-4. Choose **Online → mill**, then **Online → harbor** to travel across servers. **Online → Disconnect** returns to local play. Rejoin to resume in Harbor.
-5. Stop the gateway with **Ctrl+C**. See the [server guide](Server/README.md) for custom worlds, `server.yaml`, assets, persistence and roles. Studio editing stays local.
+4. Choose **Esc → Online → Travel → mill**, then repeat for **harbor** to travel across servers. **Online → Disconnect** returns to local play. Rejoin to resume in Harbor.
+5. Stop the gateway with **Ctrl+C**. See the [server guide](Server/README.md) for custom worlds, `server.yaml`, assets, persistence and roles. To edit a server zone in Studio, open **Esc → Online → Zones**, select **Take offline**, confirm and choose **Open in Studio**. After saving, use **Worlds → Bring online**.
 
-Each Windows build reads `settings.yaml` and `gateways.json` beside its executable (see [client and Studio configuration](docs/configuration.md)). Open **Settings** for tabbed `Gameplay | Controls | Graphics | Online` options. Reopen **Multiplayer** after changing `gateways.json`. The sample uses ports 7310–7312 on this machine.
+Each Windows build reads `settings.yaml` and `gateways.json` beside its executable (see [client and Studio configuration](docs/configuration.md)). Open **Esc → Settings** for tabbed `Gameplay | Controls | Graphics | Online` options. Reopen **Multiplayer** after changing `gateways.json`. The sample uses ports 7310–7312 on this machine.
 
 ## Build a project
 

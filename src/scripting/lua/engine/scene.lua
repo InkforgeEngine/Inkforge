@@ -1241,7 +1241,25 @@ local function fireWorldHook(bucket, reverse, ...)
     end
 end
 
+local character
 local commands = {
+    configure_character = function(raw)
+        if not isServer or not stdlibSources["core.Character"] then return end
+        local owner = { id = "__character", name = "Character", timers = {}, enabled = true, connections = 0 }
+        worldScripts[#worldScripts+1]=owner
+        local env = makeEnv(owner)
+        character = env.require("core.Character")
+        character.Configure(jsonDecode(raw), function() return host("epoch", "") end, function() return host("item_uid", "") end)
+    end,
+    character = function(actor, verb, id, uid)
+        if not character then return nil end
+        local ok, result = pcall(character.Request, actor, verb, id, uid)
+        if not ok then
+            host("log", "", tostring(result))
+            return jsonEncode({error="Character action failed"})
+        end
+        return jsonEncode(sanitizeValue(result))
+    end,
     rpc = rpc,
     property = property,
     channel = deliver,
@@ -1279,8 +1297,14 @@ local commands = {
         for obs in pairs(copy(conditionObservers)) do obs:Dispose() end
         loadedModules = {}
     end,
-    player_joined = function(actorId) fireWorldHook("joined", false, actorId) end,
-    player_left = function(actorId) fireWorldHook("left", false, actorId) end,
+    player_joined = function(actorId)
+        if character then character.Join(actorId) end
+        fireWorldHook("joined", false, actorId)
+    end,
+    player_left = function(actorId)
+        fireWorldHook("left", false, actorId)
+        if character then character.Leave(actorId) end
+    end,
     pd_changed = function(actorId, section, newJson, oldJson, scope)
         local newVal = jsonDecode(newJson)
         local oldVal = jsonDecode(oldJson)

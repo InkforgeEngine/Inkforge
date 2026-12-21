@@ -1,3 +1,4 @@
+import { verbs, type Verb } from '../../../src/engine/gameplay/catalog';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -538,9 +539,9 @@ export class World {
     p.ready = true;
     for (const packet of this.latest.values()) p.send(packet);
     this.net.snapshot(p.send);
-    p.send(new Writer(Op.Sync).finish());
     this.dirty.add(p.avatar.id);
     this.sim.playerJoined(p.grant.account);
+    p.send(new Writer(Op.Sync).finish());
   }
   detach(p: Participant): Record<string, unknown> | undefined {
     if (!p.ready) return undefined;
@@ -586,6 +587,18 @@ export class World {
         check(input.seq === p.seq + 1 && p.inputs.length < 20);
         p.seq = input.seq;
         p.inputs.push(input);
+        break;
+      }
+      case Op.Character: {
+        const verb = r.str(16) as Verb,
+          id = r.str(80),
+          uid = r.str(100);
+        r.end();
+        check(verbs.includes(verb));
+        const allowed = verb === 'view' || p.can('server.interact');
+        const sheet = this.sim.character(p.grant.account, allowed ? verb : 'view', id, uid);
+        if (!allowed) sheet.error = 'Missing server.interact permission';
+        p.sendControl(JSON.stringify({ op: 'character', sheet }));
         break;
       }
       case Op.Use: {

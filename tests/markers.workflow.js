@@ -6,6 +6,8 @@ async (page) => {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setViewportSize({ width: 1360, height: 800 });
+  await page.locator('.hud').waitFor();
+  await page.keyboard.press('Escape');
   await click('Editor F2');
   await start.waitFor();
 

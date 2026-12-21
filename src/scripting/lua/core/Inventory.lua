@@ -76,6 +76,32 @@ local function pushToActor(actorId)
     })
 end
 
+-- Used before player-joined listeners run. Reconcile all equipment once after hydration.
+function Inventory.StartingLoadout(actor, items, wear)
+    local bag = Inventory.EnsureActor(actor)
+    local rows = Containers.AddMany(bag.id, items or {})
+    if not rows then return false end
+    if wear and #wear > 0 then
+        local eq = readEquipment(actor)
+        local instances = PlayerData.Get(actor, "equipmentInstances", Inventory._scope) or {}
+        for _,id in ipairs(wear) do
+            local slot = Items.Get(id).equipSlot
+            for i = 1,bag.capacity do
+                local row = rows[i]
+                if row and row.id == id then
+                    eq[slot] = id
+                    instances[slot] = row.roll and row.roll.uid
+                    break
+                end
+            end
+        end
+        PlayerData.Set(actor, "equipmentInstances", instances, Inventory._scope)
+        writeEquipment(actor, eq)
+    end
+    pushToActor(actor)
+    return true
+end
+
 function Inventory.Add(actorId, itemId, amount)
     Inventory.EnsureActor(actorId)
     local added, overflow = Containers.Add(Inventory.GetContainerId(actorId), itemId, amount)
@@ -83,9 +109,9 @@ function Inventory.Add(actorId, itemId, amount)
     return added, overflow
 end
 
-function Inventory.Remove(actorId, itemId, amount)
+function Inventory.Remove(actorId, itemId, amount, index)
     Inventory.EnsureActor(actorId)
-    local removed = Containers.Remove(Inventory.GetContainerId(actorId), itemId, amount)
+    local removed = Containers.Remove(Inventory.GetContainerId(actorId), itemId, amount, index)
     pushToActor(actorId)
     return removed
 end
@@ -128,8 +154,7 @@ function Inventory.GetSlots(actorId)
         local c = Inventory._clientCache[actorKey(actorId)]
         return copyTable(c and c.slots)
     end
-    Inventory.EnsureActor(actorId)
-    return Containers.GetSlots(Inventory.GetContainerId(actorId))
+    return Inventory.EnsureActor(actorId).slots
 end
 
 function Inventory.GetAll(actorId)
@@ -181,15 +206,24 @@ end
 function Inventory.GetEquipment(actorId) return readEquipment(actorId) end
 function Inventory.GetEquipped(actorId, slot) return readEquipment(actorId)[slot] end
 
-function Inventory.Equip(actorId, slot, itemId)
+function Inventory.Equip(actorId, slot, itemId, uid)
     if not Session.IsAuthoritative() then return false, "not authoritative" end
     assert(type(slot) == "string" and slot ~= "")
     if not Inventory.Has(actorId, itemId, 1) then return false, "item not in inventory" end
     local spec = Items.Get(itemId)
     if not spec then return false, "unknown item" end
+    if spec.equipSlot and spec.equipSlot ~= slot then return false, "wrong equipment slot" end
     local actor = resolveActor(actorId)
     local eq = readEquipment(actor)
     local prev = eq[slot]
+    local instances = PlayerData.Get(actor, "equipmentInstances", Inventory._scope) or {}
+    local chosen
+    for _, row in pairs(Inventory.GetSlots(actor)) do
+        if row.id == itemId and (not uid or (row.roll and row.roll.uid == uid)) then chosen = row; break end
+    end
+    if not chosen then return false, "missing gear" end
+    instances[slot] = chosen.roll and chosen.roll.uid
+    PlayerData.Set(actor, "equipmentInstances", instances, Inventory._scope)
     eq[slot] = itemId
     writeEquipment(actor, eq)
     Inventory.ReconcileEquipment(actor)
@@ -207,6 +241,9 @@ function Inventory.Unequip(actorId, slot)
     local prev = eq[slot]
     if not prev then return false end
     eq[slot] = nil
+    local instances = PlayerData.Get(actor, "equipmentInstances", Inventory._scope) or {}
+    instances[slot] = nil
+    PlayerData.Set(actor, "equipmentInstances", instances, Inventory._scope)
     writeEquipment(actor, eq)
     Inventory.ReconcileEquipment(actor)
     pushToActor(actor)
