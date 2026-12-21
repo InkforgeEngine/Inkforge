@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent } from 'react';
 import {
+  BookOpen,
   ChevronDown,
   ChevronUp,
   FlaskConical,
@@ -482,6 +483,16 @@ export function Hotbar({ s }: { s: Session }) {
 
           <button
             type="button"
+            className={'hb-tool' + (s.journalOpen ? ' active' : '')}
+            aria-label="Journal"
+            title="Journal (J)"
+            onClick={() => s.toggleJournal()}
+          >
+            <BookOpen size={14} />
+          </button>
+
+          <button
+            type="button"
             className="hb-tool"
             aria-label="Character"
             title="Character (C)"
@@ -501,6 +512,12 @@ export function Hotbar({ s }: { s: Session }) {
           )}
           <span>
             <kbd>C</kbd> Character
+          </span>
+          <span>
+            <kbd>J</kbd> Journal
+          </span>
+          <span>
+            <kbd>Tab</kbd> Target
           </span>
           <span>
             <kbd>Ctrl+Scroll</kbd> Layer

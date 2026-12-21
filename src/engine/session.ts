@@ -8,6 +8,16 @@ import {
 } from './gameplay/catalog';
 import { PlayerDataStore } from './gameplay/playerData';
 import {
+  captureLocalDocument,
+  hydrateLocalDocument,
+  loadCachedDocument,
+  saveLocalDocument,
+  swapWorldScope,
+  type LocalPlayerDataDocument,
+} from './gameplay/localPlayerData';
+import type { DialogueView, JournalView } from './gameplay/library';
+import { soundEngine } from './audio';
+import {
   Multiplayer,
   type RealmSession,
   type Gateway,
@@ -27,7 +37,7 @@ import { SceneData, instantiate, type Entity, type Prefab } from './scene';
 import { authorEntities, type Operation } from './authoring';
 import { surfaceRole } from './materials';
 import { Stroke, type Brush, type Point } from './terrain';
-import { Simulation } from './simulation';
+import { Simulation, type ActorVitalsEvent, type AudioEvent, type FeedbackEvent, type HudConfig } from './simulation';
 import type { EngineBridge } from '../scripting/runtime';
 import { getStdlibModules } from '../scripting/vfs';
 export type Shelf = 'Scene' | 'Terrain' | 'Library' | 'Zone' | 'Lua' | 'RPG';
@@ -176,8 +186,110 @@ export class Session extends EventTarget {
   private localSheet?: Sheet;
   characterError = '';
   selectedWeapon?: { id: string; uid?: string };
+  targetId = '';
+  aimPoint?: Point;
+  playerYaw = 0;
+  readonly actorVitals = new Map<string, Record<string, { current: number; max: number }>>();
+  dialogue: DialogueView | null = null;
+  journal: JournalView = [];
+  journalOpen = false;
+  feedback: { id: number; text: string; kind?: string; x?: number; y?: number; z?: number; at: number }[] = [];
+  hudConfig: HudConfig = {};
+  projectWorld?: (x: number, y: number, z: number) => { x: number; y: number; visible: boolean } | undefined;
+  private feedbackSeq = 0;
+  private feedbackTimers: ReturnType<typeof setTimeout>[] = [];
   get characterSheet(): Sheet | undefined {
     return this.remote ? this.remote.sheet : this.localSheet;
+  }
+  setTarget(id: string) {
+    if (this.targetId === id) return;
+    this.targetId = id;
+    this.notify();
+  }
+  setActorVitals(actorId: string, snap: Record<string, { current: number; max: number }>) {
+    this.actorVitals.set(actorId, { ...snap });
+  }
+  handleVitalsEvent(evt: ActorVitalsEvent) {
+    const prev = this.actorVitals.get(evt.actorId) ?? {};
+    this.actorVitals.set(evt.actorId, {
+      ...prev,
+      [evt.poolId]: { current: evt.current, max: evt.max },
+    });
+    if (evt.kind === 'damage' && evt.amount > 0) {
+      const pos = evt.entityId && this.graph.nodes.has(evt.entityId)
+        ? this.graph.position(evt.entityId)
+        : undefined;
+      this.handleFeedbackEvent({
+        text: `-${Math.round(evt.amount)}`,
+        kind: 'damage',
+        ...(pos ? { x: pos.x, y: pos.y + 2.2, z: pos.z } : {}),
+      });
+    } else if (evt.kind === 'heal' && evt.amount > 0) {
+      const pos = evt.entityId && this.graph.nodes.has(evt.entityId)
+        ? this.graph.position(evt.entityId)
+        : undefined;
+      this.handleFeedbackEvent({
+        text: `+${Math.round(evt.amount)}`,
+        kind: 'heal',
+        ...(pos ? { x: pos.x, y: pos.y + 2.2, z: pos.z } : {}),
+      });
+    }
+    this.notify();
+  }
+  handleFeedbackEvent(evt: FeedbackEvent) {
+    const id = ++this.feedbackSeq;
+    const item = { id, text: evt.text, kind: evt.kind, x: evt.x, y: evt.y, z: evt.z, at: performance.now() };
+    this.feedback = [...this.feedback.slice(-24), item];
+    const timer = setTimeout(() => {
+      this.feedback = this.feedback.filter((f) => f.id !== id);
+      this.notify();
+    }, 1150);
+    this.feedbackTimers.push(timer);
+    this.notify();
+  }
+  handleAudioEvent(evt: AudioEvent) {
+    if (evt.x !== undefined && evt.z !== undefined && this.sim) {
+      soundEngine.playPositionalTone(
+        { x: evt.x, y: evt.y ?? 0, z: evt.z },
+        { ...this.sim.player, yaw: this.playerYaw },
+        evt.frequency,
+        evt.duration,
+        { type: evt.type, volume: evt.volume, maxDistance: evt.maxDistance },
+      );
+    } else {
+      soundEngine.playTone(evt.frequency, evt.duration, { type: evt.type, volume: evt.volume });
+    }
+  }
+  setDialogueView(view: DialogueView | null) {
+    this.dialogue = view;
+    this.notify();
+  }
+  setJournalView(view: JournalView) {
+    this.journal = Array.isArray(view) ? view : [];
+    this.notify();
+  }
+  setHudConfig(cfg: HudConfig) {
+    this.hudConfig = { ...cfg };
+    this.notify();
+  }
+  chooseDialogue(choiceId: string) {
+    if (this.remote) this.remote.chooseDialogue(choiceId);
+    else if (this.sim) this.sim.dialogueChoose('player:local', choiceId);
+  }
+  closeDialogue() {
+    if (this.remote) this.remote.closeDialogue();
+    else if (this.sim) this.sim.dialogueClose('player:local');
+    this.dialogue = null;
+    this.notify();
+  }
+  requestJournalSync() {
+    if (this.remote) this.remote.requestJournalSync();
+    else if (this.sim) this.sim.journalSync('player:local');
+  }
+  toggleJournal() {
+    this.journalOpen = !this.journalOpen;
+    if (this.journalOpen) this.requestJournalSync();
+    this.notify();
   }
   private reconcileWeapon(sheet?: Sheet) {
     if (!this.selectedWeapon) return;
@@ -208,12 +320,23 @@ export class Session extends EventTarget {
   requestCharacter(verb: Verb = 'view', item?: ItemStack, power = '') {
     const id = item ? String(item.index) : power;
     const uid = item?.uid ?? item?.id ?? '';
+    const intent =
+      verb === 'view'
+        ? undefined
+        : {
+            ...(this.targetId ? { targetId: this.targetId } : {}),
+            ...(this.aimPoint ? { aim: { x: this.aimPoint.x, y: this.aimPoint.y, z: this.aimPoint.z } } : {}),
+            yaw: this.playerYaw,
+          };
     try {
       if (verb !== 'view') this.characterError = '';
       if (this.remote) {
-        this.remote.character(verb, id, uid);
+        this.remote.character(verb, id, uid, intent);
       } else if (this.sim) {
-        this.localSheet = this.sim.character('player:local', verb, id, uid);
+        this.localSheet = this.sim.character('player:local', verb, id, uid, intent);
+        if (this.localSheet.vitals) {
+          this.setActorVitals(this.localSheet.actor, this.localSheet.vitals);
+        }
         this.reconcileWeapon(this.localSheet);
         if (this.localSheet?.error) this.characterError = this.localSheet.error;
         this.notify();
@@ -257,16 +380,48 @@ export class Session extends EventTarget {
       this.sim.emit('__world__', 'hotbar_action', this.sim.context.localActorId ?? 'player:local', actionId);
     }
   }
+  private localDoc: LocalPlayerDataDocument = loadCachedDocument();
   private localData = new PlayerDataStore();
+  private persistUnsub?: () => void;
+  private persistTimer?: ReturnType<typeof setTimeout>;
+  private flushLocalData(zoneId = this.zone.id) {
+    if (this.mode !== 'runtime' || this.remote) return;
+    this.localDoc = captureLocalDocument(this.localData, this.localDoc, zoneId);
+    saveLocalDocument(this.localDoc);
+  }
+  private scheduleLocalSave() {
+    if (this.mode !== 'runtime' || this.remote) return;
+    clearTimeout(this.persistTimer);
+    this.persistTimer = setTimeout(() => this.flushLocalData(), 250);
+  }
   private run(zone: Zone, spawn?: Point) {
     this.localSheet = undefined;
     this.characterError = '';
     this.selectedWeapon = undefined;
+    this.targetId = '';
+    this.dialogue = null;
+    this.actorVitals.clear();
+    this.persistUnsub?.();
+    this.persistUnsub = undefined;
+    let store: PlayerDataStore | undefined;
+    if (this.mode === 'runtime') {
+      this.localDoc = loadCachedDocument();
+      hydrateLocalDocument(this.localDoc, zone.id, this.localData);
+      store = this.localData;
+      this.persistUnsub = this.localData.onChanged(() => this.scheduleLocalSave());
+    }
     this.sim = new Simulation(instance(zone), this.bridge, this.bootstrap, this.log, spawn, {
       side: 'standalone',
-      playerData: this.mode === 'runtime' ? this.localData : undefined,
+      playerData: store,
       localActorId: 'player:local',
       stdlibModules: getStdlibModules(),
+      projectWorld: (x, y, z) => this.projectWorld?.(x, y, z),
+      onActorVitals: (evt) => this.handleVitalsEvent(evt),
+      onFeedback: (evt) => this.handleFeedbackEvent(evt),
+      onAudio: (evt) => this.handleAudioEvent(evt),
+      onDialogueView: (_actor, view) => this.setDialogueView(view),
+      onJournalView: (_actor, view) => this.setJournalView(view),
+      onHudConfig: (cfg) => this.setHudConfig(cfg),
       allowRestricted: (id, script) =>
         zone === this.zone &&
         this.mode === 'playtest' &&
@@ -274,13 +429,21 @@ export class Session extends EventTarget {
         this.approvals.get(id) === script.source,
     });
     this.refreshCharacter();
+    this.requestJournalSync();
   }
   private stop() {
+    this.persistUnsub?.();
+    this.persistUnsub = undefined;
+    if (this.mode === 'runtime' && !this.remote && this.sim) {
+      this.flushLocalData(this.sim.zone.id);
+    }
     this.sim?.dispose();
     this.sim = undefined;
     this.localSheet = undefined;
     this.characterError = '';
     this.selectedWeapon = undefined;
+    this.dialogue = null;
+    this.targetId = '';
     this.resetUI();
   }
   realm?: RealmSession;
@@ -390,11 +553,18 @@ export class Session extends EventTarget {
   }
   join(zone: Zone, spawn: Point, network: Network, interact: (id: string, action?: string) => void) {
     this.stop();
+    this.actorVitals.clear();
+    this.dialogue = null;
+    this.journal = [];
+    this.targetId = '';
     return (this.sim = new Simulation(zone, this.bridge, this.bootstrap, this.log, spawn, {
       side: 'client',
       network,
       interact,
       stdlibModules: getStdlibModules(),
+      projectWorld: (x, y, z) => this.projectWorld?.(x, y, z),
+      onAudio: (evt) => this.handleAudioEvent(evt),
+      onHudConfig: (cfg) => this.setHudConfig(cfg),
     }));
   }
   leave(reason?: string, keepRealm = false) {
@@ -419,6 +589,9 @@ export class Session extends EventTarget {
     this.remoteAuthor = undefined;
     this.syncRemoteGrants();
     clearTimeout(this.timer);
+    clearTimeout(this.persistTimer);
+    for (const t of this.feedbackTimers) clearTimeout(t);
+    this.feedbackTimers = [];
     this.stop();
   }
   modeTo(mode: Mode) {
@@ -457,7 +630,12 @@ export class Session extends EventTarget {
       if (!point || !zone.terrain.inside(point.x, point.z))
         throw Error('Destination spawn missing or outside zone');
       if (this.sim !== prior) return;
+      const fromZoneId = prior.zone.id;
       this.stop();
+      if (this.mode === 'runtime') {
+        this.localDoc = swapWorldScope(this.localData, this.localDoc, fromZoneId, zone.id);
+        saveLocalDocument(this.localDoc);
+      }
       try {
         this.run(zone, point);
       } catch (err) {
@@ -496,7 +674,10 @@ export class Session extends EventTarget {
     this.finish();
     this.drafts.clear();
     this.approvals.clear();
-    if (!this.remoteAuthor) this.localData = new PlayerDataStore();
+    if (!this.remoteAuthor) {
+      this.localDoc = loadCachedDocument();
+      hydrateLocalDocument(this.localDoc, zone.id, this.localData);
+    }
     this.zone = zone;
     this.scene = scene;
     this.selected = '';
@@ -525,6 +706,11 @@ export class Session extends EventTarget {
       | 'spawns'
       | 'transitions'
       | 'rpg'
+      | 'libraryRefs'
+      | 'dialogue'
+      | 'narrative'
+      | 'encounters'
+      | 'factions'
       | 'scripts'
       | 'prefabs'
       | 'library'
@@ -532,7 +718,7 @@ export class Session extends EventTarget {
   >(key: K, value: Zone[K], grant: Grant) {
     this.access.edit(grant);
     const expected: Grant =
-      key === 'scripts' || key === 'rpg'
+      key === 'scripts' || key === 'rpg' || key === 'libraryRefs'
         ? 'editor.scripts'
         : ['terrain', 'camera', 'environment', 'generator', 'name', 'spawns', 'transitions'].includes(
               key,
@@ -549,6 +735,8 @@ export class Session extends EventTarget {
       const cur = this.zone[key];
       if (key === 'rpg') {
         this.emitRemoteDelta({ kind: 'field', field: 'rpg', value: sourceFor(this.zone) });
+      } else if (key === 'libraryRefs') {
+        this.emitRemoteDelta({ kind: 'field', field: 'libraryRefs', value: cur as string[] | undefined });
       } else if (key === 'name' || key === 'camera' || key === 'environment' || key === 'generator') {
         this.emitRemoteDelta({ kind: 'field', field: key, value: cur as Zone['name'] });
       } else if (key === 'transitions') {

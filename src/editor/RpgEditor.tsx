@@ -33,10 +33,22 @@ import {
   type Definition,
   type Group,
 } from '../engine/gameplay/catalog';
+import {
+  applyLibraries,
+  librariesFor,
+  libraryResourceText,
+  parseLibrary,
+  type ConversationDef,
+  type EncounterDef,
+  type GameLibrary,
+  type NarrativeDef,
+} from '../engine/gameplay/library';
 import type { NpcAiSpec } from '../engine/ai/types';
 import type { Session } from '../engine/session';
+import { storage } from '../host';
 import { listIconOptions, resolveIconUrl } from '../resources/icons';
 import { LuaModuleField } from './LuaModuleField';
+import { DialogueTab, EncountersTab, NarrativeTab } from './NarrativeTabs';
 import {
   assetPickerItems,
   groupFromId,
@@ -52,7 +64,7 @@ const PAGE_SIZE = 15;
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const TRAIT_KEYS = ['greed', 'curiosity', 'industrious', 'courage', 'patience', 'teamwork'] as const;
 
-type Page = Group | 'player';
+type Page = Group | 'player' | 'dialogue' | 'narrative' | 'encounters';
 type ItemType = 'equipment' | 'consumable' | 'material';
 
 const TAB_LABELS: Record<Page, string> = {
@@ -63,6 +75,9 @@ const TAB_LABELS: Record<Page, string> = {
   classes: 'Classes',
   npcs: 'NPC archetypes',
   player: 'Starting loadout',
+  dialogue: 'Dialogue',
+  narrative: 'Narrative',
+  encounters: 'Encounters',
 };
 
 const SINGULAR_LABELS: Record<Group, string> = {
@@ -245,9 +260,92 @@ export function RpgEditor({
   onConsumeTarget?: () => void;
 }) {
   const zone = s.zone;
-  const src = sourceFor(zone);
+  const attachedRefs = zone.libraryRefs ?? [];
+  const [scope, setScope] = useState<'local' | string>('local');
+  const [sharedLib, setSharedLib] = useState<GameLibrary | undefined>();
+  const [sharedImpact, setSharedImpact] = useState<{ id: string; state: string }[]>([]);
+  const [sharedWarning, setSharedWarning] = useState('');
+  const [sharedBusy, setSharedBusy] = useState(false);
+
+  const activeScope = scope !== 'local' && attachedRefs.includes(scope) ? scope : 'local';
+
+  useEffect(() => {
+    if (activeScope === 'local') {
+      setSharedLib(undefined);
+      setSharedImpact([]);
+      setSharedWarning('');
+      return;
+    }
+    let alive = true;
+    setSharedBusy(true);
+    setSharedWarning('');
+    const loadShared = async () => {
+      try {
+        if (s.remoteAuthor) {
+          const res = await fetch(
+            new URL(`/libraries/${encodeURIComponent(activeScope)}`, s.remoteAuthor.gateway.url),
+            { headers: { Authorization: 'Bearer ' + s.remoteAuthor.token } },
+          );
+          if (!res.ok) throw Error('Could not load shared library ' + activeScope);
+          const data = (await res.json()) as {
+            raw: string;
+            affectedZones?: { id: string; state: string }[];
+          };
+          if (!alive) return;
+          setSharedLib(parseLibrary(data.raw));
+          setSharedImpact(data.affectedZones ?? []);
+        } else {
+          let lib = await storage.loadLibrary(activeScope);
+          if (!lib) {
+            const desc = s.resources.list().find((d) => d.kind === 'library' && d.id === activeScope);
+            if (desc) lib = parseLibrary(await (await s.resources.read(desc)).text());
+          }
+          if (!alive) return;
+          setSharedLib(lib ?? { version: 1, id: activeScope, name: activeScope, rpg: '{}' });
+          setSharedImpact([]);
+        }
+      } catch (e) {
+        if (alive) setError((e as Error).message);
+      } finally {
+        if (alive) setSharedBusy(false);
+      }
+    };
+    void loadShared();
+    return () => {
+      alive = false;
+    };
+  }, [activeScope, s.remoteAuthor, s.resources]);
+
+  const effectiveZone = useMemo(() => {
+    const remembered = librariesFor(zone);
+    return remembered?.length ? applyLibraries(zone, remembered) : zone;
+  }, [zone]);
+  const src = activeScope === 'local' ? sourceFor(zone) : (sharedLib?.rpg ?? '{}');
   const catalog = useMemo(() => parseCatalog(src), [src]);
   const knownStats = useMemo(() => collectKnownStats(catalog), [catalog]);
+  const itemOptions = useMemo<PickerItem[]>(
+    () =>
+      Object.entries(catalog.items)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([id, def]) => ({
+          id,
+          name: def.name ?? id,
+          subtitle: id,
+          badge: def.equipSlot ? formatSlot(def.equipSlot) : 'item',
+        })),
+    [catalog.items],
+  );
+  const activeConversations: Record<string, ConversationDef> =
+    activeScope === 'local'
+      ? (zone.dialogue?.conversations ?? {})
+      : (sharedLib?.dialogue?.conversations ?? {});
+  const activeNarrative: Record<string, NarrativeDef> =
+    activeScope === 'local'
+      ? (zone.narrative?.entries ?? {})
+      : (sharedLib?.narrative?.entries ?? {});
+  const activeEncounters: Record<string, EncounterDef> =
+    activeScope === 'local' ? (zone.encounters ?? {}) : (sharedLib?.encounters ?? {});
+  const activePrefabs = activeScope === 'local' ? effectiveZone.prefabs : (sharedLib?.prefabs ?? effectiveZone.prefabs);
 
   const iconOptions = useMemo(() => listIconOptions(zone.library.images), [zone.library.images]);
   const modelOptions = useMemo(() => assetPickerItems(zone.assets), [zone.assets]);
@@ -411,10 +509,48 @@ export function RpgEditor({
     return () => window.removeEventListener('keydown', onKey);
   }, [editingId, page]);
 
-  const group: Group | undefined = page === 'player' ? undefined : page;
+  const group: Group | undefined =
+    page === 'player' || page === 'dialogue' || page === 'narrative' || page === 'encounters'
+      ? undefined
+      : page;
   const list: Record<string, Definition> = group ? catalog[group] : {};
   const d: Definition | undefined =
     page === 'player' ? catalog.player : editingId && Object.hasOwn(list, editingId) ? list[editingId] : undefined;
+
+  async function saveSharedLibrary(nextLib: GameLibrary) {
+    setSharedLib(nextLib);
+    setSharedWarning('');
+    if (s.remoteAuthor) {
+      const res = await fetch(
+        new URL(`/libraries/${encodeURIComponent(activeScope)}`, s.remoteAuthor.gateway.url),
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: 'Bearer ' + s.remoteAuthor.token,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ raw: libraryResourceText(nextLib) }),
+        },
+      );
+      const data = (await res.json()) as {
+        error?: string;
+        affectedZones?: { id: string; state: string }[];
+        warning?: string;
+      };
+      if (!res.ok) throw Error(data.error || 'Failed to save shared library');
+      if (data.affectedZones) setSharedImpact(data.affectedZones);
+      if (data.warning) setSharedWarning(data.warning);
+    } else {
+      await storage.saveLibrary(activeScope, nextLib);
+    }
+    s.toast(`Saved shared library ${activeScope}`);
+  }
+
+  function updateSharedSection(patch: Partial<GameLibrary>) {
+    if (!sharedLib) return;
+    const nextLib: GameLibrary = { ...sharedLib, ...patch };
+    void saveSharedLibrary(nextLib).catch((e) => setError((e as Error).message));
+  }
 
   function commitCatalog(next: Catalog): boolean {
     return commitYaml(toYaml(next));
@@ -422,12 +558,20 @@ export function RpgEditor({
 
   function commitYaml(source: string): boolean {
     try {
+      const data = parseCatalog(source);
+      if (activeScope !== 'local') {
+        if (!sharedLib) throw Error('Shared library is still loading');
+        void saveSharedLibrary({ ...sharedLib, rpg: source }).catch((e) =>
+          setError((e as Error).message),
+        );
+        setError('');
+        return true;
+      }
       const remote = s.remoteAuthor;
       if (remote && (!remote.permissions.edit || !remote.permissions['scripts.server'] || remote.space)) {
         throw Error('Missing RPG editing permission');
       }
-      const data = parseCatalog(source);
-      validateBindings(data, zone);
+      validateBindings(data, effectiveZone);
       if (source !== src) s.change('rpg', source, 'editor.scripts');
       setError('');
       return true;
@@ -936,23 +1080,95 @@ export function RpgEditor({
         ))}
       </datalist>
 
+      <div className="rpg-scope-bar">
+        <span className="rpg-scope-label">Scope:</span>
+        <button
+          type="button"
+          className={activeScope === 'local' ? 'active' : ''}
+          onClick={() => {
+            setScope('local');
+            setEditingId('');
+          }}
+        >
+          This Zone (Local)
+        </button>
+        {attachedRefs.map((refId) => (
+          <button
+            type="button"
+            key={refId}
+            className={activeScope === refId ? 'active' : ''}
+            onClick={() => {
+              setScope(refId);
+              setEditingId('');
+            }}
+          >
+            {refId}
+          </button>
+        ))}
+        <button
+          type="button"
+          className="rpg-scope-new"
+          disabled={!s.access.can('editor.scripts')}
+          onClick={() => {
+            const raw = prompt('New shared library ID (e.g. game:shared/library):', `${zone.id}:shared/library`);
+            const id = raw?.trim();
+            if (!id) return;
+            const nextRefs = attachedRefs.includes(id) ? attachedRefs : [...attachedRefs, id];
+            const empty: GameLibrary = { version: 1, id, name: id, rpg: '{}' };
+            void storage
+              .saveLibrary(id, empty)
+              .then(() => {
+                s.change('libraryRefs', nextRefs, 'editor.scripts');
+                setScope(id);
+                setSharedLib(empty);
+                s.toast('Created shared library ' + id);
+              })
+              .catch((e) => setError((e as Error).message));
+          }}
+        >
+          <Plus size={12} /> New shared library
+        </button>
+        {activeScope !== 'local' && sharedImpact.length > 0 && (
+          <span
+            className="rpg-impact-badge"
+            title={sharedImpact.map((z) => `${z.id} (${z.state})`).join(', ')}
+          >
+            Used by {sharedImpact.length} zone{sharedImpact.length === 1 ? '' : 's'}
+          </span>
+        )}
+        {sharedBusy && <span className="rpg-impact-badge">Loading…</span>}
+      </div>
+      {sharedWarning && <p role="status" className="rpg-warn">{sharedWarning}</p>}
+
       <div className="rpg-tabs" role="tablist" aria-label="RPG catalog sections">
         <strong>
           <Swords size={17} /> RPG
         </strong>
-        {(Object.keys(TAB_LABELS) as Page[]).map((p) => (
-          <button
-            type="button"
-            key={p}
-            role="tab"
-            aria-selected={page === p}
-            aria-pressed={page === p}
-            onClick={() => switchTab(p)}
-          >
-            {TAB_LABELS[p]}
-            {p !== 'player' && <span className="rpg-tab-count">{Object.keys(catalog[p]).length}</span>}
-          </button>
-        ))}
+        {(Object.keys(TAB_LABELS) as Page[]).map((p) => {
+          const count =
+            p === 'player'
+              ? null
+              : p === 'dialogue'
+                ? Object.keys(activeConversations).length
+                : p === 'narrative'
+                  ? Object.keys(activeNarrative).length
+                  : p === 'encounters'
+                    ? Object.keys(activeEncounters).length
+                    : Object.keys(catalog[p]).length;
+          return (
+            <button
+              type="button"
+              key={p}
+              role="tab"
+              aria-selected={page === p}
+              aria-pressed={page === p}
+              onClick={() => switchTab(p)}
+            >
+              {TAB_LABELS[p]}
+              {count !== null && <span className="rpg-tab-count">{count}</span>}
+            </button>
+          );
+        })}
         <button
           type="button"
           className="rpg-yaml-btn"
@@ -1007,6 +1223,44 @@ export function RpgEditor({
                   equip: nextEquip.length ? nextEquip : undefined,
                 })
               }
+            />
+          </div>
+        )}
+
+        {/* ---------- DIALOGUE / NARRATIVE / ENCOUNTERS ---------- */}
+        {page === 'dialogue' && (
+          <div className="rpg-page-body">
+            <DialogueTab
+              conversations={activeConversations}
+              itemOptions={itemOptions}
+              onChange={(conversations) => {
+                if (activeScope !== 'local') updateSharedSection({ dialogue: { conversations } });
+                else s.change('dialogue', { conversations }, 'editor.scripts');
+              }}
+            />
+          </div>
+        )}
+        {page === 'narrative' && (
+          <div className="rpg-page-body">
+            <NarrativeTab
+              entries={activeNarrative}
+              itemOptions={itemOptions}
+              onChange={(entries) => {
+                if (activeScope !== 'local') updateSharedSection({ narrative: { entries } });
+                else s.change('narrative', { entries }, 'editor.scripts');
+              }}
+            />
+          </div>
+        )}
+        {page === 'encounters' && (
+          <div className="rpg-page-body">
+            <EncountersTab
+              encounters={activeEncounters}
+              prefabs={activePrefabs}
+              onChange={(encounters) => {
+                if (activeScope !== 'local') updateSharedSection({ encounters });
+                else s.change('encounters', encounters, 'editor.scripts');
+              }}
             />
           </div>
         )}

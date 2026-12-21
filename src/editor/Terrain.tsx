@@ -52,6 +52,105 @@ const envLabels: Record<'water' | 'distance' | 'ambient' | 'sun' | 'sky' | 'fog'
   waterColor: 'Water color',
 };
 
+function SharedLibrariesSection({ s }: { s: Props['s'] }) {
+  const z = s.zone;
+  const refs = z.libraryRefs ?? [];
+  const [available, setAvailable] = useState<{ id: string; label: string; zones?: number }[]>([]);
+  const [pick, setPick] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      const seen = new Map<string, { id: string; label: string; zones?: number }>();
+      for (const d of s.resources.list()) {
+        if (d.kind === 'library') seen.set(d.id, { id: d.id, label: d.id });
+      }
+      if (s.remoteAuthor) {
+        try {
+          const res = await fetch(new URL('/libraries', s.remoteAuthor.gateway.url), {
+            headers: { Authorization: 'Bearer ' + s.remoteAuthor.token },
+          });
+          if (res.ok) {
+            const data = (await res.json()) as {
+              libraries: { id: string; name?: string; affectedZones?: unknown[] }[];
+            };
+            for (const lib of data.libraries ?? []) {
+              seen.set(lib.id, {
+                id: lib.id,
+                label: lib.name ? `${lib.name} (${lib.id})` : lib.id,
+                zones: lib.affectedZones?.length ?? 0,
+              });
+            }
+          }
+        } catch {
+          // Ignore network list errors inside panel.
+        }
+      } else {
+        const local = await storage.listLibraries().catch(() => []);
+        for (const lib of local) {
+          seen.set(lib.id, { id: lib.id, label: lib.name ? `${lib.name} (${lib.id})` : lib.id });
+        }
+      }
+      if (alive) setAvailable([...seen.values()].sort((a, b) => a.id.localeCompare(b.id)));
+    };
+    void load();
+    return () => {
+      alive = false;
+    };
+  }, [s.resources, s.remoteAuthor, z.id]);
+
+  const unattached = available.filter((a) => !refs.includes(a.id));
+
+  return (
+    <>
+      {refs.map((id) => (
+        <div className="row" key={id}>
+          <span className="muted-item" title={id}>
+            {id}
+          </span>
+          <button
+            className="end danger"
+            title={'Detach ' + id}
+            disabled={!s.access.can('editor.scripts')}
+            onClick={() => {
+              const next = refs.filter((r) => r !== id);
+              s.change('libraryRefs', next.length ? next : undefined, 'editor.scripts');
+            }}
+          >
+            <X />
+          </button>
+        </div>
+      ))}
+      {!refs.length && <p>No shared libraries attached.</p>}
+      <div className="row">
+        <select
+          aria-label="Attach shared library"
+          value={pick}
+          onChange={(e) => setPick(e.target.value)}
+        >
+          <option value="">Attach library…</option>
+          {unattached.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.label}
+              {a.zones !== undefined ? ` · ${a.zones} zone${a.zones === 1 ? '' : 's'}` : ''}
+            </option>
+          ))}
+        </select>
+        <button
+          disabled={!pick || !s.access.can('editor.scripts')}
+          onClick={() => {
+            if (!pick) return;
+            s.change('libraryRefs', [...refs, pick], 'editor.scripts');
+            setPick('');
+          }}
+        >
+          <Plus />
+        </button>
+      </div>
+    </>
+  );
+}
+
 const icons = [ArrowUp, ArrowDown, AlignVerticalJustifyEnd, Blend, Layers, Paintbrush];
 export function Sculpt({ s }: Props) {
   const b = s.brush;
@@ -541,6 +640,13 @@ export function ZonePanel({
               }}
             />
           ))}
+        </details>
+        <details>
+          <summary>Shared libraries ({(z.libraryRefs ?? []).length})</summary>
+          <p>
+            Attach reusable RPG, script, prefab, dialogue, narrative, and encounter libraries shared across regions.
+          </p>
+          <SharedLibrariesSection s={s} />
         </details>
         <details>
           <summary>

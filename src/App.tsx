@@ -1,6 +1,7 @@
 import { CharacterPanel } from './CharacterPanel';
 import { Hotbar } from './Hotbar';
 import { InteractionPrompt } from './InteractionPrompt';
+import { PlayHud } from './PlayHud';
 import { MultiplayerMenu } from './multiplayer/MultiplayerMenu';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Compass, Square, Terminal } from 'lucide-react';
@@ -10,7 +11,7 @@ import { uiStore } from './ui/declarative/store';
 import { presentation } from './project/art';
 import { EngineViewport } from './engine/viewport';
 import { Session } from './engine/session';
-import { startZone, ready, access, storage, resources, loadSettings, loadHotbars, settingsManager } from './host';
+import { startZone, ready, access, storage, resources, loadSettings, loadHotbars, loadPlayerData, settingsManager } from './host';
 import getBridge, { resetBridge } from './scripting/runtime';
 import { VFS_FILES } from './scripting/vfs';
 import { Editor } from './editor/Editor';
@@ -30,6 +31,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
         return;
       }
       if (e.key === 'Escape' && s.mode === 'playtest') {
+        if (s.dialogue || s.journalOpen) return;
         s.modeTo('editor');
         return;
       }
@@ -75,6 +77,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
           {s.mode === 'runtime' && <MultiplayerMenu s={s} view={view} />}
           {playActive && (
             <>
+              <PlayHud s={s} />
               <CharacterPanel s={s} view={view} />
               <InteractionPrompt s={s} view={view} />
               <Hotbar s={s} />
@@ -142,7 +145,7 @@ export default function App() {
       s: Session | undefined,
       view: EngineViewport | undefined,
       unsubscribeSettings: (() => void) | undefined;
-    Promise.all([getBridge(), startZone(), loadSettings(), loadHotbars()])
+    Promise.all([getBridge(), startZone(), loadSettings(), loadHotbars(), loadPlayerData()])
       .then(([bridge, zone, initialSettings]) => {
         if (stopped) return;
         s = new Session(

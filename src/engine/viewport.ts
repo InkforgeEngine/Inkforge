@@ -145,6 +145,7 @@ export class EngineViewport {
       },
       opts,
     );
+    this.session.projectWorld = (x, y, z) => this.projectWorld({ x, y, z });
     this.render();
   }
   applySettings(next: ClientSettings) {
@@ -230,6 +231,30 @@ export class EngineViewport {
     this.keys.add(e.code);
     if (e.repeat) return;
     if (e.code === 'KeyF') this.focus();
+    if (e.code === 'Tab' && s.sim) {
+      e.preventDefault();
+      const sim = s.sim;
+      const p = sim.player;
+      const candidates = sim.scene.spatial
+        .near(p.x, p.z, 36)
+        .filter((id) => {
+          if (!sim.scene.enabled.has(id)) return false;
+          const n = sim.scene.nodes.get(id);
+          return Boolean(n && (n.npc || n.faction));
+        })
+        .sort((a, b) => {
+          const pa = sim.scene.position(a);
+          const pb = sim.scene.position(b);
+          return Math.hypot(pa.x - p.x, pa.z - p.z) - Math.hypot(pb.x - p.x, pb.z - p.z);
+        });
+      if (candidates.length) {
+        const idx = candidates.indexOf(s.targetId);
+        s.setTarget(candidates[(idx + 1) % candidates.length]);
+      } else {
+        s.setTarget('');
+      }
+      return;
+    }
     if (e.code === 'Escape' && s.mode === 'editor') {
       if (s.placement) {
         s.placement = undefined;
@@ -285,18 +310,25 @@ export class EngineViewport {
     const s = this.session,
       p = this.hit(e);
     if (s.sim) {
+      s.aimPoint = p;
+      const pickedId = this.visuals.pick(this.ray, true);
+      const pickedEntity = pickedId ? s.sim.scene.nodes.get(pickedId) : undefined;
+      if (pickedEntity && (pickedEntity.npc || pickedEntity.faction)) {
+        s.setTarget(pickedId!);
+      }
       if (s.selectedWeapon) {
         s.triggerWeaponAction('primary');
         this.drag = undefined;
         return;
       }
-      const id = this.visuals.pick(this.ray, true);
-      if (id) {
-        const entityActions = s.sim.nearbyInteractions().filter((o) => o.entityId === id);
+      if (pickedId) {
+        const entityActions = s.sim.nearbyInteractions().filter((o) => o.entityId === pickedId);
         if (entityActions.length > 1) {
-          s.dispatchEvent(new CustomEvent('focusInteraction', { detail: id }));
-        } else {
-          s.sim.interact(id, entityActions[0]?.actionId);
+          s.dispatchEvent(new CustomEvent('focusInteraction', { detail: pickedId }));
+        } else if (entityActions.length === 1) {
+          s.sim.interact(pickedId, entityActions[0].actionId);
+        } else if (!pickedEntity?.npc && !pickedEntity?.faction) {
+          s.sim.interact(pickedId);
         }
         this.drag = undefined;
       } else {
@@ -327,7 +359,8 @@ export class EngineViewport {
       this.rmb.moved = true;
     }
     if (!d) {
-      if (!s.sim) this.hit(e);
+      const hit = this.hit(e);
+      if (s.sim) s.aimPoint = hit;
       return;
     }
     const dx = e.clientX - d.x,
@@ -390,8 +423,10 @@ export class EngineViewport {
         void s.transition(dest);
       }
       const p = sim.player;
-      if (this.lastPlayer.distanceToSquared(p as T.Vector3) > 0.00001)
+      if (this.lastPlayer.distanceToSquared(p as T.Vector3) > 0.00001) {
         this.avatar.rotation.y = Math.atan2(this.lastPlayer.x - p.x, this.lastPlayer.z - p.z);
+        s.playerYaw = this.avatar.rotation.y;
+      }
       this.lastPlayer.copy(p);
       if (s.remote && Math.hypot(this.avatar.position.x - p.x, this.avatar.position.z - p.z) < 2)
         this.avatar.position.lerp(p, 1 - Math.exp(-dt * 36));
@@ -570,6 +605,7 @@ export class EngineViewport {
   };
   dispose() {
     this.stopped = true;
+    this.session.projectWorld = undefined;
     cancelAnimationFrame(this.frame);
     this.abort.abort();
     this.resizeObserver.disconnect();
