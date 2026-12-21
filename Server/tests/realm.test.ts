@@ -257,7 +257,10 @@ resources:
     await until(() => a.remote?.sheet, 'private character sheet');
     const blade = a.remote!.sheet!.items.find((i) => i.id === 'duskblade')!;
     expect(blade.uid).toBeTruthy();
-    expect(b.remote!.sheet).toBeUndefined();
+    if (b.remote!.sheet) {
+      expect(b.remote!.sheet.actor).toBe('watcher');
+      expect(b.remote!.sheet.items.find((i) => i.id === 'duskblade')?.uid).not.toBe(blade.uid);
+    }
     a.remote!.character('unequip', String(blade.index), blade.uid);
     await until(() => !a.remote!.sheet!.powers.step, 'gear grant removed');
     await until(() => a.remote?.others.size === 1 && b.remote?.others.size === 1, 'presence');

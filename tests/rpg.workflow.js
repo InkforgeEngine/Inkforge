@@ -22,29 +22,53 @@ async (page) => {
   ).join('');
   await input.fill(original.replace('powers:\n', 'powers:\n' + powers));
   await click('Apply YAML');
-  const table = page.getByRole('table', { name: 'Granted powers' });
-  await table.waitFor({ timeout: 5000 });
-  if ((await table.locator('tbody tr').count()) !== 12) throw Error('Expected one page of powers');
-  await page.getByText('1–12 of 300', { exact: true }).waitFor({ timeout: 3000 });
-  const search = page.getByRole('searchbox');
-  await search.fill('camp 296');
-  await page.getByRole('checkbox', { name: 'Rune 296' }).check();
-  await search.fill('');
-  await click('Next page');
-  await page.getByLabel('Select this page').check();
-  await click('Selected only (14)');
-  await click('Possible rarities 2');
-  await click('Granted powers 14');
-  await click('Selected only (14)');
-  await click('Next page');
-  const chosen = await table.innerText();
-  if (!chosen.includes('Rune 296') || !chosen.includes('Windstep'))
-    throw Error('Selection lost across search or paging');
-  await click('Starting loadout');
-  await search.fill('Briar Shield');
-  const shield = page.getByRole('checkbox', { name: 'Briar Shield' });
-  await shield.uncheck();
-  await shield.check();
+
+  // Table-first catalog view: double-click Duskblade row to open its two-zone sheet + live preview.
+  const itemsTable = page.getByRole('table', { name: 'Items' });
+  await itemsTable.waitFor({ timeout: 5000 });
+  await itemsTable.getByText('Duskblade', { exact: true }).dblclick();
+
+  // Verify live Item Tooltip preview renders Duskblade and its granted power Windstep.
+  const preview = page.locator('.rpg-preview-pane');
+  await preview.waitFor({ timeout: 5000 });
+  const previewText = await preview.innerText();
+  if (!previewText.includes('Duskblade') || !previewText.includes('Windstep')) {
+    throw Error('Live tooltip preview missing expected Duskblade/Windstep content');
+  }
+
+  // Open searchable ResourcePicker for Granted powers (299 unassigned out of 300).
+  await page.getByRole('button', { name: 'Add granted power' }).click({ timeout: 5000 });
+  const picker = page.getByRole('dialog', { name: 'Add granted power' });
+  await picker.waitFor({ timeout: 5000 });
+  await picker.getByText('1–40 of 299', { exact: true }).waitFor({ timeout: 3000 });
+  const pickerSearch = picker.getByRole('searchbox');
+  await pickerSearch.fill('camp 296');
+  await picker.getByRole('option', { name: /Rune 296/ }).click({ timeout: 5000 });
+
+  // Verify Rune 296 appears both in the assigned chips and in the live tooltip preview.
+  await page.locator('.rpg-assigned-chips').getByText('Rune 296', { exact: true }).waitFor({ timeout: 3000 });
+  await preview.getByRole('button', { name: 'Rune 296' }).waitFor({ timeout: 3000 });
+
+  // Jump to Rune 296? Test cross-reference click on Effects tab "Used by".
+  await page.getByRole('tab', { name: /Effects/ }).click();
+  await page.getByRole('table', { name: 'Effects' }).getByText('Keen', { exact: true }).dblclick();
+  await page.locator('.rpg-used-by').getByRole('button', { name: /Duskblade/ }).click({ timeout: 5000 });
+  await page.getByRole('heading', { name: 'Duskblade' }).waitFor({ timeout: 3000 });
+
+  // Verify NPC archetype internal sub-tabs render cleanly.
+  await page.getByRole('tab', { name: /NPC archetypes/ }).click();
+  await page.getByRole('table', { name: 'NPC archetypes' }).getByText('Vale Guard', { exact: true }).dblclick();
+  await page.getByRole('tab', { name: /AI & Personality/ }).click();
+  await page.getByRole('slider', { name: 'courage bias' }).waitFor({ timeout: 3000 });
+  await page.getByRole('tab', { name: /Loadout/ }).click();
+  await page.getByRole('table', { name: 'NPC loadout' }).waitFor({ timeout: 3000 });
+
+  // Unified single-table Starting loadout.
+  await page.getByRole('tab', { name: /Starting loadout/ }).click();
+  const loadout = page.getByRole('table', { name: 'Starting inventory' });
+  await loadout.waitFor({ timeout: 5000 });
+  await page.getByRole('searchbox').fill('Briar Shield');
+  await page.getByRole('checkbox', { name: 'Equip Briar Shield' }).check();
   await click('Playtest');
   await page.locator('.hud').waitFor();
   await key('c');
@@ -56,5 +80,5 @@ async (page) => {
   await click('YAML');
   await input.fill(original);
   await click('Apply YAML');
-  return 'Verified paginated selection, starter inventory and power grants with 300 definitions';
+  return 'Verified two-zone RPG sheet, live previews, assigned chips + ResourcePicker (300 powers), cross-references, NPC sub-tabs, and single-table loadout';
 }

@@ -16,6 +16,7 @@ export type Script = {
   audience?: ScriptAudience;
 };
 export type Attachment = { script: string; props: Properties };
+export type InteractionAction = { id: string; label: string };
 export type Wire = { signal: string; target: string; method: string };
 export type Transfer = { key: string; zone: string; spawn?: string; point?: Point };
 export type Transform = Point & { pitch: number; yaw: number; roll: number; scale: number };
@@ -30,6 +31,7 @@ export interface Entity {
   active?: boolean;
   /** Projected interaction target, even if only a private behaviour is attached. */
   interactive?: boolean;
+  interactions?: InteractionAction[];
   collider?: number;
   trigger?: number;
   light?: string;
@@ -37,6 +39,7 @@ export interface Entity {
   transfer?: Transfer;
   tags?: string[];
   affordances?: EntityAffordances;
+  npc?: string;
   ai?: NpcAiSpec;
   scripts: Attachment[];
   wires: Wire[];

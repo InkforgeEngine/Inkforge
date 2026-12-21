@@ -1,14 +1,16 @@
 import { CharacterPanel } from './CharacterPanel';
+import { Hotbar } from './Hotbar';
+import { InteractionPrompt } from './InteractionPrompt';
 import { MultiplayerMenu } from './multiplayer/MultiplayerMenu';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Compass, MousePointer2, Orbit, Square, Terminal } from 'lucide-react';
+import { Compass, Square, Terminal } from 'lucide-react';
 import { UiAnchorSlot } from './components/declarative/UiAnchorSlot';
 import { UiModalHost } from './components/declarative/UiModalHost';
 import { uiStore } from './ui/declarative/store';
 import { presentation } from './project/art';
 import { EngineViewport } from './engine/viewport';
 import { Session } from './engine/session';
-import { startZone, ready, access, storage, resources, loadSettings, settingsManager } from './host';
+import { startZone, ready, access, storage, resources, loadSettings, loadHotbars, settingsManager } from './host';
 import getBridge, { resetBridge } from './scripting/runtime';
 import { VFS_FILES } from './scripting/vfs';
 import { Editor } from './editor/Editor';
@@ -17,7 +19,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
   useSyncExternalStore(s.subscribe, () => s.version);
   useSyncExternalStore(settingsManager.subscribe, () => settingsManager.version);
   const editing = s.mode === 'editor';
-  const showHints = settingsManager.current.gameplay.showHudHints;
+  const playActive = !editing && !s.loading && (!s.realm || !!s.remote || s.mode === 'playtest');
   useEffect(() => {
     function shortcuts(e: KeyboardEvent) {
       if (e.repeat || e.defaultPrevented || document.querySelector('dialog[open]')) return;
@@ -71,8 +73,12 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
       ) : (
         <>
           {s.mode === 'runtime' && <MultiplayerMenu s={s} view={view} />}
-          {!s.loading && (!s.realm || s.remote || s.mode === 'playtest') && (
-            <CharacterPanel s={s} view={view} />
+          {playActive && (
+            <>
+              <CharacterPanel s={s} view={view} />
+              <InteractionPrompt s={s} view={view} />
+              <Hotbar s={s} />
+            </>
           )}
           <div className="engine-ui">
             <UiAnchorSlot name="viewport-top" />
@@ -95,28 +101,6 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
                   <h1>{s.active.name}</h1>
                 </div>
               </div>
-
-              {showHints && (
-                <div className="hints">
-                  {s.mode === 'runtime' && (
-                    <span>
-                      <kbd>Esc</kbd> Menu
-                    </span>
-                  )}
-                  <span>
-                    <kbd>C</kbd> Character
-                  </span>
-                  <span>
-                    <MousePointer2 /> Move
-                  </span>
-                  <span>
-                    <Orbit /> Right drag to orbit
-                  </span>
-                  <span>
-                    <kbd>E</kbd> Signal stone
-                  </span>
-                </div>
-              )}
             </div>
           )}
           {s.mode === 'playtest' ? (
@@ -158,7 +142,7 @@ export default function App() {
       s: Session | undefined,
       view: EngineViewport | undefined,
       unsubscribeSettings: (() => void) | undefined;
-    Promise.all([getBridge(), startZone(), loadSettings()])
+    Promise.all([getBridge(), startZone(), loadSettings(), loadHotbars()])
       .then(([bridge, zone, initialSettings]) => {
         if (stopped) return;
         s = new Session(

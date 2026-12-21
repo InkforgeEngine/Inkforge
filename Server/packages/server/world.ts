@@ -1,4 +1,4 @@
-import { verbs, type Verb } from '../../../src/engine/gameplay/catalog';
+import { parseCatalog, sourceFor, verbs, type Verb } from '../../../src/engine/gameplay/catalog';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -358,7 +358,17 @@ export class World {
       },
     });
 
-    const aiIds = new Set(zone.entities.filter((e) => e.ai?.enabled).map((e) => e.id));
+    let npcCatalog: ReturnType<typeof parseCatalog> | undefined;
+    try {
+      npcCatalog = parseCatalog(sourceFor(zone));
+    } catch {
+      npcCatalog = undefined;
+    }
+    const aiIds = new Set(
+      zone.entities
+        .filter((e) => e.ai?.enabled || (e.npc && npcCatalog?.npcs[e.npc]?.ai?.enabled))
+        .map((e) => e.id),
+    );
     const initialNpcState = this.loadNpcState(zone.id, aiIds);
 
     // Map each (entityId, slot) -> script name so persistence is independent of authored file digest or slot ordering.
@@ -603,9 +613,12 @@ export class World {
       }
       case Op.Use: {
         const id = this.net.keys.get(r.u32());
+        const action = r.str(64);
         r.end();
-        if (id && p.can('server.interact') && this.nearby(p, id))
-          this.sim.emit(id, 'interacted', p.grant.account);
+        if (id && p.can('server.interact') && this.nearby(p, id)) {
+          if (action) this.sim.emit(id, 'interacted', p.grant.account, action);
+          else this.sim.emit(id, 'interacted', p.grant.account);
+        }
         break;
       }
       case Op.Travel: {

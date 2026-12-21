@@ -117,6 +117,21 @@ function validatePrefab(prefab: Prefab) {
       (n.active !== undefined && typeof n.active !== 'boolean') ||
       (n.tags !== undefined && (!Array.isArray(n.tags) || n.tags.some((t) => typeof t !== 'string'))) ||
       (n.affordances !== undefined && (typeof n.affordances !== 'object' || n.affordances === null || Array.isArray(n.affordances))) ||
+      (n.npc !== undefined && typeof n.npc !== 'string') ||
+      (n.interactions !== undefined &&
+        (!Array.isArray(n.interactions) ||
+          n.interactions.length > 16 ||
+          n.interactions.some(
+            (a) =>
+              !a ||
+              typeof a !== 'object' ||
+              typeof a.id !== 'string' ||
+              !a.id ||
+              a.id.length > 64 ||
+              typeof a.label !== 'string' ||
+              !a.label ||
+              a.label.length > 64,
+          ))) ||
       (n.ai !== undefined && (typeof n.ai !== 'object' || n.ai === null || Array.isArray(n.ai) || typeof n.ai.enabled !== 'boolean')) ||
       n.transfer ||
       n.build ||

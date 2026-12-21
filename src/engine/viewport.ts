@@ -36,6 +36,7 @@ export class EngineViewport {
   private ray = new T.Raycaster();
   private pointer?: Point;
   private drag?: { button: number; x: number; y: number };
+  private rmb?: { x: number; y: number; moved: boolean };
   private circle = new T.Line(
     new T.BufferGeometry(),
     new T.LineBasicMaterial({ color: 0xffdc78, depthTest: false, transparent: true }),
@@ -119,6 +120,10 @@ export class EngineViewport {
     canvas.addEventListener(
       'wheel',
       (e) => {
+        if (e.ctrlKey && session.sim) {
+          e.preventDefault();
+          return;
+        }
         e.preventDefault();
         const c = this.rig;
         const camera = session.sim?.zone.camera;
@@ -170,6 +175,18 @@ export class EngineViewport {
     return this.visuals.pick(this.ray);
   }
   drawMarkers?: () => void;
+  onRuntimeFrame?: () => void;
+  projectWorld(p: Point): { x: number; y: number; visible: boolean } {
+    this.camera.updateMatrixWorld();
+    const v = new T.Vector3(p.x, p.y, p.z).project(this.camera);
+    const w = this.canvas.clientWidth;
+    const h = this.canvas.clientHeight;
+    return {
+      x: (v.x * 0.5 + 0.5) * w,
+      y: (-v.y * 0.5 + 0.5) * h,
+      visible: v.z >= -1 && v.z <= 1,
+    };
+  }
   focusPoint = (point: Point, distance = 12) => {
     if (this.session.mode !== 'editor') return;
     this.editor.focus.copy(point);
@@ -212,7 +229,6 @@ export class EngineViewport {
     const s = this.session;
     this.keys.add(e.code);
     if (e.repeat) return;
-    if (e.code === 'KeyE' && s.sim) s.sim.interact();
     if (e.code === 'KeyF') this.focus();
     if (e.code === 'Escape' && s.mode === 'editor') {
       if (s.placement) {
@@ -259,14 +275,29 @@ export class EngineViewport {
     if (this.controls.dragging) return;
     this.canvas.focus();
     this.canvas.setPointerCapture(e.pointerId);
-    this.drag = { button: e.shiftKey ? 1 : e.button, x: e.clientX, y: e.clientY };
-    if (this.drag.button !== 0) return;
+    const button = e.shiftKey ? 1 : e.button;
+    this.drag = { button, x: e.clientX, y: e.clientY };
+    if (button === 2) {
+      this.rmb = { x: e.clientX, y: e.clientY, moved: false };
+      return;
+    }
+    if (button !== 0) return;
     const s = this.session,
       p = this.hit(e);
     if (s.sim) {
+      if (s.selectedWeapon) {
+        s.triggerWeaponAction('primary');
+        this.drag = undefined;
+        return;
+      }
       const id = this.visuals.pick(this.ray, true);
       if (id) {
-        s.sim.interact(id);
+        const entityActions = s.sim.nearbyInteractions().filter((o) => o.entityId === id);
+        if (entityActions.length > 1) {
+          s.dispatchEvent(new CustomEvent('focusInteraction', { detail: id }));
+        } else {
+          s.sim.interact(id, entityActions[0]?.actionId);
+        }
         this.drag = undefined;
       } else {
         s.sim.goal = p;
@@ -279,14 +310,22 @@ export class EngineViewport {
     } else s.select(this.visuals.pick(this.ray) ?? '');
   };
   private up = () => {
+    const quickRmb = this.rmb && !this.rmb.moved;
+    this.rmb = undefined;
     this.held = undefined;
     this.drag = undefined;
+    if (quickRmb && this.session.sim && this.session.selectedWeapon) {
+      this.session.triggerWeaponAction('secondary');
+    }
     this.session.finish();
   };
   private move = (e: PointerEvent) => {
     const s = this.session,
       c = this.rig,
       d = this.drag;
+    if (this.rmb && Math.hypot(e.clientX - this.rmb.x, e.clientY - this.rmb.y) > 5) {
+      this.rmb.moved = true;
+    }
     if (!d) {
       if (!s.sim) this.hit(e);
       return;
@@ -506,6 +545,7 @@ export class EngineViewport {
     if (s.sim) this.time += dt;
     this.cameraFrame(dt);
     if (!s.sim) this.drawMarkers?.();
+    else this.onRuntimeFrame?.();
     this.landscape.frame(this.camera, this.rig.focus, this.time);
     this.visuals.sync(s.graph, this.time);
     this.overlays();

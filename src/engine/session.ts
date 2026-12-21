@@ -1,4 +1,11 @@
-import { sourceFor, validateBindings, parseCatalog } from './gameplay/catalog';
+import {
+  sourceFor,
+  validateBindings,
+  parseCatalog,
+  type ItemStack,
+  type Sheet,
+  type Verb,
+} from './gameplay/catalog';
 import { PlayerDataStore } from './gameplay/playerData';
 import {
   Multiplayer,
@@ -166,8 +173,95 @@ export class Session extends EventTarget {
     else this.approvals.delete(id);
     this.notify();
   }
+  private localSheet?: Sheet;
+  characterError = '';
+  selectedWeapon?: { id: string; uid?: string };
+  get characterSheet(): Sheet | undefined {
+    return this.remote ? this.remote.sheet : this.localSheet;
+  }
+  private reconcileWeapon(sheet?: Sheet) {
+    if (!this.selectedWeapon) return;
+    const match = sheet?.items?.find(
+      (i) =>
+        i.equipped === 'mainHand' &&
+        i.id === this.selectedWeapon!.id &&
+        (!this.selectedWeapon!.uid || i.uid === this.selectedWeapon!.uid),
+    );
+    if (!match) this.selectedWeapon = undefined;
+  }
+  refreshCharacter() {
+    if (this.remote) {
+      this.remote.character('view');
+      return;
+    }
+    if (!this.sim) return;
+    try {
+      this.localSheet = this.sim.character('player:local', 'view');
+      this.reconcileWeapon(this.localSheet);
+      this.characterError = this.localSheet?.error ?? '';
+      this.notify();
+    } catch (e) {
+      this.characterError = String(e);
+      this.notify();
+    }
+  }
+  requestCharacter(verb: Verb = 'view', item?: ItemStack, power = '') {
+    const id = item ? String(item.index) : power;
+    const uid = item?.uid ?? item?.id ?? '';
+    try {
+      if (verb !== 'view') this.characterError = '';
+      if (this.remote) {
+        this.remote.character(verb, id, uid);
+      } else if (this.sim) {
+        this.localSheet = this.sim.character('player:local', verb, id, uid);
+        this.reconcileWeapon(this.localSheet);
+        if (this.localSheet?.error) this.characterError = this.localSheet.error;
+        this.notify();
+      }
+    } catch (e) {
+      this.characterError = String(e);
+      this.notify();
+    }
+  }
+  selectWeapon(item: ItemStack | undefined) {
+    if (!item) {
+      if (this.selectedWeapon) {
+        this.selectedWeapon = undefined;
+        this.notify();
+      }
+      return;
+    }
+    this.selectedWeapon = { id: item.id, ...(item.uid ? { uid: item.uid } : {}) };
+    this.notify();
+  }
+  triggerWeaponAction(kind: 'primary' | 'secondary') {
+    if (!this.selectedWeapon) return false;
+    const sheet = this.characterSheet;
+    const weapon = sheet?.items?.find(
+      (i) =>
+        i.equipped === 'mainHand' &&
+        i.id === this.selectedWeapon!.id &&
+        (!this.selectedWeapon!.uid || i.uid === this.selectedWeapon!.uid),
+    );
+    if (!weapon) {
+      this.selectedWeapon = undefined;
+      this.notify();
+      return false;
+    }
+    this.requestCharacter(kind === 'primary' ? 'use' : 'alternate', weapon);
+    return true;
+  }
+  dispatchHotbarAction(actionId: string) {
+    this.dispatchEvent(new CustomEvent('hotbarAction', { detail: actionId }));
+    if (this.sim && this.sim.context.side !== 'client') {
+      this.sim.emit('__world__', 'hotbar_action', this.sim.context.localActorId ?? 'player:local', actionId);
+    }
+  }
   private localData = new PlayerDataStore();
   private run(zone: Zone, spawn?: Point) {
+    this.localSheet = undefined;
+    this.characterError = '';
+    this.selectedWeapon = undefined;
     this.sim = new Simulation(instance(zone), this.bridge, this.bootstrap, this.log, spawn, {
       side: 'standalone',
       playerData: this.mode === 'runtime' ? this.localData : undefined,
@@ -179,10 +273,14 @@ export class Session extends EventTarget {
         this.access.can('developer.execute') &&
         this.approvals.get(id) === script.source,
     });
+    this.refreshCharacter();
   }
   private stop() {
     this.sim?.dispose();
     this.sim = undefined;
+    this.localSheet = undefined;
+    this.characterError = '';
+    this.selectedWeapon = undefined;
     this.resetUI();
   }
   realm?: RealmSession;
@@ -290,7 +388,7 @@ export class Session extends EventTarget {
       throw e;
     }
   }
-  join(zone: Zone, spawn: Point, network: Network, interact: (id: string) => void) {
+  join(zone: Zone, spawn: Point, network: Network, interact: (id: string, action?: string) => void) {
     this.stop();
     return (this.sim = new Simulation(zone, this.bridge, this.bootstrap, this.log, spawn, {
       side: 'client',

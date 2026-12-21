@@ -1,4 +1,14 @@
 import { describe, expect, test } from 'bun:test';
+import { resolveIconUrl } from '../src/resources/icons';
+import {
+  collectKnownStats,
+  computeEffectiveProfile,
+  findReferences,
+  findTypedReferences,
+  parseCatalog,
+  removeAndCleanReferences,
+  renameRecordId,
+} from '../src/engine/gameplay/catalog';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { createLuaBridge, jsonBindings } from 'webluabridge';
@@ -566,23 +576,44 @@ test('RPG grants stack by source, rolled equipment is stable, learned feats pers
     bridge.close();
   }
 });
-test('one passive from class, NPC, gear and earned sources, Lua hooks and independent removal', async () => {
+test('one passive from class, NPC archetype, gear and earned sources, Lua hooks, effects and dynamic NPCs', async () => {
   const bridge = await makeBridge();
   const clock = createClock();
   bindClock(bridge, clock);
   const zone = makeTestZone('Grants');
-  const guard = entity('Gatekeeper');
-  zone.entities.push(guard);
+  const guardA = entity('Gatekeeper North');
+  guardA.npc = 'gatekeeper';
+  const guardB = entity('Gatekeeper South');
+  guardB.npc = 'gatekeeper';
+  guardB.ai = { enabled: true, socialId: 'south_gate', sightRadius: 30 };
+  zone.entities.push(guardA, guardB);
   zone.rpg = JSON.stringify({
     player: { class: 'warden', items: { badge: 1 }, equip: ['badge'] },
     classes: { warden: { grants: ['veteran', 'rally'] } },
-    npcs: { [guard.id]: { class: 'warden', grants: ['veteran'], stats: { Guard: 1 } } },
-    items: { badge: { equipSlot: 'neck', grants: ['veteran'], script: 'badge.lua' } },
+    npcs: {
+      gatekeeper: {
+        name: 'Gatekeeper',
+        class: 'warden',
+        grants: ['veteran'],
+        stats: { Guard: 1 },
+        tags: ['faction:watch'],
+        items: { badge: 1 },
+        equip: ['badge'],
+        ai: { enabled: true, role: 'guard', sightRadius: 20, moveSpeed: 3.2 },
+      },
+    },
+    items: {
+      badge: { equipSlot: 'neck', grants: ['veteran'], rarities: ['rare'], effects: ['keen'], script: 'badge.lua' },
+    },
+    rarities: { rare: { name: 'Rare', weight: 1, rolls: 1 } },
     powers: {
       veteran: { kind: 'feat', stats: { Guard: 5 } },
       rally: { kind: 'ability', script: 'badge.lua', effect: 'focus', duration: 10 },
     },
-    effects: { focus: { stats: { Insight: 4 }, script: 'badge.lua' } },
+    effects: {
+      focus: { stats: { Insight: 4 }, script: 'badge.lua' },
+      keen: { ranges: { Might: [2, 2] } },
+    },
   });
   zone.scripts['badge.lua'] = {
     kind: 'module',
@@ -600,19 +631,58 @@ test('one passive from class, NPC, gear and earned sources, Lua hooks and indepe
    onApply=function(actor,ctx) return ctx.id=="focus" end,
  }`,
   };
+  zone.scripts['dyn.lua'] = {
+    kind: 'main',
+    audience: 'server',
+    defaults: {},
+    source: `
+ local C=require("core.Character")
+ local M={}
+ function M:OnWorldReady()
+   assert(C.Join("npc:dyn_1", "gatekeeper"))
+   assert(C.GetArchetype("npc:dyn_1") == "gatekeeper")
+   assert(PlayerData.World.Has("npc:dyn_1", "character"), "NPC profile must be in world scope")
+   assert(not PlayerData.Realm.Has("npc:dyn_1", "character"), "NPC profile leaked to realm scope")
+   assert(PlayerData.World.Has("npc:dyn_1", "container:inv:npc:dyn_1"), "NPC bag must be in world scope")
+   assert(not PlayerData.Realm.Has("npc:dyn_1", "container:inv:npc:dyn_1"), "NPC bag leaked to realm scope")
+ end
+ return M`,
+  };
   const sim = new Simulation(zone, bridge, sceneLua, () => {}, undefined, {
     side: 'standalone',
     clock,
     stdlibModules,
   });
   try {
-    const npc = 'npc:' + guard.id,
-      actor = 'player:local';
-    expect(sim.character(npc).powers.veteran).toEqual(['class:warden', 'npc']);
-    expect(sim.character(npc).stats.Guard).toBe(6);
-    const first = sim.character(actor),
-      badge = first.items[0];
+    const npcA = 'npc:' + guardA.id;
+    const npcB = 'npc:' + guardB.id;
+    const actor = 'player:local';
+
+    // Both entities share one archetype with independent character profiles & merged AI.
+    expect(sim.character(npcA).archetype).toBe('gatekeeper');
+    expect(sim.character(npcB).archetype).toBe('gatekeeper');
+    expect(sim.character(npcA).powers.veteran).toEqual(['class:warden', 'gear:neck', 'npc:gatekeeper']);
+    expect(sim.character(npcA).stats.Guard).toBe(6);
+    expect(sim.character(npcA).items[0].effects).toEqual(['keen']);
+    expect(sim.character(npcA).items[0].bonus?.Might).toBe(2);
+
+    // Archetype AI defaults merge with per-entity overrides without mutating the entity without overrides.
+    expect(sim.ai.getAgent(guardA.id)?.spec.role).toBe('guard');
+    expect(sim.ai.getAgent(guardA.id)?.spec.sightRadius).toBe(20);
+    expect(guardA.ai).toBeUndefined();
+    expect(sim.ai.getAgent(guardB.id)?.spec.role).toBe('guard');
+    expect(sim.ai.getAgent(guardB.id)?.spec.sightRadius).toBe(30);
+    expect(sim.ai.getAgent(guardB.id)?.spec.socialId).toBe('south_gate');
+    expect(guardA.tags).toContain('faction:watch');
+
+    // Dynamic NPC initialized without scene pre-placement.
+    expect(sim.character('npc:dyn_1').stats.Guard).toBe(6);
+    expect(sim.character('npc:dyn_1').archetype).toBe('gatekeeper');
+
+    const first = sim.character(actor);
+    const badge = first.items[0];
     expect(first.stats.Guard).toBe(5);
+    expect(badge.effects).toEqual(['keen']);
     const grant = sim.character(actor, 'alternate', String(badge.index), badge.uid);
     expect(grant.powers.veteran).toEqual(['class:warden', 'gear:neck', 'quest:watch']);
     expect(grant.stats.Guard).toBe(5);
@@ -623,7 +693,56 @@ test('one passive from class, NPC, gear and earned sources, Lua hooks and indepe
       'quest:watch',
     ]);
     expect(sim.character(actor, 'use', String(badge.index), badge.uid).powers.veteran).toBeUndefined();
-    expect(sim.character(npc).stats.Guard).toBe(6);
+    expect(sim.character(npcA).stats.Guard).toBe(6);
+
+    // Pure catalog helpers: stats, refs, rename, delete+clean, effective preview.
+    const parsed = parseCatalog(zone.rpg);
+    expect(collectKnownStats(parsed)).toEqual(['Guard', 'Insight', 'Might']);
+    expect(findReferences(parsed, 'npcs', 'gatekeeper', zone.entities).length).toBe(2);
+    const npcTyped = findTypedReferences(parsed, 'npcs', 'gatekeeper', zone.entities);
+    expect(npcTyped.catalogRefs).toEqual([]);
+    expect(npcTyped.sceneEntities.map((e) => e.name).sort()).toEqual([
+      'Gatekeeper North',
+      'Gatekeeper South',
+    ]);
+    const effectTyped = findTypedReferences(parsed, 'effects', 'focus');
+    expect(effectTyped.catalogRefs).toEqual([
+      { page: 'powers', id: 'rally', name: 'rally', relation: 'Timed effect' },
+    ]);
+    const keenTyped = findTypedReferences(parsed, 'effects', 'keen');
+    expect(keenTyped.catalogRefs).toEqual([
+      { page: 'items', id: 'badge', name: 'badge', relation: 'Possible effect' },
+    ]);
+    const classTyped = findTypedReferences(parsed, 'classes', 'warden');
+    expect(classTyped.catalogRefs).toEqual([
+      { page: 'player', id: 'player', name: 'Starting loadout', relation: 'Class' },
+      { page: 'npcs', id: 'gatekeeper', name: 'Gatekeeper', relation: 'Class' },
+    ]);
+    const itemTyped = findTypedReferences(parsed, 'items', 'badge');
+    expect(itemTyped.catalogRefs).toEqual([
+      { page: 'player', id: 'player', name: 'Starting loadout', relation: 'Loadout' },
+      { page: 'player', id: 'player', name: 'Starting loadout', relation: 'Equipped' },
+      { page: 'npcs', id: 'gatekeeper', name: 'Gatekeeper', relation: 'Loadout' },
+      { page: 'npcs', id: 'gatekeeper', name: 'Gatekeeper', relation: 'Equipped' },
+    ]);
+    const renamed = renameRecordId(parsed, 'powers', 'veteran', 'hero');
+    expect(renamed.classes.warden.grants).toContain('hero');
+    expect(renamed.npcs.gatekeeper.grants).toContain('hero');
+    const cleaned = removeAndCleanReferences(renamed, 'powers', ['hero']);
+    expect(cleaned.classes.warden.grants).toEqual(['rally']);
+    const preview = computeEffectiveProfile(parsed, parsed.npcs.gatekeeper, 'npc:gatekeeper');
+    expect(preview.stats.Guard).toBe(6);
+    expect(preview.stats.Insight).toBeUndefined();
+
+    // Namespaced engine:icons/* IDs are accepted; raw web paths are rejected.
+    expect(() =>
+      parseCatalog(JSON.stringify({ items: { blade: { name: 'Blade', icon: 'engine:icons/sword' } } })),
+    ).not.toThrow();
+    expect(() =>
+      parseCatalog(JSON.stringify({ items: { blade: { name: 'Blade', icon: '/items/sword.svg' } } })),
+    ).toThrow();
+    expect(resolveIconUrl('engine:icons/sword')).toBe('/items/sword.svg');
+    expect(resolveIconUrl('/items/sword.svg')).toBeUndefined();
   } finally {
     sim.dispose();
     bridge.close();

@@ -125,6 +125,9 @@ end
 function Signal:SetLit(value)
   self.on = value
   self.entity:Set("active", value)
+  if self.entity.SetInteractions then
+    self.entity:SetInteractions({{ id = "toggle", label = value and "Extinguish" or "Light" }})
+  end
   local p = self.entity:Position()
   local h = World.Terrain(p.x, p.z).y
   self.entity:SetPosition(p.x, h + (value and self.props.lift or 0), p.z)
@@ -137,6 +140,8 @@ return Signal`,
     b = place('beacon', 84.8, 86, 0.88);
   a.name = 'West signal';
   b.name = 'East signal';
+  a.interactions = [{ id: 'toggle', label: 'Light' }];
+  b.interactions = [{ id: 'toggle', label: 'Light' }];
   a.scripts = [{ script: 'Signal.lua', props: { label: 'West' } }];
   b.scripts = [{ script: 'Signal.lua', props: { label: 'East', lift: 1.7 } }];
   a.wires = [{ signal: 'changed', target: b.id, method: 'SetLit' }];

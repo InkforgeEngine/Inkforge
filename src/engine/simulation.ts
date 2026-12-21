@@ -1,10 +1,17 @@
-import { isCallbackModule, parseCatalog, sourceFor, type Sheet, type Verb } from './gameplay/catalog';
+import {
+  isCallbackModule,
+  parseCatalog,
+  sourceFor,
+  type Catalog,
+  type Sheet,
+  type Verb,
+} from './gameplay/catalog';
 import type { EngineBridge } from '../scripting/runtime';
 import { walk, advance } from './movement';
 import type { Network } from '../../Server/packages/shared/network';
 import { interactionRadius } from '../../Server/packages/shared/protocol';
 import { localClock } from '../scripting/clock';
-import { SceneData, entity, type Entity, type Script, type Value } from './scene';
+import { SceneData, entity, type Entity, type InteractionAction, type Script, type Value } from './scene';
 import type { Zone, Destination } from './world';
 import type { Point } from './terrain';
 import { PlayerDataStore, type PlayerDataScope } from './gameplay/playerData';
@@ -24,6 +31,16 @@ export type SimulationSide = 'client' | 'server' | 'standalone';
 
 type Dispatch = (op: string, ...args: unknown[]) => any;
 
+export interface InteractionOption {
+  key: string;
+  entityId: string;
+  entityName: string;
+  actionId: string;
+  actionLabel: string;
+  distance: number;
+  worldPos: Point;
+}
+
 /** Authority is supplied by the host, independently of catalog or ownership. */
 export interface ExecutionContext {
   side: SimulationSide;
@@ -37,7 +54,7 @@ export interface ExecutionContext {
   teleport?: (account: string, x: number, z: number) => void;
   travel?: (account: string, key: string) => void;
   approveProject?: (id: string, s: Script) => boolean;
-  interact?: (id: string) => void;
+  interact?: (id: string, action?: string) => void;
   allowRestricted?: (id: string, script: Script, entity: Entity) => boolean;
   playerData?: PlayerDataStore;
   gameKeys?: GameKeyStore;
@@ -71,6 +88,7 @@ export class Simulation {
   readonly playerData: PlayerDataStore;
   readonly gameKeys: GameKeyStore;
   readonly ai: AiSimulationManager;
+  private rpgCatalog?: Catalog;
   private triggers = new Set<string>();
   private pending = new Set<string>();
   private created: Entity[] = [];
@@ -107,9 +125,25 @@ export class Simulation {
     this.scene = new SceneData(zone.entities);
     if (context.side === 'server') this.scene.changed.clear();
 
+    if (this.isAuthoritative) {
+      const cat = parseCatalog(sourceFor(zone));
+      this.rpgCatalog = cat;
+      // Merge archetype default tags onto placed NPC entities before AI sync.
+      for (const e of this.scene.nodes.values()) {
+        const archTags = e.npc ? cat.npcs[e.npc]?.tags : undefined;
+        if (!archTags?.length) continue;
+        const merged = [...(e.tags ?? [])];
+        for (const t of archTags) {
+          if (!merged.some((x) => x.toLowerCase() === t.toLowerCase())) merged.push(t);
+        }
+        e.tags = merged;
+      }
+    }
+
     this.ai = new AiSimulationManager({
       getZone: () => this.zone,
       getScene: () => this.scene,
+      getArchetypeAi: (archetypeId) => this.rpgCatalog?.npcs[archetypeId]?.ai,
       getPlayers: () => {
         if (context.getPlayers) return context.getPlayers();
         if (context.side === 'standalone') {
@@ -205,9 +239,9 @@ export class Simulation {
       this.dispatch('register_module', id, s.source, restricted);
     }
 
-    if (this.isAuthoritative && context.stdlibModules?.['core.Character']) {
-      const catalog = parseCatalog(sourceFor(zone));
-      for (const group of [catalog.items, catalog.effects, catalog.powers]) {
+    if (this.isAuthoritative && context.stdlibModules?.['core.Character'] && this.rpgCatalog) {
+      const catalog = this.rpgCatalog;
+      for (const group of [catalog.items, catalog.effects, catalog.powers, catalog.npcs]) {
         for (const d of Object.values(group)) {
           if (
             d.script &&
@@ -218,6 +252,11 @@ export class Simulation {
         }
       }
       this.dispatch('configure_character', JSON.stringify(catalog));
+      for (const e of this.scene.nodes.values()) {
+        if (e.npc && catalog.npcs[e.npc]) {
+          this.dispatch('npc_join', e.id, e.npc);
+        }
+      }
     }
     // 3. Execute eligible `init` scripts (`init.lua` first, then alphabetical).
     const initScripts = sortedScripts
@@ -516,6 +555,51 @@ export class Simulation {
           if (parsed && typeof parsed === 'object') e.affordances = parsed;
         }
         break;
+      case 'get_npc_archetype':
+        return e?.npc;
+      case 'set_npc_archetype': {
+        if (!e || !this.isAuthoritative) return false;
+        const archId = typeof a === 'string' && a.trim() ? a.trim() : undefined;
+        if (archId && !this.rpgCatalog?.npcs[archId]) return false;
+        e.npc = archId;
+        if (archId && this.rpgCatalog?.npcs[archId]?.tags?.length) {
+          const merged = [...(e.tags ?? [])];
+          for (const t of this.rpgCatalog.npcs[archId].tags!) {
+            if (!merged.some((x) => x.toLowerCase() === t.toLowerCase())) merged.push(t);
+          }
+          e.tags = merged;
+        }
+        this.ai.syncEntities();
+        if (archId) this.dispatch('npc_join', e.id, archId);
+        if (s.nodes.has(id)) s.changed.add(id);
+        return true;
+      }
+      case 'get_interactions':
+        return JSON.stringify(e?.interactions ?? []);
+      case 'set_interactions': {
+        if (!e) return false;
+        const parsed = safeJsonParse<unknown>(a);
+        const list: InteractionAction[] = [];
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (list.length >= 16) break;
+            if (!item || typeof item !== 'object') continue;
+            const rec = item as Record<string, unknown>;
+            const actionId = typeof rec.id === 'string' ? rec.id.trim().slice(0, 64) : '';
+            const label = typeof rec.label === 'string' ? rec.label.trim().slice(0, 64) : '';
+            if (actionId && label) list.push({ id: actionId, label });
+          }
+        }
+        if (list.length) {
+          e.interactions = list;
+          e.interactive = true;
+        } else {
+          delete e.interactions;
+          e.interactive = e.scripts.length > 0 || !!e.npc;
+        }
+        if (s.nodes.has(id)) s.changed.add(id);
+        return true;
+      }
       // ---- NPC / AI ----
       case 'ai_enable':
         if (e && this.isAuthoritative) {
@@ -656,7 +740,60 @@ export class Simulation {
     if (this.scene.enabled.has(id)) this.dispatch('emit', id, signal, ...args);
   }
 
-  interact(id?: string) {
+  nearbyInteractions(catalog?: Catalog): InteractionOption[] {
+    const p = this.player;
+    const out: InteractionOption[] = [];
+    const candidates = this.scene.spatial
+      .near(p.x, p.z, interactionRadius)
+      .filter((k) => {
+        if (!this.scene.enabled.has(k)) return false;
+        const n = this.scene.nodes.get(k);
+        if (!n) return false;
+        return n.scripts.length > 0 || !!n.interactive || (n.interactions?.length ?? 0) > 0 || !!n.npc;
+      })
+      .map((k) => {
+        const n = this.scene.nodes.get(k)!;
+        const q = this.scene.position(k);
+        const dist = Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
+        return { n, q, dist };
+      })
+      .filter((item) => item.dist <= interactionRadius)
+      .sort((a, b) => a.dist - b.dist);
+
+    for (const { n, q, dist } of candidates) {
+      let actions: InteractionAction[];
+      if (n.interactions?.length) {
+        actions = n.interactions;
+      } else if (n.npc) {
+        const role = catalog?.npcs[n.npc]?.ai?.role;
+        actions =
+          role === 'merchant'
+            ? [
+                { id: 'talk', label: 'Talk' },
+                { id: 'trade', label: 'Trade' },
+              ]
+            : [{ id: 'talk', label: 'Talk' }];
+      } else if (n.transfer) {
+        actions = [{ id: 'travel', label: 'Travel' }];
+      } else {
+        actions = [{ id: 'interact', label: 'Interact' }];
+      }
+      for (const act of actions) {
+        out.push({
+          key: `${n.id}:${act.id}`,
+          entityId: n.id,
+          entityName: n.name || n.id,
+          actionId: act.id,
+          actionLabel: act.label,
+          distance: dist,
+          worldPos: q,
+        });
+      }
+    }
+    return out;
+  }
+
+  interact(id?: string, action?: string) {
     const p = this.player;
     const target =
       id ??
@@ -664,16 +801,22 @@ export class Simulation {
         .near(p.x, p.z, interactionRadius)
         .filter((k) => {
           const n = this.scene.nodes.get(k)!;
-          return n.scripts.length || n.interactive;
+          return n.scripts.length || n.interactive || (n.interactions?.length ?? 0) > 0 || !!n.npc;
         })
         .sort((a, b) => this.distance(a) - this.distance(b))[0];
     if (target && this.context.interact) {
       if (!this.scene.enabled.has(target)) return;
       const q = this.scene.position(target);
       if (Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) > interactionRadius) return;
-      this.context.interact(target);
+      this.context.interact(target, action);
     }
-    if (target) this.emit(target, 'interacted', this.context.localActorId ?? 'player');
+    if (target) {
+      if (action !== undefined) {
+        this.emit(target, 'interacted', this.context.localActorId ?? 'player', action);
+      } else {
+        this.emit(target, 'interacted', this.context.localActorId ?? 'player');
+      }
+    }
   }
 
   private distance(id: string) {

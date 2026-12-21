@@ -102,6 +102,7 @@ export interface AiHostCallbacks {
     action: UtilityActionCandidate,
   ) => UtilityActionCandidate | null;
   onInteract: (actorEntityId: string, targetEntityId: string) => void;
+  getArchetypeAi?: (archetypeId: string) => Partial<NpcAiSpec> | undefined;
 }
 
 /** Authoritative NPC & AI simulation manager running over Inkforge's heightfield and spatial grid. */
@@ -167,14 +168,39 @@ export class AiSimulationManager {
     return undefined;
   }
 
-  enableAgent(entity: Entity, spec?: Partial<NpcAiSpec>): NpcAgent {
-    const merged: NpcAiSpec = {
+  resolveEntityAi(entity: Entity): NpcAiSpec | undefined {
+    const archAi = entity.npc ? this.host.getArchetypeAi?.(entity.npc) : undefined;
+    if (entity.ai?.enabled === false) return undefined;
+    if (!entity.ai?.enabled && !archAi?.enabled) return undefined;
+    const traitBiases = {
+      ...(archAi?.traitBiases ?? {}),
+      ...(entity.ai?.traitBiases ?? {}),
+    };
+    return {
       ...DEFAULT_SPEC,
+      ...(archAi ?? {}),
       ...(entity.ai ?? {}),
-      ...(spec ?? {}),
+      ...(Object.keys(traitBiases).length ? { traitBiases } : {}),
       enabled: true,
     };
-    entity.ai = merged;
+  }
+
+  enableAgent(entity: Entity, spec?: Partial<NpcAiSpec>, writeToEntity = true): NpcAgent {
+    const archAi = entity.npc ? this.host.getArchetypeAi?.(entity.npc) : undefined;
+    const traitBiases = {
+      ...(archAi?.traitBiases ?? {}),
+      ...(entity.ai?.traitBiases ?? {}),
+      ...(spec?.traitBiases ?? {}),
+    };
+    const merged: NpcAiSpec = {
+      ...DEFAULT_SPEC,
+      ...(archAi ?? {}),
+      ...(entity.ai ?? {}),
+      ...(spec ?? {}),
+      ...(Object.keys(traitBiases).length ? { traitBiases } : {}),
+      enabled: true,
+    };
+    if (writeToEntity) entity.ai = merged;
 
     const existing = this.agents.get(entity.id);
     if (existing) {
@@ -217,9 +243,10 @@ export class AiSimulationManager {
   syncEntities(): void {
     const scene = this.host.getScene();
     for (const entity of scene.nodes.values()) {
-      if (entity.ai?.enabled && !this.agents.has(entity.id)) {
-        this.enableAgent(entity, entity.ai);
-      } else if (!entity.ai?.enabled && this.agents.has(entity.id)) {
+      const resolved = this.resolveEntityAi(entity);
+      if (resolved) {
+        this.enableAgent(entity, resolved, !!entity.ai?.enabled);
+      } else if (this.agents.has(entity.id)) {
         this.agents.delete(entity.id);
       }
     }
@@ -232,8 +259,9 @@ export class AiSimulationManager {
     const scene = this.host.getScene();
     for (const [entityId, state] of Object.entries(saved)) {
       const entity = scene.nodes.get(entityId);
-      if (!entity || !entity.ai?.enabled) continue;
-      const agent = this.enableAgent(entity, { ...entity.ai, ...state.spec, enabled: true });
+      const resolved = entity ? this.resolveEntityAi(entity) : undefined;
+      if (!entity || !resolved) continue;
+      const agent = this.enableAgent(entity, { ...resolved, ...state.spec, enabled: true }, !!entity.ai?.enabled);
       if (state.traits) agent.traits = { ...state.traits };
       if (typeof state.hpRatio === 'number' && Number.isFinite(state.hpRatio)) {
         agent.hpRatio = Math.min(1, Math.max(0, state.hpRatio));

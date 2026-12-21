@@ -122,7 +122,9 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   // Server metadata and private routes never enter the client document.
   const data = clientZone({
     ...zone,
-    entities: zone.entities.map((e) => (e.scripts.length ? { ...e, interactive: true } : e)),
+    entities: zone.entities.map((e) =>
+      e.scripts.length || e.interactions?.length || e.npc ? { ...e, interactive: true } : e,
+    ),
     metadata: zone.metadata.project === 'vale' ? { project: 'vale' } : {},
     transitions: {},
   });

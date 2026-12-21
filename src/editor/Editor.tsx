@@ -50,6 +50,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
   const [dockTab, setDockTab] = useState<DockTab>('Project');
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [activeScript, setActiveScript] = useState<string>('');
+  const [rpgTarget, setRpgTarget] = useState<{ page: string; id: string } | undefined>();
   const [leftW, setLeftW] = useState(260);
   const [rightW, setRightW] = useState(280);
   const [dockH, setDockH] = useState(215);
@@ -200,6 +201,14 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
     s.finish();
     s.placement = undefined;
     s.shelf = 'Lua';
+    s.notify();
+  };
+
+  const openRpgRecord = (page: string, id: string) => {
+    setRpgTarget({ page, id });
+    s.finish();
+    s.placement = undefined;
+    s.shelf = 'RPG';
     s.notify();
   };
 
@@ -357,7 +366,13 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
 
       {pane === 'RPG' ? (
         <section className="lua-ide-shell" aria-label="RPG workspace">
-          <RpgEditor key={z.id} s={s} />
+          <RpgEditor
+            key={z.id}
+            s={s}
+            onOpenScript={openScriptInIDE}
+            initialTarget={rpgTarget}
+            onConsumeTarget={() => setRpgTarget(undefined)}
+          />
         </section>
       ) : pane === 'Lua' ? (
         <section className="lua-ide-shell" aria-label="Lua script workspace">
@@ -393,7 +408,12 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
               dragRef.current = { kind: 'right', start: e.clientX, origin: rightW };
             }}
           />
-          <Inspector s={s} focus={view.focus} onOpenScript={openScriptInIDE} />
+          <Inspector
+            s={s}
+            focus={view.focus}
+            onOpenScript={openScriptInIDE}
+            onOpenRpgNpc={(archId) => openRpgRecord('npcs', archId)}
+          />
         </aside>
       )}
 
@@ -472,12 +492,12 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
       <RemoteDialog s={s} open={remoteOpen} onClose={() => setRemoteOpen(false)} />
       <footer>
         <span>{hint}</span>
-        <span>WASD pan · Right drag orbit · Wheel zoom</span>
+        {showDock && <span>WASD pan · Right drag orbit · Wheel zoom</span>}
         {s.access.can('developer.console') && (
           <button
             className="end"
             onClick={() => {
-              if (pane === 'Lua') {
+              if (pane === 'Lua' || pane === 'RPG') {
                 s.shelf = 'Scene';
                 setDockTab('Console');
                 setDockCollapsed(false);

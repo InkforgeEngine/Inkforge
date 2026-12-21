@@ -1,4 +1,6 @@
 import { create, events, exit, isConnectionOpen, registerMethod } from 'buntralino';
+import { existsSync } from 'node:fs';
+import { mkdir, rename } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parseClientSettings } from '../src/settingManager';
@@ -48,6 +50,27 @@ registerMethod('settings.save', async (payload: { text?: string }) => {
   const validated = parseClientSettings(payload.text);
   await saveDesktopSettings(activeSettingsPath, validated);
   return { path: activeSettingsPath };
+});
+
+const hotbarsPath = join(dirname(activeSettingsPath), 'hotbars.json');
+registerMethod('hotbar.load', async () => {
+  if (!existsSync(hotbarsPath)) return null;
+  try {
+    return await Bun.file(hotbarsPath).text();
+  } catch {
+    return null;
+  }
+});
+registerMethod('hotbar.save', async (payload: { text?: string }) => {
+  if (typeof payload?.text !== 'string' || payload.text.length > 262144) {
+    throw Error('Invalid hotbar payload');
+  }
+  JSON.parse(payload.text);
+  await mkdir(dirname(hotbarsPath), { recursive: true });
+  const temp = hotbarsPath + '.' + crypto.randomUUID() + '.tmp';
+  await Bun.write(temp, payload.text);
+  await rename(temp, hotbarsPath);
+  return { path: hotbarsPath };
 });
 
 registerMethod('gateways', async () => {

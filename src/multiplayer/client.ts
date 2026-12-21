@@ -361,8 +361,10 @@ export class Multiplayer {
         this.buffered.push(packet);
       }
     }));
-    this.sim = this.session.join(zone, w.spawn, net, (id) => {
-      if (this.ready && net.ids.has(id)) this.send(new Writer(Op.Use).u32(net.ids.get(id)!).finish());
+    this.sim = this.session.join(zone, w.spawn, net, (id, action) => {
+      if (this.ready && net.ids.has(id)) {
+        this.send(new Writer(Op.Use).u32(net.ids.get(id)!).str(action ?? '', 64).finish());
+      }
     });
     this.send(new Writer(Op.Ready).finish());
   }
@@ -386,6 +388,7 @@ export class Multiplayer {
         for (const packet of this.buffered) this.send(packet);
         this.buffered = [];
         this.session.loading = false;
+        this.character('view');
         this.session.notify();
         break;
       case Op.Node: {

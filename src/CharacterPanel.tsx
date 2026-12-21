@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type DragEvent } from 'react';
 import {
   Backpack,
   BicepsFlexed,
@@ -9,6 +9,7 @@ import {
   Crown,
   Diamond,
   Footprints,
+  GripVertical,
   Hand,
   Package,
   Shield,
@@ -18,15 +19,21 @@ import {
   X,
 } from 'lucide-react';
 import * as T from 'three';
+import { useRef } from 'react';
 import {
   parseCatalog,
   sourceFor,
   slots,
-  type Sheet,
   type ItemStack,
   type Verb,
   type Stats,
 } from './engine/gameplay/catalog';
+import {
+  HOTBAR_DRAG_MIME,
+  setActiveHotbarDrag,
+  type HotbarEntry,
+} from './engine/gameplay/hotbar';
+import { resolveIconUrl } from './resources/icons';
 import type { Session } from './engine/session';
 import type { EngineViewport } from './engine/viewport';
 import './character.css';
@@ -56,6 +63,17 @@ function bonuses(stats?: Stats) {
       {n} {name}
     </span>
   ));
+}
+
+function startHotbarDrag(e: DragEvent, entry: HotbarEntry) {
+  setActiveHotbarDrag({ entry });
+  e.dataTransfer.effectAllowed = 'copyMove';
+  e.dataTransfer.setData(HOTBAR_DRAG_MIME, JSON.stringify({ entry }));
+  e.dataTransfer.setData('text/plain', entry.id);
+}
+
+function endHotbarDrag() {
+  setActiveHotbarDrag(null);
 }
 
 function Preview({ view, model }: { view: EngineViewport; model: string }) {
@@ -94,15 +112,14 @@ function Preview({ view, model }: { view: EngineViewport; model: string }) {
 }
 
 export function CharacterPanel({ s, view }: { s: Session; view: EngineViewport }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [open, show] = useState(false);
-  const [local, set] = useState<Sheet>();
   const [chosen, pick] = useState('');
   const [powers, tab] = useState(false);
   const [preview, inspect] = useState(false);
   const [error, fail] = useState('');
-  const remote = s.remote,
-    sheet = remote ? remote.sheet : local;
+
+  const remote = s.remote;
+  const sheet = s.characterSheet;
   const source = sourceFor(s.active);
   const data = useMemo(() => parseCatalog(source), [source]);
   const items: ItemStack[] = Array.isArray(sheet?.items) ? sheet.items : [];
@@ -116,46 +133,61 @@ export function CharacterPanel({ s, view }: { s: Session; view: EngineViewport }
   const rarity = (item: ItemStack) => data.rarities[item.rarity ?? ''];
   const icon = (item: ItemStack) => {
     const key = data.items[item.id]?.icon ?? item.icon ?? '';
-    const url = s.active.library.images[key] ?? (/^\/items\/[\w.-]+$/.test(key) ? key : '');
+    const url = resolveIconUrl(key, s.active.library.images);
     return url ? <img alt="" src={url} draggable={false} /> : <Package />;
   };
+
   function request(verb: Verb = 'view', item?: ItemStack, power = '') {
-    const id = item ? String(item.index) : power,
-      uid = item?.uid ?? item?.id ?? '';
-    try {
-      if (verb !== 'view') fail('');
-      if (remote) remote.character(verb, id, uid);
-      else set(s.sim?.character('player:local', verb, id, uid));
-    } catch (e) {
-      fail(String(e));
-    }
+    if (verb !== 'view') fail('');
+    s.requestCharacter(verb, item, power);
   }
+
   useEffect(() => {
-    function start() {
-      if (dialog.current?.open || document.querySelector('dialog[open]')) return;
-      view.releaseInput();
-      fail('');
-      pick('');
-      inspect(false);
-      tab(false);
-      show(true);
-      request();
-      dialog.current?.showModal();
+    function toggle() {
+      if (document.querySelector('dialog[open]')) return;
+      show((prev) => {
+        const next = !prev;
+        if (next) {
+          view.releaseInput();
+          fail('');
+          pick('');
+          inspect(false);
+          s.refreshCharacter();
+        }
+        return next;
+      });
     }
-    s.addEventListener('character', start);
-    return () => s.removeEventListener('character', start);
-  }, [s, remote, view]);
+    s.addEventListener('character', toggle);
+    return () => s.removeEventListener('character', toggle);
+  }, [s, view]);
+
+  // Capture-phase Escape closes CharacterPanel before Pause Menu or Playtest exit.
   useEffect(() => {
     if (!open) return;
-    const timer = setInterval(() => request(), 1500);
-    return () => clearInterval(timer);
-  }, [open, remote, s]);
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      show(false);
+    }
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open]);
+
   useEffect(() => {
-    if (sheet?.error) fail(sheet.error);
-  }, [sheet]);
+    if (!open) return;
+    const timer = setInterval(() => s.refreshCharacter(), 1000);
+    return () => clearInterval(timer);
+  }, [open, s]);
+
+  useEffect(() => {
+    if (s.characterError) fail(s.characterError);
+    else if (sheet?.error) fail(sheet.error);
+  }, [s.characterError, sheet?.error]);
+
   function slot(item?: ItemStack, slotName?: (typeof slots)[number]) {
     const Outline = slotName ? outlines[slotName] : Package;
-    const title = item ? (item.name ?? item.id) : slotName ? label(slotName) : '';
+    const title = item ? `${item.name ?? item.id} — drag to hotbar` : slotName ? label(slotName) : '';
     const select = () => {
       if (!item) return;
       pick(identity(item));
@@ -163,14 +195,22 @@ export function CharacterPanel({ s, view }: { s: Session; view: EngineViewport }
       tab(false);
       fail('');
     };
+    const dragEntry: HotbarEntry | undefined = item
+      ? { kind: 'item', id: item.id, ...(item.uid ? { uid: item.uid } : {}) }
+      : undefined;
     return (
       <button
         type="button"
         className="gear-slot"
-        aria-label={title}
+        aria-label={item ? (item.name ?? item.id) : title}
         aria-pressed={!powers && !!item && item === selected}
         title={title}
         disabled={!item}
+        draggable={!!dragEntry}
+        onDragStart={(e) => {
+          if (dragEntry) startHotbarDrag(e, dragEntry);
+        }}
+        onDragEnd={endHotbarDrag}
         style={{ '--tint': item ? (rarity(item)?.color ?? '#969e9d') : '#545c5e' } as CSSProperties}
         onClick={select}
         onContextMenu={(e) => {
@@ -184,14 +224,15 @@ export function CharacterPanel({ s, view }: { s: Session; view: EngineViewport }
       </button>
     );
   }
+
+  if (!open) return null;
+
   return (
-    <dialog
-      ref={dialog}
-      className="char-dialog"
+    <section
+      role="dialog"
+      aria-modal="false"
       aria-label="Character"
-      onClose={() => {
-        if (!dialog.current?.open) show(false);
-      }}
+      className="char-dialog char-panel"
     >
       <header>
         <div className="crest">
@@ -201,84 +242,111 @@ export function CharacterPanel({ s, view }: { s: Session; view: EngineViewport }
           <small>{sheet?.class ? (data.classes[sheet.class]?.name ?? sheet.class) : 'Adventurer'}</small>
           <h2>{remote ? s.realm?.account : 'Character'}</h2>
         </div>
-        <button aria-label="Close character" onClick={() => dialog.current?.close()}>
+        <button aria-label="Close character" onClick={() => show(false)}>
           <X size={19} />
         </button>
       </header>
-      {open &&
-        (sheet?.items ? (
-          <div className="char-body">
-            <section className="char-left">
-              <h3>Equipment</h3>
-              <div className="char-doll">
-                {(
-                  [
-                    ['head', 'chest', 'mainHand', 'legs', 'feet'],
-                    ['neck', 'hands', 'offHand', 'ring', 'belt'],
-                  ] as const
-                ).map((side, i) => (
-                  <div key={i} className="gear-side">
-                    {side.map((k) => (
-                      <div key={k}>
-                        {slot(
-                          items.find((item) => item.equipped === k),
-                          k,
-                        )}
-                        <small>{label(k)}</small>
-                      </div>
-                    ))}
-                  </div>
-                ))}
-              </div>
-              <div className="char-stats">
-                {Object.entries(sheet.stats ?? {})
-                  .sort(([a], [b]) => a.localeCompare(b))
-                  .map(([name, n]) => (
-                    <div key={name}>
-                      {name}
-                      <strong>{n}</strong>
+      {sheet?.items ? (
+        <div className="char-body">
+          <section className="char-left">
+            <h3>Equipment</h3>
+            <div className="char-doll">
+              {(
+                [
+                  ['head', 'chest', 'mainHand', 'legs', 'feet'],
+                  ['neck', 'hands', 'offHand', 'ring', 'belt'],
+                ] as const
+              ).map((side, i) => (
+                <div key={i} className="gear-side">
+                  {side.map((k) => (
+                    <div key={k}>
+                      {slot(
+                        items.find((item) => item.equipped === k),
+                        k,
+                      )}
+                      <small>{label(k)}</small>
                     </div>
                   ))}
-              </div>
-              {Object.entries(sheet.active ?? {}).map(([key, t]) => (
-                <p key={key} className="buff">
-                  {data.effects[key]?.name ?? key} · {t}s
-                </p>
+                </div>
               ))}
-            </section>
-            <section className="char-right">
-              <nav>
-                <button aria-pressed={!powers} onClick={() => tab(false)}>
-                  <Backpack size={16} />
-                  Bag
-                </button>
-                <button aria-pressed={powers} onClick={() => tab(true)}>
-                  <BookOpen size={16} />
-                  Skills & feats
-                </button>
-                <span title="Capacity includes equipped gear">
-                  {items.length} / {sheet.capacity}
-                </span>
-              </nav>
-              {powers ? (
-                <div className="char-powers">
-                  {Object.entries(sheet.powers ?? {})
-                    .sort()
-                    .map(([id, sources]) => {
-                      const d = data.powers[id],
-                        cd = sheet.cooldowns?.[id];
-                      if (!d) return null;
-                      return (
-                        <article key={id}>
+            </div>
+            <div className="char-stats">
+              {Object.entries(sheet.stats ?? {})
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([name, n]) => (
+                  <div key={name}>
+                    {name}
+                    <strong>{n}</strong>
+                  </div>
+                ))}
+            </div>
+            {Object.entries(sheet.active ?? {}).map(([key, t]) => (
+              <p key={key} className="buff">
+                {data.effects[key]?.name ?? key} · {t}s
+              </p>
+            ))}
+          </section>
+          <section className="char-right">
+            <nav>
+              <button aria-pressed={!powers} onClick={() => tab(false)}>
+                <Backpack size={16} />
+                Bag
+              </button>
+              <button aria-pressed={powers} onClick={() => tab(true)}>
+                <BookOpen size={16} />
+                Skills & feats
+              </button>
+              <span title="Capacity includes equipped gear">
+                {items.length} / {sheet.capacity}
+              </span>
+            </nav>
+            {powers ? (
+              <div className="char-powers">
+                {Object.entries(sheet.powers ?? {})
+                  .sort()
+                  .map(([id, sources]) => {
+                    const d = data.powers[id];
+                    const cd = sheet.cooldowns?.[id];
+                    const toggledOn = !!sheet.toggles?.[id];
+                    if (!d) return null;
+                    const activatable = !!(d.effect || d.script || d.toggle);
+                    const powerIcon = resolveIconUrl(d.icon, s.active.library.images);
+                    return (
+                      <article
+                        key={id}
+                        draggable={activatable}
+                        className={activatable ? 'draggable' : undefined}
+                        title={activatable ? 'Drag to hotbar' : undefined}
+                        onDragStart={(e) => {
+                          if (activatable) startHotbarDrag(e, { kind: 'power', id });
+                        }}
+                        onDragEnd={endHotbarDrag}
+                      >
+                        <div className="char-power-lead">
+                          {activatable && (
+                            <span className="char-drag-grip" aria-hidden="true">
+                              <GripVertical size={14} />
+                            </span>
+                          )}
+                          {powerIcon && (
+                            <span className="char-power-icon">
+                              <img alt="" src={powerIcon} draggable={false} />
+                            </span>
+                          )}
                           <div>
-                            <small>{d.kind}</small>
+                            <small>
+                              {d.kind}
+                              {d.toggle ? ' · toggle' : ''}
+                              {toggledOn ? ' · active' : ''}
+                            </small>
                             <h4>{d.name ?? id}</h4>
                             <p>{d.description}</p>
                             <div className="char-bonus">
                               {bonuses(d.stats)}
                               {d.effect && (
                                 <span>
-                                  {data.effects[d.effect]?.name ?? d.effect} · {d.duration}s
+                                  {data.effects[d.effect]?.name ?? d.effect}
+                                  {d.duration ? ` · ${d.duration}s` : ''}
                                 </span>
                               )}
                             </div>
@@ -288,117 +356,123 @@ export function CharacterPanel({ s, view }: { s: Session; view: EngineViewport }
                                   const [kind, key] = src.split(':');
                                   return kind === 'class'
                                     ? (data.classes[key]?.name ?? key)
-                                    : kind === 'gear'
-                                      ? (items.find((i) => i.equipped === key)?.name ?? label(key))
-                                      : label(src);
+                                    : kind === 'npc'
+                                      ? (data.npcs[key]?.name ?? key)
+                                      : kind === 'gear'
+                                        ? (items.find((i) => i.equipped === key)?.name ?? label(key))
+                                        : kind === 'effect'
+                                          ? (data.effects[key]?.name ?? key)
+                                          : label(src);
                                 })
                                 .join(' · ')}
                             </p>
                           </div>
-                          {(d.effect || d.script) && (
-                            <button disabled={!!cd} onClick={() => request('activate', undefined, id)}>
-                              {cd ? cd + 's' : 'Activate'}
-                            </button>
-                          )}
-                        </article>
-                      );
-                    })}
-                  {!Object.keys(sheet.powers ?? {}).length && <p>No powers learned or equipped.</p>}
-                </div>
-              ) : (
-                <>
-                  <div className="bag-grid">
-                    {Array.from(
-                      { length: Math.max(bag.length, Math.min(1024, sheet.capacity)) },
-                      (_, i) => (
-                        <div key={i}>
-                          {i >= sheet.capacity - (items.length - bag.length) ? (
-                            <div className="gear-reserved" title="Reserved for worn gear" />
-                          ) : (
-                            slot(bag[i])
-                          )}
                         </div>
-                      ),
-                    )}
-                  </div>
-                  {selected ? (
-                    <div className="char-item" key={identity(selected)}>
-                      <div className="char-detail">
-                        {preview && definition.model ? (
-                          <Preview view={view} model={definition.model} />
+                        {activatable && (
+                          <button disabled={!!cd && !toggledOn} onClick={() => request('activate', undefined, id)}>
+                            {d.toggle ? (toggledOn ? 'Disable' : cd ? cd + 's' : 'Enable') : cd ? cd + 's' : 'Activate'}
+                          </button>
+                        )}
+                      </article>
+                    );
+                  })}
+                {!Object.keys(sheet.powers ?? {}).length && <p>No powers learned or equipped.</p>}
+              </div>
+            ) : (
+              <>
+                <div className="bag-grid">
+                  {Array.from(
+                    { length: Math.max(bag.length, Math.min(1024, sheet.capacity)) },
+                    (_, i) => (
+                      <div key={i}>
+                        {i >= sheet.capacity - (items.length - bag.length) ? (
+                          <div className="gear-reserved" title="Reserved for worn gear" />
                         ) : (
-                          <div className="char-icon">{icon(selected)}</div>
+                          slot(bag[i])
                         )}
-                        <div>
-                          <small style={{ color: rarity(selected)?.color }}>
-                            {[
-                              rarity(selected)?.name,
-                              selected.equipSlot ? label(selected.equipSlot) : 'Item',
-                              selected.equipped ? 'Equipped' : '',
-                            ]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </small>
-                          <h4>{selected.name ?? selected.id}</h4>
-                          <p>{selected.description}</p>
-                          <div className="char-bonus">
-                            {bonuses(definition.stats)}
-                            {Object.keys(selected.bonus ?? {}).length > 0 && (
-                              <span className="char-rolled">Roll {bonuses(selected.bonus)}</span>
-                            )}
-                          </div>
-                          {Array.isArray(selected.affixes) && !!selected.affixes.length && (
-                            <p>
-                              {selected.affixes.map((id) => data.effects[id]?.name ?? id).join(' · ')}
-                            </p>
-                          )}
-                          {definition.grants?.map((k) => (
-                            <button key={k} className="granted" onClick={() => tab(true)}>
-                              <Sparkles size={13} />
-                              {data.powers[k]?.name ?? k}
-                              <ChevronRight size={12} />
-                            </button>
-                          ))}
-                        </div>
                       </div>
-                      <footer>
-                        {selected.equipSlot && (
-                          <button
-                            className="primary"
-                            onClick={() => request(selected.equipped ? 'unequip' : 'equip', selected)}
-                          >
-                            {selected.equipped ? 'Unequip' : 'Equip'}
-                          </button>
-                        )}
-                        {selected.usable && (
-                          <button className="primary" onClick={() => request('use', selected)}>
-                            {definition.teaches ? 'Learn' : 'Use'}
-                          </button>
-                        )}
-                        {selected.alternate && (
-                          <button onClick={() => request('alternate', selected)}>
-                            Alternate · Right click
-                          </button>
-                        )}
-                        {definition.model && (
-                          <button onClick={() => inspect(!preview)}>
-                            <Box size={14} />
-                            {preview ? 'Icon' : 'View model'}
-                          </button>
-                        )}
-                      </footer>
-                    </div>
-                  ) : (
-                    <p>Your bag is empty.</p>
+                    ),
                   )}
-                </>
-              )}
-              {error && <p role="alert">{error}</p>}
-            </section>
-          </div>
-        ) : (
-          <p className="char-wait">{error || sheet?.error || 'Loading character…'}</p>
-        ))}
-    </dialog>
+                </div>
+                {selected ? (
+                  <div className="char-item" key={identity(selected)}>
+                    <div className="char-detail">
+                      {preview && definition.model ? (
+                        <Preview view={view} model={definition.model} />
+                      ) : (
+                        <div className="char-icon">{icon(selected)}</div>
+                      )}
+                      <div>
+                        <small style={{ color: rarity(selected)?.color }}>
+                          {[
+                            rarity(selected)?.name,
+                            selected.equipSlot ? label(selected.equipSlot) : 'Item',
+                            selected.equipped ? 'Equipped' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </small>
+                        <h4>{selected.name ?? selected.id}</h4>
+                        <p>{selected.description}</p>
+                        <div className="char-bonus">
+                          {bonuses(definition.stats)}
+                          {Object.keys(selected.bonus ?? {}).length > 0 && (
+                            <span className="char-rolled">Roll {bonuses(selected.bonus)}</span>
+                          )}
+                        </div>
+                        {Array.isArray(selected.effects) && !!selected.effects.length && (
+                          <p>
+                            {selected.effects.map((id) => data.effects[id]?.name ?? id).join(' · ')}
+                          </p>
+                        )}
+                        {definition.grants?.map((k) => (
+                          <button key={k} className="granted" onClick={() => tab(true)}>
+                            <Sparkles size={13} />
+                            {data.powers[k]?.name ?? k}
+                            <ChevronRight size={12} />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <footer>
+                      {selected.equipSlot && (
+                        <button
+                          className="primary"
+                          onClick={() => request(selected.equipped ? 'unequip' : 'equip', selected)}
+                        >
+                          {selected.equipped ? 'Unequip' : 'Equip'}
+                        </button>
+                      )}
+                      {selected.usable && (
+                        <button className="primary" onClick={() => request('use', selected)}>
+                          {definition.teaches ? 'Learn' : 'Use'}
+                        </button>
+                      )}
+                      {selected.alternate && (
+                        <button onClick={() => request('alternate', selected)}>
+                          Alternate · Right click
+                        </button>
+                      )}
+                      {definition.model && (
+                        <button onClick={() => inspect(!preview)}>
+                          <Box size={14} />
+                          {preview ? 'Icon' : 'View model'}
+                        </button>
+                      )}
+                    </footer>
+                  </div>
+                ) : (
+                  <p>Your bag is empty.</p>
+                )}
+              </>
+            )}
+            {error && <p role="alert">{error}</p>}
+            <p className="char-hint">Drag items or activatable skills onto the hotbar below.</p>
+          </section>
+        </div>
+      ) : (
+        <p className="char-wait">{error || sheet?.error || 'Loading character…'}</p>
+      )}
+    </section>
   );
 }

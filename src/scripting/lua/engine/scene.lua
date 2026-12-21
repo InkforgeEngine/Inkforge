@@ -190,6 +190,16 @@ local function ref(id, restricted)
     function e:SetAffordances(tbl)
         host("affordances_set", id, jsonEncode(sanitizeValue(tbl or {})))
     end
+    function e:GetInteractions()
+        return jsonDecode(host("get_interactions", id)) or {}
+    end
+    function e:SetInteractions(list)
+        return host("set_interactions", id, jsonEncode(sanitizeValue(list or {}))) == true
+    end
+    function e:GetNpcArchetype() return host("get_npc_archetype", id) end
+    function e:SetNpcArchetype(archetypeId)
+        return host("set_npc_archetype", id, archetypeId and tostring(archetypeId) or nil) == true
+    end
     function e:EnableAi(spec)
         return host("ai_enable", id, spec and jsonEncode(sanitizeValue(spec)) or nil) == true
     end
@@ -1250,6 +1260,11 @@ local commands = {
         local env = makeEnv(owner)
         character = env.require("core.Character")
         character.Configure(jsonDecode(raw), function() return host("epoch", "") end, function() return host("item_uid", "") end)
+    end,
+    npc_join = function(entityId, archetypeId)
+        if character and archetypeId then
+            character.Join("npc:" .. tostring(entityId), tostring(archetypeId))
+        end
     end,
     character = function(actor, verb, id, uid)
         if not character then return nil end

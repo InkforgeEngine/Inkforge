@@ -8,6 +8,7 @@ import { checkExternalNamespaces, discover, type Ref, type Transport } from './r
 import { browserCache, DownloadCache, type CacheStats } from './resources/cache';
 import { Modes, grants } from './engine/access';
 import { soundEngine } from './engine/audio';
+import { HotbarManager, browserHotbarBackend } from './engine/gameplay/hotbar';
 import { SettingManager, browserSettingsBackend, type ClientSettings } from './settingManager';
 import { MiB } from './resources/cache';
 import { parse } from 'yaml';
@@ -40,6 +41,22 @@ export async function loadSettings() {
   soundEngine.enabled = settings.gameplay.audioEnabled;
   await downloads.resize(settings.online.cacheLimitMiB * MiB).catch(() => undefined);
   return settings;
+}
+export const hotbarManager = new HotbarManager(
+  native
+    ? {
+        async load() {
+          const res = await (await native).run('hotbar.load');
+          return typeof res === 'string' ? res : null;
+        },
+        async save(text) {
+          await (await native).run('hotbar.save', { text });
+        },
+      }
+    : browserHotbarBackend(),
+);
+export async function loadHotbars() {
+  return hotbarManager.load();
 }
 export async function gatewayList() {
   const local = native ? await (await native).run('gateways') : null;

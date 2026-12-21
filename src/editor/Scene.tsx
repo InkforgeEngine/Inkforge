@@ -17,6 +17,7 @@ import {
   Unplug,
   X,
 } from 'lucide-react';
+import { parseCatalog, sourceFor } from '../engine/gameplay/catalog';
 import { entity, instantiate, transform, uid, type Entity, type Properties } from '../engine/scene';
 import type { Session } from '../engine/session';
 import { clamp } from '../engine/terrain';
@@ -25,6 +26,12 @@ import { Field, Num, nameFor, type Props } from './fields';
 import type { EngineViewport } from '../engine/viewport';
 import { uniqueKey } from './Markers';
 import { endDrag, getDrag, readDrag, startDrag } from './dnd';
+import {
+  assetPickerItems,
+  groupFromId,
+  ResourcePicker,
+  type PickerItem,
+} from './ResourcePicker';
 import { attachScriptToEntity, baseName } from './vfs';
 
 const isFolder = (e: Entity) =>
@@ -224,7 +231,7 @@ export function Tree({
   const renderIcon = (e: Entity, hasChildren: boolean) => {
     if (e.spawn !== undefined) return <MapPin className="icon-spawn" />;
     if (e.transfer !== undefined) return <ArrowRightLeft className="icon-transfer" />;
-    if (e.ai?.enabled) return <Bot />;
+    if (e.ai?.enabled || e.npc) return <Bot />;
     if (hasChildren || isFolder(e)) return <Folder />;
     return <Box />;
   };
@@ -640,45 +647,41 @@ function EntityPicker({
   set,
   parent = false,
 }: Props & { label: string; value?: string; set: (id: string) => void; parent?: boolean }) {
-  const [filter, search] = useState('');
-  const nameCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const e of s.zone.entities) counts.set(e.name, (counts.get(e.name) ?? 0) + 1);
-    return counts;
-  }, [s.zone.entities]);
-  const all = s.zone.entities.filter(
-    (e) =>
-      (!parent || e.id !== s.selected) &&
-      (!filter || e.name.toLowerCase().includes(filter.toLowerCase())),
-  );
-  const options = all.slice(0, 100);
-  if (value && !options.find((e) => e.id === value) && s.scene.nodes.has(value))
-    options.push(s.scene.nodes.get(value)!);
+  const items = useMemo<PickerItem[]>(() => {
+    const out: PickerItem[] = [];
+    for (const e of s.zone.entities) {
+      if (parent && e.id === s.selected) continue;
+      const parentName = e.parent ? s.scene.nodes.get(e.parent)?.name : undefined;
+      const badge = e.spawn
+        ? 'spawn'
+        : e.transfer
+          ? 'transfer'
+          : e.npc || e.ai?.enabled
+            ? 'NPC'
+            : e.mesh
+              ? 'mesh'
+              : 'group';
+      out.push({
+        id: e.id,
+        name: e.name,
+        subtitle: parentName ? `${parentName} / ${e.id.slice(0, 6)}` : e.id.slice(0, 8),
+        group: badge,
+        badge,
+        searchText: `${e.name} ${e.id} ${parentName ?? ''} ${e.spawn ?? ''} ${e.npc ?? ''}`,
+      });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  }, [s.zone.entities, s.scene.nodes, parent, s.selected]);
+
   return (
-    <>
-      {s.zone.entities.length > 100 && (
-        <input
-          type="search"
-          placeholder={'Filter ' + label.toLowerCase() + 's'}
-          value={filter}
-          onChange={(e) => search(e.target.value)}
-        />
-      )}
-      <label>
-        {label}
-        <select value={value ?? ''} onChange={(e) => set(e.target.value)}>
-          <option value="">{parent ? 'Scene root' : 'Choose…'}</option>
-          {options.map((e) => (
-            <option key={e.id} value={e.id}>
-              {(nameCounts.get(e.name) ?? 0) > 1 ? `${e.name} · ${e.id.slice(0, 4)}` : e.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      {all.length > 100 && (
-        <p className="field-hint">Showing 100 of {all.length} — filter to narrow.</p>
-      )}
-    </>
+    <ResourcePicker
+      compact
+      label={label}
+      value={value || undefined}
+      placeholder={parent ? 'Scene root' : 'Choose entity…'}
+      items={items}
+      onChange={(next) => set(next ?? '')}
+    />
   );
 }
 
@@ -714,6 +717,21 @@ export function Attachments({
     [method, setMethod] = useState('OnSignal'),
     [target, setTarget] = useState('');
   const attached = new Set(e.scripts.map((a) => a.script));
+  const scriptItems = useMemo<PickerItem[]>(
+    () =>
+      Object.entries(s.zone.scripts)
+        .filter(([, sc]) => (sc.kind ?? 'behaviour') === 'behaviour')
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, sc]) => ({
+          id: k,
+          name: baseName(k),
+          subtitle: k,
+          group: groupFromId(k, 'root'),
+          badge: sc.audience ?? 'client',
+          disabled: attached.has(k),
+        })),
+    [s.zone.scripts, e.scripts],
+  );
   return (
     <fieldset disabled={!s.access.can('editor.scripts')}>
       <h3>Behaviours</h3>
@@ -745,20 +763,26 @@ export function Attachments({
           />
         </div>
       ))}
-      <select
-        aria-label="Attach script"
-        value=""
-        onChange={(evt) => s.edit({ scripts: [...e.scripts, { script: evt.target.value, props: {} }] })}
-      >
-        <option value="" disabled>
-          + Attach Lua script
-        </option>
-        {Object.keys(s.zone.scripts).map((k) => (
-          <option key={k} value={k} disabled={attached.has(k)}>
-            {k}
-          </option>
-        ))}
-      </select>
+      <ResourcePicker
+        compact
+        title="Attach Lua behaviour"
+        items={scriptItems}
+        emptyText="No behaviour scripts yet. Create one in Lua."
+        onChange={(scriptKey) => {
+          if (scriptKey) s.edit({ scripts: [...e.scripts, { script: scriptKey, props: {} }] });
+        }}
+        renderTrigger={({ open }) => (
+          <button
+            type="button"
+            className="wide"
+            disabled={!s.access.can('editor.scripts')}
+            onClick={open}
+          >
+            <Plus />
+            Attach Lua behaviour
+          </button>
+        )}
+      />
       <h3>Signals</h3>
       {e.wires.map((w, i) => (
         <div className="row" key={`${w.signal}-${w.target}-${w.method}-${i}`}>
@@ -793,9 +817,21 @@ export function Inspector({
   s,
   focus,
   onOpenScript,
-}: Props & { focus: () => void; onOpenScript?: (scriptId: string) => void }) {
+  onOpenRpgNpc,
+}: Props & {
+  focus: () => void;
+  onOpenScript?: (scriptId: string) => void;
+  onOpenRpgNpc?: (archetypeId: string) => void;
+}) {
   const [zones, setZones] = useState<{ name: string; id: string }[]>([]);
   const [dropActive, setDropActive] = useState(false);
+  const rpgCatalog = useMemo(() => {
+    try {
+      return parseCatalog(sourceFor(s.zone));
+    } catch {
+      return undefined;
+    }
+  }, [s.zone.rpg, s.zone.metadata.project]);
   useEffect(() => {
     storage.list().then(setZones).catch(() => {});
   }, [s.zone.id, s.saved]);
@@ -807,6 +843,8 @@ export function Inspector({
         <p>Select an entity in the scene or hierarchy to edit its components.</p>
       </>
     );
+  const npcArchetype = e.npc ? rpgCatalog?.npcs[e.npc] : undefined;
+  const archetypeHasAi = !!npcArchetype?.ai?.enabled;
   const tryEdit = (fn: () => void) => {
     try {
       fn();
@@ -942,18 +980,14 @@ export function Inspector({
         Snap to ground
       </button>
       <h3>Components</h3>
-      <label>
-        Mesh
-        <select
-          value={e.mesh ?? ''}
-          onChange={(ev) => tryEdit(() => s.edit({ mesh: ev.target.value || undefined }))}
-        >
-          <option value="">None</option>
-          {Object.keys(s.zone.assets).map((k) => (
-            <option key={k}>{k}</option>
-          ))}
-        </select>
-      </label>
+      <ResourcePicker
+        compact
+        label="Mesh"
+        value={e.mesh}
+        placeholder="None"
+        items={assetPickerItems(s.zone.assets)}
+        onChange={(mesh) => tryEdit(() => s.edit({ mesh }))}
+      />
       {e.mesh && s.zone.assets[e.mesh]?.kind === 'yam' && (
         <Field label="Clip" value={e.clip ?? ''} set={(clip) => tryEdit(() => s.edit({ clip }))} />
       )}
@@ -1054,28 +1088,26 @@ export function Inspector({
             value={e.transfer.key}
             set={(key) => tryEdit(() => s.edit({ transfer: { ...e.transfer!, key: key.trim() } }))}
           />
-          <label>
-            Destination zone
-            <select
-              aria-label="Destination zone"
-              value={e.transfer.zone}
-              onChange={(ev) =>
-                tryEdit(() => s.edit({ transfer: { ...e.transfer!, zone: ev.target.value } }))
-              }
-            >
-              <option value={s.zone.id}>This zone</option>
-              {zones
+          <ResourcePicker
+            compact
+            label="Destination zone"
+            value={e.transfer.zone}
+            clearable={false}
+            items={[
+              { id: s.zone.id, name: `${s.zone.name} (this zone)`, subtitle: s.zone.id, group: 'Current' },
+              ...zones
                 .filter((item) => item.id !== s.zone.id)
-                .map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              {e.transfer.zone !== s.zone.id && !zones.some((item) => item.id === e.transfer!.zone) && (
-                <option value={e.transfer.zone}>{e.transfer.zone}</option>
-              )}
-            </select>
-          </label>
+                .map((item) => ({
+                  id: item.id,
+                  name: item.name,
+                  subtitle: item.id,
+                  group: 'Zones',
+                })),
+            ]}
+            onChange={(next) => {
+              if (next) tryEdit(() => s.edit({ transfer: { ...e.transfer!, zone: next } }));
+            }}
+          />
           <Field
             label="Target spawn"
             value={e.transfer.spawn ?? ''}
@@ -1087,6 +1119,118 @@ export function Inspector({
       )}
       <Attachments s={s} e={e} onOpenScript={onOpenScript} />
       <h3>Gameplay &amp; AI</h3>
+      <div className="component-box">
+        <ResourcePicker
+          compact
+          label="NPC Archetype"
+          value={e.npc}
+          placeholder="None"
+          items={Object.entries(rpgCatalog?.npcs ?? {})
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([archId, arch]) => ({
+              id: archId,
+              name: arch.name ?? archId,
+              subtitle: [
+                archId,
+                arch.class ? (rpgCatalog?.classes[arch.class]?.name ?? arch.class) : null,
+              ]
+                .filter(Boolean)
+                .join(' · '),
+              group: arch.ai?.enabled ? arch.ai.role ?? 'AI' : 'Static',
+              badge: arch.ai?.enabled ? 'AI' : undefined,
+            }))}
+          onChange={(npc) => tryEdit(() => s.edit({ npc }))}
+        />
+        {e.npc && (
+          <div className="row" style={{ flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+            {npcArchetype && (
+              <small style={{ color: 'var(--muted)', flex: '1 1 auto' }}>
+                {[
+                  npcArchetype.class ? rpgCatalog?.classes[npcArchetype.class]?.name ?? npcArchetype.class : null,
+                  npcArchetype.ai?.enabled ? `AI: ${npcArchetype.ai.role ?? 'enabled'}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || 'Profile assigned'}
+              </small>
+            )}
+            {onOpenRpgNpc && npcArchetype && (
+              <button type="button" onClick={() => onOpenRpgNpc(e.npc!)}>
+                Edit archetype
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      <div className="component-box">
+        <div className="row">
+          <span>Interactions</span>
+        </div>
+        {(e.interactions ?? []).map((act, idx) => (
+          <div className="row" key={`${act.id}:${idx}`} style={{ gap: 4 }}>
+            <input
+              type="text"
+              aria-label="Interaction action ID"
+              placeholder="id"
+              defaultValue={act.id}
+              style={{ width: '42%' }}
+              onBlur={(ev) => {
+                const id = ev.target.value.trim();
+                if (!id || id === act.id) return;
+                const next = (e.interactions ?? []).map((item, i) =>
+                  i === idx ? { ...item, id } : item,
+                );
+                tryEdit(() => s.edit({ interactions: next }));
+              }}
+            />
+            <input
+              type="text"
+              aria-label="Interaction label"
+              placeholder="Label"
+              defaultValue={act.label}
+              style={{ flex: 1 }}
+              onBlur={(ev) => {
+                const label = ev.target.value.trim();
+                if (!label || label === act.label) return;
+                const next = (e.interactions ?? []).map((item, i) =>
+                  i === idx ? { ...item, label } : item,
+                );
+                tryEdit(() => s.edit({ interactions: next }));
+              }}
+            />
+            <button
+              type="button"
+              title="Remove interaction"
+              onClick={() => {
+                const next = (e.interactions ?? []).filter((_, i) => i !== idx);
+                tryEdit(() => s.edit({ interactions: next.length ? next : undefined }));
+              }}
+            >
+              <X />
+            </button>
+          </div>
+        ))}
+        <div className="row">
+          <button
+            type="button"
+            onClick={() => {
+              const existing = e.interactions ?? [];
+              let n = existing.length + 1;
+              let nextId = `action_${n}`;
+              while (existing.some((a) => a.id === nextId)) nextId = `action_${++n}`;
+              tryEdit(() =>
+                s.edit({
+                  interactions: [...existing, { id: nextId, label: 'Interact' }],
+                  interactive: true,
+                }),
+              );
+            }}
+          >
+            <Plus />
+            Add action
+          </button>
+        </div>
+      </div>
+
       <div className="component-box">
         <div className="row">
           <span>Tags</span>
@@ -1189,14 +1333,14 @@ export function Inspector({
             }
           >
             <Plus />
-            NPC AI
+            {archetypeHasAi ? 'Override NPC AI' : 'NPC AI'}
           </button>
         </div>
       ) : (
         <div className="component-box">
           <div className="row">
             <Bot />
-            <span>NPC AI</span>
+            <span>{archetypeHasAi ? 'NPC AI overrides' : 'NPC AI'}</span>
             <button
               type="button"
               className="end"

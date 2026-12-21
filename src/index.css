@@ -170,10 +170,10 @@ kbd {
   height: 16px;
 }
 .toast {
-  bottom: 68px;
+  bottom: 112px;
   padding: 11px 18px;
   white-space: normal;
-  z-index: 15;
+  z-index: 22;
 }
 .maintenance-banner {
   position: absolute;

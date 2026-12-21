@@ -1,4 +1,4 @@
-// Starter definitions for Amberwind, including older saves that predate the RPG editor.
+// Starter RPG definitions for Amberwind Vale.
 export const valeRpg = `player:
   class: warden
   items: { duskblade: 1, helm: 1, pilgrim: 1, shield: 1, pendant: 1, boots: 1, ember: 5, tome: 1, shard: 12 }
@@ -8,7 +8,42 @@ classes:
     name: Warden
     stats: { Vitality: 14, Might: 8, Agility: 6, Guard: 2 }
     grants: [resolve, brace]
-npcs: {}
+npcs:
+  vale_guard:
+    name: Vale Guard
+    description: Watchful patrol protecting the crossroads.
+    class: warden
+    stats: { Guard: 2 }
+    grants: [resolve]
+    items: { duskblade: 1, helm: 1, shield: 1 }
+    equip: [duskblade, helm, shield]
+    ai:
+      enabled: true
+      role: guard
+      dialogueRole: guard
+      sightRadius: 22
+      hearingRadius: 30
+      moveSpeed: 3.4
+      decisionCooldown: 1.8
+      useBuiltInLocomotion: true
+      traitBiases: { courage: 20, patience: 10 }
+  wandering_merchant:
+    name: Wandering Merchant
+    description: Traveling trader carrying tonics and curios.
+    class: warden
+    stats: { Insight: 4 }
+    items: { pilgrim: 1, ember: 3 }
+    equip: [pilgrim]
+    ai:
+      enabled: true
+      role: merchant
+      dialogueRole: merchant
+      sightRadius: 16
+      hearingRadius: 24
+      moveSpeed: 2.8
+      decisionCooldown: 2.2
+      useBuiltInLocomotion: true
+      traitBiases: { greed: 15, teamwork: 15 }
 rarities:
   common: { name: Common, color: "#b5bdc7", weight: 60, rolls: 0 }
   rare: { name: Rare, color: "#69bbeb", weight: 30, rolls: 1 }
@@ -47,42 +82,42 @@ items:
   duskblade:
     name: Duskblade
     description: A light, single-edged sword tempered in the west forge.
-    icon: /items/sword.svg
+    icon: engine:icons/sword
     equipSlot: mainHand
     stats: { Might: 5 }
     rarities: [rare, epic]
-    affixes: [keen, fleet]
+    effects: [keen, fleet]
     grants: [step]
   helm:
     name: Warden Helm
-    icon: /items/helm.svg
+    icon: engine:icons/helm
     equipSlot: head
     stats: { Guard: 2 }
   pilgrim:
     name: Pilgrim Coat
-    icon: /items/coat.svg
+    icon: engine:icons/coat
     equipSlot: chest
     stats: { Guard: 3 }
   shield:
     name: Briar Shield
-    icon: /items/shield.svg
+    icon: engine:icons/shield
     equipSlot: offHand
     stats: { Guard: 4 }
   pendant:
     name: Sunstone
-    icon: /items/pendant.svg
+    icon: engine:icons/pendant
     equipSlot: neck
     stats: { Vitality: 2 }
     rarities: [rare]
-    affixes: [keen]
+    effects: [keen]
   boots:
     name: Trail Boots
-    icon: /items/boots.svg
+    icon: engine:icons/boots
     equipSlot: feet
     stats: { Agility: 2 }
   ember:
     name: Ember Tonic
-    icon: /items/potion.svg
+    icon: engine:icons/potion
     description: Fortifies your guard for 20 seconds.
     maxStack: 10
     effect: fortified
@@ -90,13 +125,13 @@ items:
     consume: true
   tome:
     name: Book of Runes
-    icon: /items/tome.svg
+    icon: engine:icons/tome
     description: Read to learn the Lorekeeper feat permanently.
     teaches: lore
     consume: true
   shard:
     name: Amber Shard
-    icon: /items/shard.svg
+    icon: engine:icons/shard
     description: A warm crystal used in local crafts.
     model: beacon
     maxStack: 64

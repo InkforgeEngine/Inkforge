@@ -64,15 +64,16 @@ export async function exerciseRealm(s: Session, realm: string, studio: boolean, 
     .querySelector('canvas')!
     .dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', bubbles: true }));
   await wait('Private inventory', () =>
-    document.querySelector('.char-dialog[open] button[aria-label="Book of Runes"]'),
+    document.querySelector('.char-panel button[aria-label="Book of Runes"]'),
   );
-  document.querySelector<HTMLButtonElement>('.char-dialog button[aria-label="Book of Runes"]')!.click();
-  await wait('Learn action', () => document.querySelector('.char-dialog footer .primary'));
-  document.querySelector<HTMLButtonElement>('.char-dialog footer .primary')!.click();
+  document.querySelector<HTMLButtonElement>('.char-panel button[aria-label="Book of Runes"]')!.click();
+  await wait('Learn action', () => document.querySelector('.char-panel footer .primary'));
+  document.querySelector<HTMLButtonElement>('.char-panel footer .primary')!.click();
   await wait('Learned power', () => s.remote?.sheet?.powers.lore?.includes('earned'));
-  document.querySelector<HTMLDialogElement>('.char-dialog')!.close();
+  document.querySelector<HTMLButtonElement>('.char-panel button[aria-label="Close character"]')!.click();
   const signal = () => s.active.entities.find((e) => e.name === 'West signal')?.active;
   if (!studio) {
+    await wait('Interaction prompt', () => document.querySelector('.interact-popup'));
     const canvas = document.querySelector('canvas')!;
     for (const type of ['keydown', 'keyup'])
       canvas.dispatchEvent(new KeyboardEvent(type, { bubbles: true, key: 'e', code: 'KeyE' }));
