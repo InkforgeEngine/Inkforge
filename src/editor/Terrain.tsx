@@ -17,7 +17,7 @@ import { surfaceRole } from '../engine/materials';
 import { buildTerrain } from './generate';
 import { settings, type Settings } from '../engine/generator';
 import { decode, makeZone } from '../engine/world';
-import { storage } from '../host';
+import { hydrateZoneLibraries, storage } from '../host';
 import { Field, Num, Range, UploadFiles, type Props } from './fields';
 import type { EngineViewport } from '../engine/viewport';
 import { entity } from '../engine/scene';
@@ -115,6 +115,7 @@ function SharedLibrariesSection({ s }: { s: Props['s'] }) {
             onClick={() => {
               const next = refs.filter((r) => r !== id);
               s.change('libraryRefs', next.length ? next : undefined, 'editor.scripts');
+              void hydrateZoneLibraries(s.zone, s.resources).then(() => s.notify());
             }}
           >
             <X />
@@ -142,6 +143,7 @@ function SharedLibrariesSection({ s }: { s: Props['s'] }) {
             if (!pick) return;
             s.change('libraryRefs', [...refs, pick], 'editor.scripts');
             setPick('');
+            void hydrateZoneLibraries(s.zone, s.resources).then(() => s.notify());
           }}
         >
           <Plus />

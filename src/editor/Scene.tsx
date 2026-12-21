@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { parseCatalog, sourceFor } from '../engine/gameplay/catalog';
+import { effectiveZone, librariesFor } from '../engine/gameplay/library';
 import { entity, instantiate, transform, uid, type Entity, type Properties } from '../engine/scene';
 import type { Session } from '../engine/session';
 import { clamp } from '../engine/terrain';
@@ -825,13 +826,14 @@ export function Inspector({
 }) {
   const [zones, setZones] = useState<{ name: string; id: string }[]>([]);
   const [dropActive, setDropActive] = useState(false);
+  const zoneLibs = librariesFor(s.zone);
   const rpgCatalog = useMemo(() => {
     try {
-      return parseCatalog(sourceFor(s.zone));
+      return parseCatalog(sourceFor(effectiveZone(s.zone)));
     } catch {
       return undefined;
     }
-  }, [s.zone.rpg, s.zone.metadata.project]);
+  }, [s.zone, s.zone.rpg, s.zone.metadata.project, s.zone.libraryRefs, zoneLibs]);
   useEffect(() => {
     storage.list().then(setZones).catch(() => {});
   }, [s.zone.id, s.saved]);

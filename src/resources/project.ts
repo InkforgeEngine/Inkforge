@@ -4,6 +4,7 @@ import { readMaterials, rectangle, type Surface } from '../engine/materials';
 import { SceneData, type Prefab, type Script } from '../engine/scene';
 import { decode, encode, type Zone, type Asset } from '../engine/world';
 import {
+  loadLibraryRefs,
   parseLibrary,
   rememberLibraries,
   resolvePackLibrary,
@@ -41,6 +42,10 @@ export function projectZones(ids: string[], read: (id: string) => Promise<Blob>)
 export async function loadZone(resources: Resources, id: string) {
   const zone = await decode(await resources.read(zoneId(id)));
   if (zone.id !== id) throw Error('Unexpected zone ID ' + zone.id);
+  if (zone.libraryRefs?.length) {
+    const libs = await loadLibraryRefs([resources], zone.libraryRefs, (msg) => console.warn(msg));
+    if (libs.length) rememberLibraries(zone, libs);
+  }
   return zone;
 }
 /**

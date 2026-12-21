@@ -1,4 +1,5 @@
 import { parseCatalog } from './gameplay/catalog';
+import { librariesFor, rememberLibraries } from './gameplay/library';
 import { Terrain, defaults, type Point, type Grid, HOLE } from './terrain';
 import { settings, generate, type Settings } from './generator';
 import { entity, type Entity, type Prefab, type Script, SceneData, uid } from './scene';
@@ -116,9 +117,12 @@ export function makeZone(
     library: structuredClone(library),
   };
 }
-export function instance(zone: Zone) {
+export function instance(zone: Zone): Zone {
   const { terrain, ...rest } = zone;
-  return { ...structuredClone(rest), terrain: terrain.clone() };
+  const copy: Zone = { ...structuredClone(rest), terrain: terrain.clone() };
+  const libs = librariesFor(zone);
+  if (libs?.length) rememberLibraries(copy, libs);
+  return copy;
 }
 type Packed = Partial<Entity> & Pick<Entity, 'id'>;
 function compact(e: Entity, prefabs: Zone['prefabs']): Packed {

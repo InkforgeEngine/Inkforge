@@ -85,7 +85,8 @@ export type Sheet = {
 };
 export const verbs = ['view', 'equip', 'unequip', 'use', 'alternate', 'activate'] as const;
 export type Verb = (typeof verbs)[number];
-export const sourceFor = (zone: Zone) => zone.rpg ?? (zone.metadata.project === 'vale' ? valeRpg : '{}');
+export const sourceFor = (zone: Zone) =>
+  zone.rpg ?? (zone.libraryRefs?.length ? '{}' : zone.metadata.project === 'vale' ? valeRpg : '{}');
 
 const TRAIT_KEYS = ['greed', 'curiosity', 'industrious', 'courage', 'patience', 'teamwork'] as const;
 

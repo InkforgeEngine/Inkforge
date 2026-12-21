@@ -386,8 +386,8 @@ export function libraryResourceText(lib: GameLibrary) {
 }
 
 type Readable = {
-  describe(id: string): unknown;
-  read(id: string): Promise<Blob>;
+  describe(id: `${string}:${string}`): unknown;
+  read(id: `${string}:${string}`): Promise<Blob>;
 };
 
 /** Resolve library refs. A missing or unreadable ref is logged and skipped. */
@@ -398,16 +398,17 @@ export async function loadLibraryRefs(
 ): Promise<GameLibrary[]> {
   const out: GameLibrary[] = [];
   for (const id of refs ?? []) {
-    if (typeof id !== 'string' || !id) {
-      log('Library ref missing: empty id');
+    if (typeof id !== 'string' || !id || !id.includes(':')) {
+      log('Library ref missing or invalid: ' + id);
       continue;
     }
+    const rid = id as `${string}:${string}`;
     let blob: Blob | undefined;
     let last = 'not mounted';
     for (const resolver of resolvers) {
       try {
-        resolver.describe(id);
-        blob = await resolver.read(id);
+        resolver.describe(rid);
+        blob = await resolver.read(rid);
         break;
       } catch (err) {
         last = (err as Error).message;
@@ -429,11 +430,17 @@ export async function loadLibraryRefs(
 const prepared = new WeakMap<Zone, GameLibrary[]>();
 
 export function rememberLibraries(zone: Zone, libraries: GameLibrary[]) {
-  prepared.set(zone, libraries);
+  if (libraries.length) prepared.set(zone, libraries);
+  else prepared.delete(zone);
 }
 
 export function librariesFor(zone: Zone) {
   return prepared.get(zone);
+}
+
+export function effectiveZone(zone: Zone): Zone {
+  const libs = librariesFor(zone);
+  return libs?.length ? applyLibraries(zone, libs) : zone;
 }
 
 /** Definitions referenced by saved data that are no longer in the merged catalog. */

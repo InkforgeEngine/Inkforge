@@ -28,6 +28,7 @@ import {
   type Verb,
   type Stats,
 } from './engine/gameplay/catalog';
+import { effectiveZone, librariesFor } from './engine/gameplay/library';
 import {
   HOTBAR_DRAG_MIME,
   setActiveHotbarDrag,
@@ -120,7 +121,9 @@ export function CharacterPanel({ s, view }: { s: Session; view: EngineViewport }
 
   const remote = s.remote;
   const sheet = s.characterSheet;
-  const source = sourceFor(s.active);
+  const libs = librariesFor(s.active);
+  const eff = useMemo(() => effectiveZone(s.active), [s.active, libs]);
+  const source = sourceFor(eff);
   const data = useMemo(() => parseCatalog(source), [source]);
   const items: ItemStack[] = Array.isArray(sheet?.items) ? sheet.items : [];
   const bag = items.filter((i) => !i.equipped);

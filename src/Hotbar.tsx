@@ -15,6 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { parseCatalog, sourceFor } from './engine/gameplay/catalog';
+import { effectiveZone, librariesFor } from './engine/gameplay/library';
 import {
   CONSUMABLE_SLOT_START,
   HOTBAR_CODES,
@@ -64,7 +65,9 @@ export function Hotbar({ s }: { s: Session }) {
   const droppedInside = useRef(false);
 
   const zone = s.active;
-  const source = sourceFor(zone);
+  const libs = librariesFor(zone);
+  const eff = useMemo(() => effectiveZone(zone), [zone, libs]);
+  const source = sourceFor(eff);
   const catalog = useMemo(() => parseCatalog(source), [source]);
   const sheet = s.characterSheet;
   const profileKey = s.realm

@@ -1,8 +1,9 @@
 .rpg-editor {
   flex: 1;
   min-width: 0;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   background: #171a20;
 }
 
@@ -31,6 +32,7 @@
 }
 
 .rpg-tabs {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -80,6 +82,8 @@
 }
 
 .rpg-workspace {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
   padding: 20px clamp(16px, 3vw, 40px);
   container-type: inline-size;
@@ -1767,6 +1771,7 @@
 
 /* ---------- Shared library scope bar & Narrative tabs ---------- */
 .rpg-scope-bar {
+  flex: 0 0 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1812,6 +1817,7 @@
   border: 1px solid #38bdf838;
 }
 .rpg-warn {
+  flex: 0 0 auto;
   margin: 0;
   padding: 6px 14px;
   font-size: 12px;

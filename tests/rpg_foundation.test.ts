@@ -5,18 +5,23 @@ import { ENGINE_INFO } from '../src/config';
 import type { EngineGlobals, EngineEvents } from '../src/scripting/runtime';
 import { createLuaBridge, jsonBindings } from 'webluabridge';
 import { Simulation } from '../src/engine/simulation';
-import { decode, makeZone } from '../src/engine/world';
+import { decode, instance, makeZone } from '../src/engine/world';
 import { entity } from '../src/engine/scene';
 import { readMaterials } from '../src/engine/materials';
+import { parseCatalog, sourceFor } from '../src/engine/gameplay/catalog';
 import { PlayerDataStore } from '../src/engine/gameplay/playerData';
 import {
   applyLibraries,
   clientLibrary,
+  effectiveZone,
+  librariesFor,
   parseLibrary,
   rememberLibraries,
   type DialogueView,
   type JournalView,
 } from '../src/engine/gameplay/library';
+import { loadZone, projectZones } from '../src/resources/project';
+import { Resources } from '../src/resources/resolver';
 import {
   captureLocalDocument,
   emptyPlayerDataDocument,
@@ -388,6 +393,55 @@ describe('Authored Vale questline end-to-end across two regions', () => {
     millSim.dialogueChoose('player:local', 'show_seal');
     expect(state.journal.find((j) => j.id === 'mill_road')?.state).toBe('complete');
     millSim.dispose();
+    bridge.close();
+  });
+
+  test('offline loadZone hydrates shared libraries, instance preserves them, and sourceFor skips legacy valeRpg', async () => {
+    const res = new Resources();
+    res.mount(await openDirectoryPack('public/packs/vale', { allowServer: true }));
+    const bytes = readFileSync('public/starter.inkforge');
+    const decoded = await decode(new Blob([bytes]));
+    res.mount(
+      projectZones([decoded.id], async () => new Blob([bytes])),
+      { editable: true },
+    );
+
+    const amber = await loadZone(res, decoded.id);
+    expect(amber.libraryRefs).toContain('vale:shared/library');
+    expect(librariesFor(amber)?.length).toBeGreaterThan(0);
+
+    // Local override layer stays empty instead of leaking legacy hardcoded valeRpg.
+    expect(sourceFor(amber)).toBe('{}');
+
+    // Effective merged zone exposes the full shared library catalog.
+    const effCat = parseCatalog(sourceFor(effectiveZone(amber)));
+    expect(Object.keys(effCat.items).length).toBe(11);
+    expect(Object.keys(effCat.npcs).sort()).toEqual([
+      'briar_wolf',
+      'old_miller',
+      'vale_guard',
+      'wandering_merchant',
+      'warden_mira',
+    ]);
+
+    // Cloning via instance() preserves remembered libraries so Simulation loads shared scripts.
+    const cloned = instance(amber);
+    expect(librariesFor(cloned)?.length).toBe(librariesFor(amber)?.length);
+
+    const logs: string[] = [];
+    const { bridge, clock } = await makeBridge();
+    const sim = new Simulation(cloned, bridge, sceneLua, (s) => logs.push(s), undefined, {
+      side: 'standalone',
+      clock,
+      stdlibModules,
+      playerData: new PlayerDataStore(),
+    });
+    sim.update(0.05);
+    const missingLogs = logs.filter((l) => l.includes('Missing '));
+    expect(missingLogs).toEqual([]);
+    expect(sim.zone.scripts['vale_mira']).toBeDefined();
+    expect(sim.zone.scripts['vale_encounter_trigger']).toBeDefined();
+    sim.dispose();
     bridge.close();
   });
 });

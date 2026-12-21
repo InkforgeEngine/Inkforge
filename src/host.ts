@@ -7,7 +7,7 @@ import {
   cachePlayerData,
   registerPlayerDataBackend,
 } from './engine/gameplay/localPlayerData';
-import { parseLibrary, type GameLibrary } from './engine/gameplay/library';
+import { parseLibrary, rememberLibraries, type GameLibrary } from './engine/gameplay/library';
 import { foundation } from './resources/foundation';
 import { checkExternalNamespaces, discover, type Ref, type Transport } from './resources/catalog';
 import { browserCache, DownloadCache, type CacheStats } from './resources/cache';
@@ -154,6 +154,31 @@ async function bundledData(id: string) {
   if (!r.ok) throw Error('Cannot load ' + file);
   return r.blob();
 }
+export async function hydrateZoneLibraries(zone: Zone, res: Resources = resources): Promise<GameLibrary[]> {
+  if (!zone.libraryRefs?.length) {
+    rememberLibraries(zone, []);
+    return [];
+  }
+  const libs: GameLibrary[] = [];
+  for (const ref of zone.libraryRefs) {
+    if (typeof ref !== 'string' || !ref) continue;
+    let lib = await storage.loadLibrary(ref);
+    if (!lib) {
+      const desc = res.list('library').find((d) => d.id === ref);
+      if (desc) {
+        try {
+          lib = parseLibrary(await (await res.read(desc)).text());
+        } catch (err) {
+          console.warn('Library ' + ref + ' invalid:', err);
+        }
+      }
+    }
+    if (lib) libs.push(lib);
+    else console.warn('Library ' + ref + ' unavailable');
+  }
+  rememberLibraries(zone, libs);
+  return libs;
+}
 export async function startZone() {
   project = parse(await (await fetch('/project.yaml')).text());
   if (project.version !== 1 || !project.start || !project.zones) throw Error('Invalid project.yaml');
@@ -168,7 +193,9 @@ export async function startZone() {
     }
     resources.mount(projectZones(Object.keys(project.zones), bundledData), { editable: true });
   }
-  return loadZone(resources, project.start);
+  const zone = await loadZone(resources, project.start);
+  await hydrateZoneLibraries(zone, resources);
+  return zone;
 }
 type RecordData = { id: string; name: string; data: Blob };
 let opening: Promise<IDBDatabase> | undefined;
@@ -219,7 +246,11 @@ export const storage = {
     await records('readwrite', (s) => s.put({ id: z.id, name: z.name, data: encode(z) }));
   },
   async load(id: string) {
-    if (!access.can('editor.access')) return loadZone(resources, id);
+    if (!access.can('editor.access')) {
+      const zone = await loadZone(resources, id);
+      await hydrateZoneLibraries(zone, resources);
+      return zone;
+    }
     const drafts = new Resources();
     drafts.mount(
       projectZones([id], async (key) => {
@@ -234,7 +265,9 @@ export const storage = {
       }),
       { editable: true },
     );
-    return loadZone(drafts, id);
+    const zone = await loadZone(drafts, id);
+    await hydrateZoneLibraries(zone, resources);
+    return zone;
   },
   export(z: Zone, client = true) {
     access.edit('editor.save');
@@ -250,10 +283,10 @@ export const storage = {
   async listLibraries(): Promise<{ id: string; name?: string }[]> {
     const map = new Map<string, string | undefined>();
     for (const d of resources.list('library')) map.set(d.id, undefined);
-    if (native) {
+    if (native && access.can('editor.access')) {
       const local = (await (await native).run('library.list')) as { id: string; name?: string }[];
       for (const item of local ?? []) map.set(item.id, item.name);
-    } else if (typeof indexedDB !== 'undefined') {
+    } else if (!native && typeof indexedDB !== 'undefined') {
       const rows = await storeRecords<{ id: string; name?: string }[]>('libraries', 'readonly', (s) =>
         s.getAll(),
       ).catch(() => []);
@@ -262,10 +295,10 @@ export const storage = {
     return [...map.entries()].map(([id, name]) => ({ id, name }));
   },
   async loadLibrary(id: string): Promise<GameLibrary | undefined> {
-    if (native) {
+    if (native && access.can('editor.access')) {
       const raw = (await (await native).run('library.load', id)) as string | null;
       if (raw) return parseLibrary(raw);
-    } else if (typeof indexedDB !== 'undefined') {
+    } else if (!native && typeof indexedDB !== 'undefined') {
       const row = await storeRecords<{ id: string; text: string } | undefined>(
         'libraries',
         'readonly',

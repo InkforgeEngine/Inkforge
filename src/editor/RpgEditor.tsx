@@ -34,10 +34,11 @@ import {
   type Group,
 } from '../engine/gameplay/catalog';
 import {
-  applyLibraries,
+  effectiveZone as resolveEffectiveZone,
   librariesFor,
   libraryResourceText,
   parseLibrary,
+  rememberLibraries,
   type ConversationDef,
   type EncounterDef,
   type GameLibrary,
@@ -261,11 +262,15 @@ export function RpgEditor({
 }) {
   const zone = s.zone;
   const attachedRefs = zone.libraryRefs ?? [];
-  const [scope, setScope] = useState<'local' | string>('local');
+  const [scope, setScope] = useState<'local' | string>(() => zone.libraryRefs?.[0] ?? 'local');
   const [sharedLib, setSharedLib] = useState<GameLibrary | undefined>();
   const [sharedImpact, setSharedImpact] = useState<{ id: string; state: string }[]>([]);
   const [sharedWarning, setSharedWarning] = useState('');
   const [sharedBusy, setSharedBusy] = useState(false);
+
+  useEffect(() => {
+    setScope(zone.libraryRefs?.[0] ?? 'local');
+  }, [zone.id]);
 
   const activeScope = scope !== 'local' && attachedRefs.includes(scope) ? scope : 'local';
 
@@ -316,10 +321,8 @@ export function RpgEditor({
     };
   }, [activeScope, s.remoteAuthor, s.resources]);
 
-  const effectiveZone = useMemo(() => {
-    const remembered = librariesFor(zone);
-    return remembered?.length ? applyLibraries(zone, remembered) : zone;
-  }, [zone]);
+  const zoneLibs = librariesFor(zone);
+  const effectiveZone = useMemo(() => resolveEffectiveZone(zone), [zone, zoneLibs]);
   const src = activeScope === 'local' ? sourceFor(zone) : (sharedLib?.rpg ?? '{}');
   const catalog = useMemo(() => parseCatalog(src), [src]);
   const knownStats = useMemo(() => collectKnownStats(catalog), [catalog]);
@@ -484,8 +487,19 @@ export function RpgEditor({
   useEffect(() => {
     if (!initialTarget) return;
     if (Object.hasOwn(TAB_LABELS, initialTarget.page)) {
-      setPage(initialTarget.page as Page);
-      setEditingId(initialTarget.id);
+      const targetPage = initialTarget.page as Page;
+      const targetId = initialTarget.id;
+      if (targetPage !== 'player' && targetPage !== 'dialogue' && targetPage !== 'narrative' && targetPage !== 'encounters') {
+        const localCat = parseCatalog(sourceFor(zone));
+        if (!Object.hasOwn(localCat[targetPage], targetId) && attachedRefs.length > 0) {
+          const owner = (librariesFor(zone) ?? []).find(
+            (lib) => !!lib.id && attachedRefs.includes(lib.id) && Object.hasOwn(parseCatalog(lib.rpg ?? '{}')[targetPage], targetId),
+          );
+          setScope(owner?.id ?? attachedRefs[0]);
+        }
+      }
+      setPage(targetPage);
+      setEditingId(targetId);
       setNpcSubTab('profile');
       setSelectedIds(new Set());
       setQuery('');
@@ -543,6 +557,12 @@ export function RpgEditor({
     } else {
       await storage.saveLibrary(activeScope, nextLib);
     }
+    const existing = librariesFor(zone) ?? [];
+    const replaced = existing.some((lib) => lib.id === activeScope)
+      ? existing.map((lib) => (lib.id === activeScope ? nextLib : lib))
+      : [...existing, nextLib];
+    rememberLibraries(zone, replaced);
+    s.notify();
     s.toast(`Saved shared library ${activeScope}`);
   }
 

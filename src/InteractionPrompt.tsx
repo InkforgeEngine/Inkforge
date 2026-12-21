@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { parseCatalog, sourceFor } from './engine/gameplay/catalog';
+import { effectiveZone, librariesFor } from './engine/gameplay/library';
 import type { InteractionOption } from './engine/simulation';
 import type { Session } from './engine/session';
 import type { EngineViewport } from './engine/viewport';
 import './hotbar.css';
 
 export function InteractionPrompt({ s, view }: { s: Session; view: EngineViewport }) {
-  const source = sourceFor(s.active);
+  const libs = librariesFor(s.active);
+  const eff = useMemo(() => effectiveZone(s.active), [s.active, libs]);
+  const source = sourceFor(eff);
   const catalog = useMemo(() => parseCatalog(source), [source]);
 
   const [options, setOptions] = useState<InteractionOption[]>([]);
