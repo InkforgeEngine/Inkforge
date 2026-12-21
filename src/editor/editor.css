@@ -1129,6 +1129,168 @@
   color: var(--muted);
 }
 
+/* Remote World Authoring & Maintenance */
+.editor .remote-open-btn {
+  margin-left: 8px;
+  font-size: 12px;
+  color: #8cc8ff;
+}
+.editor .remote-header-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+  padding: 2px 8px;
+  background: #14171c;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 11.5px;
+  max-width: 36vw;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.editor .remote-header-pill button {
+  min-height: 22px;
+  padding: 1px 6px;
+  font-size: 11px;
+}
+.editor .state-pill {
+  padding: 1px 6px;
+  border-radius: 10px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+.editor .state-pill.online {
+  background: #3aa76d2b;
+  color: #7de0a8;
+}
+.editor .state-pill.closing {
+  background: #f5a6232e;
+  color: #ffd080;
+}
+.editor .state-pill.maintenance {
+  background: #e05a472e;
+  color: #ffaba0;
+}
+.editor .rev-badge,
+.editor .space-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  color: var(--muted);
+  background: #ffffff0e;
+}
+.editor .remote-conflict-banner {
+  position: absolute;
+  top: calc(var(--bar) + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  background: #3d1d18f2;
+  border: 1px solid #ff8c7a;
+  border-radius: 7px;
+  color: #ffddd7;
+  z-index: 30;
+}
+.editor .remote-zone-panel {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 9px;
+  margin-bottom: 12px;
+  background: #171a20;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.editor .remote-backdrop {
+  position: fixed;
+  inset: 0;
+  background: #0a0c10b8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 120;
+  pointer-events: auto;
+}
+.editor .remote-dialog {
+  width: min(680px, 94vw);
+  max-height: 82vh;
+  background: #1b1e24;
+  border: 1px solid #444a57;
+  border-radius: 10px;
+  padding: 16px;
+  box-shadow: 0 20px 60px #000b;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: auto;
+}
+.editor .remote-dialog h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.editor .remote-login {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.editor .remote-maint-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.editor .remote-maint-bar label {
+  flex: 1;
+  min-width: 140px;
+}
+.editor .remote-world-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: auto;
+}
+.editor .remote-world-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  background: #14171c;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  flex-wrap: wrap;
+}
+.editor .remote-world-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.editor .remote-world-info small {
+  margin-left: 0;
+}
+.editor .remote-error {
+  padding: 8px 10px;
+  border: 1px solid #ff8c7a70;
+  background: #3b1c1880;
+  border-radius: 6px;
+  color: #ffd3cb;
+  font-size: 12px;
+}
+.editor .remote-error ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
 @media (max-width: 1000px) {
   .editor {
     --rail: 54px;

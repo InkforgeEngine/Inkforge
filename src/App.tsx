@@ -83,6 +83,11 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
                   <h1>{s.active.name}</h1>
                 </div>
               </div>
+              {s.remote?.notice && (
+                <div className={`maintenance-banner ${s.remote.notice.state ?? ''}`} role="status">
+                  {s.remote.notice.message}
+                </div>
+              )}
               {showHints && (
                 <div className="hints">
                   <span>

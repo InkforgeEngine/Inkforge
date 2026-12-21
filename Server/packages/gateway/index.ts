@@ -1,8 +1,9 @@
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { Realm, type NodeLink } from './realm';
+import { MaintenanceValidationError, Realm, type NodeLink } from './realm';
 import { check, version } from '@inkforge/shared/protocol';
 import type { AccessEdit, AccessRequest } from '@inkforge/shared/permissions';
+import type { MaintenanceRequest } from '@inkforge/shared/authoring';
 import {
   bearer,
   makeHeaders,
@@ -10,6 +11,8 @@ import {
   origin,
   token,
   type Deployment,
+  type NodeAction,
+  type NodeActionResult,
   type NodeConfig,
 } from '@inkforge/shared/deployment';
 import { createLogger, resolveServerEnvironment } from '@inkforge/shared/settings';
@@ -121,7 +124,35 @@ for (const node of config.nodes) {
   keys.set(key, node);
 }
 check(config.realm && assigned.has(config.start), 'Missing realm or start zone');
-const realm = new Realm(config, { dataDir: env.dataDir, settings: settings.gateway, logger: log });
+
+// Bidirectional Gateway -> Node RPC over the existing /control WebSocket.
+let callSerial = 0;
+const pendingCalls = new Map<
+  number,
+  { node: NodeLink; resolve: (v: NodeActionResult) => void; timer: ReturnType<typeof setTimeout> }
+>();
+function callNode(node: NodeLink, action: NodeAction): Promise<NodeActionResult> {
+  return new Promise((resolve) => {
+    const callId = ++callSerial;
+    const timer = setTimeout(() => {
+      pendingCalls.delete(callId);
+      resolve({ ok: false, error: 'Node control request timed out', diagnostics: [] });
+    }, 15000);
+    pendingCalls.set(callId, { node, resolve, timer });
+    if (node.send(JSON.stringify({ callId, action })) === 0) {
+      clearTimeout(timer);
+      pendingCalls.delete(callId);
+      resolve({ ok: false, error: 'Node disconnected', diagnostics: [] });
+    }
+  });
+}
+
+const realm = new Realm(config, {
+  dataDir: env.dataDir,
+  settings: settings.gateway,
+  logger: log,
+  callNode,
+});
 const attempts = new Map<string, number>();
 let hashing = 0,
   stopping = false;
@@ -155,7 +186,38 @@ const http = Bun.serve<NodeLink['data']>({
         return reply({ error: 'Access denied' }, 403);
       }
     }
+    if (!stopping && req.method === 'GET' && path === '/worlds') {
+      try {
+        return reply({ realm: config.realm, worlds: realm.listWorlds(bearer(req) ?? '') });
+      } catch {
+        return reply({ error: 'Access denied' }, 403);
+      }
+    }
     if (stopping || req.method !== 'POST') return reply({}, 404);
+    const authorMatch = path.match(/^\/worlds\/([A-Za-z0-9_-]{1,64})\/author$/);
+    if (authorMatch) {
+      try {
+        return reply(realm.requestAuthor(bearer(req) ?? '', authorMatch[1]));
+      } catch (e) {
+        const msg = (e as Error).message;
+        const denied = msg === 'Access denied' || msg === 'Session expired';
+        return reply({ error: msg }, denied ? 403 : msg === 'Unknown world' ? 404 : 409);
+      }
+    }
+    const maintMatch = path.match(/^\/worlds\/([A-Za-z0-9_-]{1,64})\/maintenance$/);
+    if (maintMatch) {
+      try {
+        const body = (await req.json()) as MaintenanceRequest;
+        return reply(await realm.maintenanceAction(bearer(req) ?? '', maintMatch[1], body));
+      } catch (e) {
+        if (e instanceof MaintenanceValidationError) {
+          return reply({ error: e.message, diagnostics: e.diagnostics }, 422);
+        }
+        const msg = (e as Error).message;
+        const denied = msg === 'Access denied' || msg === 'Session expired';
+        return reply({ error: msg }, denied ? 403 : msg === 'Unknown world' ? 404 : 409);
+      }
+    }
     if (path === '/access') {
       try {
         const command = (await req.json()) as AccessRequest;
@@ -194,7 +256,7 @@ const http = Bun.serve<NodeLink['data']>({
     }
   },
   websocket: {
-    maxPayloadLength: 8192,
+    maxPayloadLength: 65536,
     idleTimeout: 15,
     open(ws) {
       if (realm.nodes.has(ws.data.config.id)) {
@@ -205,19 +267,36 @@ const http = Bun.serve<NodeLink['data']>({
     },
     message(ws, raw) {
       try {
-        const { id, command } = JSON.parse(String(raw));
-        check(Number.isSafeInteger(id));
+        const msg = JSON.parse(String(raw));
         ws.data.last = Date.now();
+        if (Number.isSafeInteger(msg.replyId)) {
+          const pending = pendingCalls.get(msg.replyId);
+          if (pending && pending.node === ws) {
+            clearTimeout(pending.timer);
+            pendingCalls.delete(msg.replyId);
+            pending.resolve(msg.result ?? { ok: false, error: msg.error ?? 'Node error', diagnostics: msg.diagnostics ?? [] });
+          }
+          return;
+        }
+        const { id, command } = msg;
+        check(Number.isSafeInteger(id));
         try {
           ws.send(JSON.stringify({ id, result: realm.handle(ws, command) }));
-        } catch {
-          ws.send(JSON.stringify({ id, error: 'Request denied' }));
+        } catch (err) {
+          ws.send(JSON.stringify({ id, error: (err as Error).message || 'Request denied' }));
         }
       } catch {
         ws.close(1008);
       }
     },
     close(ws) {
+      for (const [callId, pending] of pendingCalls) {
+        if (pending.node === ws) {
+          clearTimeout(pending.timer);
+          pendingCalls.delete(callId);
+          pending.resolve({ ok: false, error: 'Node disconnected', diagnostics: [] });
+        }
+      }
       realm.drop(ws);
     },
   },

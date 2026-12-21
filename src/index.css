@@ -175,6 +175,32 @@ kbd {
   white-space: normal;
   z-index: 15;
 }
+.maintenance-banner {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 9px 18px;
+  background: #2f2314ed;
+  border: 1px solid #ffc676;
+  border-radius: 8px;
+  color: #ffe8bd;
+  font-size: 13px;
+  font-weight: 550;
+  z-index: 20;
+  box-shadow: 0 6px 24px #0008;
+  white-space: nowrap;
+}
+.maintenance-banner.maintenance {
+  background: #3c1c17ed;
+  border-color: #ff8c7a;
+  color: #ffd8d1;
+}
+.maintenance-banner.online {
+  background: #173326ed;
+  border-color: #7de0a8;
+  color: #d6fbe6;
+}
 .console {
   position: absolute;
   bottom: 32px;

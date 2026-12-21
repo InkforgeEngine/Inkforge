@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Boxes,
+  Cloud,
   Code2,
   Globe2,
   Layers3,
@@ -21,6 +22,7 @@ import { Markers } from './Markers';
 import { ZonePanel, Sculpt } from './Terrain';
 import { Scripts, beginPlacement } from './Resources';
 import { ProjectDock, type DockTab } from './ProjectDock';
+import { RemoteDialog, formatCountdown } from './RemoteDialog';
 import { Num } from './fields';
 import { getDrag, readDrag } from './dnd';
 import { attachScriptToEntity, baseName } from './vfs';
@@ -48,9 +50,18 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
   const [leftW, setLeftW] = useState(260);
   const [rightW, setRightW] = useState(280);
   const [dockH, setDockH] = useState(215);
+  const [remoteOpen, setRemoteOpen] = useState(false);
+  const [now, setNow] = useState(Date.now());
   const dragRef = useRef<{ kind: 'left' | 'right' | 'dock'; start: number; origin: number } | null>(
     null,
   );
+  const ra = s.remoteAuthor;
+
+  useEffect(() => {
+    if (!ra || ra.state !== 'closing') return;
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [ra, ra?.state, ra?.endsAt]);
 
   useEffect(() => {
     toggle(new Set());
@@ -227,6 +238,35 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
           {z.name}
           {s.dirty ? ' *' : ''}
         </button>
+        {ra ? (
+          <div className="remote-header-pill" title={`Connected to ${ra.realmName} · ${ra.zoneId}`}>
+            <Cloud />
+            <span>
+              {ra.realmName} · r{ra.revision}
+            </span>
+            <span className={`state-pill ${ra.state}`}>
+              {ra.state === 'closing' ? `Closing ${formatCountdown(ra.endsAt, now)}` : ra.state}
+            </span>
+            {ra.editors.length > 1 && <span className="rev-badge">{ra.editors.length} editors</span>}
+            {ra.syncProgress && <span className="rev-badge">{ra.syncProgress}</span>}
+            <button type="button" onClick={() => setRemoteOpen(true)}>
+              Worlds
+            </button>
+            <button type="button" onClick={() => s.closeRemote()}>
+              Disconnect
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="remote-open-btn"
+            title="Open a server-hosted world for remote authoring"
+            onClick={() => setRemoteOpen(true)}
+          >
+            <Cloud />
+            Remote
+          </button>
+        )}
         <div className="row">
           <button title="Undo (Ctrl Z)" disabled={!s.history.past.length} onClick={() => s.step()}>
             <Undo2 />
@@ -309,7 +349,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
           ) : pane === 'Terrain' ? (
             <Sculpt s={s} />
           ) : (
-            <ZonePanel s={s} view={view} />
+            <ZonePanel s={s} view={view} onOpenRemote={() => setRemoteOpen(true)} />
           )}
           <div
             className="splitter-v right-edge"
@@ -400,6 +440,15 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
         />
       )}
 
+      {ra?.conflictReason && (
+        <div className="remote-conflict-banner" role="alert">
+          <span>Conflict: {ra.conflictReason}</span>
+          <button type="button" onClick={() => void ra.downloadWorld().catch(s.error)}>
+            Reload latest
+          </button>
+        </div>
+      )}
+      <RemoteDialog s={s} open={remoteOpen} onClose={() => setRemoteOpen(false)} />
       <footer>
         <span>{hint}</span>
         <span>WASD pan · Right drag orbit · Wheel zoom</span>

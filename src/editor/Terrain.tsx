@@ -23,6 +23,7 @@ import type { EngineViewport } from '../engine/viewport';
 import { entity } from '../engine/scene';
 import { clamp } from '../engine/terrain';
 import { uniqueKey } from './Markers';
+import { formatCountdown } from './RemoteDialog';
 
 const noiseLabels: Record<keyof Settings, string> = {
   seed: 'Seed',
@@ -200,8 +201,40 @@ export function Sculpt({ s }: Props) {
   );
 }
 
-export function ZonePanel({ s, view }: Props & { view: EngineViewport }) {
+export function ZonePanel({
+  s,
+  view,
+  onOpenRemote,
+}: Props & { view: EngineViewport; onOpenRemote?: () => void }) {
   const z = s.zone;
+  const ra = s.remoteAuthor;
+  const [maintDelay, setMaintDelay] = useState(30);
+  const [maintReason, setMaintReason] = useState('Scheduled world maintenance');
+  const [maintBusy, setMaintBusy] = useState(false);
+  const [maintNow, setMaintNow] = useState(Date.now());
+  useEffect(() => {
+    if (!ra || ra.state !== 'closing') return;
+    const t = setInterval(() => setMaintNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [ra, ra?.state, ra?.endsAt]);
+  const runMaint = async (op: 'schedule' | 'cancel' | 'enter' | 'online') => {
+    if (!ra) return;
+    setMaintBusy(true);
+    try {
+      await ra.maintenance(
+        op === 'schedule'
+          ? { op, delaySeconds: maintDelay, reason: maintReason }
+          : op === 'enter'
+            ? { op, reason: maintReason }
+            : { op },
+      );
+      s.toast(`World ${op === 'online' ? 'is now online' : op === 'cancel' ? 'maintenance cancelled' : 'updated'}`);
+    } catch (err) {
+      s.error(err);
+    } finally {
+      setMaintBusy(false);
+    }
+  };
   const [g, config] = useState<Settings>({ ...settings, ...z.generator });
   const [grid, size] = useState<Grid>({ ...defaults, ...z.terrain.grid });
   const [zones, setZones] = useState<{ name: string; id: string }[]>([]);
@@ -286,6 +319,125 @@ export function ZonePanel({ s, view }: Props & { view: EngineViewport }) {
   return (
     <>
       <h2>Zone</h2>
+      {ra ? (
+        <div className="remote-zone-panel">
+          <div className="row">
+            <strong>{ra.realmName}</strong>
+            <span className={`state-pill ${ra.state}`}>
+              {ra.state === 'closing' ? `Closing ${formatCountdown(ra.endsAt, maintNow)}` : ra.state}
+            </span>
+            <span className="rev-badge">r{ra.revision}</span>
+          </div>
+          <small>
+            Saved r{ra.savedRevision} · {ra.editors.length} editor(s)
+            {ra.dirty ? ' · Unsaved changes' : ' · Saved'}
+            {ra.space ? ` · Space owner: ${ra.space.owner}` : ''}
+          </small>
+          {ra.state !== 'maintenance' && (
+            <p className="field-hint">
+              World is currently {ra.state}. Enter maintenance to enable remote editing.
+            </p>
+          )}
+          {ra.permissions.maintenance && (
+            <>
+              {ra.state !== 'maintenance' && (
+                <>
+                  <Num
+                    label="Notice (sec)"
+                    value={maintDelay}
+                    min={1}
+                    max={86400}
+                    step={5}
+                    set={setMaintDelay}
+                  />
+                  <Field label="Reason" value={maintReason} set={setMaintReason} />
+                </>
+              )}
+              <div className="row">
+                {ra.state === 'online' && (
+                  <>
+                    <button disabled={maintBusy} onClick={() => void runMaint('schedule')}>
+                      Schedule
+                    </button>
+                    <button disabled={maintBusy} onClick={() => void runMaint('enter')}>
+                      Maintain now
+                    </button>
+                  </>
+                )}
+                {ra.state === 'closing' && (
+                  <>
+                    <button disabled={maintBusy} onClick={() => void runMaint('cancel')}>
+                      Cancel
+                    </button>
+                    <button disabled={maintBusy} onClick={() => void runMaint('enter')}>
+                      Enter now
+                    </button>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+          {ra.state === 'maintenance' && (
+            <div className="row">
+              {ra.permissions.save && (
+                <button disabled={maintBusy} onClick={() => void s.save().catch(s.error)}>
+                  Save to server
+                </button>
+              )}
+              {ra.permissions.publish && (
+                <button
+                  className="primary"
+                  disabled={maintBusy || ra.dirty}
+                  title={ra.dirty ? 'Save changes first' : 'Validate and bring world online'}
+                  onClick={() => void runMaint('online')}
+                >
+                  Bring online
+                </button>
+              )}
+            </div>
+          )}
+          {ra.unapprovedScripts.length > 0 && (
+            <div className="remote-error">
+              <strong>Unapproved server scripts</strong>
+              {ra.unapprovedScripts.map((sc) => (
+                <div className="row" key={sc.sha256}>
+                  <span>{sc.id}</span>
+                  {ra.permissions['scripts.server'] && (
+                    <button
+                      className="end"
+                      onClick={() => ra.approveScript(sc.id, sc.sha256)}
+                    >
+                      Approve
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {ra.diagnostics.length > 0 && (
+            <div className="remote-error">
+              <strong>{ra.lastError || 'Validation failed'}</strong>
+              <ul>
+                {ra.diagnostics.map((d, i) => (
+                  <li key={i}>{d}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div className="row">
+            {onOpenRemote && (
+              <button onClick={onOpenRemote}>Remote Worlds…</button>
+            )}
+            <button onClick={() => s.closeRemote()}>Disconnect</button>
+          </div>
+        </div>
+      ) : (
+        onOpenRemote && (
+          <button className="wide" onClick={onOpenRemote}>
+            Open Remote Worlds…
+          </button>
+        )
+      )}
       <fieldset disabled={busy || !s.access.can('editor.terrain')}>
         {busy && <p role="status">Generating terrain…</p>}
         <small className="zone-id" title="Zone ID">

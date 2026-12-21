@@ -19,10 +19,18 @@ export type Welcome = {
   exits: string[];
   capabilities: Capabilities;
 };
+export type WorldStatus = 'online' | 'closing' | 'maintenance';
 export type Control =
   | Welcome
   | { op: 'access'; capabilities: Capabilities }
   | { op: 'redirect'; route: Route }
+  | {
+      op: 'notice';
+      kind: 'maintenance' | 'info';
+      message: string;
+      state?: WorldStatus;
+      remainingSeconds?: number;
+    }
   | { op: 'error'; reason: string };
 export type Input = { seq: number; x: number; z: number };
 export type Avatar = Point & { id: number; yaw: number; moving: boolean; ack: number };

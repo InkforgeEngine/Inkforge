@@ -14,8 +14,40 @@ export const initialRoles: Record<string, Permissions> = {
     'server.channels': true,
   },
   gm: { 'gm.inspect': true, 'gm.kick': true },
-  admin: { 'admin.*': true, 'gm.*': true, 'server.*': true, 'account.*': true },
+  admin: { 'admin.*': true, 'gm.*': true, 'server.*': true, 'account.*': true, 'world.*': true },
 };
+export type WorldAction =
+  | 'list'
+  | 'read'
+  | 'maintenance'
+  | 'edit'
+  | 'resources'
+  | 'scripts'
+  | 'scripts.server'
+  | 'save'
+  | 'publish';
+export type SpaceAction = Exclude<WorldAction, 'list' | 'scripts.server'>;
+export type WorldSpaceConfig = {
+  owner: string;
+  collaborators?: string[];
+  /** Omit bounds for the entire finite zone. */
+  bounds?: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } };
+  limits: { entities: number; scripts: number; scale: number; maxAssetBytes?: number };
+  prefabs?: string[];
+  allowTerrain?: boolean;
+  allowScripts?: boolean;
+};
+export type WorldPermissionSet = Record<Exclude<WorldAction, 'list'>, boolean>;
+const worldActions: readonly Exclude<WorldAction, 'list'>[] = [
+  'read',
+  'maintenance',
+  'edit',
+  'resources',
+  'scripts',
+  'scripts.server',
+  'save',
+  'publish',
+];
 const keyPattern = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
 export function validPermission(key: string) {
   return typeof key === 'string' && key.length <= 160 && keyPattern.test(key);
@@ -53,9 +85,57 @@ const standardKeys = [
   'admin.roles.read',
   'admin.access.manage',
   'admin.protected',
+  'world.list',
+  'world.read',
+  'world.maintenance',
+  'world.edit',
+  'world.resources',
+  'world.scripts',
+  'world.scripts.server',
+  'world.save',
+  'world.publish',
 ];
 export function can(access: Pick<Access, 'effective'>, key: string) {
   return validPermission(key) && match(access.effective.permissions, key) === true;
+}
+/** Evaluate a world-scoped permission, honoring space ownership and collaborator membership.
+ * Space membership NEVER grants `scripts.server`.
+ */
+export function canWorld(
+  access: Pick<Access, 'effective'>,
+  account: string,
+  zoneId: string,
+  action: WorldAction,
+  space?: WorldSpaceConfig,
+): boolean {
+  const globalKey = 'world.' + action;
+  if (action === 'list') {
+    return can(access, globalKey);
+  }
+  const scopedKey = `world.${zoneId}.${action}`;
+  // Explicit scoped deny/allow always overrides global rules.
+  const scopedMatch = match(access.effective.permissions, scopedKey);
+  if (scopedMatch !== undefined) return scopedMatch === true;
+  if (can(access, globalKey)) return true;
+  if (!space || action === 'scripts.server') return false;
+  const user = account.toLowerCase();
+  const isOwner = space.owner.toLowerCase() === user;
+  const isCollab = (space.collaborators ?? []).some((c) => c.toLowerCase() === user);
+  if (!isOwner && !isCollab) return false;
+  if (action === 'scripts') return space.allowScripts !== false;
+  return true;
+}
+export function worldPermissions(
+  access: Pick<Access, 'effective'>,
+  account: string,
+  zoneId: string,
+  space?: WorldSpaceConfig,
+): WorldPermissionSet {
+  const out = {} as WorldPermissionSet;
+  for (const action of worldActions) {
+    out[action] = canWorld(access, account, zoneId, action, space);
+  }
+  return out;
 }
 /** Resolve in assignment order. User overrides are always the last layer.
  * Expand known keys so ordinary UI checks can read effective.permissions[key].

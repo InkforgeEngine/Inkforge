@@ -1,9 +1,10 @@
 import { AccessPanel } from './AccessPanel';
 import { useRef, useState } from 'react';
-import { Users, X } from 'lucide-react';
+import { Cloud, Users, X } from 'lucide-react';
 import type { Session } from '../engine/session';
 import { downloads, gatewayList, settingsManager } from '../host';
 import { account, enter, type Gateway } from './client';
+import { RemoteDialog } from '../editor/RemoteDialog';
 
 export function MultiplayerMenu({ s }: { s: Session }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -11,6 +12,7 @@ export function MultiplayerMenu({ s }: { s: Session }) {
   const [selected, select] = useState('0');
   const [error, report] = useState('');
   const [busy, wait] = useState(false);
+  const [remoteOpen, setRemoteOpen] = useState(false);
   const remote = s.remote;
   async function open() {
     report('');
@@ -156,11 +158,25 @@ export function MultiplayerMenu({ s }: { s: Session }) {
                   Create account
                 </button>
               </div>
+              {s.access.can('editor.access') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    dialog.current?.close();
+                    setRemoteOpen(true);
+                  }}
+                >
+                  <Cloud size={15} /> Open Remote Worlds in Studio
+                </button>
+              )}
             </>
           )}
           {error && <p role="alert">{error}</p>}
         </form>
       </dialog>
+      {s.access.can('editor.access') && (
+        <RemoteDialog s={s} open={remoteOpen} onClose={() => setRemoteOpen(false)} />
+      )}
     </>
   );
 }

@@ -27,6 +27,7 @@ import {
   interactionRadius,
   type Avatar,
   type Input,
+  type WorldStatus,
 } from '@inkforge/shared/protocol';
 import { nodePacket } from '@inkforge/shared/entity';
 import type { Grant, State, ZoneConfig } from '@inkforge/shared/deployment';
@@ -41,6 +42,7 @@ export type WorldLoadOptions = {
   database: string;
   settings?: ServerSettings['server'];
   logger?: Logger;
+  maintenanceZones?: Set<string>;
 };
 
 type Packet = Uint8Array<ArrayBuffer>;
@@ -57,6 +59,7 @@ export class Participant {
     id: number,
     readonly send: (data: Packet) => void,
     readonly travel: (state: State) => void,
+    readonly sendControl: (data: string) => void = () => {},
   ) {
     const { state } = grant,
       z = world.content.zone;
@@ -100,48 +103,150 @@ export class World {
   private dirty = new Set<number>();
   private settings: ServerSettings['server'];
   private log: Logger;
+  private maintenanceZones: Set<string>;
+  private runtimeDir!: string;
+  private config!: ZoneConfig;
+  content: Content;
+
   private constructor(
-    readonly content: Content,
+    content: Content,
     options: WorldLoadOptions,
   ) {
+    this.content = content;
     this.settings = options.settings ?? DEFAULT_SERVER_SETTINGS.server;
     this.log = options.logger ?? createLogger('info');
+    this.maintenanceZones = options.maintenanceZones ?? new Set();
   }
+
+  get playerCount() {
+    return this.peers.size;
+  }
+
   static async load(config: ZoneConfig, options: WorldLoadOptions) {
+    if (options.database !== ':memory:') mkdirSync(dirname(options.database), { recursive: true });
+    const db = new Database(options.database, { create: true });
+    db.exec(`PRAGMA journal_mode=WAL;
+      CREATE TABLE IF NOT EXISTS properties(
+        zone TEXT NOT NULL,
+        entity TEXT NOT NULL,
+        script TEXT NOT NULL,
+        name TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY(zone, entity, script, name)
+      );
+      CREATE TABLE IF NOT EXISTS approved_scripts(
+        zone TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        script TEXT NOT NULL,
+        approved_by TEXT NOT NULL,
+        approved_at INTEGER NOT NULL,
+        PRIMARY KEY(zone, sha256)
+      );`);
+    const extraApprovals = db
+      .query<{ sha256: string }, [string]>('SELECT sha256 FROM approved_scripts WHERE zone=?')
+      .all(config.id)
+      .map((r) => r.sha256);
     const content = await prepare(config, {
       worldsDir: options.worldsDir,
       assetsDir: options.assetsDir,
       sharedAssets: options.sharedAssets,
+      extraApprovals,
     });
     const world = new World(content, options);
-    await world.init(config, options.runtimeDir, options.database);
+    world.db = db;
+    world.runtimeDir = options.runtimeDir;
+    world.config = config;
+    await world.mountSimulation();
     return world;
   }
-  private async init(config: ZoneConfig, runtimeDir: string, database: string) {
-    const { zone, approved, revision } = this.content;
-    const wasmPath = join(runtimeDir, 'glue.wasm');
-    const sceneLuaPath = join(runtimeDir, 'scene.lua');
+
+  approvedHashes(): Set<string> {
+    const out = new Set<string>(this.config.approve ?? []);
+    const rows = this.db
+      .query<{ sha256: string }, [string]>('SELECT sha256 FROM approved_scripts WHERE zone=?')
+      .all(this.config.id);
+    for (const r of rows) out.add(r.sha256);
+    return out;
+  }
+
+  approveScript(script: string, sha256: string, actor: string) {
+    this.db.run(
+      'INSERT OR REPLACE INTO approved_scripts VALUES (?,?,?,?,?)',
+      [this.config.id, sha256, script, actor, Date.now()],
+    );
+  }
+
+  /** Reload the world's runtime simulation with newly validated content while preserving surviving entity state. */
+  async reload(newContent: Content) {
+    const oldSim = this.sim;
+    const oldBridge = this.bridge;
+    this.content = newContent;
+    this.latest.clear();
+    this.dirty.clear();
+    this.spatial = new Sectors(64);
+    this.graph = undefined;
+    await this.mountSimulation();
+    oldSim?.dispose();
+    oldBridge?.close();
+  }
+
+  private async mountSimulation() {
+    const { zone, approved } = this.content;
+    const wasmPath = join(this.runtimeDir, 'glue.wasm');
+    const sceneLuaPath = join(this.runtimeDir, 'scene.lua');
     if (!existsSync(wasmPath)) throw Error(`Missing runtime dependency: ${wasmPath}`);
     if (!existsSync(sceneLuaPath)) throw Error(`Missing runtime dependency: ${sceneLuaPath}`);
     const clock = createClock();
-    if (database !== ':memory:') mkdirSync(dirname(database), { recursive: true });
-    this.db = new Database(database, { create: true });
-    this.db.exec(
-      'PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS properties(zone TEXT,revision TEXT,entity TEXT,slot INTEGER,name TEXT,value TEXT,PRIMARY KEY(zone,revision,entity,slot,name))',
+
+    // Map each (entityId, slot) -> script name so persistence is independent of authored file digest or slot ordering.
+    const scriptFor = new Map<string, string[]>();
+    for (const e of zone.entities) {
+      scriptFor.set(
+        e.id,
+        e.scripts.map((a) => a.script),
+      );
+    }
+    const resolveScriptKey = (entityId: string, slot: number) =>
+      scriptFor.get(entityId)?.[slot] ?? `slot:${slot}`;
+
+    // Prune orphaned properties for deleted entities or detached scripts on activation.
+    const existingRows = this.db
+      .query<{ entity: string; script: string }, [string]>(
+        'SELECT DISTINCT entity, script FROM properties WHERE zone=?',
+      )
+      .all(zone.id);
+    const prune = this.db.prepare('DELETE FROM properties WHERE zone=? AND entity=? AND script=?');
+    for (const row of existingRows) {
+      const attached = scriptFor.get(row.entity);
+      if (!attached || !attached.includes(row.script)) {
+        prune.run(zone.id, row.entity, row.script);
+      }
+    }
+
+    const store = this.db.prepare('INSERT OR REPLACE INTO properties VALUES (?,?,?,?,?)');
+    const load = this.db.prepare<{ value: string }, [string, string, string, string]>(
+      'SELECT value FROM properties WHERE zone=? AND entity=? AND script=? AND name=?',
     );
-    const store = this.db.prepare('INSERT OR REPLACE INTO properties VALUES (?,?,?,?,?,?)');
-    const load = this.db.prepare<{ value: string }, [string, string, string, number, string]>(
-      'SELECT value FROM properties WHERE zone=? AND revision=? AND entity=? AND slot=? AND name=?',
+    const dropProp = this.db.prepare(
+      'DELETE FROM properties WHERE zone=? AND entity=? AND script=? AND name=?',
     );
     this.net = new Network(
       'server',
       zone.entities,
       this.broadcast,
-      config.channels,
-      (id, slot, k, v) => store.run(zone.id, revision, id, slot, k, JSON.stringify(v)),
+      this.config.channels,
+      (id, slot, k, v) =>
+        store.run(zone.id, id, resolveScriptKey(id, slot), k, JSON.stringify(v)),
       (id, slot, k) => {
-        const row = load.get(zone.id, revision, id, slot, k);
-        if (row) return JSON.parse(row.value);
+        const scriptKey = resolveScriptKey(id, slot);
+        const row = load.get(zone.id, id, scriptKey, k);
+        if (!row) return undefined;
+        try {
+          return JSON.parse(row.value);
+        } catch {
+          dropProp.run(zone.id, id, scriptKey, k);
+          return undefined;
+        }
       },
     );
     this.index = new Map(this.net.ids);
@@ -196,6 +301,18 @@ export class World {
     );
     this.changes();
   }
+
+  announce(message: string, state?: WorldStatus, remainingSeconds?: number) {
+    const payload = JSON.stringify({
+      op: 'notice',
+      kind: 'maintenance',
+      message,
+      ...(state ? { state } : {}),
+      ...(remainingSeconds !== undefined ? { remainingSeconds } : {}),
+    });
+    for (const p of this.peers.values()) p.sendControl(payload);
+  }
+
   private broadcast = (data: Packet, target?: string) => {
     if (target !== undefined) {
       this.peers.get(target)?.send(data);
@@ -260,7 +377,19 @@ export class World {
     if (!p.can('server.travel')) return;
     const routes = this.content.zone.transitions;
     check(Object.hasOwn(routes, key));
-    p.travel(routes[key]);
+    const dest = routes[key];
+    if (this.maintenanceZones.has(dest.zone)) {
+      p.sendControl(
+        JSON.stringify({
+          op: 'notice',
+          kind: 'maintenance',
+          state: 'maintenance',
+          message: `Cannot travel to ${dest.zone}: world is currently in maintenance.`,
+        }),
+      );
+      return;
+    }
+    p.travel(dest);
   }
   receive(p: Participant, r: Reader) {
     if (!p.ready) {

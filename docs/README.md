@@ -45,6 +45,15 @@ For travel, create a spawn entity in the destination zone and save it. Open the 
 
 Markers are visual guides. Call `World.Transition("ridge")` from a local Lua callback or `Net.Travel(sender, "ridge")` from an approved server behaviour to start travel. Include both files in the local manifest or configure both [hosted zones](../Server/README.md). Local runtime starts with the bundled starting file. The editor can resolve other saved zones locally when testing.
 
+## Remote world authoring
+
+Click **Remote** in the Studio header (or **Zone → Open Remote Worlds…** / **Multiplayer → Open Remote Worlds in Studio**) to sign in to a realm gateway and browse worlds you are authorized to access.
+
+- The header pill displays the connected realm, revision (`rN`), live lifecycle status (`online`, `closing <countdown>`, `maintenance`), collaborator count, and sync progress.
+- Use **Zone** (or the **Remote Worlds** dialog) to schedule maintenance with a notice period, cancel pending maintenance, enter maintenance immediately, save edits to the server (`Ctrl+S`), approve server-side Lua scripts, and validate/bring the world back online.
+- Editing is enabled only while the world is in **maintenance**. Changes sync incrementally as deltas (entities, terrain strokes, fields, prefabs, scripts, assets, and content-addressed blobs). Saving persists changes on the server without ending maintenance; bringing the world online validates resources and script approvals, reloads runtime state while preserving surviving entity persistence, and resumes gameplay admission.
+- See [Server/README.md](../Server/README.md#remote-world-authoring--maintenance-lifecycle) for endpoints, world-scoped permissions, and player-owned space configuration.
+
 ## Work in source control
 
 ```powershell

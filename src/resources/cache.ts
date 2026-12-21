@@ -101,6 +101,19 @@ export class DownloadCache {
     this.generation++;
     return this.store({ op: 'clear' });
   }
+  async getRaw(key: string): Promise<Blob | undefined> {
+    if (!/^[0-9a-f]{64}$/.test(key)) return undefined;
+    const cached = await this.store({ op: 'get', key }).catch(() => undefined);
+    if (!cached?.data) return undefined;
+    if ((await sha256(cached.data)) === key) return cached.data;
+    await this.store({ op: 'delete', key }).catch(() => undefined);
+    return undefined;
+  }
+  async putRaw(key: string, data: Blob): Promise<void> {
+    if (!/^[0-9a-f]{64}$/.test(key)) return;
+    if ((await sha256(data)) !== key) return;
+    await this.store({ op: 'put', key, data }).catch(() => undefined);
+  }
   async fetch(d: Descriptor, download: () => Promise<Blob>) {
     if (!d.sha256 || d.size === undefined || d.audience !== 'client')
       throw Error('Expected published client resource');

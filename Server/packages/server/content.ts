@@ -16,20 +16,38 @@ import { check } from '@inkforge/shared/protocol';
 import { resolvePackPath, resolveWorldFile } from '@inkforge/shared/settings';
 import type { ZoneConfig } from '@inkforge/shared/deployment';
 
+export class ValidationError extends Error {
+  constructor(
+    message: string,
+    readonly diagnostics: string[],
+  ) {
+    super(message);
+  }
+}
+
 export type PrepareOptions = {
   worldsDir?: string;
   assetsDir?: string;
   sharedAssets?: readonly Collection[];
+  extraApprovals?: readonly string[];
 };
 
 export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) {
+  const diagnostics: string[] = [];
   const worldPath = options.worldsDir ? resolveWorldFile(options.worldsDir, config.file) : config.file;
   const file = new Blob([await Bun.file(worldPath).arrayBuffer()]);
-  const zone = await decode(file);
-  check(
-    zone.id === config.id && zone.terrain.sample(zone.spawns.start.x, zone.spawns.start.z),
-    'Invalid zone or spawn ' + config.id,
-  );
+  let zone;
+  try {
+    zone = await decode(file);
+  } catch (err) {
+    throw new ValidationError('Failed to decode world file', [(err as Error).message]);
+  }
+  if (zone.id !== config.id) {
+    diagnostics.push(`Zone ID mismatch: expected "${config.id}", got "${zone.id}"`);
+  }
+  if (!zone.spawns.start || !zone.terrain.sample(zone.spawns.start.x, zone.spawns.start.z)) {
+    diagnostics.push(`Missing or out-of-bounds 'start' spawn in zone "${config.id}"`);
+  }
 
   const explicitPacks: Collection[] = [];
   const explicitIds = new Set<string>();
@@ -42,17 +60,18 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     const packPath = options.assetsDir ? resolvePackPath(options.assetsDir, packRef) : packRef;
     const col = await openAssetPack(packPath);
     if (explicitIds.has(col.catalog.id)) {
-      throw Error(`Duplicate explicit pack catalog "${col.catalog.id}" in zone "${config.id}"`);
+      throw new ValidationError(`Duplicate pack in zone "${config.id}"`, [
+        `Duplicate explicit pack catalog "${col.catalog.id}"`,
+      ]);
     }
     const existing = combined.get(col.catalog.id);
     if (existing && existing.catalog.revision !== col.catalog.revision) {
-      throw Error(
+      throw new ValidationError(`Conflicting pack revision in zone "${config.id}"`, [
         `Conflicting catalog "${col.catalog.id}" revisions (${existing.catalog.revision} vs ${col.catalog.revision})`,
-      );
+      ]);
     }
     explicitPacks.push(col);
     explicitIds.add(col.catalog.id);
-    // Explicit zone pack overrides an identical auto-discovered catalog reference.
     combined.set(col.catalog.id, col);
   }
 
@@ -87,13 +106,11 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     }
   }
 
-  // Always expose explicitly declared zone packs to preserve existing behavior.
   for (const col of explicitPacks) expose(col);
 
   const dependencies = (config.dependencies ?? []).map((id) =>
     reference(resources.describe(resourceId(id))),
   );
-  // Expose only the auto-discovered catalogs actually needed by this zone's dependency graph.
   for (const dep of dependencies) {
     for (const item of resources.plan(dep)) {
       const owner = resourceOwner.get(item.id);
@@ -122,21 +139,43 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     downloads.set(d.sha256, () => zoneCollection.read(d));
   }
 
-  for (const dep of dependencies) Object.assign(zone, await importContent(zone, resources, dep));
+  for (const dep of dependencies) {
+    try {
+      Object.assign(zone, await importContent(zone, resources, dep));
+    } catch (err) {
+      diagnostics.push(`Dependency ${dep.id} failed: ${(err as Error).message}`);
+    }
+  }
   const publicExits = config.publicExits ?? [];
-  for (const key of publicExits)
-    check(
-      /^[a-zA-Z0-9_-]{1,64}$/.test(key) && Object.hasOwn(zone.transitions, key),
-      'Unknown exit ' + key,
-    );
+  for (const key of publicExits) {
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(key) || !Object.hasOwn(zone.transitions, key)) {
+      diagnostics.push(`Unknown or invalid public exit "${key}"`);
+    }
+  }
+
+  const allowedDigests = new Set([...(config.approve ?? []), ...(options.extraApprovals ?? [])]);
   const approved = new Set<string>();
   for (const [id, script] of Object.entries(zone.scripts)) {
     if (script.audience === 'server' && script.profile !== 'restricted' && !zone.imports?.[id]) {
       const digest = await sha256(new Blob([script.source]));
-      check(config.approve?.includes(digest), 'Unapproved server script ' + id + ' ' + digest);
-      approved.add(id);
+      if (!allowedDigests.has(digest)) {
+        diagnostics.push(`Unapproved server script "${id}" (${digest})`);
+      } else {
+        approved.add(id);
+      }
     }
   }
-  return { zone, approved, publicExits, revision: await sha256(file), catalogs, downloads, root };
+  if (diagnostics.length) {
+    throw new ValidationError(`Validation failed for world "${config.id}"`, diagnostics);
+  }
+  return {
+    zone,
+    approved,
+    publicExits,
+    revision: await sha256(file),
+    catalogs,
+    downloads,
+    root,
+  };
 }
 export type Content = Awaited<ReturnType<typeof prepare>>;

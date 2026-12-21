@@ -14,12 +14,16 @@ export type Mode = 'runtime' | 'editor' | 'playtest';
 
 export class Modes {
   private current: Mode = 'runtime';
+  private override?: readonly Grant[];
   get mode() {
     return this.current;
   }
   constructor(private readonly allowed: readonly Grant[] = []) {}
+  setOverride(next?: readonly Grant[]) {
+    this.override = next;
+  }
   can(grant: Grant) {
-    return this.allowed.includes(grant);
+    return (this.override ?? this.allowed).includes(grant);
   }
   require(grant: Grant) {
     if (!this.can(grant)) throw Error('Requires ' + grant);

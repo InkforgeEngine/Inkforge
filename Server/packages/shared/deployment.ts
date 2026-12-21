@@ -1,6 +1,7 @@
 import type { Point } from '../../../src/engine/terrain';
 import type { Route } from './protocol';
-import type { Access } from './permissions';
+import type { Access, WorldPermissionSet, WorldSpaceConfig } from './permissions';
+import type { WorldStatus } from './protocol';
 export type ZoneConfig = {
   id: string;
   file: string;
@@ -9,6 +10,7 @@ export type ZoneConfig = {
   dependencies?: string[];
   channels?: Record<string, string[]>;
   approve?: string[];
+  space?: WorldSpaceConfig;
 };
 export type NodeConfig = {
   id: string;
@@ -29,13 +31,52 @@ export type Deployment = {
 };
 export type State = { zone: string; point?: Point; spawn?: string; yaw?: number };
 export type Grant = { lease: string; account: string; state: State; access: Access };
+export type AuthorGrant = {
+  account: string;
+  zone: string;
+  access: Access;
+  permissions: WorldPermissionSet;
+  space?: WorldSpaceConfig;
+};
 export type AccessUpdate = { lease: string; access: Access | null };
+export type WorldStatEntry = { players: number; editors: number; dirty: boolean };
 export type Command =
   | { op: 'ready'; version: number; zones: string[] }
   | { op: 'pulse' }
   | { op: 'claim'; ticket: string }
-  | { op: 'save' | 'release' | 'transfer'; lease: string; state: State; destination?: State };
-export type Result = Grant | Route | true;
+  | { op: 'claimAuthor'; ticket: string }
+  | { op: 'save' | 'release' | 'transfer'; lease: string; state: State; destination?: State }
+  | { op: 'worldSaved'; zone: string; revision: number; authoredHash: string }
+  | { op: 'worldStats'; stats: Record<string, WorldStatEntry> };
+export type NodeAction =
+  | { op: 'announce'; zone: string; message: string; state?: WorldStatus; remainingSeconds?: number }
+  | { op: 'enterMaintenance'; zone: string; reason: string }
+  | { op: 'bringOnline'; zone: string }
+  | { op: 'maintenanceList'; zones: string[] }
+  | {
+      op: 'lifecycleSync';
+      zone: string;
+      state: WorldStatus;
+      revision: number;
+      authoredHash?: string;
+      endsAt?: number;
+      reason?: string;
+    }
+  | {
+      op: 'authorAccess';
+      account: string;
+      zone: string;
+      permissions: WorldPermissionSet | null;
+      access?: Access;
+    };
+export type NodeActionResult = {
+  ok?: boolean;
+  revision?: number;
+  authoredHash?: string;
+  diagnostics?: string[];
+  error?: string;
+};
+export type Result = Grant | AuthorGrant | Route | true;
 export const token = () => crypto.randomUUID() + crypto.randomUUID();
 export function makeHeaders(corsOrigin = '*'): Record<string, string> {
   const result: Record<string, string> = {

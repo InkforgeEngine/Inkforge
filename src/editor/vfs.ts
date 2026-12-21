@@ -185,6 +185,12 @@ export function renameScript(s: Session, oldKey: string, rawNewKey: string): str
   };
   apply();
   s.history.commit({ grant: 'editor.scripts', apply, revert }, true);
+  if (s.remoteAuthor) {
+    s.emitRemoteDelta({ kind: 'scripts', upsert: { [newKey]: nextScripts[newKey] }, remove: [oldKey] });
+    const changed = nextEntities.filter((e, i) => e !== prevEntities[i]);
+    if (changed.length) s.emitRemoteDelta({ kind: 'entities', upsert: changed });
+    s.emitRemoteDelta({ kind: 'prefabs', upsert: nextPrefabs });
+  }
   s.notify();
   return newKey;
 }
@@ -220,6 +226,12 @@ export function deleteScript(s: Session, key: string) {
   };
   apply();
   s.history.commit({ grant: 'editor.scripts', apply, revert }, true);
+  if (s.remoteAuthor) {
+    s.emitRemoteDelta({ kind: 'scripts', remove: [key] });
+    const changed = nextEntities.filter((e, i) => e !== prevEntities[i]);
+    if (changed.length) s.emitRemoteDelta({ kind: 'entities', upsert: changed });
+    s.emitRemoteDelta({ kind: 'prefabs', upsert: nextPrefabs });
+  }
   s.notify();
 }
 
@@ -257,6 +269,12 @@ export function renameModel(s: Session, oldKey: string, rawNewKey: string): stri
   };
   apply();
   s.history.commit({ grant: 'editor.entities', apply, revert }, true);
+  if (s.remoteAuthor) {
+    s.emitRemoteDelta({ kind: 'assets', upsert: { [newKey]: nextAssets[newKey] }, remove: [oldKey] });
+    const changed = nextEntities.filter((e, i) => e !== prevEntities[i]);
+    if (changed.length) s.emitRemoteDelta({ kind: 'entities', upsert: changed });
+    s.emitRemoteDelta({ kind: 'prefabs', upsert: nextPrefabs });
+  }
   s.notify();
   return newKey;
 }
@@ -289,6 +307,12 @@ export function deleteModel(s: Session, key: string) {
   };
   apply();
   s.history.commit({ grant: 'editor.entities', apply, revert }, true);
+  if (s.remoteAuthor) {
+    s.emitRemoteDelta({ kind: 'assets', remove: [key] });
+    const changed = nextEntities.filter((e, i) => e !== prevEntities[i]);
+    if (changed.length) s.emitRemoteDelta({ kind: 'entities', upsert: changed });
+    s.emitRemoteDelta({ kind: 'prefabs', upsert: nextPrefabs });
+  }
   s.notify();
 }
 

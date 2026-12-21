@@ -1,5 +1,12 @@
 import { socketURL, version, check } from '@inkforge/shared/protocol';
-import type { AccessUpdate, Command, Result } from '@inkforge/shared/deployment';
+import type {
+  AccessUpdate,
+  Command,
+  NodeAction,
+  NodeActionResult,
+  Result,
+} from '@inkforge/shared/deployment';
+
 export class ControlLink {
   private serial = 0;
   private pending = new Map<number, { resolve: (v: Result) => void; reject: (e: Error) => void }>();
@@ -11,6 +18,8 @@ export class ControlLink {
     key: string,
     stop: (lost: boolean) => void,
     updateAccess: (update: AccessUpdate) => void,
+    onAction: (action: NodeAction) => Promise<NodeActionResult> = async () => ({ ok: true }),
+    private readonly onPulse?: () => void,
   ) {
     // The DOM constructor lacks Bun's authenticated upgrade overload.
     const Socket = WebSocket as unknown as new (url: string, options: Bun.WebSocketOptions) => WebSocket;
@@ -22,13 +31,31 @@ export class ControlLink {
       stop(true);
     };
     this.ws.onmessage = ({ data }) => {
-      const { id, result, error, stop: closing, update } = JSON.parse(data as string);
+      const { id, result, error, stop: closing, update, callId, action } = JSON.parse(data as string);
       if (update) {
         updateAccess(update);
         return;
       }
       if (closing) {
         stop(false);
+        return;
+      }
+      if (Number.isSafeInteger(callId) && action) {
+        void Promise.resolve(onAction(action))
+          .then(
+            (res) => {
+              if (this.ws.readyState === 1) this.ws.send(JSON.stringify({ replyId: callId, result: res }));
+            },
+            (err) => {
+              if (this.ws.readyState === 1)
+                this.ws.send(
+                  JSON.stringify({
+                    replyId: callId,
+                    result: { ok: false, error: (err as Error).message, diagnostics: [] },
+                  }),
+                );
+            },
+          );
         return;
       }
       const p = this.pending.get(id);
@@ -51,11 +78,19 @@ export class ControlLink {
         return;
       }
       const sent = performance.now();
+      onPulseTick();
       void this.call({ op: 'pulse' }).then(
         () => (this.last = sent),
         () => this.ws.close(),
       );
     }, 1500);
+    const onPulseTick = () => {
+      try {
+        this.onPulse?.();
+      } catch {
+        // Ignore telemetry error
+      }
+    };
   }
   get live() {
     return performance.now() - this.last < 6500 && this.ws.readyState === 1;

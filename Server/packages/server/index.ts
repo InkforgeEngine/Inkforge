@@ -6,9 +6,13 @@ import {
   bearer,
   makeReply,
   token,
+  type AuthorGrant,
+  type NodeAction,
+  type NodeActionResult,
   type NodeConfig,
   type State,
   type Grant,
+  type WorldStatEntry,
 } from '@inkforge/shared/deployment';
 import {
   createLogger,
@@ -27,6 +31,7 @@ import {
 } from '@inkforge/shared/protocol';
 import { reference } from '../../../src/resources/catalog';
 import { discoverAssetDirectory } from '../../../src/resources/directory';
+import { AuthorRoom, type EditorSocket } from './author';
 import { ControlLink } from './control';
 import { Participant, World } from './world';
 
@@ -58,7 +63,11 @@ Environment variables:
 
 const { settings } = env;
 const log = createLogger(settings.logging.level);
-const headers = makeHeaders(settings.gateway.corsOrigin);
+const baseHeaders = makeHeaders(settings.gateway.corsOrigin);
+const headers: Record<string, string> = {
+  ...baseHeaders,
+  'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, OPTIONS',
+};
 const reply = makeReply(settings.gateway.corsOrigin);
 
 let config: NodeConfig;
@@ -84,25 +93,45 @@ if (sharedAssets.length) {
   );
 }
 
+const maintenanceZones = new Set<string>();
 const worlds = new Map<string, World>();
+const rooms = new Map<string, AuthorRoom>();
+let gatewayRef: ControlLink | undefined;
+
 for (const zone of config.zones) {
   const worldDataDir = resolveWorldDataDir(env.dataDir, zone.id);
   mkdirSync(worldDataDir, { recursive: true });
-  worlds.set(
+  const world = await World.load(zone, {
+    runtimeDir: env.runtimeDir,
+    worldsDir: env.worldsDir,
+    assetsDir: env.assetsDir,
+    sharedAssets,
+    database: join(worldDataDir, 'properties.sqlite'),
+    settings: settings.server,
+    logger: log,
+    maintenanceZones,
+  });
+  worlds.set(zone.id, world);
+  rooms.set(
     zone.id,
-    await World.load(zone, {
-      runtimeDir: env.runtimeDir,
+    new AuthorRoom({
+      config: zone,
+      world,
       worldsDir: env.worldsDir,
       assetsDir: env.assetsDir,
       sharedAssets,
-      database: join(worldDataDir, 'properties.sqlite'),
-      settings: settings.server,
-      logger: log,
+      blobDir: join(worldDataDir, 'blobs'),
+      onSaved: (revision, authoredHash) => {
+        void gatewayRef
+          ?.call({ op: 'worldSaved', zone: zone.id, revision, authoredHash })
+          .catch(() => {});
+      },
     }),
   );
 }
 
-type Peer = ServerWebSocket<{
+type PlayPeerData = {
+  mode: 'play';
   rejoining?: boolean;
   access: string;
   player?: Participant;
@@ -111,49 +140,189 @@ type Peer = ServerWebSocket<{
   since: number;
   budget: number;
   last: number;
-}>;
-const clients = new Set<Peer>(),
-  access = new Map<string, World>();
-const leases = new Map<string, Peer>();
+};
+type AuthorPeerData = {
+  mode: 'author';
+  zone: string;
+  access: string;
+  grant?: AuthorGrant;
+  since: number;
+  room?: AuthorRoom;
+  busy: boolean;
+  closed: boolean;
+};
+type AnyPeer = ServerWebSocket<PlayPeerData | AuthorPeerData>;
+type PlayPeer = ServerWebSocket<PlayPeerData>;
+
+const clients = new Set<PlayPeer>(),
+  access = new Map<string, World>(),
+  authorAccess = new Map<string, { room: AuthorRoom; grant: AuthorGrant }>();
+const leases = new Map<string, PlayPeer>();
 let serial = 0,
   stopping = false,
   registered = false;
 let loop: ReturnType<typeof setInterval> | undefined;
-const gateway = new ControlLink(
+
+function evictZonePlayers(zoneId: string, reason: string) {
+  for (const ws of [...clients]) {
+    if (ws.data.player?.world.content.zone.id !== zoneId) continue;
+    try {
+      ws.send(JSON.stringify({ op: 'notice', kind: 'maintenance', state: 'maintenance', message: reason }));
+    } catch {
+      // Ignore send failure during close
+    }
+    void disconnect(ws);
+    ws.close(1001, reason.slice(0, 120));
+  }
+}
+
+async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
+  switch (action.op) {
+    case 'maintenanceList':
+      maintenanceZones.clear();
+      for (const id of action.zones) maintenanceZones.add(id);
+      return { ok: true };
+
+    case 'lifecycleSync': {
+      if (action.state === 'maintenance') maintenanceZones.add(action.zone);
+      else maintenanceZones.delete(action.zone);
+      rooms.get(action.zone)?.syncLifecycle(action.state, action.revision, action.endsAt, action.reason);
+      return { ok: true };
+    }
+
+    case 'announce': {
+      worlds.get(action.zone)?.announce(action.message, action.state, action.remainingSeconds);
+      return { ok: true };
+    }
+
+    case 'enterMaintenance': {
+      maintenanceZones.add(action.zone);
+      evictZonePlayers(action.zone, action.reason);
+      return { ok: true };
+    }
+
+    case 'bringOnline': {
+      const room = rooms.get(action.zone);
+      if (!room) return { ok: false, error: 'Unknown zone on server', diagnostics: [] };
+      const res = await room.validateAndActivate();
+      if (res.ok) maintenanceZones.delete(action.zone);
+      return res;
+    }
+
+    case 'authorAccess': {
+      rooms.get(action.zone)?.updateAccess(action.account, action.permissions, action.access);
+      for (const [key, entry] of authorAccess) {
+        if (entry.grant.account === action.account && entry.grant.zone === action.zone) {
+          if (!action.permissions) authorAccess.delete(key);
+          else entry.grant.permissions = action.permissions;
+        }
+      }
+      return { ok: true };
+    }
+  }
+}
+
+const gateway = (gatewayRef = new ControlLink(
   gatewayUrl,
   gatewayKey,
   (lost) => void shutdown(lost),
-  ({ lease, access }) => {
+  ({ lease, access: nextAccess }) => {
     const ws = leases.get(lease),
       p = ws?.data.player;
     if (!ws || !p || p.grant.lease !== lease) return;
-    if (!access) {
+    if (!nextAccess) {
       void disconnect(ws);
       ws.close(1008, 'Access revoked');
       return;
     }
-    p.grant.access = access;
+    p.grant.access = nextAccess;
     ws.send(JSON.stringify({ op: 'access', capabilities: p.capabilities }));
   },
-);
-const http = Bun.serve<Peer['data']>({
+  handleNodeAction,
+  () => {
+    const stats: Record<string, WorldStatEntry> = {};
+    for (const [id, world] of worlds) {
+      const room = rooms.get(id)!;
+      stats[id] = {
+        players: world.playerCount,
+        editors: room.editorCount,
+        dirty: room.isDirty,
+      };
+    }
+    void gateway.call({ op: 'worldStats', stats }).catch(() => {});
+  },
+));
+
+const http = Bun.serve<PlayPeerData | AuthorPeerData>({
   hostname: config.host,
   port: config.port,
-  fetch(req, s) {
+  maxRequestBodySize: 32 * 1024 * 1024,
+  async fetch(req, s) {
     if (req.method === 'OPTIONS') return new Response(null, { headers });
     if (stopping || !registered || !gateway.live) return reply({}, 503);
     const { pathname, searchParams } = new URL(req.url);
+
     if (pathname === '/play') {
       const now = Date.now();
       if (
         clients.size < settings.server.maxClients &&
         s.upgrade(req, {
-          data: { access: '', busy: false, closed: false, since: now, budget: 80, last: now },
+          data: { mode: 'play', access: '', busy: false, closed: false, since: now, budget: 80, last: now },
         })
       )
         return;
       return reply({}, 400);
     }
+
+    if (pathname === '/author') {
+      if (
+        s.upgrade(req, {
+          data: { mode: 'author', zone: '', access: '', since: Date.now(), busy: false, closed: false },
+        })
+      )
+        return;
+      return reply({}, 400);
+    }
+
+    if (pathname === '/author/zone') {
+      const entry = authorAccess.get(bearer(req) ?? '');
+      if (!entry) return reply({}, 403);
+      const { bytes, hash } = await entry.room.getAuthoredBytes();
+      return new Response(new Uint8Array(bytes), {
+        headers: {
+          ...headers,
+          'Content-Type': 'application/octet-stream',
+          'X-Inkforge-Hash': hash,
+          'Access-Control-Expose-Headers': 'X-Inkforge-Hash',
+        },
+      });
+    }
+
+    if (pathname === '/author/resource') {
+      const entry = authorAccess.get(bearer(req) ?? '');
+      if (!entry) return reply({}, 403);
+      const hash = searchParams.get('sha256') ?? '';
+      if (!/^[a-f0-9]{64}$/.test(hash)) return reply({ error: 'Invalid SHA-256 hash' }, 400);
+      if (req.method === 'HEAD') {
+        return new Response(null, { status: entry.room.hasBlob(hash) ? 200 : 404, headers });
+      }
+      if (req.method === 'GET') {
+        const blob = await entry.room.readBlob(hash);
+        if (!blob) return reply({}, 404);
+        return new Response(blob, { headers: { ...headers, 'Content-Type': 'application/octet-stream' } });
+      }
+      if (req.method === 'PUT') {
+        try {
+          const bytes = new Uint8Array(await req.arrayBuffer());
+          await entry.room.putBlob(hash, bytes, entry.grant);
+          return reply({ ok: true, sha256: hash });
+        } catch (err) {
+          return reply({ error: (err as Error).message }, 400);
+        }
+      }
+      return reply({}, 405);
+    }
+
     const world = access.get(bearer(req) ?? '');
     if (!world) return reply({}, 403);
     const key = searchParams.get('id') ?? '';
@@ -168,18 +337,38 @@ const http = Bun.serve<Peer['data']>({
     return reply({}, 404);
   },
   websocket: {
-    maxPayloadLength: maxPacket,
+    // Shared WS limit accommodates authoring deltas; gameplay frames enforce maxPacket below.
+    maxPayloadLength: 4 * 1024 * 1024,
     backpressureLimit: settings.server.backpressureLimitBytes,
     closeOnBackpressureLimit: true,
     idleTimeout: 60,
     sendPings: true,
-    open(ws) {
-      clients.add(ws);
+    open(ws: AnyPeer) {
+      if (ws.data.mode === 'play') clients.add(ws as PlayPeer);
     },
-    message(ws, raw) {
-      const d = ws.data;
+    message(ws: AnyPeer, raw) {
+      if (ws.data.mode === 'author') {
+        const d = ws.data;
+        if (typeof raw !== 'string') {
+          ws.close(1008, 'Expected JSON authoring message');
+          return;
+        }
+        if (!d.room) {
+          if (d.busy) return;
+          d.busy = true;
+          void admitAuthor(ws as ServerWebSocket<AuthorPeerData>, raw);
+          return;
+        }
+        void d.room.message(ws as EditorSocket, raw);
+        return;
+      }
+
+      const pws = ws as PlayPeer;
+      const d = pws.data;
       try {
         check(!stopping && gateway.live && !d.closed);
+        const byteLen = typeof raw === 'string' ? Buffer.byteLength(raw) : raw.byteLength;
+        check(byteLen <= maxPacket);
         const now = Date.now();
         d.budget = Math.min(80, d.budget + (now - d.last) * 0.045) - 1;
         d.last = now;
@@ -190,7 +379,7 @@ const http = Bun.serve<Peer['data']>({
           check(typeof raw === 'string' && raw.length <= 256);
           const hello = JSON.parse(raw);
           check(hello.version === version && typeof hello.ticket === 'string');
-          void admit(ws, hello.ticket);
+          void admit(pws, hello.ticket);
           return;
         }
         check(typeof raw !== 'string');
@@ -198,11 +387,17 @@ const http = Bun.serve<Peer['data']>({
         if (!p.ready && packet.op !== Op.Ready && d.rejoining) return;
         p.world.receive(p, packet);
       } catch {
-        ws.close(1008, 'Invalid gameplay message');
+        pws.close(1008, 'Invalid gameplay message');
       }
     },
-    close(ws) {
-      void disconnect(ws);
+    close(ws: AnyPeer) {
+      if (ws.data.mode === 'author') {
+        ws.data.closed = true;
+        if (ws.data.access) authorAccess.delete(ws.data.access);
+        ws.data.room?.leave(ws as EditorSocket);
+        return;
+      }
+      void disconnect(ws as PlayPeer);
     },
   },
 });
@@ -216,14 +411,39 @@ log.debug('Server paths', {
   data: env.dataDir,
   runtime: env.runtimeDir,
 });
-async function admit(ws: Peer, ticket: string) {
+
+async function admitAuthor(ws: ServerWebSocket<AuthorPeerData>, raw: string) {
+  const d = ws.data;
+  try {
+    const hello = JSON.parse(raw);
+    check(hello.version === version && typeof hello.ticket === 'string');
+    const grant = (await gateway.call({ op: 'claimAuthor', ticket: hello.ticket })) as AuthorGrant;
+    const room = rooms.get(grant.zone);
+    if (d.closed || stopping || !room) {
+      ws.close(1008, 'Authoring room unavailable');
+      return;
+    }
+    d.zone = grant.zone;
+    d.grant = grant;
+    d.room = room;
+    d.access = token();
+    d.busy = false;
+    authorAccess.set(d.access, { room, grant });
+    await room.join(ws as EditorSocket);
+  } catch {
+    ws.close(1008, 'Authoring admission denied');
+  }
+}
+
+async function admit(ws: PlayPeer, ticket: string) {
   const d = ws.data;
   d.busy = true;
   try {
     const grant = (await gateway.call({ op: 'claim', ticket })) as Grant;
     const world = worlds.get(grant.state.zone)!;
-    if (d.closed || stopping || !world) {
+    if (d.closed || stopping || !world || maintenanceZones.has(grant.state.zone)) {
       await gateway.call({ op: 'release', lease: grant.lease, state: grant.state });
+      if (!d.closed) ws.close(1001, 'World is currently in maintenance');
       return;
     }
     const p = (d.player = new Participant(
@@ -234,6 +454,9 @@ async function admit(ws: Peer, ticket: string) {
         if (!d.closed && !d.busy && ws.sendBinary(packet) === 0) ws.close(1013);
       },
       (dest) => void transfer(ws, dest),
+      (ctrl) => {
+        if (!d.closed && ws.readyState === 1) ws.send(ctrl);
+      },
     ));
     d.since = Date.now();
     leases.set(grant.lease, ws);
@@ -258,12 +481,12 @@ async function admit(ws: Peer, ticket: string) {
     ws.close(1008, 'Admission denied');
   }
 }
-async function transfer(ws: Peer, destination: State) {
+
+async function transfer(ws: PlayPeer, destination: State) {
   const d = ws.data,
     p = d.player;
   if (!p || d.busy || d.closed || !p.ready) return;
   d.busy = true;
-  // Stop queued movement and triggers before handing ownership to the gateway.
   p.world.detach(p);
   try {
     const route = (await gateway.call({
@@ -291,7 +514,8 @@ async function transfer(ws: Peer, destination: State) {
     }
   }
 }
-async function disconnect(ws: Peer) {
+
+async function disconnect(ws: PlayPeer) {
   const d = ws.data;
   if (d.closed) return;
   clients.delete(ws);
@@ -307,6 +531,7 @@ async function disconnect(ws: Peer) {
     if (!d.busy) log.warn('Final save unconfirmed', p.avatar.id);
   }
 }
+
 let lastSave = performance.now();
 loop = setInterval(() => {
   if (!gateway.live) {
@@ -330,6 +555,7 @@ loop = setInterval(() => {
     }
   }
 }, step * 1000);
+
 async function shutdown(lost = false) {
   if (stopping) return;
   stopping = true;

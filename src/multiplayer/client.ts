@@ -1,5 +1,9 @@
 import { can, type Access, type AccessRequest } from '../../Server/packages/shared/permissions';
 import { Network } from '../../Server/packages/shared/network';
+import type {
+  MaintenanceRequest,
+  WorldSummary,
+} from '../../Server/packages/shared/authoring';
 import {
   Reader,
   Writer,
@@ -16,6 +20,7 @@ import {
   type Welcome,
   type Capabilities,
   type Route,
+  type WorldStatus,
 } from '../../Server/packages/shared/protocol';
 import { readNode } from '../../Server/packages/shared/entity';
 import { discover, checkExternalNamespaces, sha256 } from '../resources/catalog';
@@ -84,6 +89,61 @@ export async function enter(
   if (!res.ok) throw Error(data.error);
   return data as Route;
 }
+export class MaintenanceError extends Error {
+  constructor(
+    message: string,
+    readonly diagnostics: string[] = [],
+  ) {
+    super(message);
+  }
+}
+export async function listWorlds(
+  url: string,
+  session: string,
+  timeoutMs = DEFAULT_CLIENT_SETTINGS.online.requestTimeoutMs,
+) {
+  const res = await fetch(new URL('/worlds', url), {
+    headers: { Authorization: 'Bearer ' + session },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const data = await res.json();
+  if (!res.ok) throw Error(data.error || 'Could not list worlds');
+  return data as { realm: string; worlds: WorldSummary[] };
+}
+export async function requestAuthorRoute(
+  url: string,
+  session: string,
+  zoneId: string,
+  timeoutMs = DEFAULT_CLIENT_SETTINGS.online.requestTimeoutMs,
+) {
+  const res = await fetch(new URL(`/worlds/${encodeURIComponent(zoneId)}/author`, url), {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + session },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const data = await res.json();
+  if (!res.ok) throw Error(data.error || 'Cannot open world for authoring');
+  return data as Route;
+}
+export async function worldMaintenance(
+  url: string,
+  session: string,
+  zoneId: string,
+  body: MaintenanceRequest,
+  timeoutMs = DEFAULT_CLIENT_SETTINGS.online.requestTimeoutMs,
+) {
+  const res = await fetch(new URL(`/worlds/${encodeURIComponent(zoneId)}/maintenance`, url), {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + session, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new MaintenanceError(data.error || 'Maintenance operation failed', data.diagnostics ?? []);
+  }
+  return data as WorldSummary;
+}
 export async function downloadZone(
   endpoint: string,
   w: Welcome,
@@ -150,6 +210,13 @@ export class Multiplayer {
   private generation = 0;
   readonly others = new Map<number, Avatar>();
   exits: string[] = [];
+  notice?: {
+    message: string;
+    kind: 'maintenance' | 'info';
+    state?: WorldStatus;
+    remainingSeconds?: number;
+    at: number;
+  };
   capabilities: Capabilities = { roles: [], effective: { permissions: {} } };
   can(key: string) {
     return can(this.capabilities, key);
@@ -196,6 +263,16 @@ export class Multiplayer {
           else if (c.op === 'access') {
             this.capabilities = c.capabilities;
             this.session.notify();
+          } else if (c.op === 'notice') {
+            this.notice = {
+              message: c.message,
+              kind: c.kind,
+              state: c.state,
+              remainingSeconds: c.remainingSeconds,
+              at: Date.now(),
+            };
+            this.session.log(c.message);
+            this.session.toast(c.message);
           } else throw Error(c.reason);
         } else this.packet(new Reader(new Uint8Array(data)));
       } catch (e) {

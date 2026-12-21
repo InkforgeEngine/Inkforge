@@ -27,14 +27,15 @@ Server/build/
     <pack-dir>/       Loose asset pack folders (pack.yaml or manifest.json)
 
   data/
-    accounts.sqlite   Accounts, sessions, characters, roles, overrides and audit log
+    accounts.sqlite   Accounts, sessions, characters, roles, overrides, audit log and world_lifecycle
     <world-id>/
-      properties.sqlite   Persistent declared ServerProperties for that world
+      properties.sqlite   World-scoped persistent ServerProperties & approved_scripts
+      blobs/              Content-addressed authoring asset & terrain blobs
 ```
 
 - **Shared cross-platform layout:** Do not duplicate `runtime/`, `worlds/`, `assets/`, or `data/` per platform. On Linux x64, ensure `./gateway` and `./server` are executable (`chmod +x gateway server`).
-- **World-owned persistence:** Persistent declared Lua properties live under `data/<world-id>/properties.sqlite`, not beside or named after a hosting node. Reassigning a world from one server process to another preserves its persisted data automatically.
-- **Realm-owned persistence:** Accounts, character locations, roles, permission overrides, and access audit logs live in `data/accounts.sqlite` (or the path configured by `realm.json`'s `database` field).
+- **World-owned, digest-independent persistence:** Persistent declared Lua properties live in `data/<world-id>/properties.sqlite` keyed by `(zone, entity, script, name)` — decoupled from the authored file's SHA-256 digest. Ordinary edits preserve surviving entity properties across reloads; deleted entities and detached scripts are pruned on activation. Reassigning a world from one server process to another preserves its persisted data automatically.
+- **Realm-owned persistence:** Accounts, character locations, roles, permission overrides, access audit logs, and `world_lifecycle` maintenance states live in `data/accounts.sqlite` (or the path configured by `realm.json`'s `database` field).
 
 ## Quick start (sample realm)
 
@@ -248,7 +249,68 @@ logging:
 | `packs` | Optional explicit asset packs (`.zip` or folder paths relative to `paths.assets`) always exposed for this zone |
 | `dependencies` | Optional namespaced root resource IDs (`namespace:path`) resolved and imported into the zone |
 | `channels` | Map of channel name → allowed event names clients may send to the server |
-| `approve` | Array of lowercase SHA-256 hex digests for every non-restricted `audience: "server"` Lua script in the zone |
+| `approve` | Array of lowercase SHA-256 hex digests for every non-restricted `audience: "server"` Lua script in the zone (additional approvals granted in Studio persist in `data/<world-id>/properties.sqlite`) |
+| `space` | Optional player-owned space config (`owner`, `collaborators`, `bounds`, `limits`, `prefabs`, `allowTerrain`, `allowScripts`) using the same remote authoring & maintenance lifecycle with restricted Lua |
+
+## Remote world authoring & maintenance lifecycle
+
+Authorized Studio users can browse, maintain, edit, save, and reactivate live server-hosted worlds directly through the existing editor, authentication, permission, and resource systems.
+
+### Operational states
+
+Each world has its own independent lifecycle state persisted in the gateway's `world_lifecycle` table (surviving both gateway and game server restarts):
+
+- **`online`** — Open for normal gameplay. Editors with `read` access can inspect the world read-only.
+- **`closing`** — Maintenance scheduled with a countdown managed by the gateway (continues even if Studio disconnects). Countdown announcements are broadcast at `300, 180, 120, 60, 30, 15, 10, 5, 4, 3, 2, 1` seconds.
+- **`maintenance`** — Gameplay admissions and travel targeting this world are blocked for all accounts (including admins). Connected players have their position/state saved and are disconnected with a maintenance notice. Other worlds hosted on the same server remain online. Authorized editors can modify, save, and validate/reactivate the world.
+
+### Gateway & game server endpoints
+
+| Endpoint | Method | Purpose |
+| --- | --- | --- |
+| `/worlds` | `GET` | List worlds visible to the authenticated account with state, revision, counts, permissions, and space info |
+| `/worlds/:id/author` | `POST` | Issue a single-use authoring ticket for the hosting game server |
+| `/worlds/:id/maintenance` | `POST` | `{ op: "schedule", delaySeconds, reason }` / `{ op: "cancel" }` / `{ op: "enter", reason }` / `{ op: "online" }` (returns HTTP `422` with `diagnostics` on failed activation) |
+| `/author` | `WS` | Delta-based collaborative authoring (`apply`, `save`, `approveScript`, `revert`) |
+| `/author/zone` | `GET` | Download authoritative `.inkforge` bytes (verified with `X-Inkforge-Hash`, cached in Studio's `DownloadCache`) |
+| `/author/resource?sha256=...` | `HEAD`/`GET`/`PUT` | Content-addressed binary asset and terrain blob storage (`data/<world-id>/blobs/`) |
+
+### World-scoped permissions
+
+The `admin` role includes `world.*`. Grant narrower access per world (`world.<zoneId>.<action>`) or globally (`world.<action>`):
+
+| Permission | Grants |
+| --- | --- |
+| `world.list` | See worlds in the Remote Worlds browser |
+| `world.<id>.read` | Open world content in Studio |
+| `world.<id>.maintenance` | Schedule, cancel, or immediately enter maintenance |
+| `world.<id>.edit` | Edit entities, hierarchy, terrain, prefabs, and zone fields |
+| `world.<id>.resources` | Upload models, materials, textures, and blobs |
+| `world.<id>.scripts` | Edit client/restricted Lua scripts |
+| `world.<id>.scripts.server` | Author and approve trusted `audience: "server"` Lua scripts |
+| `world.<id>.save` | Persist authored changes to `worlds/<file>` without ending maintenance |
+| `world.<id>.publish` | Validate and bring a saved world back online |
+
+### Player-owned spaces
+
+Add an optional `space` object to a zone in `realm.json` to share the exact same authoring, maintenance, save, and activation workflow with a player owner and collaborators:
+
+```json
+{
+  "id": "parcel_alice",
+  "file": "parcel_alice.inkforge",
+  "space": {
+    "owner": "alice",
+    "collaborators": ["bob"],
+    "bounds": { "min": { "x": 0, "y": -20, "z": 0 }, "max": { "x": 64, "y": 64, "z": 64 } },
+    "limits": { "entities": 500, "scripts": 20, "scale": 4, "maxAssetBytes": 2097152 },
+    "allowTerrain": false,
+    "allowScripts": true
+  }
+}
+```
+
+Space membership never grants `world.<id>.scripts.server`. Any script authored by a space owner or collaborator is forced to `audience: "client"` and `profile: "restricted"`.
 
 ## Configure a realm from scratch
 
