@@ -16,7 +16,7 @@ import { brushes, defaults, terrainLayers, type Grid } from '../engine/terrain';
 import { surfaceRole } from '../engine/materials';
 import { buildTerrain } from './generate';
 import { settings, type Settings } from '../engine/generator';
-import { decode, makeZone } from '../engine/world';
+import { decode, makeZone,makeDimension,type Preset } from '../engine/world';
 import { hydrateZoneLibraries, storage } from '../host';
 import { Field, Num, Range, UploadFiles, type Props } from './fields';
 import type { EngineViewport } from '../engine/viewport';
@@ -292,7 +292,7 @@ export function Sculpt({ s }: Props) {
       <button
         className="wide"
         onClick={() => {
-          s.shelf = 'Zone';
+          s.shelf = s.zone.dimension?'Dimensions':'Zone';
           s.notify();
         }}
       >
@@ -309,6 +309,10 @@ export function ZonePanel({
 }: Props & { view: EngineViewport; onOpenRemote?: () => void }) {
   const z = s.zone;
   const ra = s.remoteAuthor;
+  const dimensions=s.shelf==='Dimensions'
+  const [preset,setPreset]=useState<Preset>('interior')
+  const [title,setTitle]=useState('Guildhall')
+  const [extent,setExtent]=useState(64)
   const [maintDelay, setMaintDelay] = useState(30);
   const [maintReason, setMaintReason] = useState('Scheduled world maintenance');
   const [maintBusy, setMaintBusy] = useState(false);
@@ -373,7 +377,7 @@ export function ZonePanel({
     const revision = s.history.revision;
     const build = async () => {
       setBusy(true);
-      const terrain = await buildTerrain(grid, g, z.library.surfaces);
+      const terrain = await buildTerrain({...grid,empty:false}, g, z.library.surfaces);
       if (s.zone !== z || s.mode !== 'editor' || s.history.revision !== revision)
         throw Error('Zone changed during generation. Try again.');
       return terrain;
@@ -419,7 +423,7 @@ export function ZonePanel({
   const env = z.environment;
   return (
     <>
-      <h2>Zone</h2>
+      <h2>{dimensions?'Dimensions':'Zone'}</h2>
       {ra ? (
         <div className="remote-zone-panel">
           <div className="row">
@@ -535,16 +539,34 @@ export function ZonePanel({
       ) : (
         onOpenRemote && (
           <button className="wide" onClick={onOpenRemote}>
-            Open Remote Worlds…
+            {dimensions?'Open Remote Dimensions…':'Open Remote Worlds…'}
           </button>
         )
       )}
+      {dimensions&&!ra&&<fieldset>
+      <legend>Create dimension</legend>
+      <Field label="Name" value={title} set={setTitle}/>
+      <label>Preset<select value={preset} onChange={e=>setPreset(e.target.value as Preset)}>
+      <option value="interior">Interior</option><option value="exterior">Exterior</option></select></label>
+      <Num label="Extent" min={16} max={512} step={1} value={extent} set={setExtent}/>
+      <button className="primary wide" disabled={!title.trim()} onClick={()=>{
+      if(!discard()||!s.applyDrafts())return
+      try{
+      const next=makeDimension(title.trim(),z.library,preset,Math.round(extent))
+      Object.assign(next,structuredClone({assets:z.assets,prefabs:z.prefabs,imports:z.imports,scripts:z.scripts,libraryRefs:z.libraryRefs}))
+      s.replace(next,false)
+      void hydrateZoneLibraries(next,s.resources).then(()=>s.notify()).catch(s.error)
+      }catch(err){s.error(err)}
+      }}><Plus/>New dimension</button>
+      </fieldset>}
+      <h3>Current {z.dimension??'zone'}</h3>
       <fieldset disabled={busy || !s.access.can('editor.terrain')}>
         {busy && <p role="status">Generating terrain…</p>}
         <small className="zone-id" title="Zone ID">
           {z.id}
         </small>
         <Field value={z.name} label="Name" set={(name) => s.change('name', name, 'editor.terrain')} />
+        {(!z.terrain.grid.empty||(!dimensions&&!ra))&&<>
         <h3>Generation</h3>
         <div className="axes">
           {(['width', 'depth', 'cell'] as const).map((k) => (
@@ -594,15 +616,15 @@ export function ZonePanel({
             ))}
         </details>
         <div className="row">
-          <button className="primary" onClick={() => create(true)}>
+          {!dimensions&&!ra&&<button className="primary" onClick={() => create(true)}>
             <Plus />
             New zone
-          </button>
-          <button onClick={() => create(false)}>
+          </button>}
+          {!z.terrain.grid.empty&&<button onClick={() => create(false)}>
             <RefreshCw />
             Regenerate
-          </button>
-        </div>
+          </button>}
+        </div></>}
         <h3>Environment</h3>
         {(['water', 'distance', 'ambient', 'sun'] as const).map((k) => (
           <Num
@@ -717,7 +739,7 @@ export function ZonePanel({
           </button>
         </details>
       </fieldset>
-      <h3>Saved zones</h3>
+      {!ra&&<><h3>Saved locations</h3>
       {zones.map((item) => (
         <button
           className="item"
@@ -761,7 +783,7 @@ export function ZonePanel({
       >
         Back up author file
       </button>
-      <p>Author files include server-only scripts. Keep them private.</p>
+      <p>Author files include server-only scripts. Keep them private.</p></>}
     </>
   );
 }

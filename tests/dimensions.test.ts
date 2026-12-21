@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test';
 import { entity, SceneData } from '../src/engine/scene';
 import { support, clearSight, settle } from '../src/engine/surfaces';
 import { advance, detour } from '../src/engine/movement';
-import { encode, decode, makeZone } from '../src/engine/world';
+import { encode, decode, makeZone,makeDimension } from '../src/engine/world';
 import { Terrain, defaults } from '../src/engine/terrain';
 const library = {
   surfaces: ['grass', 'sand', 'stone', 'snow'].map((id) => ({
@@ -38,3 +38,15 @@ test('multi-storey kit, walls, ceiling, ramp, sight, detour and fall', async () 
   expect(advance(z, s, { x: 58, y: 0, z: 60 }, 0, 7.9).y).toBeCloseTo(3.95, 1);
   expect(detour(z, s, p, { ...p, x: 68 }).at(-1)?.x).toBeGreaterThan(66);
 });
+
+test('authored presets preserve markers and optional terrain',async()=>{
+ for(const kind of ['interior','exterior'] as const){
+ const z=makeDimension('Annex',library,kind)
+ z.transitions.return={zone:'mill',spawn:'gate'}
+ const saved=await decode(encode(z))
+ expect(saved.dimension).toBe(kind)
+ expect(saved.transitions.return.spawn).toBe('gate')
+ expect(!!saved.terrain.sample(32,32)).toBe(kind==='exterior')
+ expect(support(saved,new SceneData(saved.entities),saved.spawns.start)).toBeDefined()
+ }
+})

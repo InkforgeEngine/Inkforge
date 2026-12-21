@@ -40,7 +40,7 @@ import { Stroke, type Brush, type Point } from './terrain';
 import { Simulation, type ActorVitalsEvent, type AudioEvent, type FeedbackEvent, type HudConfig } from './simulation';
 import type { EngineBridge } from '../scripting/runtime';
 import { getStdlibModules } from '../scripting/vfs';
-export type Shelf = 'Scene' | 'Terrain' | 'Library' | 'Zone' | 'Lua' | 'RPG';
+export type Shelf = 'Dimensions' | 'Scene' | 'Terrain' | 'Library' | 'Zone' | 'Lua' | 'RPG';
 type Store = { load(id: string): Promise<Zone>; save(zone: Zone): Promise<void> };
 export class Session extends EventTarget {
   history: History;
@@ -679,6 +679,8 @@ export class Session extends EventTarget {
       hydrateLocalDocument(this.localDoc, zone.id, this.localData);
     }
     this.zone = zone;
+    if(zone.dimension)this.shelf='Dimensions'
+    else if(this.shelf==='Dimensions')this.shelf='Zone'
     this.scene = scene;
     this.selected = '';
     this.placement = undefined;

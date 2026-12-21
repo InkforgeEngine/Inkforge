@@ -17,7 +17,22 @@ export type Environment = {
   water: number;
   waterColor: string;
 };
+export type Preset='interior'|'exterior'
+export function makeDimension(name:string,library:Library,preset:Preset,extent=64){
+ const grid={...defaults,width:extent,depth:extent,empty:preset!=='exterior'}
+ const z=makeZone(name,library,grid,settings,grid.empty?new Terrain(grid):undefined)
+ z.dimension=preset
+ if(grid.empty){
+ Object.assign(z.environment,{sky:'#1a1920',fog:'#292635',ambient:2.4,sun:1.1})
+ z.camera={distance:5,pitch:16,yaw:0,min:1,max:24}
+ const floor=entity('Foundation',z.spawns.start)
+ floor.solid={width:extent,depth:extent,height:.25,color:'#857869'}
+ z.entities.push(floor)
+ }
+ return z
+}
 export interface Zone {
+  dimension?:Preset;
   /** Project YAML for items, powers, classes, NPCs and shared effects. */
   rpg?: string;
   /** Resource ids such as `project:vale`. Bodies are merged at simulation start, never copied back on save. */
@@ -90,7 +105,7 @@ export function makeZone(
 ): Zone {
   const x = terrain.width / 2,
     z = terrain.depth / 2,
-    y = terrain.sample(x, z)!.y;
+    y = terrain.sample(x, z)?.y??0;
   const start = entity('start', { x, y, z });
   start.spawn = 'start';
   return {

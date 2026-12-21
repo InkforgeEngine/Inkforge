@@ -19,6 +19,7 @@ export type NodeConfig = {
   endpoint: string;
   remoteKeyEnv?: string;
   zones: ZoneConfig[];
+  spaces?: ZoneConfig[];
 };
 export type Deployment = {
   realm: string;
@@ -109,4 +110,9 @@ export const bearer = (req: Request) =>
   req.headers.get('authorization')?.match(/^Bearer ([\w.-]+)$/)?.[1];
 export function origin(host: string, port: number) {
   return 'http://' + (host === '0.0.0.0' ? '127.0.0.1' : host) + ':' + port;
+}
+
+export function expandLocations(node:NodeConfig){
+ node.zones=[...(node.zones??[]),...node.spaces??[]]
+ delete node.spaces
 }

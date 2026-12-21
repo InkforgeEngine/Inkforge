@@ -1,3 +1,4 @@
+import {expandLocations} from '@inkforge/shared/deployment'
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { ServerWebSocket } from 'bun';
@@ -79,6 +80,7 @@ if (process.env.INK_NODE) {
   }
   config = await Bun.file(env.nodeFile).json();
 }
+expandLocations(config)
 check(/^[A-Za-z0-9_-]{1,64}$/.test(config.id), 'Invalid node ID');
 const gatewayUrl = process.env.INK_GATEWAY;
 const gatewayKey = process.env.INK_KEY;

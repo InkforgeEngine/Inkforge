@@ -1,7 +1,7 @@
 import { RpgEditor } from './RpgEditor';
 import { useEffect, useRef, useState } from 'react';
 import {
-  Boxes,
+  Boxes, Box,
   Swords,
   Cloud,
   Code2,
@@ -37,7 +37,7 @@ const tools: Record<Shelf, typeof Layers3> = {
   Library: Boxes,
   Lua: Code2,
   RPG: Swords,
-  Zone: Globe2,
+  Zone: Globe2, Dimensions:Box,
 };
 
 const clampVal = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
@@ -244,7 +244,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
         <button
           className="zone-name"
           onClick={() => {
-            s.shelf = 'Zone';
+            s.shelf = z.dimension?'Dimensions':'Zone';
             s.notify();
           }}
         >
@@ -339,7 +339,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
                     (!!ra &&
                       (!ra.permissions.edit || !ra.permissions['scripts.server'] || !!ra.space)))) ||
                 (k === 'Lua' && !s.access.can('editor.scripts')) ||
-                (k === 'Terrain' && !s.access.can('editor.terrain'))
+                (k==='Zone'&&!!ra?.space)||(k === 'Terrain' && (z.terrain.grid.empty||!s.access.can('editor.terrain')))
               }
               onClick={() => {
                 if (k === 'Library') {

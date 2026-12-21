@@ -9,7 +9,7 @@ import { discoverAssetDirectory } from '../../../src/resources/directory';
 import { parseLibrary } from '../../../src/engine/gameplay/library';
 import { decode } from '../../../src/engine/world';
 import {
-  bearer,
+  expandLocations,bearer,
   makeHeaders,
   makeReply,
   origin,
@@ -58,6 +58,7 @@ if (!existsSync(env.realmFile)) {
   throw Error(`Realm configuration not found: ${env.realmFile}`);
 }
 const config: Deployment = await Bun.file(env.realmFile).json();
+config.nodes.forEach(expandLocations)
 check(config.realm && config.database, 'Missing realm or database');
 
 // Local maintenance uses filesystem authority, including first-admin bootstrap.
