@@ -1,0 +1,526 @@
+import { describe, expect, test } from 'bun:test';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { createLuaBridge, jsonBindings } from 'webluabridge';
+import { makeZone } from '../src/engine/world';
+import { entity } from '../src/engine/scene';
+import { defaults } from '../src/engine/terrain';
+const testLib = () => ({
+  surfaces: ['grass', 'sand', 'stone', 'snow'].map((id) => ({
+    id,
+    name: id,
+    role: 'base' as const,
+    faces: {},
+  })),
+  images: {},
+});
+const makeTestZone = (name: string) => makeZone(name, testLib(), { ...defaults, width: 64, depth: 64 });
+import { Simulation } from '../src/engine/simulation';
+import { PlayerDataStore } from '../src/engine/gameplay/playerData';
+import { GameKeyStore } from '../src/engine/gameplay/gameKeys';
+import { createClock } from '../src/scripting/clock';
+import { clientZone } from '../src/resources/project';
+import { decode } from '../src/engine/world';
+import { ENGINE_INFO } from '../src/config';
+import type { EngineEvents, EngineGlobals } from '../src/scripting/runtime';
+
+const luaRoot = join(import.meta.dir, '../src/scripting/lua');
+const sceneLua = readFileSync(join(luaRoot, 'engine/scene.lua'), 'utf8');
+const stdlibModules: Record<string, string> = {};
+(function walk(dir: string) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) walk(full);
+    else if (entry.name.endsWith('.lua')) {
+      const rel = relative(luaRoot, full).replaceAll('\\', '/');
+      if (rel !== 'engine/scene.lua') stdlibModules[rel.replace(/\.lua$/, '').replaceAll('/', '.')] = readFileSync(full, 'utf8');
+    }
+  }
+})(luaRoot);
+
+async function makeBridge() {
+  return createLuaBridge<EngineGlobals, EngineEvents>(
+    { EngineInfo: ENGINE_INFO },
+    {
+      wasmUri: join(import.meta.dir, '../node_modules/wasmoon/dist/glue.wasm'),
+      functionTimeout: 500,
+      enableProxy: false,
+      bindings: [jsonBindings],
+    },
+  );
+}
+
+function bindClock(bridge: Awaited<ReturnType<typeof makeBridge>>, clock: ReturnType<typeof createClock>) {
+  bridge.setGlobal('Clock', {
+    now: clock.getClockTime,
+    after: (s: number, f: () => void) => clock.scheduleTimer(s, false, f),
+    every: (s: number, f: () => void) => clock.scheduleTimer(s, true, f),
+    onTick: (f: (dt: number) => void) => clock.onTick(f),
+    cancel: clock.cancelTimer,
+  });
+}
+
+describe('Lua lifecycle, require, ServerOnly/ClientOnly, and teardown', () => {
+  test('runs init -> entity OnReady -> main -> OnWorldReady -> OnPlayerJoined -> OnPlayerLeft -> OnWorldUnloading in order', async () => {
+    const bridge = await makeBridge();
+    const clock = createClock();
+    bindClock(bridge, clock);
+    const logs: string[] = [];
+    const zone = makeTestZone('Test');
+    const box = entity('Box', { x: 10, y: 1, z: 10 });
+    box.scripts = [{ script: 'box.lua', props: {} }];
+    zone.entities.push(box);
+    zone.scripts = {
+      'init.lua': {
+        kind: 'init',
+        audience: 'shared',
+        defaults: {},
+        source: `
+          local I = {}
+          function I:OnInit()
+            local m = require("game.Helper")
+            World.Log("init:" .. m.Tag())
+          end
+          return I
+        `,
+      },
+      'game/Helper.lua': {
+        kind: 'module',
+        audience: 'shared',
+        defaults: {},
+        source: `
+          local H = { calls = 0 }
+          function H.Tag() H.calls = H.calls + 1; return "helper#" .. H.calls end
+          return H
+        `,
+      },
+      'box.lua': {
+        kind: 'behaviour',
+        audience: 'shared',
+        defaults: {},
+        source: `
+          local B = {}
+          function B:OnReady()
+            local m = require("game.Helper")
+            World.Log("entity:" .. m.Tag())
+          end
+          function B:OnDestroy() World.Log("entity:destroy") end
+          return B
+        `,
+      },
+      'main.lua': {
+        kind: 'main',
+        audience: 'shared',
+        defaults: {},
+        source: `
+          local M = {}
+          function M:OnWorldReady(id) World.Log("ready:" .. id) end
+          function M:OnPlayerJoined(a) World.Log("joined:" .. a) end
+          function M:OnPlayerLeft(a) World.Log("left:" .. a) end
+          function M:OnWorldUnloading(id) World.Log("unload:" .. id) end
+          return M
+        `,
+      },
+    };
+    const sim = new Simulation(zone, bridge, sceneLua, (s) => logs.push(s), undefined, {
+      side: 'standalone',
+      localActorId: 'player:alice',
+      clock,
+      stdlibModules,
+    });
+    sim.playerLeft('player:alice');
+    sim.dispose();
+    bridge.close();
+
+    expect(logs.some((l) => l.includes('init:helper#1'))).toBe(true);
+    expect(logs.some((l) => l.includes('entity:helper#2'))).toBe(true);
+    const order = [
+      logs.findIndex((l) => l.includes('init:helper#1')),
+      logs.findIndex((l) => l.includes('entity:helper#2')),
+      logs.findIndex((l) => l.includes('ready:' + zone.id)),
+      logs.findIndex((l) => l.includes('joined:player:alice')),
+      logs.findIndex((l) => l.includes('left:player:alice')),
+      logs.findIndex((l) => l.includes('unload:' + zone.id)),
+      logs.findIndex((l) => l.includes('entity:destroy')),
+    ];
+    for (let i = 1; i < order.length; i++) {
+      expect(order[i]).toBeGreaterThan(order[i - 1]);
+    }
+  });
+
+  test('ServerOnly and ClientOnly honour server, client, and standalone modes; clientZone strips server only', async () => {
+    const zone = makeTestZone('Modes');
+    zone.scripts = {
+      'main.lua': {
+        kind: 'main',
+        audience: 'shared',
+        defaults: {},
+        source: `
+          local M = {}
+          function M:OnWorldReady()
+            ServerOnly(function() World.Log("RAN_SERVER") end)
+            ClientOnly(function() World.Log("RAN_CLIENT") end)
+          end
+          return M
+        `,
+      },
+      'secret.lua': {
+        kind: 'module',
+        audience: 'server',
+        defaults: {},
+        source: `return { secret = 42 }`,
+      },
+    };
+
+    const runSide = async (side: 'server' | 'client' | 'standalone') => {
+      const bridge = await makeBridge();
+      const clock = createClock();
+      bindClock(bridge, clock);
+      const logs: string[] = [];
+      const sim = new Simulation(zone, bridge, sceneLua, (s) => logs.push(s), undefined, {
+        side,
+        clock,
+        stdlibModules,
+      });
+      sim.dispose();
+      bridge.close();
+      return logs;
+    };
+
+    const srv = await runSide('server');
+    const cli = await runSide('client');
+    const std = await runSide('standalone');
+
+    expect(srv.some((l) => l.includes('RAN_SERVER'))).toBe(true);
+    expect(srv.some((l) => l.includes('RAN_CLIENT'))).toBe(false);
+    expect(cli.some((l) => l.includes('RAN_SERVER'))).toBe(false);
+    expect(cli.some((l) => l.includes('RAN_CLIENT'))).toBe(true);
+    expect(std.some((l) => l.includes('RAN_SERVER'))).toBe(true);
+    expect(std.some((l) => l.includes('RAN_CLIENT'))).toBe(true);
+
+    const projected = await decode(clientZone(zone));
+    expect(Object.hasOwn(projected.scripts, 'main.lua')).toBe(true);
+    expect(Object.hasOwn(projected.scripts, 'secret.lua')).toBe(false);
+  });
+});
+
+describe('Dual-scope PlayerData & GameKeys', () => {
+  test('separates realm and world scopes and enforces atomic transfers', () => {
+    const pd = new PlayerDataStore();
+    pd.set('Alice', 'wallet', { gold: 100 }, 'realm');
+    pd.set('Alice', 'local_flag', { visited: true }, 'world');
+    expect(pd.get('alice', 'wallet', 'realm')).toEqual({ gold: 100 });
+    expect(pd.get('alice', 'wallet', 'world')).toBeUndefined();
+    expect(pd.get('alice', 'local_flag', 'world')).toEqual({ visited: true });
+    expect(pd.get('alice', 'local_flag', 'realm')).toBeUndefined();
+
+    expect(pd.transfer('Alice', 'Bob', 'wallet', 'gold', 40, 'realm')).toBe(true);
+    expect(pd.get('Alice', 'wallet', 'realm')).toEqual({ gold: 60 });
+    expect(pd.get('Bob', 'wallet', 'realm')).toEqual({ gold: 40 });
+    expect(pd.transfer('Alice', 'Bob', 'wallet', 'gold', 999, 'realm')).toBe(false);
+    expect(pd.transfer('Alice', 'alice', 'wallet', 'gold', 1, 'realm')).toBe(false);
+    expect(pd.transfer('Alice', 'Bob', 'wallet', 'gold', -5, 'realm')).toBe(false);
+  });
+
+  test('GameKeys supports idempotent Create, Burn, Consume, and reservation guards', () => {
+    const gk = new GameKeyStore();
+    const k1 = gk.create('seal', { stage: 1 }, 'Ancient seal');
+    expect(gk.create('seal', { stage: 99 }).value).toEqual({ stage: 1 });
+    expect(gk.setValue('seal', { stage: 2 }).ok).toBe(true);
+    expect(gk.burn('seal', (v) => ({ frozen: v })).ok).toBe(true);
+    expect(gk.get('seal')?.state).toBe('burned');
+    expect(gk.setValue('seal', { stage: 3 }).ok).toBe(false);
+    expect(gk.get('seal')?.value).toEqual({ stage: 2 });
+
+    gk.create('golden_key', { id: 'moon' });
+    const spent = gk.consume('golden_key', (v) => (v as { id: string }).id);
+    expect(spent.ok).toBe(true);
+    expect(gk.get('golden_key')?.state).toBe('consumed');
+    expect(gk.get('golden_key')?.value).toBeUndefined();
+    expect(gk.consume('golden_key').ok).toBe(false);
+    expect(k1.id.length).toBe(16);
+  });
+});
+
+describe('Sandbox isolation & watchdog', () => {
+  test('isolates host globals, caps memory, and halts infinite loops including inside pcall', async () => {
+    const bridge = await makeBridge();
+    const clock = createClock();
+    bindClock(bridge, clock);
+    const logs: string[] = [];
+    const zone = makeTestZone('Sandbox');
+    zone.scripts = {
+      'main.lua': {
+        kind: 'main',
+        audience: 'server',
+        defaults: {},
+        source: `
+          local M = {}
+          function M:OnWorldReady()
+            local sb = Sandbox.Create({ id = "u1", instructionsPerSlice = 200, maxInstructions = 1000, maxMemoryEntries = 2 })
+            local ok, err = sb:Load([[
+              memory.set("a", 1)
+              memory.set("b", 2)
+              local ok3, err3 = memory.set("c", 3)
+              print("world=" .. tostring(World) .. ",pd=" .. tostring(PlayerData) .. ",os=" .. tostring(os) .. ",debug=" .. tostring(debug))
+              print("cap=" .. tostring(ok3))
+            ]])
+            World.Log("LOAD_OK=" .. tostring(ok) .. "|LOGS=" .. table.concat(sb:GetLogs(), ";"))
+
+            local sb2 = Sandbox.Create({ id = "loop", instructionsPerSlice = 200, maxInstructions = 1000 })
+            local lOk, lErr = sb2:Load([[ while true do end ]])
+            World.Log("LOOP_OK=" .. tostring(lOk) .. "|STATUS=" .. sb2:GetStatus() .. "|ERR=" .. tostring(lErr))
+
+            local sb3 = Sandbox.Create({ id = "ploop", instructionsPerSlice = 200, maxInstructions = 1000 })
+            local pOk, pErr = sb3:Load([[
+              while true do
+                pcall(function() while true do end end)
+              end
+            ]])
+            World.Log("PLOOP_OK=" .. tostring(pOk) .. "|STATUS=" .. sb3:GetStatus())
+
+            local sb4 = Sandbox.Create({ id = "cap", instructionsPerSlice = 200, maxInstructions = 2000 })
+            sb4:SetCapability("mathx", { double = function(n) return n * 2 end })
+            sb4:Load([[ print("doubled=" .. tostring(mathx.double(21))) ]])
+            World.Log("CAP_LOG=" .. table.concat(sb4:GetLogs(), ";"))
+          end
+          return M
+        `,
+      },
+    };
+    const sim = new Simulation(zone, bridge, sceneLua, (s) => logs.push(s), undefined, {
+      side: 'server',
+      clock,
+      stdlibModules,
+    });
+    sim.dispose();
+    bridge.close();
+
+    expect(logs.some((l) => l.includes('world=nil,pd=nil,os=nil,debug=nil'))).toBe(true);
+    expect(logs.some((l) => l.includes('cap=false'))).toBe(true);
+    expect(logs.some((l) => l.includes('LOOP_OK=false|STATUS=error'))).toBe(true);
+    expect(logs.some((l) => l.includes('PLOOP_OK=false|STATUS=error'))).toBe(true);
+    expect(logs.some((l) => l.includes('CAP_LOG=doubled=42'))).toBe(true);
+  });
+});
+
+describe('NPC AI, Conditions, Narrative WorldEvents, and Core gameplay modules', () => {
+  test('runs end-to-end NPC perception, situations, dialogue, locomotion, and Lua hooks', async () => {
+    const bridge = await makeBridge();
+    const clock = createClock();
+    bindClock(bridge, clock);
+    const logs: string[] = [];
+    const zone = makeTestZone('AI');
+    const scout = entity('Scout', { x: 20, y: 1, z: 20 });
+    scout.tags = ['npc:scout'];
+    scout.ai = {
+      enabled: true,
+      role: 'scout',
+      dialogueRole: 'any',
+      sightRadius: 30,
+      hearingRadius: 40,
+      moveSpeed: 4,
+      decisionCooldown: 0.4,
+      traitBiases: { curiosity: 30 },
+    };
+    scout.scripts = [{ script: 'scout.lua', props: {} }];
+    const chest = entity('Treasure', { x: 26, y: 1, z: 20 });
+    chest.affordances = { reward: 0.95, curiosity: 0.8, interaction: 0.9 };
+    zone.entities.push(scout, chest);
+    zone.ai = {
+      situations: [
+        {
+          id: 'curious_day',
+          priority: 50,
+          minDuration: 0,
+          cooldown: 10,
+          when: { fact: 'self.curiosity', op: '>=', value: 1 },
+          appraisal: { enter: { excitement: 0.2 } },
+        },
+      ],
+      dialoguePools: [
+        {
+          id: 'spotted_chest',
+          triggers: ['situation:curious_day'],
+          priority: 50,
+          cooldown: 1,
+          speakerCooldown: 1,
+          lines: [{ key: 'line1', text: '{speaker} feels curious in {zone}', tone: 'curious' }],
+        },
+      ],
+    };
+    zone.scripts = {
+      'scout.lua': {
+        kind: 'behaviour',
+        audience: 'server',
+        defaults: {},
+        source: `
+          local S = {}
+          function S:OnSituationEntered(ctx)
+            World.Log("SIT:" .. tostring(ctx.situationId))
+          end
+          function S:OnNpcSpeak(ctx)
+            World.Log("SPEAK:" .. tostring(ctx.text))
+          end
+          function S:OnAiCandidates(ctx)
+            ctx:AddCandidate("ApproachEntity", "Check Chest", 999, { targetEntityId = World.Find("Treasure").id, duration = 2 })
+          end
+          function S:OnAiDecision(ctx)
+            World.Log("DECIDE:" .. tostring(ctx.action.label))
+          end
+          return S
+        `,
+      },
+    };
+    const sim = new Simulation(zone, bridge, sceneLua, (s) => logs.push(s), undefined, {
+      side: 'server',
+      clock,
+      stdlibModules,
+    });
+    const startX = sim.scene.position(scout.id).x;
+    for (let i = 0; i < 60; i++) sim.update(0.05);
+    const endX = sim.scene.position(scout.id).x;
+    const saved = sim.exportNpcState();
+    sim.dispose();
+    bridge.close();
+
+    expect(logs.some((l) => l.includes('SIT:curious_day'))).toBe(true);
+    expect(logs.some((l) => l.includes('SPEAK:Scout feels curious in ' + zone.id))).toBe(true);
+    expect(logs.some((l) => l.includes('DECIDE:Check Chest'))).toBe(true);
+    expect(endX).toBeGreaterThan(startX + 1);
+    expect(saved[scout.id]).toBeDefined();
+    expect(saved[scout.id].mind.emotion.excitement).toBeGreaterThan(0);
+  });
+
+  test('runs core modules (Session, ActorMeta, WorldEvents, NpcBridge, Stats, Vitals, StatusEffects, Progression, Items, Containers, Inventory, Loot, Interaction, Crafting, Harvesting)', async () => {
+    const bridge = await makeBridge();
+    const clock = createClock();
+    bindClock(bridge, clock);
+    const logs: string[] = [];
+    const zone = makeTestZone('CoreModules');
+    zone.scripts = {
+      'main.lua': {
+        kind: 'main',
+        audience: 'shared',
+        defaults: {},
+        source: `
+          local Session = require("core.Session")
+          local ActorMeta = require("core.ActorMeta")
+          local WorldEvents = require("core.WorldEvents")
+          local NpcBridge = require("core.NpcBridge")
+          local Stats = require("core.Stats")
+          local Vitals = require("core.Vitals")
+          local StatusEffects = require("core.StatusEffects")
+          local Progression = require("core.Progression")
+          local Items = require("core.Items")
+          local Containers = require("core.Containers")
+          local Inventory = require("core.Inventory")
+          local Loot = require("core.Loot")
+          local Interaction = require("core.Interaction")
+          local Crafting = require("core.Crafting")
+          local Harvesting = require("core.Harvesting")
+          local Predicates = require("lib.Predicates")
+
+          local M = {}
+          function M:OnWorldReady()
+            Session.Init()
+            ActorMeta.Init({ scope = "realm" })
+            WorldEvents.Init({ scope = "realm" })
+            NpcBridge.Init()
+            Stats.Init({ scope = "realm" })
+            Vitals.Init({ scope = "realm" })
+            StatusEffects.Init({ scope = "realm" })
+            Progression.Init()
+            Inventory.Init({ scope = "realm" })
+
+            local actor = "player:hero"
+            Stats.RegisterStat({ name = "power", default = 10 })
+            Stats.EnsureDefaults(actor)
+            Vitals.RegisterPool({ id = "hp", max = 100, isHealth = true })
+            Vitals.Damage(actor, 30)
+            assert(Vitals.Get(actor, "hp") == 70, "damage failed")
+
+            StatusEffects.Register({ id = "boost", duration = 0.5, maxStacks = 2, statModifiers = { power = 5 } })
+            StatusEffects.Apply(actor, "boost", { stacks = 2 })
+            assert(Stats.Get(actor, "power") == 20, "status mod failed")
+
+            Progression.RegisterTrack({ id = "craft", thresholds = { 10, 30 }, statModifiersPerLevel = { power = 2 } })
+            Progression.Award(actor, "craft", 15)
+            assert(Progression.Get(actor, "craft") == 2, "level up failed")
+
+            Items.Register({ id = "ore", maxStack = 20, tags = { "mineral" } })
+            Items.Register({ id = "ingot", maxStack = 20, statModifiers = { power = 3 } })
+            Items.Register({ id = "pick", maxStack = 1, toolTags = { "mine" }, toolTier = 1 })
+
+            Loot.RegisterTable("vein", { rolls = 1, entries = { { id = "ore", count = 3, weight = 1 } } })
+            Harvesting.RegisterTarget("iron_vein", { requiredToolTag = "mine", minToolTier = 1, lootTable = "vein" })
+            local hOk = Harvesting.Harvest(actor, "iron_vein", { toolItemId = "pick" })
+            assert(hOk and Inventory.Count(actor, "ore") == 3, "harvest failed")
+
+            Crafting.RegisterRecipe({
+              id = "smelt_ingot",
+              inputs = { { id = "ore", count = 2 } },
+              outputs = { { id = "ingot", count = 1 } },
+              condition = Progression.Requires("craft", 2),
+            })
+            local cOk = Crafting.Craft("smelt_ingot", Inventory.GetContainerId(actor), Inventory.GetContainerId(actor), { actorId = actor })
+            assert(cOk and Inventory.Count(actor, "ingot") == 1 and Inventory.Count(actor, "ore") == 1, "craft failed")
+            Inventory.Equip(actor, "charm", "ingot")
+            assert(Stats.Get(actor, "power") == 25, "expected 10+10+2+3=25, got " .. Stats.Get(actor, "power"))
+
+            -- World-scoped chest stays separate from realm inventory.
+            Containers.Open("world_chest", { scope = "world", capacity = 4 })
+            Containers.Add("world_chest", "ore", 5)
+            assert(PlayerData.World.Has("container:world_chest", "container:world_chest"), "chest not in world scope")
+            assert(not PlayerData.Realm.Has("container:world_chest", "container:world_chest"), "chest leaked to realm")
+            assert(PlayerData.Realm.Has(actor, "container:" .. Inventory.GetContainerId(actor)), "inv not in realm scope")
+
+            -- Reactive WorldEvents + ActorMeta
+            local fired = false
+            WorldEvents.Register({
+              id = "ally_grant",
+              tags = { "social" },
+              active = true,
+              autoTrigger = true,
+              conditions = {
+                { type = "relationship", name = "npc:elder", op = ">=", value = 4 },
+                { type = "item", name = "ingot", op = ">=", value = 1 },
+              },
+              action = function(a) fired = true; ActorMeta.SetLoreKey(a, "elder_ally", true) end,
+            })
+            ActorMeta.AddRelationship(actor, "npc:elder", 5)
+            assert(fired and ActorMeta.HasLoreKey(actor, "elder_ally"), "reactive world event failed")
+
+            -- Interaction with cancel hook
+            Interaction.Register("altar", { onInteract = function() World.Log("ALTAR_USED") end })
+            assert(Interaction.TryInteract(actor, "altar"))
+
+            -- Conditions + Predicates
+            local flag = false
+            Conditions.SetInterval(50)
+            Conditions.Observe("flag_on", Predicates.All(function() return flag end))
+            Conditions.On("flag_on:Enter", function() World.Log("COND_ENTER") end)
+            flag = true
+            Conditions.EvaluateNow("flag_on")
+
+            World.Log("ALL_CORE_OK")
+          end
+          return M
+        `,
+      },
+    };
+    const sim = new Simulation(zone, bridge, sceneLua, (s) => logs.push(s), undefined, {
+      side: 'standalone',
+      clock,
+      stdlibModules,
+    });
+    // Tick past status effect duration so buff expires cleanly.
+    for (let i = 0; i < 40; i++) sim.update(0.02);
+    sim.dispose();
+    bridge.close();
+
+    expect(logs.some((l) => l.includes('ALTAR_USED'))).toBe(true);
+    expect(logs.some((l) => l.includes('COND_ENTER'))).toBe(true);
+    expect(logs.some((l) => l.includes('ALL_CORE_OK'))).toBe(true);
+  });
+});

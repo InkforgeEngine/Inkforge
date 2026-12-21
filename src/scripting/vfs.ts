@@ -1,8 +1,13 @@
-const rawLuaModules = import.meta.glob<string>('./lua/**/*.lua', {
-  eager: true,
-  query: '?raw',
-  import: 'default',
-});
+let rawLuaModules: Record<string, string> = {};
+try {
+  rawLuaModules = import.meta.glob<string>('./lua/**/*.lua', {
+    eager: true,
+    query: '?raw',
+    import: 'default',
+  });
+} catch {
+  // Outside Vite (e.g. Bun unit tests), import.meta.glob is unavailable.
+}
 
 const vfsFiles: Record<string, string> = {};
 for (const [key, source] of Object.entries(rawLuaModules)) {
@@ -20,4 +25,16 @@ export const VFS_FILE_SET: ReadonlySet<string> = new Set(Object.keys(vfsFiles));
 export function resolveVfsSource(vfsPath: string): string | undefined {
   const normalized = vfsPath.trim().replace(/^\.?\/+/, '').replaceAll('\\', '/');
   return vfsFiles[normalized];
+}
+
+/** Return bundled stdlib modules (`core.*`, `lib.*`, `engine.*`) keyed by dotted module name. */
+export function getStdlibModules(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [path, source] of Object.entries(vfsFiles)) {
+    if (path === 'engine/scene.lua') continue;
+    if (!path.endsWith('.lua')) continue;
+    const modName = path.replace(/\.lua$/, '').replaceAll('/', '.');
+    out[modName] = source;
+  }
+  return out;
 }

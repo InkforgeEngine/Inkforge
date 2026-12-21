@@ -339,7 +339,11 @@ export async function collectUnapprovedServerScripts(
 ): Promise<{ id: string; sha256: string }[]> {
   const missing: { id: string; sha256: string }[] = [];
   for (const [id, script] of Object.entries(zone.scripts)) {
-    if (script.audience === 'server' && script.profile !== 'restricted' && !zone.imports?.[id]) {
+    if (
+      (script.audience === 'server' || script.audience === 'shared') &&
+      script.profile !== 'restricted' &&
+      !zone.imports?.[id]
+    ) {
       const digest = await sha256(new Blob([script.source]));
       if (!approvedDigests.has(digest)) missing.push({ id, sha256: digest });
     }
@@ -527,16 +531,23 @@ export async function applyAuthorDelta(
       const next = { ...zone.scripts };
       for (const k of delta.remove ?? []) {
         const existing = next[k];
-        if (existing?.audience === 'server' && !unrestricted) {
-          throw Error('Requires world.scripts.server to remove server script ' + k);
+        if ((existing?.audience === 'server' || existing?.audience === 'shared') && !unrestricted) {
+          throw Error('Requires world.scripts.server to remove server/shared script ' + k);
         }
         delete next[k];
       }
       for (const [k, raw] of Object.entries(delta.upsert ?? {})) {
         check(typeof raw.source === 'string' && raw.defaults && typeof raw.defaults === 'object');
+        if (raw.kind !== undefined) {
+          check(['behaviour', 'init', 'main', 'module'].includes(raw.kind), 'Invalid script kind');
+        }
+        if (raw.audience !== undefined) {
+          check(['client', 'server', 'shared'].includes(raw.audience), 'Invalid script audience');
+        }
         const script: Script = structuredClone(raw);
-        if (script.audience === 'server' || (next[k]?.audience === 'server')) {
-          check(unrestricted, 'Requires world.scripts.server for server-side scripts');
+        const touchesServer = (s?: Script) => s?.audience === 'server' || s?.audience === 'shared';
+        if (touchesServer(script) || touchesServer(next[k])) {
+          check(unrestricted, 'Requires world.scripts.server for server/shared scripts');
         }
         if (space && !unrestricted) {
           // Force restricted client profile for player-owned space scripts.

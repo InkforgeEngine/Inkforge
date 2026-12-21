@@ -8,6 +8,7 @@ export interface EngineTimerEntry {
 
 export function createClock() {
   const timers = new Map<number, EngineTimerEntry>();
+  const tickHandlers = new Map<number, (dt: number) => unknown>();
   let nextTimerId = 1;
   let elapsedSec = 0;
   let errorReporter: ((handler: string, error: unknown) => void) | null = null;
@@ -36,15 +37,36 @@ export function createClock() {
     return id;
   }
 
-  /** Cancel a pending engine timer. */
-  function cancelTimer(timerId: number): boolean {
-    return timers.delete(timerId);
+  /** Register a per-simulation-tick callback receiving `dt` in seconds. */
+  function onTick(callback: (dt: number) => unknown): number {
+    if (typeof callback !== 'function') {
+      throw new Error('Clock tick callback must be a function');
+    }
+    const id = nextTimerId++;
+    tickHandlers.set(id, callback);
+    return id;
   }
 
-  /** Advance script timers by the elapsed engine time in seconds. */
+  /** Cancel a pending engine timer or tick handler. */
+  function cancelTimer(timerId: number): boolean {
+    return timers.delete(timerId) || tickHandlers.delete(timerId);
+  }
+
+  /** Advance script timers and tick handlers by the elapsed engine time in seconds. */
   function tickClock(dt: number): void {
     if (!Number.isFinite(dt) || dt <= 0) return;
     elapsedSec += dt;
+    if (tickHandlers.size > 0) {
+      for (const [id, fn] of [...tickHandlers.entries()]) {
+        if (!tickHandlers.has(id)) continue;
+        try {
+          fn(dt);
+        } catch (err) {
+          console.error(`[Clock] Tick #${id} failed:`, err);
+          errorReporter?.(`Clock.tick#${id}`, err);
+        }
+      }
+    }
     if (timers.size === 0) return;
 
     const snapshot = [...timers.values()];
@@ -67,17 +89,18 @@ export function createClock() {
     }
   }
 
-  /** Clear pending engine timers and reset the elapsed clock. */
+  /** Clear pending engine timers, tick handlers, and reset the elapsed clock. */
   function clearClock(): void {
     timers.clear();
+    tickHandlers.clear();
     elapsedSec = 0;
   }
 
   function getClockTime(): number {
     return elapsedSec;
   }
-  return { scheduleTimer, cancelTimer, getClockTime, tickClock, clearClock, setClockErrorReporter };
+  return { scheduleTimer, onTick, cancelTimer, getClockTime, tickClock, clearClock, setClockErrorReporter };
 }
 export const localClock = createClock();
-export const { scheduleTimer, cancelTimer, getClockTime, tickClock, clearClock, setClockErrorReporter } =
+export const { scheduleTimer, onTick, cancelTimer, getClockTime, tickClock, clearClock, setClockErrorReporter } =
   localClock;

@@ -232,23 +232,24 @@ test('restricted playtest requires local review, runs isolated signals and timer
     () => {},
   );
   try {
-    expect(s.sim!.count).toBe(1);
+    // Standalone Playtest runs both client and server scripts; restricted pack:logic requires approval.
+    expect(s.sim!.count).toBe(2);
     expect(() => s.approve('pack:logic', true)).toThrow();
     s.modeTo('editor');
     s.approve('pack:logic', true);
     s.modeTo('playtest');
-    expect(s.sim!.count).toBe(2);
+    expect(s.sim!.count).toBe(3);
     s.sim!.interact(node.id);
-    expect(s.logs).toContain('Probe · pack:logic · scoped true');
+    expect(s.logs).toContain('server · pack:logic · scoped true');
     expect(s.active.entities[0].active).toBe(true);
-    expect(s.active.entities[0].name).toBe('Probe');
+    expect(s.active.entities[0].name).toBe('server');
     s.sim!.update(0.15);
     expect(s.active.entities[0].active).toBe(false);
     expect(node.active).toBeUndefined();
     s.modeTo('editor');
     s.drafts.set('pack:logic', { source: 'return {}', defaults: '{}' });
     s.modeTo('playtest');
-    expect(s.sim!.count).toBe(1);
+    expect(s.sim!.count).toBe(2);
     expect(s.approved('pack:logic')).toBe(false);
   } finally {
     s.dispose();

@@ -156,7 +156,11 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   const allowedDigests = new Set([...(config.approve ?? []), ...(options.extraApprovals ?? [])]);
   const approved = new Set<string>();
   for (const [id, script] of Object.entries(zone.scripts)) {
-    if (script.audience === 'server' && script.profile !== 'restricted' && !zone.imports?.[id]) {
+    if (
+      (script.audience === 'server' || script.audience === 'shared') &&
+      script.profile !== 'restricted' &&
+      !zone.imports?.[id]
+    ) {
       const digest = await sha256(new Blob([script.source]));
       if (!allowedDigests.has(digest)) {
         diagnostics.push(`Unapproved server script "${id}" (${digest})`);

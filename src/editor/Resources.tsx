@@ -41,6 +41,49 @@ end
 
 return Behaviour`;
 
+const INIT_TEMPLATE = `-- init.lua: Runs before entities and behaviours initialize.
+local Init = {}
+
+function Init:OnInit()
+  -- Register definitions, AI situations, dialogue pools, items, or stats here.
+end
+
+return Init`;
+
+const MAIN_TEMPLATE = `-- main.lua: World-level entry point (shared across server & client).
+local Main = {}
+
+function Main:OnWorldReady(zoneId, zoneName)
+  ServerOnly(function()
+    local Session = require("core.Session")
+    Session.Init()
+  end)
+  ClientOnly(function()
+    World.Log("Client ready in " .. tostring(zoneName))
+  end)
+end
+
+function Main:OnPlayerJoined(actorId)
+  ServerOnly(function()
+    World.Log("Joined: " .. tostring(actorId))
+  end)
+end
+
+function Main:OnWorldUnloading(zoneId)
+  local Session = require("core.Session")
+  Session.Shutdown()
+end
+
+return Main`;
+
+const MODULE_TEMPLATE = `local Module = {}
+
+function Module.Hello(name)
+  return "Hello, " .. tostring(name or "world")
+end
+
+return Module`;
+
 export function beginPlacement(s: Session, prefab: Prefab, ref?: string) {
   s.access.edit('editor.entities');
   s.shelf = 'Scene';
@@ -401,7 +444,12 @@ export function Scripts({
     if (s.applyDrafts()) s.toast('Applied scripts to the zone');
   };
 
-  const create = (src: string, original: string, folder = '') => {
+  const create = (
+    src: string,
+    original: string,
+    folder = '',
+    opts: { kind?: 'behaviour' | 'init' | 'main' | 'module'; audience?: 'client' | 'server' | 'shared' } = {},
+  ) => {
     const base = nameFor('Script path', joinVirtualPath(folder, original), scripts);
     if (!base) return;
     const key = base.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '');
@@ -410,7 +458,12 @@ export function Scripts({
       'scripts',
       {
         ...scripts,
-        [key]: { source: src, defaults: src === DEFAULT_LUA_TEMPLATE ? { message: 'Hello' } : {} },
+        [key]: {
+          source: src,
+          defaults: src === DEFAULT_LUA_TEMPLATE ? { message: 'Hello' } : {},
+          kind: opts.kind ?? 'behaviour',
+          audience: opts.audience ?? 'client',
+        },
       },
       'editor.scripts',
     );
@@ -547,7 +600,17 @@ export function Scripts({
             {node.children.map((child) => renderFolder(child, isRoot ? 0 : depth + 1))}
             {items.map((key) => {
               const isDirty = s.drafts.has(key);
-              const isServer = scripts[key]?.audience === 'server';
+              const meta = scripts[key];
+              const isServer = meta?.audience === 'server';
+              const isShared = meta?.audience === 'shared';
+              const kindBadge =
+                meta?.kind === 'init'
+                  ? 'INIT'
+                  : meta?.kind === 'main'
+                    ? 'MAIN'
+                    : meta?.kind === 'module'
+                      ? 'MOD'
+                      : '';
               const isActive = key === activeId;
               const isRenaming = renaming?.key === key;
               return (
@@ -592,7 +655,9 @@ export function Scripts({
                         {baseName(key)}
                         {isDirty ? ' *' : ''}
                       </span>
+                      {kindBadge && <em className="badge-srv">{kindBadge}</em>}
                       {isServer && <em className="badge-srv">SRV</em>}
+                      {isShared && <em className="badge-srv">SHR</em>}
                     </button>
                   )}
                 </div>
@@ -651,6 +716,38 @@ export function Scripts({
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
         />
+        <div className="row" style={{ flexWrap: 'wrap', gap: 4 }}>
+          <button
+            type="button"
+            title="New init.lua"
+            onClick={() => create(INIT_TEMPLATE, 'init.lua', '', { kind: 'init', audience: 'shared' })}
+          >
+            init
+          </button>
+          <button
+            type="button"
+            title="New main.lua"
+            onClick={() => create(MAIN_TEMPLATE, 'main.lua', '', { kind: 'main', audience: 'shared' })}
+          >
+            main
+          </button>
+          <button
+            type="button"
+            title="New server/main.lua"
+            onClick={() =>
+              create(MAIN_TEMPLATE, 'main.lua', 'server', { kind: 'main', audience: 'server' })
+            }
+          >
+            srv main
+          </button>
+          <button
+            type="button"
+            title="New Lua module"
+            onClick={() => create(MODULE_TEMPLATE, 'Module.lua', 'lib', { kind: 'module', audience: 'shared' })}
+          >
+            module
+          </button>
+        </div>
         <UploadFiles
           label="Import .lua"
           s={s}
@@ -716,24 +813,48 @@ export function Scripts({
                   Allow in playtest
                 </label>
               ) : (
-                <div className="segmented" role="group" aria-label="Execution side">
-                  {(['client', 'server'] as const).map((side) => (
-                    <button
-                      type="button"
-                      key={side}
-                      className={(script.audience ?? 'client') === side ? 'chosen' : ''}
-                      onClick={() =>
-                        s.change(
-                          'scripts',
-                          { ...scripts, [activeId]: { ...script, audience: side } },
-                          'editor.scripts',
-                        )
-                      }
-                    >
-                      {side === 'client' ? 'Client' : 'Server'}
-                    </button>
-                  ))}
-                </div>
+                <>
+                  <select
+                    aria-label="Script kind"
+                    value={script.kind ?? 'behaviour'}
+                    onChange={(e) =>
+                      s.change(
+                        'scripts',
+                        {
+                          ...scripts,
+                          [activeId]: {
+                            ...script,
+                            kind: e.target.value as 'behaviour' | 'init' | 'main' | 'module',
+                          },
+                        },
+                        'editor.scripts',
+                      )
+                    }
+                  >
+                    <option value="behaviour">Behaviour</option>
+                    <option value="init">Init</option>
+                    <option value="main">Main</option>
+                    <option value="module">Module</option>
+                  </select>
+                  <div className="segmented" role="group" aria-label="Execution side">
+                    {(['client', 'shared', 'server'] as const).map((side) => (
+                      <button
+                        type="button"
+                        key={side}
+                        className={(script.audience ?? 'client') === side ? 'chosen' : ''}
+                        onClick={() =>
+                          s.change(
+                            'scripts',
+                            { ...scripts, [activeId]: { ...script, audience: side } },
+                            'editor.scripts',
+                          )
+                        }
+                      >
+                        {side === 'client' ? 'Client' : side === 'shared' ? 'Shared' : 'Server'}
+                      </button>
+                    ))}
+                  </div>
+                </>
               )}
               <button
                 type="button"
@@ -744,17 +865,19 @@ export function Scripts({
                 <Save />
                 Apply
               </button>
-              <button
-                type="button"
-                disabled={!s.current || !s.access.can('editor.entities')}
-                onClick={() => attachScriptToEntity(s, s.current!.id, activeId)}
-                title={
-                  s.current ? `Attach to ${s.current.name}` : 'Select an entity in Scene to attach'
-                }
-              >
-                <FileCode2 />
-                Attach
-              </button>
+              {(script.kind ?? 'behaviour') === 'behaviour' && (
+                <button
+                  type="button"
+                  disabled={!s.current || !s.access.can('editor.entities')}
+                  onClick={() => attachScriptToEntity(s, s.current!.id, activeId)}
+                  title={
+                    s.current ? `Attach to ${s.current.name}` : 'Select an entity in Scene to attach'
+                  }
+                >
+                  <FileCode2 />
+                  Attach
+                </button>
+              )}
               <button
                 type="button"
                 className={showProps ? 'chosen' : ''}

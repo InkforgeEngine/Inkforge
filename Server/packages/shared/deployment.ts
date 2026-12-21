@@ -30,7 +30,13 @@ export type Deployment = {
   nodes: NodeConfig[];
 };
 export type State = { zone: string; point?: Point; spawn?: string; yaw?: number };
-export type Grant = { lease: string; account: string; state: State; access: Access };
+export type Grant = {
+  lease: string;
+  account: string;
+  state: State;
+  access: Access;
+  playerData?: Record<string, unknown>;
+};
 export type AuthorGrant = {
   account: string;
   zone: string;
@@ -45,7 +51,13 @@ export type Command =
   | { op: 'pulse' }
   | { op: 'claim'; ticket: string }
   | { op: 'claimAuthor'; ticket: string }
-  | { op: 'save' | 'release' | 'transfer'; lease: string; state: State; destination?: State }
+  | {
+      op: 'save' | 'release' | 'transfer';
+      lease: string;
+      state: State;
+      destination?: State;
+      playerData?: Record<string, unknown>;
+    }
   | { op: 'worldSaved'; zone: string; revision: number; authoredHash: string }
   | { op: 'worldStats'; stats: Record<string, WorldStatEntry> };
 export type NodeAction =

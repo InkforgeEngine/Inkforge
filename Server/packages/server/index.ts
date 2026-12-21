@@ -487,13 +487,14 @@ async function transfer(ws: PlayPeer, destination: State) {
     p = d.player;
   if (!p || d.busy || d.closed || !p.ready) return;
   d.busy = true;
-  p.world.detach(p);
+  const playerData = p.world.detach(p);
   try {
     const route = (await gateway.call({
       op: 'transfer',
       lease: p.grant.lease,
       state: p.state,
       destination,
+      playerData,
     })) as Route;
     d.player = undefined;
     leases.delete(p.grant.lease);
@@ -524,9 +525,9 @@ async function disconnect(ws: PlayPeer) {
   const p = d.player;
   if (!p) return;
   leases.delete(p.grant.lease);
-  p.world.detach(p);
+  const playerData = p.world.detach(p);
   try {
-    await gateway.call({ op: 'release', lease: p.grant.lease, state: p.state });
+    await gateway.call({ op: 'release', lease: p.grant.lease, state: p.state, playerData });
   } catch {
     if (!d.busy) log.warn('Final save unconfirmed', p.avatar.id);
   }
@@ -550,7 +551,12 @@ loop = setInterval(() => {
         ws.close(1008, 'Join timed out');
     } else if (save && !d.busy) {
       void gateway
-        .call({ op: 'save', lease: p.grant.lease, state: p.state })
+        .call({
+          op: 'save',
+          lease: p.grant.lease,
+          state: p.state,
+          playerData: p.world.exportRealmPlayerData(p.grant.account),
+        })
         .catch(() => ws.close(1011, 'Save failed'));
     }
   }

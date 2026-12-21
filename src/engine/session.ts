@@ -18,6 +18,7 @@ import { surfaceRole } from './materials';
 import { Stroke, type Brush, type Point } from './terrain';
 import { Simulation } from './simulation';
 import type { EngineBridge } from '../scripting/runtime';
+import { getStdlibModules } from '../scripting/vfs';
 export type Shelf = 'Scene' | 'Terrain' | 'Library' | 'Zone' | 'Lua';
 type Store = { load(id: string): Promise<Zone>; save(zone: Zone): Promise<void> };
 export class Session extends EventTarget {
@@ -162,7 +163,9 @@ export class Session extends EventTarget {
   }
   private run(zone: Zone, spawn?: Point) {
     this.sim = new Simulation(instance(zone), this.bridge, this.bootstrap, this.log, spawn, {
-      side: 'client',
+      side: 'standalone',
+      localActorId: 'player:local',
+      stdlibModules: getStdlibModules(),
       allowRestricted: (id, script) =>
         zone === this.zone &&
         this.mode === 'playtest' &&
@@ -272,6 +275,7 @@ export class Session extends EventTarget {
       side: 'client',
       network,
       interact,
+      stdlibModules: getStdlibModules(),
     }));
   }
   leave(reason?: string) {

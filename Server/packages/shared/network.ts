@@ -6,7 +6,7 @@ type Declaration = {
   ServerProperties?: Record<string, Field>;
 };
 const fields = ['int', 'float', 'bool', 'string'];
-const valid = (name: string) => typeof name === 'string' && /^[a-zA-Z][\w.-]{0,63}$/.test(name);
+const valid = (name: string) => typeof name === 'string' && /^[a-zA-Z][\w.:-]{0,63}$/.test(name);
 function sorted(table: Record<string, Field[]> = {}) {
   const list = Object.keys(table)
     .sort()
@@ -48,6 +48,7 @@ function validate(value: unknown, depth = 0) {
     validate(v, depth + 1);
   }
 }
+export const WORLD_OWNER_ID = '__world__';
 export function channel(name: string, event: string, data: unknown, request = 0, response = false) {
   check(valid(name) && valid(event));
   validate(data);
@@ -98,10 +99,21 @@ export class Network {
         this.dispatch('response', n, undefined, 'timeout');
       }
   }
+  allowChannel(name: string, event: string) {
+    check(valid(name) && valid(event));
+    if (!Object.hasOwn(this.channels, name)) this.channels[name] = [];
+    if (!this.channels[name].includes(event)) this.channels[name].push(event);
+  }
   host = (id: string, op: string, slot: number, name: string, ...args: any[]) => {
-    const index = this.ids.get(id)!;
-    check(index);
+    const isWorld = id === WORLD_OWNER_ID;
+    const index = isWorld ? 0 : this.ids.get(id)!;
+    if (!isWorld) check(index);
+    if (op === 'allow') {
+      if (this.side === 'server') this.allowChannel(name, String(args[0]));
+      return true;
+    }
     if (op === 'expose') {
+      check(!isWorld);
       check(Number.isInteger(slot) && slot >= 0 && slot <= 255);
       let slots = this.schemas.get(index);
       if (!slots) this.schemas.set(index, (slots = new Map()));
@@ -110,6 +122,7 @@ export class Network {
       return true;
     }
     if (op === 'saved') {
+      check(!isWorld);
       const value = this.restore?.(id, slot, name);
       if (value !== undefined) {
         const spec = this.schemas.get(index)!.get(slot)!;
@@ -132,6 +145,7 @@ export class Network {
       this.send(channel(name, event, data, request ?? 0, op === 'reply'), target ?? undefined);
       return true;
     }
+    check(!isWorld);
     const spec = this.schemas.get(index)?.get(slot);
     check(spec);
     const property = op === 'set';

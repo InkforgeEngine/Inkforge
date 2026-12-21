@@ -105,6 +105,15 @@ export class Realm {
     this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
     CREATE TABLE IF NOT EXISTS accounts(name TEXT PRIMARY KEY, hash TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS characters(realm TEXT, account TEXT, state TEXT NOT NULL, PRIMARY KEY(realm, account));
+    CREATE TABLE IF NOT EXISTS player_data(
+      realm TEXT NOT NULL,
+      actor_key TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      section TEXT NOT NULL,
+      value TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY(realm, actor_key, section)
+    );
     CREATE TABLE IF NOT EXISTS world_lifecycle(
       realm TEXT NOT NULL,
       zone TEXT NOT NULL,
@@ -611,11 +620,54 @@ export class Realm {
     return { ticket, endpoint: node.data.config.endpoint, zone: state.zone };
   }
 
-  private commit(account: string, state: State) {
-    this.db.run(
-      'INSERT INTO characters VALUES (?,?,?) ON CONFLICT(realm,account) DO UPDATE SET state=excluded.state',
-      [this.config.realm, account, JSON.stringify(state)],
+  private loadPlayerData(account: string): Record<string, unknown> {
+    const rows = this.db
+      .query<{ section: string; value: string }, [string, string]>(
+        'SELECT section, value FROM player_data WHERE realm=? AND actor_key=?',
+      )
+      .all(this.config.realm, account.toLowerCase());
+    const out: Record<string, unknown> = {};
+    for (const row of rows) {
+      try {
+        out[row.section] = JSON.parse(row.value);
+      } catch {
+        // Skip corrupt section entry rather than blocking login.
+      }
+    }
+    return out;
+  }
+
+  private commitPlayerData(account: string, sections: Record<string, unknown>) {
+    const actorKey = account.toLowerCase();
+    const encoded = JSON.stringify(sections);
+    check(Buffer.byteLength(encoded) <= 512 * 1024, 'Realm playerData exceeds 512 KiB limit');
+    const now = Date.now();
+    this.db.run('DELETE FROM player_data WHERE realm=? AND actor_key=?', [this.config.realm, actorKey]);
+    const insert = this.db.prepare(
+      'INSERT INTO player_data(realm, actor_key, actor_id, section, value, updated_at) VALUES (?,?,?,?,?,?)',
     );
+    for (const [section, value] of Object.entries(sections)) {
+      if (value === undefined || value === null) continue;
+      insert.run(this.config.realm, actorKey, account, section, JSON.stringify(value), now);
+    }
+  }
+
+  private commit(account: string, state: State, playerData?: Record<string, unknown>) {
+    if (playerData === undefined) {
+      this.db.run(
+        'INSERT INTO characters VALUES (?,?,?) ON CONFLICT(realm,account) DO UPDATE SET state=excluded.state',
+        [this.config.realm, account, JSON.stringify(state)],
+      );
+      return;
+    }
+    const tx = this.db.transaction(() => {
+      this.db.run(
+        'INSERT INTO characters VALUES (?,?,?) ON CONFLICT(realm,account) DO UPDATE SET state=excluded.state',
+        [this.config.realm, account, JSON.stringify(state)],
+      );
+      this.commitPlayerData(account, playerData);
+    });
+    tx();
   }
 
   handle(node: NodeLink, c: Command): Result {
@@ -696,7 +748,7 @@ export class Realm {
       this.reservations.delete(c.ticket);
       this.occupied.set(account, lease);
       this.owners.set(lease, { account, node, zone: state.zone, grants: JSON.stringify(access) });
-      return { lease, account, state, access };
+      return { lease, account, state, access, playerData: this.loadPlayerData(account) };
     }
     const owner = this.owners.get(c.lease);
     check(
@@ -718,7 +770,7 @@ export class Realm {
       const destLc = this.getLifecycle(c.destination!.zone);
       check(destLc.state !== 'maintenance', 'Destination world is currently in maintenance');
     }
-    this.commit(account, c.state);
+    this.commit(account, c.state, c.playerData);
     if (c.op === 'save') return true;
     const route = c.op === 'transfer' ? this.reserve(account, c.destination!) : undefined;
     this.owners.delete(c.lease);

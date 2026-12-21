@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, copyFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { decode, encode } from '../src/engine/world';
@@ -26,8 +26,18 @@ await Promise.all([
   mkdir(dataDir, { recursive: true }),
 ]);
 
-// Always update runtime dependencies.
+// Always update runtime dependencies including bundled Lua stdlib modules.
+async function copyTree(src: string, dst: string) {
+  await mkdir(dst, { recursive: true });
+  for (const entry of readdirSync(src, { withFileTypes: true })) {
+    const s = join(src, entry.name);
+    const d = join(dst, entry.name);
+    if (entry.isDirectory()) await copyTree(s, d);
+    else await copyFile(s, d);
+  }
+}
 await copyFile('../src/scripting/lua/engine/scene.lua', join(runtimeDir, 'scene.lua'));
+await copyTree('../src/scripting/lua', join(runtimeDir, 'lua'));
 await copyFile('../node_modules/wasmoon/dist/glue.wasm', join(runtimeDir, 'glue.wasm'));
 
 // Seed server.yaml once; preserve operator edits across rebuilds.

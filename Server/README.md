@@ -18,6 +18,7 @@ Server/build/
   runtime/
     glue.wasm         Wasmoon WebAssembly runtime
     scene.lua         Engine Lua bootstrap script
+    lua/              Bundled Lua stdlib (engine/*, lib/*, core/*)
 
   worlds/
     *.inkforge        Authoritative world files (private server scripts kept here)
@@ -34,8 +35,10 @@ Server/build/
 ```
 
 - **Shared cross-platform layout:** Do not duplicate `runtime/`, `worlds/`, `assets/`, or `data/` per platform. On Linux x64, ensure `./gateway` and `./server` are executable (`chmod +x gateway server`).
-- **World-owned, digest-independent persistence:** Persistent declared Lua properties live in `data/<world-id>/properties.sqlite` keyed by `(zone, entity, script, name)` — decoupled from the authored file's SHA-256 digest. Ordinary edits preserve surviving entity properties across reloads; deleted entities and detached scripts are pruned on activation. Reassigning a world from one server process to another preserves its persisted data automatically.
-- **Realm-owned persistence:** Accounts, character locations, roles, permission overrides, access audit logs, and `world_lifecycle` maintenance states live in `data/accounts.sqlite` (or the path configured by `realm.json`'s `database` field).
+- **World-owned, digest-independent persistence:** Persistent declared Lua properties (`properties`), world-scoped `PlayerData.World` (`world_player_data`), `GameKeys` (`game_keys`), and NPC AI minds (`npc_state`) live in `data/<world-id>/properties.sqlite`. Ordinary edits preserve surviving entity properties across reloads; deleted entities and detached scripts are pruned on activation. Reassigning a world from one server process to another preserves its persisted data automatically.
+- **Realm-owned persistence:** Accounts, character locations, realm-scoped `PlayerData` (`player_data` — inventory, stats, vitals, progression, relationships, lore keys, narrative history carried in the character lease across zones/servers), roles, permission overrides, access audit logs, and `world_lifecycle` maintenance states live in `data/accounts.sqlite` (or the path configured by `realm.json`'s `database` field).
+
+For the full Lua lifecycle, dual-scope `PlayerData`, `Sandbox` isolation, NPC AI, narrative events, and reusable gameplay modules reference, see [docs/lua-gameplay-systems.md](../docs/lua-gameplay-systems.md).
 
 ## Quick start (sample realm)
 

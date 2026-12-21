@@ -1,14 +1,17 @@
-import { existsSync, mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import { Database } from 'bun:sqlite';
-import { createLuaBridge } from 'webluabridge';
+import { createLuaBridge, jsonBindings } from 'webluabridge';
 import { Simulation } from '../../../src/engine/simulation';
 import { Sectors } from '../../../src/engine/scene';
 import { advance } from '../../../src/engine/movement';
+import { PlayerDataStore } from '../../../src/engine/gameplay/playerData';
+import { GameKeyStore, type GameKeyState } from '../../../src/engine/gameplay/gameKeys';
+import type { SavedNpcState } from '../../../src/engine/ai/types';
 import { createClock } from '../../../src/scripting/clock';
 import type { EngineBridge, EngineGlobals, EngineEvents } from '../../../src/scripting/runtime';
 import { ENGINE_INFO } from '../../../src/config';
-import { Network } from '@inkforge/shared/network';
+import { channel as encodeChannel, Network } from '@inkforge/shared/network';
 import { can } from '@inkforge/shared/permissions';
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -88,6 +91,31 @@ export class Participant {
   }
 }
 
+function loadStdlibFromRuntime(runtimeDir: string): { bootstrap: string; stdlibModules: Record<string, string> } {
+  const luaRoot = join(runtimeDir, 'lua');
+  const sceneLuaPath = existsSync(join(luaRoot, 'engine', 'scene.lua'))
+    ? join(luaRoot, 'engine', 'scene.lua')
+    : join(runtimeDir, 'scene.lua');
+  if (!existsSync(sceneLuaPath)) throw Error(`Missing runtime dependency: ${sceneLuaPath}`);
+  const bootstrap = readFileSync(sceneLuaPath, 'utf8');
+  const stdlibModules: Record<string, string> = {};
+  if (existsSync(luaRoot)) {
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith('.lua')) {
+          const rel = relative(luaRoot, full).replaceAll('\\', '/');
+          if (rel === 'engine/scene.lua') continue;
+          stdlibModules[rel.replace(/\.lua$/, '').replaceAll('/', '.')] = readFileSync(full, 'utf8');
+        }
+      }
+    };
+    walk(luaRoot);
+  }
+  return { bootstrap, stdlibModules };
+}
+
 export class World {
   private peers = new Map<string, Participant>();
   private spatial = new Sectors(64);
@@ -100,6 +128,8 @@ export class World {
   private sim!: Simulation;
   private bridge!: EngineBridge;
   private db!: Database;
+  private playerData!: PlayerDataStore;
+  private gameKeys!: GameKeyStore;
   private dirty = new Set<number>();
   private settings: ServerSettings['server'];
   private log: Logger;
@@ -141,6 +171,31 @@ export class World {
         approved_by TEXT NOT NULL,
         approved_at INTEGER NOT NULL,
         PRIMARY KEY(zone, sha256)
+      );
+      CREATE TABLE IF NOT EXISTS world_player_data(
+        zone TEXT NOT NULL,
+        actor_key TEXT NOT NULL,
+        actor_id TEXT NOT NULL,
+        section TEXT NOT NULL,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY(zone, actor_key, section)
+      );
+      CREATE TABLE IF NOT EXISTS game_keys(
+        zone TEXT NOT NULL,
+        name TEXT NOT NULL,
+        id TEXT NOT NULL,
+        state TEXT NOT NULL,
+        value TEXT,
+        description TEXT NOT NULL,
+        PRIMARY KEY(zone, name)
+      );
+      CREATE TABLE IF NOT EXISTS npc_state(
+        zone TEXT NOT NULL,
+        entity TEXT NOT NULL,
+        state TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY(zone, entity)
       );`);
     const extraApprovals = db
       .query<{ sha256: string }, [string]>('SELECT sha256 FROM approved_scripts WHERE zone=?')
@@ -178,25 +233,132 @@ export class World {
 
   /** Reload the world's runtime simulation with newly validated content while preserving surviving entity state. */
   async reload(newContent: Content) {
+    this.saveNpcState();
     const oldSim = this.sim;
     const oldBridge = this.bridge;
-    this.content = newContent;
-    this.latest.clear();
-    this.dirty.clear();
-    this.spatial = new Sectors(64);
-    this.graph = undefined;
-    await this.mountSimulation();
+    const preservedRealm = new Map<string, Record<string, unknown>>();
+    for (const account of this.peers.keys()) {
+      preservedRealm.set(account, this.playerData.exportActor(account, 'realm'));
+    }
+    // Pause ticking while the new simulation mounts: mountSimulation awaits the Lua bridge, and a tick
+    // in that window would diff the new entity index against the old scene and emit stale Destroy packets.
+    this.reloading = true;
+    try {
+      this.content = newContent;
+      this.latest.clear();
+      this.dirty.clear();
+      this.spatial = new Sectors(64);
+      this.graph = undefined;
+      await this.mountSimulation();
+    } finally {
+      this.reloading = false;
+    }
+    for (const [account, data] of preservedRealm) {
+      this.playerData.hydrateActor(account, data, 'realm');
+      this.sim.playerJoined(account);
+    }
     oldSim?.dispose();
     oldBridge?.close();
+  }
+
+  private saveNpcState() {
+    if (!this.sim || !this.db) return;
+    const zoneId = this.content.zone.id;
+    const state = this.sim.exportNpcState();
+    const upsert = this.db.prepare(
+      'INSERT OR REPLACE INTO npc_state(zone, entity, state, updated_at) VALUES (?,?,?,?)',
+    );
+    const now = Date.now();
+    for (const [entityId, entry] of Object.entries(state)) {
+      upsert.run(zoneId, entityId, JSON.stringify(entry), now);
+    }
+  }
+
+  private loadNpcState(zoneId: string, aiEntityIds: Set<string>): Record<string, SavedNpcState> {
+    const rows = this.db
+      .query<{ entity: string; state: string }, [string]>('SELECT entity, state FROM npc_state WHERE zone=?')
+      .all(zoneId);
+    const prune = this.db.prepare('DELETE FROM npc_state WHERE zone=? AND entity=?');
+    const out: Record<string, SavedNpcState> = {};
+    for (const row of rows) {
+      if (!aiEntityIds.has(row.entity)) {
+        prune.run(zoneId, row.entity);
+        continue;
+      }
+      try {
+        out[row.entity] = JSON.parse(row.state) as SavedNpcState;
+      } catch {
+        prune.run(zoneId, row.entity);
+      }
+    }
+    return out;
+  }
+
+  exportRealmPlayerData(account: string): Record<string, unknown> {
+    return this.playerData.exportActor(account, 'realm');
   }
 
   private async mountSimulation() {
     const { zone, approved } = this.content;
     const wasmPath = join(this.runtimeDir, 'glue.wasm');
-    const sceneLuaPath = join(this.runtimeDir, 'scene.lua');
     if (!existsSync(wasmPath)) throw Error(`Missing runtime dependency: ${wasmPath}`);
-    if (!existsSync(sceneLuaPath)) throw Error(`Missing runtime dependency: ${sceneLuaPath}`);
+    const { bootstrap, stdlibModules } = loadStdlibFromRuntime(this.runtimeDir);
     const clock = createClock();
+
+    // Persistent world-scoped PlayerData (realm scope is hydrated/flushed via Gateway lease).
+    const pdSave = this.db.prepare(
+      'INSERT OR REPLACE INTO world_player_data(zone, actor_key, actor_id, section, value, updated_at) VALUES (?,?,?,?,?,?)',
+    );
+    const pdDelAll = this.db.prepare('DELETE FROM world_player_data WHERE zone=? AND actor_key=?');
+    const pdDelSec = this.db.prepare('DELETE FROM world_player_data WHERE zone=? AND actor_key=? AND section=?');
+    this.playerData = new PlayerDataStore({
+      loadAll: () =>
+        this.db
+          .query<{ actor_key: string; actor_id: string; section: string; value: string }, [string]>(
+            'SELECT actor_key, actor_id, section, value FROM world_player_data WHERE zone=?',
+          )
+          .all(zone.id)
+          .map((r) => ({
+            actorKey: r.actor_key,
+            actorId: r.actor_id,
+            section: r.section,
+            valueJson: r.value,
+          })),
+      save: (actorKey, actorId, section, valueJson) => {
+        pdSave.run(zone.id, actorKey, actorId, section, valueJson, Date.now());
+      },
+      remove: (actorKey, section) => {
+        if (section === undefined) pdDelAll.run(zone.id, actorKey);
+        else pdDelSec.run(zone.id, actorKey, section);
+      },
+    });
+
+    // Persistent world GameKeys.
+    const gkSave = this.db.prepare(
+      'INSERT OR REPLACE INTO game_keys(zone, name, id, state, value, description) VALUES (?,?,?,?,?,?)',
+    );
+    this.gameKeys = new GameKeyStore({
+      loadAll: () =>
+        this.db
+          .query<
+            { name: string; id: string; state: GameKeyState; value: string | null; description: string },
+            [string]
+          >('SELECT name, id, state, value, description FROM game_keys WHERE zone=?')
+          .all(zone.id)
+          .map((r) => ({
+            name: r.name,
+            id: r.id,
+            state: r.state,
+            valueJson: r.value,
+            description: r.description,
+          })),
+      save: (entry) => {
+        gkSave.run(zone.id, entry.name, entry.id, entry.state, entry.valueJson, entry.description);
+      },
+    });
+
+    const aiIds = new Set(zone.entities.filter((e) => e.ai?.enabled).map((e) => e.id));
+    const initialNpcState = this.loadNpcState(zone.id, aiIds);
 
     // Map each (entityId, slot) -> script name so persistence is independent of authored file digest or slot ordering.
     const scriptFor = new Map<string, string[]>();
@@ -258,26 +420,40 @@ export class World {
         wasmUri: wasmPath,
         functionTimeout: this.settings.luaTimeoutMs,
         enableProxy: false,
+        bindings: [jsonBindings],
       },
     ));
     bridge.setGlobal('Clock', {
       now: clock.getClockTime,
       after: (s: number, f: () => void) => clock.scheduleTimer(s, false, f),
       every: (s: number, f: () => void) => clock.scheduleTimer(s, true, f),
+      onTick: (f: (dt: number) => void) => clock.onTick(f),
       cancel: clock.cancelTimer,
     });
     this.sim = new Simulation(
       zone,
       bridge,
-      await Bun.file(sceneLuaPath).text(),
+      bootstrap,
       (s) => this.log.info(zone.id, s),
       undefined,
       {
         side: 'server',
         network: this.net,
         clock,
+        playerData: this.playerData,
+        gameKeys: this.gameKeys,
+        stdlibModules,
+        initialNpcState,
+        onNpcSpeak: (evt) => {
+          this.broadcast(encodeChannel('ink:npc', 'speak', evt));
+        },
         approveProject: (id) => approved.has(id),
         playerInfo: (account) => this.peers.get(account)?.state.point,
+        getPlayers: () =>
+          [...this.peers.values()].map((p) => ({
+            actorId: p.grant.account,
+            position: { x: p.avatar.x, y: p.avatar.y, z: p.avatar.z },
+          })),
         can: (account, key) => this.peers.get(account)?.can(key) ?? false,
         hasRole: (account, role) => this.peers.get(account)?.grant.access.roles.includes(role) ?? false,
         teleport: (account, x, z) => {
@@ -358,20 +534,26 @@ export class World {
     check(!p.ready && !this.peers.has(p.grant.account));
     this.peers.set(p.grant.account, p);
     this.byId.set(p.avatar.id, p);
+    this.playerData.hydrateActor(p.grant.account, p.grant.playerData, 'realm');
     p.ready = true;
     for (const packet of this.latest.values()) p.send(packet);
     this.net.snapshot(p.send);
     p.send(new Writer(Op.Sync).finish());
     this.dirty.add(p.avatar.id);
+    this.sim.playerJoined(p.grant.account);
   }
-  detach(p: Participant) {
-    if (!p.ready) return;
+  detach(p: Participant): Record<string, unknown> | undefined {
+    if (!p.ready) return undefined;
     p.ready = false;
     this.departed = true;
+    for (const id of p.triggers) this.sim.emit(id, 'exited', p.grant.account);
+    this.sim.playerLeft(p.grant.account);
+    const realmSnapshot = this.playerData.exportActor(p.grant.account, 'realm');
+    this.playerData.evictActor(p.grant.account, 'realm');
     this.peers.delete(p.grant.account);
     this.byId.delete(p.avatar.id);
     this.spatial.remove(String(p.avatar.id));
-    for (const id of p.triggers) this.sim.emit(id, 'exited', p.grant.account);
+    return realmSnapshot;
   }
   private transition(p: Participant, key: string) {
     if (!p.can('server.travel')) return;
@@ -426,7 +608,9 @@ export class World {
         this.net.receive(r, p.grant.account, (id) => this.nearby(p, id));
     }
   }
+  private reloading = false;
   tick() {
+    if (this.reloading) return;
     const sim = this.sim;
     for (const p of this.peers.values()) {
       const a = p.avatar,
@@ -472,6 +656,7 @@ export class World {
   }
   private departed = false;
   close() {
+    this.saveNpcState();
     this.sim.dispose();
     this.bridge.close();
     this.db.close();

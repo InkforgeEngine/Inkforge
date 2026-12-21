@@ -2,6 +2,7 @@ import { Terrain, defaults, type Point, type Grid, HOLE } from './terrain';
 import { settings, generate, type Settings } from './generator';
 import { entity, type Entity, type Prefab, type Script, SceneData, uid } from './scene';
 import type { Library } from './materials';
+import type { ZoneAiDefinitions } from './ai/types';
 export type Asset = { kind: string; source: string };
 export type Destination = { zone: string; spawn?: string; point?: Point };
 export type Environment = {
@@ -28,6 +29,7 @@ export interface Zone {
   prefabs: Record<string, Prefab>;
   scripts: Record<string, Script>;
   assets: Record<string, Asset>;
+  ai?: ZoneAiDefinitions;
   camera?: { distance: number; pitch: number; yaw: number; min: number; max: number };
   library: Library;
 }

@@ -38,7 +38,12 @@ export async function loadZone(resources: Resources, id: string) {
 /** Export only the client projection. Full author saves are kept separately. */
 export function clientZone(zone: Zone) {
   for (const script of Object.values(zone.scripts))
-    if (script.audience !== undefined && script.audience !== 'client' && script.audience !== 'server')
+    if (
+      script.audience !== undefined &&
+      script.audience !== 'client' &&
+      script.audience !== 'server' &&
+      script.audience !== 'shared'
+    )
       throw Error('Unknown script audience');
   const scripts = Object.fromEntries(
     Object.entries(zone.scripts).filter(([, s]) => s.audience !== 'server'),
@@ -110,6 +115,9 @@ function validatePrefab(prefab: Prefab) {
       (n.light !== undefined && typeof n.light !== 'string') ||
       (n.spawn !== undefined && typeof n.spawn !== 'string') ||
       (n.active !== undefined && typeof n.active !== 'boolean') ||
+      (n.tags !== undefined && (!Array.isArray(n.tags) || n.tags.some((t) => typeof t !== 'string'))) ||
+      (n.affordances !== undefined && (typeof n.affordances !== 'object' || n.affordances === null || Array.isArray(n.affordances))) ||
+      (n.ai !== undefined && (typeof n.ai !== 'object' || n.ai === null || Array.isArray(n.ai) || typeof n.ai.enabled !== 'boolean')) ||
       n.transfer ||
       n.build ||
       n.prefab ||

@@ -1,13 +1,19 @@
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import { key, type Point } from './terrain';
+import type { EntityAffordances, NpcAiSpec, NpcTraitBiases, NpcTraits } from './ai/types';
+
+export type { EntityAffordances, NpcAiSpec, NpcTraitBiases, NpcTraits };
 
 export type Value = number | string | boolean;
 export type Properties = Record<string, Value>;
+export type ScriptKind = 'behaviour' | 'init' | 'main' | 'module';
+export type ScriptAudience = 'client' | 'server' | 'shared';
 export type Script = {
   source: string;
   defaults: Properties;
+  kind?: ScriptKind;
   profile?: 'project' | 'restricted';
-  audience?: 'client' | 'server';
+  audience?: ScriptAudience;
 };
 export type Attachment = { script: string; props: Properties };
 export type Wire = { signal: string; target: string; method: string };
@@ -29,6 +35,9 @@ export interface Entity {
   light?: string;
   spawn?: string;
   transfer?: Transfer;
+  tags?: string[];
+  affordances?: EntityAffordances;
+  ai?: NpcAiSpec;
   scripts: Attachment[];
   wires: Wire[];
   prefab?: string;

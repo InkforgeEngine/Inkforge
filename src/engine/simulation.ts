@@ -6,28 +6,70 @@ import { localClock } from '../scripting/clock';
 import { SceneData, entity, type Entity, type Script, type Value } from './scene';
 import type { Zone, Destination } from './world';
 import type { Point } from './terrain';
+import { PlayerDataStore, type PlayerDataScope } from './gameplay/playerData';
+import { GameKeyStore } from './gameplay/gameKeys';
+import { AiSimulationManager } from './ai/simulation';
+import type {
+  DialoguePoolDefinition,
+  NpcDialogueSpokenEvent,
+  SavedNpcState,
+  SituationDefinition,
+  UtilityActionCandidate,
+  Vec3,
+} from './ai/types';
 import { Vector3 } from 'three';
-type Dispatch = (op: string, ...args: unknown[]) => number;
+
+export type SimulationSide = 'client' | 'server' | 'standalone';
+
+type Dispatch = (op: string, ...args: unknown[]) => any;
+
 /** Authority is supplied by the host, independently of catalog or ownership. */
 export interface ExecutionContext {
-  side: 'client' | 'server';
+  side: SimulationSide;
+  localActorId?: string;
   network?: Network;
   can?: (account: string, key: string) => boolean;
   hasRole?: (account: string, role: string) => boolean;
   clock?: typeof localClock;
   playerInfo?: (account: string) => Point | undefined;
+  getPlayers?: () => { actorId: string; position: Vec3 }[];
   teleport?: (account: string, x: number, z: number) => void;
   travel?: (account: string, key: string) => void;
   approveProject?: (id: string, s: Script) => boolean;
   interact?: (id: string) => void;
   allowRestricted?: (id: string, script: Script, entity: Entity) => boolean;
+  playerData?: PlayerDataStore;
+  gameKeys?: GameKeyStore;
+  stdlibModules?: Record<string, string>;
+  onNpcSpeak?: (evt: NpcDialogueSpokenEvent) => void;
+  initialNpcState?: Record<string, SavedNpcState>;
 }
+
+function scriptRunsOnSide(script: Script, side: SimulationSide): boolean {
+  const audience = script.audience ?? 'client';
+  if (side === 'standalone') return true;
+  if (audience === 'shared') return true;
+  return audience === side;
+}
+
+function safeJsonParse<T>(raw: unknown): T | undefined {
+  if (typeof raw !== 'string' || !raw) return undefined;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return undefined;
+  }
+}
+
 export class Simulation {
   scene: SceneData;
   player: Point;
   goal?: Point;
   speed = 6;
   maxSlope = 46;
+  readonly playerData: PlayerDataStore;
+  readonly gameKeys: GameKeyStore;
+  readonly ai: AiSimulationManager;
   private triggers = new Set<string>();
   private pending = new Set<string>();
   private created: Entity[] = [];
@@ -35,29 +77,135 @@ export class Simulation {
   private elapsed = 0;
   private dispatch: Dispatch;
   private scripted: string[] = [];
+  private unsubPd?: () => void;
+  private keyUnsubs: (() => void)[] = [];
+  private disposed = false;
   transfer?: Destination;
   luaMS = 0;
   timeMS = 0;
   count = 0;
+
+  get isAuthoritative(): boolean {
+    return this.context.side === 'server' || this.context.side === 'standalone';
+  }
+
   constructor(
     public zone: Zone,
     bridge: EngineBridge,
     bootstrap: string,
     private log: (s: string) => void,
     spawn = zone.spawns.start,
-    readonly context: ExecutionContext = { side: 'client' },
+    readonly context: ExecutionContext = { side: 'standalone' },
   ) {
     this.player = {
       ...spawn,
       y: Math.max(zone.environment.water - 0.65, zone.terrain.sample(spawn.x, spawn.z)?.y ?? spawn.y),
     };
+    this.playerData = context.playerData ?? new PlayerDataStore();
+    this.gameKeys = context.gameKeys ?? new GameKeyStore();
     this.scene = new SceneData(zone.entities);
     if (context.side === 'server') this.scene.changed.clear();
+
+    this.ai = new AiSimulationManager({
+      getZone: () => this.zone,
+      getScene: () => this.scene,
+      getPlayers: () => {
+        if (context.getPlayers) return context.getPlayers();
+        if (context.side === 'standalone') {
+          return [{ actorId: context.localActorId ?? 'player:local', position: { ...this.player } }];
+        }
+        return [];
+      },
+      getPlayerData: () => this.playerData,
+      getGameKeys: () => this.gameKeys,
+      maxSlope: this.maxSlope,
+      onSituationEntered: (entityId, sit) => {
+        if (!this.disposed) this.dispatch('ai_situation', entityId, JSON.stringify(sit));
+      },
+      onNpcSpeak: (evt) => {
+        if (!this.disposed) this.dispatch('ai_speak', evt.speakerEntityId, JSON.stringify(evt));
+        context.onNpcSpeak?.(evt);
+      },
+      onCollectCandidates: (entityId, agent) => {
+        if (this.disposed) return [];
+        const raw = this.dispatch(
+          'ai_candidates',
+          entityId,
+          JSON.stringify(this.ai.getAgentStateSnapshot(entityId) ?? { traits: agent.traits, emotion: agent.mind.emotion }),
+        );
+        return safeJsonParse<UtilityActionCandidate[]>(raw) ?? [];
+      },
+      onDecision: (entityId, agent, action) => {
+        if (this.disposed) return action;
+        const raw = this.dispatch(
+          'ai_decision',
+          entityId,
+          JSON.stringify(action),
+          JSON.stringify(this.ai.getAgentStateSnapshot(entityId) ?? { traits: agent.traits, emotion: agent.mind.emotion }),
+        );
+        if (raw === '__CANCEL__') return null;
+        return safeJsonParse<UtilityActionCandidate>(raw) ?? action;
+      },
+      onInteract: (actorEntityId, targetEntityId) => {
+        this.emit(targetEntityId, 'interacted', actorEntityId);
+      },
+    });
+
+    if (this.isAuthoritative) {
+      this.ai.loadZoneDefinitions(zone);
+      this.ai.syncEntities();
+      if (context.initialNpcState) this.ai.hydrateState(context.initialNpcState);
+    }
+
     bridge.setGlobal('InkforgeHost', this.api);
     this.dispatch = bridge.executeRaw<Dispatch>(bootstrap);
     bridge.setGlobal('InkforgeHost', undefined);
     if (context.network) context.network.dispatch = this.dispatch;
+
+    // Forward PlayerData changes into Lua subscribers.
+    this.unsubPd = this.playerData.onChanged((actorId, section, newVal, oldVal, scope) => {
+      if (this.disposed) return;
+      this.dispatch(
+        'pd_changed',
+        actorId,
+        section,
+        newVal === undefined ? '' : JSON.stringify(newVal),
+        oldVal === undefined ? '' : JSON.stringify(oldVal),
+        scope,
+      );
+    });
+    for (const k of this.gameKeys.list()) this.bindKeyListeners(k.name);
+
     this.enabled = new Set(this.scene.enabled);
+
+    // 1. Register bundled stdlib modules (`core.*`, `lib.*`, `engine.*`).
+    for (const [modName, source] of Object.entries(context.stdlibModules ?? {})) {
+      this.dispatch('register_stdlib', modName, source);
+    }
+
+    // 2. Register eligible zone `module` scripts.
+    const sortedScripts = Object.entries(zone.scripts).sort(([a], [b]) => a.localeCompare(b));
+    for (const [id, s] of sortedScripts) {
+      if ((s.kind ?? 'behaviour') !== 'module') continue;
+      if (!scriptRunsOnSide(s, context.side)) continue;
+      const restricted = !!(s.profile === 'restricted' || zone.imports?.[id]);
+      if (!restricted && context.approveProject && !context.approveProject(id, s)) continue;
+      if (restricted && !context.allowRestricted?.(id, s, entity(id))) continue;
+      this.dispatch('register_module', id, s.source, restricted);
+    }
+
+    // 3. Execute eligible `init` scripts (`init.lua` first, then alphabetical).
+    const initScripts = sortedScripts
+      .filter(([, s]) => s.kind === 'init' && scriptRunsOnSide(s, context.side))
+      .sort(([a], [b]) => (a === 'init.lua' ? -1 : b === 'init.lua' ? 1 : a.localeCompare(b)));
+    for (const [id, s] of initScripts) {
+      const restricted = !!(s.profile === 'restricted' || zone.imports?.[id]);
+      if (!restricted && context.approveProject && !context.approveProject(id, s)) continue;
+      if (restricted && !context.allowRestricted?.(id, s, entity(id))) continue;
+      this.dispatch('run_world_script', id, s.source, 'init', restricted);
+    }
+
+    // 4. Attach entity-level `behaviour` scripts and wires.
     for (const id of this.scene.world.keys()) {
       const e = this.scene.nodes.get(id)!;
       if (e.scripts.length || e.wires.length) this.scripted.push(id);
@@ -67,7 +215,8 @@ export class Simulation {
           log(e.name + ' · Missing ' + a.script);
           continue;
         }
-        if ((s.audience ?? 'client') !== context.side) continue;
+        if ((s.kind ?? 'behaviour') !== 'behaviour') continue;
+        if (!scriptRunsOnSide(s, context.side)) continue;
         const restricted = !!(s.profile === 'restricted' || e.build || zone.imports?.[a.script]);
         if (!restricted && context.approveProject && !context.approveProject(a.script, s)) continue;
         if (restricted && !context.allowRestricted?.(a.script, s, e)) {
@@ -102,25 +251,114 @@ export class Simulation {
     }
     for (const id of this.scripted) this.dispatch('ready', id);
     for (const id of this.scripted) if (this.enabled.has(id)) this.dispatch('enable', id, true);
+
+    // 5. Execute eligible `main` scripts (`main.lua` first, then alphabetical).
+    const mainScripts = sortedScripts
+      .filter(([, s]) => s.kind === 'main' && scriptRunsOnSide(s, context.side))
+      .sort(([a], [b]) => (a === 'main.lua' ? -1 : b === 'main.lua' ? 1 : a.localeCompare(b)));
+    for (const [id, s] of mainScripts) {
+      const restricted = !!(s.profile === 'restricted' || zone.imports?.[id]);
+      if (!restricted && context.approveProject && !context.approveProject(id, s)) continue;
+      if (restricted && !context.allowRestricted?.(id, s, entity(id))) continue;
+      this.dispatch('run_world_script', id, s.source, 'main', restricted);
+    }
+
+    // 6. Fire World.OnReady and (in standalone playtest) local player join.
+    this.dispatch('world_ready', zone.id, zone.name);
+    if (context.side === 'standalone') {
+      this.playerJoined(context.localActorId ?? 'player:local');
+    }
     this.count = this.dispatch('count');
   }
+
+  private boundKeys = new Set<string>();
+  private bindKeyListeners(name: string) {
+    const low = name.toLowerCase();
+    if (this.boundKeys.has(low)) return;
+    this.boundKeys.add(low);
+    this.keyUnsubs.push(
+      this.gameKeys.onChanged(name, (n, o) => {
+        if (!this.disposed) {
+          this.dispatch(
+            'gk_changed',
+            'changed',
+            name,
+            n === undefined ? '' : JSON.stringify(n),
+            o === undefined ? '' : JSON.stringify(o),
+          );
+        }
+      }),
+      this.gameKeys.onBurned(name, (v) => {
+        if (!this.disposed) {
+          this.dispatch('gk_changed', 'burned', name, v === undefined ? '' : JSON.stringify(v), '');
+        }
+      }),
+      this.gameKeys.onConsumed(name, () => {
+        if (!this.disposed) this.dispatch('gk_changed', 'consumed', name, '', '');
+      }),
+    );
+  }
+
+  playerJoined(actorId: string): void {
+    if (!this.disposed && actorId) this.dispatch('player_joined', actorId);
+  }
+
+  playerLeft(actorId: string): void {
+    if (!this.disposed && actorId) this.dispatch('player_left', actorId);
+  }
+
+  exportNpcState(): Record<string, SavedNpcState> {
+    return this.ai.exportState();
+  }
+
   private api = (op: string, id: string, ...args: any[]): unknown => {
     const s = this.scene,
       e = s.nodes.get(id) ?? this.created.find((n) => n.id === id),
-      [a, b, c, d] = args;
+      [a, b, c, d, f, g] = args;
     switch (op) {
+      case 'mode':
+        return this.context.side;
+      case 'localActorId':
+        return this.context.localActorId ?? 'player:local';
       case 'side':
         return this.context.network?.side;
+      case 'json_encode':
+        return JSON.stringify(a);
+      case 'json_decode':
+        return safeJsonParse(a);
       case 'net':
         return this.context.network?.host(id, a, b, c, ...args.slice(3));
       case 'can':
-        return this.context.can?.(a, b) ?? false;
+        if (this.context.can) return this.context.can(a, b);
+        return this.context.side === 'standalone';
       case 'role':
-        return this.context.hasRole?.(a, b) ?? false;
+        if (this.context.hasRole) return this.context.hasRole(a, b);
+        return this.context.side === 'standalone';
       case 'player':
-        return this.context.playerInfo?.(a);
+        if (this.context.playerInfo) return this.context.playerInfo(a);
+        if (this.context.side === 'standalone') return { ...this.player };
+        return undefined;
+      case 'players_all': {
+        const list = this.context.getPlayers
+          ? this.context.getPlayers().map((p) => p.actorId)
+          : this.context.side === 'standalone'
+            ? [this.context.localActorId ?? 'player:local']
+            : [];
+        return JSON.stringify(list);
+      }
       case 'teleport':
-        return this.context.teleport?.(a, b, c);
+        if (this.context.teleport) return this.context.teleport(a, b, c);
+        if (this.context.side === 'standalone' && Number.isFinite(b) && Number.isFinite(c)) {
+          const ground = this.zone.terrain.sample(b, c);
+          if (ground) {
+            this.player = {
+              x: b,
+              z: c,
+              y: Math.max(ground.y, this.zone.environment.water - 0.65),
+            };
+          }
+        }
+        break;
       case 'travel':
         return this.context.travel?.(a, b);
       case 'log':
@@ -128,6 +366,8 @@ export class Simulation {
         break;
       case 'find':
         return s.nodes.has(a) ? a : this.zone.entities.find((n) => n.name === a)?.id;
+      case 'entities_all':
+        return JSON.stringify([...s.nodes.keys()]);
       case 'parent':
         return e?.parent;
       case 'child':
@@ -205,11 +445,179 @@ export class Simulation {
         if (this.context.network) break;
         if (Object.hasOwn(this.zone.transitions, a)) this.transfer = this.zone.transitions[a];
         break;
+      // ---- Tags & Affordances ----
+      case 'tags_get':
+        return JSON.stringify(e?.tags ?? []);
+      case 'tags_has':
+        return Boolean(e?.tags?.some((t) => t.toLowerCase() === String(a).toLowerCase()));
+      case 'tags_add':
+        if (e && typeof a === 'string' && a.trim()) {
+          const clean = a.trim();
+          e.tags = e.tags ?? [];
+          if (!e.tags.some((t) => t.toLowerCase() === clean.toLowerCase())) {
+            e.tags.push(clean);
+            if (s.nodes.has(id)) s.changed.add(id);
+            return true;
+          }
+        }
+        return false;
+      case 'tags_remove':
+        if (e?.tags && typeof a === 'string') {
+          const low = a.trim().toLowerCase();
+          const idx = e.tags.findIndex((t) => t.toLowerCase() === low);
+          if (idx >= 0) {
+            e.tags.splice(idx, 1);
+            if (s.nodes.has(id)) s.changed.add(id);
+            return true;
+          }
+        }
+        return false;
+      case 'affordances_get':
+        return JSON.stringify(e?.affordances ?? {});
+      case 'affordances_set':
+        if (e) {
+          const parsed = safeJsonParse<Entity['affordances']>(a);
+          if (parsed && typeof parsed === 'object') e.affordances = parsed;
+        }
+        break;
+      // ---- NPC / AI ----
+      case 'ai_enable':
+        if (e && this.isAuthoritative) {
+          this.ai.enableAgent(e, safeJsonParse(a));
+          return true;
+        }
+        return false;
+      case 'ai_disable':
+        if (e) {
+          this.ai.disableAgent(e);
+          return true;
+        }
+        return false;
+      case 'ai_has':
+        return Boolean(this.ai.getAgent(id));
+      case 'ai_traits': {
+        const ag = this.ai.getAgent(id);
+        return ag ? JSON.stringify(ag.traits) : undefined;
+      }
+      case 'ai_emotion': {
+        const ag = this.ai.getAgent(id);
+        return ag ? JSON.stringify(ag.mind.emotion) : undefined;
+      }
+      case 'ai_social_id':
+        return e ? this.ai.resolveSocialId(e, this.ai.getAgent(id)) : id;
+      case 'ai_state': {
+        const snap = this.ai.getAgentStateSnapshot(id);
+        return snap ? JSON.stringify(snap) : undefined;
+      }
+      case 'ai_set_hp': {
+        const ag = this.ai.getAgent(id);
+        if (ag && Number.isFinite(a)) ag.hpRatio = Math.min(1, Math.max(0, a));
+        break;
+      }
+      case 'ai_emit_entity_stimulus': {
+        if (!e || !this.isAuthoritative) return false;
+        const pos = s.nodes.has(id) ? s.position(id) : { x: e.transform.x, y: e.transform.y, z: e.transform.z };
+        const opts = safeJsonParse<Record<string, any>>(b) ?? {};
+        this.ai.emitStimulus(a, {
+          worldPos: pos,
+          entityId: id,
+          actorId: opts.actorId ?? id,
+          targetId: opts.targetId,
+          radius: opts.radius,
+          intensity: opts.intensity,
+          loud: opts.loud,
+          tags: Array.isArray(opts.tags) ? opts.tags : undefined,
+        });
+        return true;
+      }
+      case 'ai_emit_stimulus': {
+        if (!this.isAuthoritative) return false;
+        const opts = safeJsonParse<Record<string, any>>(b) ?? {};
+        this.ai.emitStimulus(a, {
+          worldPos:
+            opts.worldPos ??
+            (Number.isFinite(opts.x) ? { x: opts.x, y: opts.y ?? 0, z: opts.z ?? 0 } : undefined),
+          entityId: opts.entityId,
+          actorId: opts.actorId,
+          targetId: opts.targetId,
+          radius: opts.radius,
+          intensity: opts.intensity,
+          loud: opts.loud,
+          tags: Array.isArray(opts.tags) ? opts.tags : undefined,
+        });
+        return true;
+      }
+      case 'ai_register_situation': {
+        const def = safeJsonParse<SituationDefinition>(a);
+        if (def) this.ai.registerSituation(def);
+        break;
+      }
+      case 'ai_register_dialogue': {
+        const def = safeJsonParse<DialoguePoolDefinition>(a);
+        if (def) this.ai.registerDialoguePool(def);
+        break;
+      }
+      case 'ai_get_situations':
+        return JSON.stringify(this.ai.getSituations());
+      case 'ai_get_dialogues':
+        return JSON.stringify(this.ai.getDialoguePools());
+      case 'ai_clear_defs':
+        this.ai.clearDefinitions();
+        break;
+      // ---- PlayerData (dual-scope: 'realm' | 'world') ----
+      case 'pd_normalize':
+        return this.playerData.normalizeActorId(String(a ?? ''));
+      case 'pd_get': {
+        const val = this.playerData.get(a, b ?? undefined, c as PlayerDataScope);
+        return val === undefined ? undefined : JSON.stringify(val);
+      }
+      case 'pd_set':
+        return this.playerData.set(a, b, safeJsonParse(c), d as PlayerDataScope);
+      case 'pd_patch': {
+        const patch = safeJsonParse<Record<string, unknown>>(c) ?? {};
+        return JSON.stringify(this.playerData.patch(a, b, patch, d as PlayerDataScope));
+      }
+      case 'pd_delete':
+        return this.playerData.delete(a, b ?? undefined, c as PlayerDataScope);
+      case 'pd_has':
+        return this.playerData.has(a, b ?? undefined, c as PlayerDataScope);
+      case 'pd_list_actors':
+        return JSON.stringify(this.playerData.listActors(a as PlayerDataScope));
+      case 'pd_list_sections':
+        return JSON.stringify(this.playerData.listSections(a, b as PlayerDataScope));
+      case 'pd_transfer':
+        return this.playerData.transfer(a, b, c, d, f, g as PlayerDataScope);
+      // ---- GameKeys ----
+      case 'gk_create': {
+        const snap = this.gameKeys.create(a, safeJsonParse(b), c ? { description: c } : undefined);
+        this.bindKeyListeners(snap.name);
+        return JSON.stringify(snap);
+      }
+      case 'gk_get': {
+        const snap = this.gameKeys.get(a);
+        return snap ? JSON.stringify(snap) : undefined;
+      }
+      case 'gk_get_id': {
+        const snap = this.gameKeys.getById(a);
+        return snap ? JSON.stringify(snap) : undefined;
+      }
+      case 'gk_has':
+        return this.gameKeys.has(a);
+      case 'gk_list':
+        return JSON.stringify(this.gameKeys.list());
+      case 'gk_set':
+        return JSON.stringify(this.gameKeys.setValue(a, safeJsonParse(b)));
+      case 'gk_burn':
+        return JSON.stringify(this.gameKeys.burn(a));
+      case 'gk_consume':
+        return JSON.stringify(this.gameKeys.consume(a));
     }
   };
+
   emit(id: string, signal: string, ...args: Value[]) {
     if (this.scene.enabled.has(id)) this.dispatch('emit', id, signal, ...args);
   }
+
   interact(id?: string) {
     const p = this.player;
     const target =
@@ -227,12 +635,14 @@ export class Simulation {
       if (Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) > interactionRadius) return;
       this.context.interact(target);
     }
-    if (target) this.emit(target, 'interacted', 'player');
+    if (target) this.emit(target, 'interacted', this.context.localActorId ?? 'player');
   }
+
   private distance(id: string) {
     const p = this.scene.position(id);
     return Math.hypot(this.player.x - p.x, this.player.z - p.z);
   }
+
   private flush() {
     if (this.pending.size || this.created.length) {
       const removed = new Set<string>();
@@ -263,16 +673,19 @@ export class Simulation {
       }
     }
   }
+
   replicate(add: Entity[], remove: string[]) {
     for (const id of remove) if (this.scene.nodes.has(id)) this.pending.add(id);
     this.created.push(...add);
     this.flush();
   }
+
   walk(x: number, z: number) {
     const next = walk(this.zone, this.scene, this.player, x, z, this.maxSlope);
     if (next) this.player = next;
     return !!next;
   }
+
   private step(dt: number) {
     if (!this.context.network && this.goal) {
       const p = this.player,
@@ -284,13 +697,17 @@ export class Simulation {
       if (dist < 0.001 || p === next) this.goal = undefined;
       this.player = next;
     }
-    if (!this.context.network) this.triggers = this.checkTriggers('player', this.player, this.triggers);
+    if (!this.context.network) {
+      this.triggers = this.checkTriggers(this.context.localActorId ?? 'player:local', this.player, this.triggers);
+    }
+    if (this.isAuthoritative) this.ai.tick(dt);
     const start = performance.now();
     (this.context.clock ?? localClock).tickClock(dt);
-    if (this.count) this.dispatch('tick', true, dt);
+    this.dispatch('tick', true, dt);
     this.luaMS += performance.now() - start;
     this.flush();
   }
+
   checkTriggers(actor: string, p: Point, prior: Set<string>) {
     const s = this.scene,
       next = new Set<string>();
@@ -306,6 +723,7 @@ export class Simulation {
     for (const id of prior) if (!next.has(id)) this.emit(id, 'exited', actor);
     return next;
   }
+
   update(dt: number) {
     this.context.network?.tick();
     const start = performance.now();
@@ -316,14 +734,22 @@ export class Simulation {
       this.elapsed -= 1 / 60;
     }
     const luaStart = performance.now();
-    if (this.count) this.dispatch('tick', false, dt);
+    this.dispatch('tick', false, dt);
     this.luaMS += performance.now() - luaStart;
     this.timeMS = performance.now() - start;
   }
+
   dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.dispatch('world_unloading', this.zone.id);
     for (const id of [...this.scripted].reverse()) this.dispatch('remove', id);
     this.scripted = [];
     this.count = 0;
+    this.unsubPd?.();
+    for (const fn of this.keyUnsubs) fn();
+    this.keyUnsubs = [];
+    this.ai.clear();
     (this.context.clock ?? localClock).clearClock();
   }
 }

@@ -1,5 +1,5 @@
 import { LuaBinder, LuaBinding, LuaBindings, type BindingContext } from 'webluabridge';
-import { cancelTimer, getClockTime, scheduleTimer } from '../clock';
+import { cancelTimer, getClockTime, onTick, scheduleTimer } from '../clock';
 
 @LuaBinder({ namespace: 'Clock', readonly: true })
 export class ClockBindings extends LuaBindings {
@@ -20,6 +20,11 @@ export class ClockBindings extends LuaBindings {
   @LuaBinding({ name: 'every', description: 'Schedule a repeating callback at an interval in seconds.', args: [{ name: 'intervalSec', type: 'number' }, { name: 'callback', type: 'function' }], returnType: 'number' })
   static every(intervalSec: number, callback: () => unknown): number {
     return scheduleTimer(intervalSec, true, callback);
+  }
+
+  @LuaBinding({ name: 'onTick', description: 'Register a per-simulation-tick callback receiving dt in seconds.', args: [{ name: 'callback', type: 'function' }], returnType: 'number' })
+  static onTick(callback: (dt: number) => unknown): number {
+    return onTick(callback);
   }
 
   @LuaBinding({ name: 'cancel', description: 'Cancel a pending timer.', args: [{ name: 'timerId', type: 'number' }], returnType: 'boolean' })

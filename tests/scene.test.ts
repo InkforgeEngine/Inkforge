@@ -68,7 +68,7 @@ test('actual WebLuaBridge isolates attachment state, dispatches local signals an
  local counter=0
  local Obj={}
  function Obj:OnReady()
-   assert(os==nil and io==nil and require==nil)
+   assert(os==nil and io==nil and type(require)=="function")
    print("ready")
    self.entity:Connect("interacted",function()
       counter=counter+self.props.step

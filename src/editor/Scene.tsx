@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
   ArrowRightLeft,
   Box,
   ChevronDown,
@@ -223,6 +224,7 @@ export function Tree({
   const renderIcon = (e: Entity, hasChildren: boolean) => {
     if (e.spawn !== undefined) return <MapPin className="icon-spawn" />;
     if (e.transfer !== undefined) return <ArrowRightLeft className="icon-transfer" />;
+    if (e.ai?.enabled) return <Bot />;
     if (hasChildren || isFolder(e)) return <Folder />;
     return <Box />;
   };
@@ -1084,6 +1086,218 @@ export function Inspector({
         </div>
       )}
       <Attachments s={s} e={e} onOpenScript={onOpenScript} />
+      <h3>Gameplay &amp; AI</h3>
+      <div className="component-box">
+        <div className="row">
+          <span>Tags</span>
+        </div>
+        <div className="row" style={{ flexWrap: 'wrap', gap: 4 }}>
+          {(e.tags ?? []).map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              title={'Remove tag ' + tag}
+              onClick={() =>
+                tryEdit(() =>
+                  s.edit({ tags: (e.tags ?? []).filter((t) => t !== tag) }),
+                )
+              }
+            >
+              {tag} ×
+            </button>
+          ))}
+        </div>
+        <div className="row">
+          <input
+            type="text"
+            placeholder="Add tag (Enter)"
+            onKeyDown={(ev) => {
+              if (ev.key !== 'Enter') return;
+              ev.preventDefault();
+              const input = ev.currentTarget;
+              const tag = input.value.trim();
+              if (!tag) return;
+              if (!(e.tags ?? []).includes(tag)) {
+                tryEdit(() => s.edit({ tags: [...(e.tags ?? []), tag] }));
+              }
+              input.value = '';
+            }}
+          />
+        </div>
+      </div>
+
+      {!e.affordances ? (
+        <div className="row">
+          <button
+            type="button"
+            onClick={() => tryEdit(() => s.edit({ affordances: { interaction: 0.5 } }))}
+          >
+            <Plus />
+            Affordances
+          </button>
+        </div>
+      ) : (
+        <div className="component-box">
+          <div className="row">
+            <span>Affordances</span>
+            <button
+              type="button"
+              className="end"
+              title="Remove affordances"
+              onClick={() => tryEdit(() => s.edit({ affordances: undefined }))}
+            >
+              <X />
+            </button>
+          </div>
+          {(['curiosity', 'novelty', 'reward', 'gathering', 'comfort', 'danger', 'interaction', 'social'] as const).map(
+            (key) => (
+              <Num
+                key={key}
+                label={key}
+                value={e.affordances?.[key] ?? 0}
+                min={0}
+                max={1}
+                step={0.05}
+                set={(v) =>
+                  tryEdit(() => s.edit({ affordances: { ...e.affordances, [key]: v } }))
+                }
+              />
+            ),
+          )}
+        </div>
+      )}
+
+      {!e.ai?.enabled ? (
+        <div className="row">
+          <button
+            type="button"
+            onClick={() =>
+              tryEdit(() =>
+                s.edit({
+                  ai: {
+                    enabled: true,
+                    role: 'scout',
+                    dialogueRole: 'any',
+                    sightRadius: 18,
+                    hearingRadius: 28,
+                    moveSpeed: 3.6,
+                    decisionCooldown: 1.6,
+                    useBuiltInLocomotion: true,
+                  },
+                }),
+              )
+            }
+          >
+            <Plus />
+            NPC AI
+          </button>
+        </div>
+      ) : (
+        <div className="component-box">
+          <div className="row">
+            <Bot />
+            <span>NPC AI</span>
+            <button
+              type="button"
+              className="end"
+              title="Disable NPC AI"
+              onClick={() => tryEdit(() => s.edit({ ai: undefined }))}
+            >
+              <X />
+            </button>
+          </div>
+          <Field
+            label="Role"
+            value={e.ai.role ?? 'scout'}
+            set={(role) => tryEdit(() => s.edit({ ai: { ...e.ai!, role } }))}
+          />
+          <Field
+            label="Dialogue role"
+            value={e.ai.dialogueRole ?? 'any'}
+            set={(dialogueRole) => tryEdit(() => s.edit({ ai: { ...e.ai!, dialogueRole } }))}
+          />
+          <Field
+            label="Social ID"
+            value={e.ai.socialId ?? ''}
+            set={(socialId) =>
+              tryEdit(() => s.edit({ ai: { ...e.ai!, socialId: socialId || undefined } }))
+            }
+          />
+          <Num
+            label="Sight radius"
+            value={e.ai.sightRadius ?? 18}
+            min={1}
+            set={(sightRadius) => tryEdit(() => s.edit({ ai: { ...e.ai!, sightRadius } }))}
+          />
+          <Num
+            label="Hearing radius"
+            value={e.ai.hearingRadius ?? 28}
+            min={1}
+            set={(hearingRadius) => tryEdit(() => s.edit({ ai: { ...e.ai!, hearingRadius } }))}
+          />
+          <Num
+            label="Move speed"
+            value={e.ai.moveSpeed ?? 3.6}
+            min={0.1}
+            step={0.1}
+            set={(moveSpeed) => tryEdit(() => s.edit({ ai: { ...e.ai!, moveSpeed } }))}
+          />
+          <Num
+            label="Decision cooldown"
+            value={e.ai.decisionCooldown ?? 1.6}
+            min={0.2}
+            step={0.1}
+            set={(decisionCooldown) =>
+              tryEdit(() => s.edit({ ai: { ...e.ai!, decisionCooldown } }))
+            }
+          />
+          <label>
+            Conspicuous
+            <input
+              type="checkbox"
+              checked={e.ai.conspicuous ?? false}
+              onChange={(ev) =>
+                tryEdit(() => s.edit({ ai: { ...e.ai!, conspicuous: ev.target.checked } }))
+              }
+            />
+          </label>
+          <label>
+            Built-in locomotion
+            <input
+              type="checkbox"
+              checked={e.ai.useBuiltInLocomotion ?? true}
+              onChange={(ev) =>
+                tryEdit(() =>
+                  s.edit({ ai: { ...e.ai!, useBuiltInLocomotion: ev.target.checked } }),
+                )
+              }
+            />
+          </label>
+          <h4>Trait Biases</h4>
+          {(['greed', 'curiosity', 'industrious', 'courage', 'patience', 'teamwork'] as const).map(
+            (trait) => (
+              <Num
+                key={trait}
+                label={trait}
+                value={e.ai?.traitBiases?.[trait] ?? 0}
+                min={-50}
+                max={50}
+                step={5}
+                set={(v) =>
+                  tryEdit(() =>
+                    s.edit({
+                      ai: {
+                        ...e.ai!,
+                        traitBiases: { ...(e.ai!.traitBiases ?? {}), [trait]: v },
+                      },
+                    }),
+                  )
+                }
+              />
+            ),
+          )}
+        </div>
+      )}
     </fieldset>
   );
 }
