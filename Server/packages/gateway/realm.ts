@@ -332,6 +332,26 @@ export class Realm {
     return { account: profile.account, ...profile.access };
   }
 
+  requireLibraryAccess(session: string, write: boolean) {
+    const { account, access } = this.authenticated(session);
+    const ok = write
+      ? can(access, 'access.manage') || can(access, 'world.edit') || can(access, 'world.publish')
+      : can(access, 'account.read') ||
+        can(access, 'access.manage') ||
+        can(access, 'world.read') ||
+        can(access, 'world.edit');
+    check(ok, 'Access denied');
+    return { account, access };
+  }
+
+  configuredZones(): { id: string; file: string; state: WorldStatus }[] {
+    return [...this.zoneConfigs.entries()].map(([id, meta]) => ({
+      id,
+      file: meta.zone.file,
+      state: this.getLifecycle(id).state,
+    }));
+  }
+
   listWorlds(session: string): WorldSummary[] {
     const { account, access } = this.authenticated(session);
     const out: WorldSummary[] = [];

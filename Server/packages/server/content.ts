@@ -1,4 +1,11 @@
 import { parseCatalog, validateBindings } from '../../../src/engine/gameplay/catalog';
+import {
+  applyLibraries,
+  clientLibrary,
+  parseLibrary,
+  rememberLibraries,
+  type GameLibrary,
+} from '../../../src/engine/gameplay/library';
 import { decode } from '../../../src/engine/world';
 import { clientZone, importContent } from '../../../src/resources/project';
 import { openAssetPack, orderCollections } from '../../../src/resources/directory';
@@ -77,7 +84,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   }
 
   const ordered = orderCollections([...combined.values()]);
-  const resources = new Resources(),
+  const resources = new Resources('server'),
     catalogs = new Map<string, Catalog>(),
     downloads = new Map<string, () => Promise<Blob>>();
   const resourceOwner = new Map<ResourceId, Collection>();
@@ -88,7 +95,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   for (const col of ordered) {
     resources.mount(col);
     for (const d of col.catalog.resources) {
-      check(d.audience === 'client' && d.sha256);
+      check(d.kind === 'library' || d.kind === 'script' || (d.audience === 'client' && d.sha256));
       resourceOwner.set(d.id, col);
     }
   }
@@ -100,10 +107,11 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       const parent = combined.get(req.id);
       if (parent) expose(parent);
     }
-    catalogs.set(catalog.id, catalog);
-    for (const d of catalog.resources) {
-      check(d.audience === 'client' && d.sha256);
-      downloads.set(d.sha256, () => collection.read(d));
+    const clientResources = catalog.resources.filter((d) => d.audience === 'client' && d.sha256);
+    if (!clientResources.length) return;
+    catalogs.set(catalog.id, { ...catalog, resources: clientResources });
+    for (const d of clientResources) {
+      downloads.set(d.sha256!, () => collection.read(d));
     }
   }
 
@@ -116,6 +124,45 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     for (const item of resources.plan(dep)) {
       const owner = resourceOwner.get(item.id);
       if (owner && owner.catalog.id !== 'engine:foundation') expose(owner);
+    }
+  }
+
+  // Resolve shared GameLibrary refs for this zone (keeping server scripts authoritative & private).
+  const serverLibraries: GameLibrary[] = [];
+  const clientLibResources: {
+    id: ResourceId;
+    revision: string;
+    kind: 'library';
+    audience: 'client';
+    data: Blob;
+    dependencies: ReturnType<typeof reference>[];
+  }[] = [];
+  const zoneDeps = [...dependencies];
+  for (const libRef of zone.libraryRefs ?? []) {
+    try {
+      const desc = resources.describe(resourceId(libRef));
+      if (desc.kind !== 'library') {
+        diagnostics.push(`Library ref "${libRef}" is not a library resource`);
+        continue;
+      }
+      const raw = await (await resources.read(desc)).text();
+      const lib = parseLibrary(raw);
+      serverLibraries.push(lib);
+      const projected = clientLibrary(lib);
+      const blob = new Blob([JSON.stringify(projected)]);
+      const pubId = resourceId(`world:libraries/${zone.id}/${libRef.replace(/[^a-zA-Z0-9_-]/g, '_')}`);
+      const rev = await sha256(blob);
+      const refObj = { id: pubId, revision: rev };
+      clientLibResources.push({
+        ...refObj,
+        kind: 'library',
+        audience: 'client',
+        data: blob,
+        dependencies: [],
+      });
+      zoneDeps.push({ ...refObj, sha256: rev });
+    } catch (err) {
+      diagnostics.push(`Library "${libRef}" failed: ${(err as Error).message}`);
     }
   }
 
@@ -132,7 +179,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   const root = { id: resourceId('world:zones/' + zone.id), revision };
   const zoneCollection = await publish(
     { id: resourceId('world:packages/' + zone.id), revision },
-    [{ ...root, kind: 'zone', audience: 'client', data, dependencies }],
+    [...clientLibResources, { ...root, kind: 'zone', audience: 'client', data, dependencies: zoneDeps }],
     Array.from(catalogs.values(), reference).concat({ id: 'engine:foundation', revision: '1' }),
   );
   resources.mount(zoneCollection);
@@ -149,27 +196,29 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       diagnostics.push(`Dependency ${dep.id} failed: ${(err as Error).message}`);
     }
   }
+  const mergedZone = serverLibraries.length ? applyLibraries(zone, serverLibraries) : zone;
+  if (serverLibraries.length) rememberLibraries(mergedZone, serverLibraries);
   const publicExits = config.publicExits ?? [];
   for (const key of publicExits) {
-    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(key) || !Object.hasOwn(zone.transitions, key)) {
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(key) || !Object.hasOwn(mergedZone.transitions, key)) {
       diagnostics.push(`Unknown or invalid public exit "${key}"`);
     }
   }
 
-  if (zone.rpg !== undefined) {
+  if (mergedZone.rpg !== undefined) {
     try {
-      validateBindings(parseCatalog(zone.rpg), zone);
+      validateBindings(parseCatalog(mergedZone.rpg), mergedZone);
     } catch (e) {
       diagnostics.push('RPG catalog: ' + (e as Error).message);
     }
   }
   const allowedDigests = new Set([...(config.approve ?? []), ...(options.extraApprovals ?? [])]);
   const approved = new Set<string>();
-  for (const [id, script] of Object.entries(zone.scripts)) {
+  for (const [id, script] of Object.entries(mergedZone.scripts)) {
     if (
       (script.audience === 'server' || script.audience === 'shared') &&
       script.profile !== 'restricted' &&
-      !zone.imports?.[id]
+      !mergedZone.imports?.[id]
     ) {
       const digest = await sha256(new Blob([script.source]));
       if (!allowedDigests.has(digest)) {
@@ -183,7 +232,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     throw new ValidationError(`Validation failed for world "${config.id}"`, diagnostics);
   }
   return {
-    zone,
+    zone: mergedZone,
     approved,
     publicExits,
     revision: await sha256(file),

@@ -1,9 +1,13 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import { MaintenanceValidationError, Realm, type NodeLink } from './realm';
 import { check, version } from '@inkforge/shared/protocol';
 import type { AccessEdit, AccessRequest } from '@inkforge/shared/permissions';
 import type { MaintenanceRequest } from '@inkforge/shared/authoring';
+import { discoverAssetDirectory } from '../../../src/resources/directory';
+import { parseLibrary } from '../../../src/engine/gameplay/library';
+import { decode } from '../../../src/engine/world';
 import {
   bearer,
   makeHeaders,
@@ -159,7 +163,7 @@ let hashing = 0,
 const http = Bun.serve<NodeLink['data']>({
   hostname: config.host,
   port: config.port,
-  maxRequestBodySize: 65536,
+  maxRequestBodySize: 16 * 1024 * 1024,
   async fetch(req, s) {
     const path = new URL(req.url).pathname;
     if (path === '/control') {
@@ -191,6 +195,126 @@ const http = Bun.serve<NodeLink['data']>({
         return reply({ realm: config.realm, worlds: realm.listWorlds(bearer(req) ?? '') });
       } catch {
         return reply({ error: 'Access denied' }, 403);
+      }
+    }
+    const findAffectedZones = async (libraryId: string): Promise<{ id: string; state: string }[]> => {
+      const affected: { id: string; state: string }[] = [];
+      for (const z of realm.configuredZones()) {
+        const full = resolve(env.worldsDir, z.file);
+        if (!existsSync(full)) continue;
+        try {
+          const parsed = await decode(new Blob([await Bun.file(full).arrayBuffer()]));
+          if (parsed.libraryRefs?.includes(libraryId)) {
+            affected.push({ id: z.id, state: z.state });
+          }
+        } catch {
+          // Skip unreadable zone file when computing impact list.
+        }
+      }
+      return affected;
+    };
+    const locateLibraryFile = async (libraryId: string): Promise<{ filePath: string; id: string } | undefined> => {
+      if (!existsSync(env.assetsDir)) return undefined;
+      for (const entry of readdirSync(env.assetsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const packDir = join(env.assetsDir, entry.name);
+        const manifestPath = join(packDir, 'pack.yaml');
+        if (!existsSync(manifestPath)) continue;
+        try {
+          const manifest = parseYaml(await Bun.file(manifestPath).text()) as {
+            resources?: { id: string; file?: string; kind?: string }[];
+          };
+          const raw = manifest?.resources?.find((r) => r.id === libraryId && r.kind === 'library');
+          if (raw?.file) return { filePath: resolve(packDir, raw.file), id: libraryId };
+        } catch {
+          // Skip unreadable pack manifest.
+        }
+      }
+      return undefined;
+    };
+    if (!stopping && req.method === 'GET' && path === '/libraries') {
+      try {
+        realm.requireLibraryAccess(bearer(req) ?? '', false);
+        const cols = await discoverAssetDirectory(env.assetsDir, { allowServer: true });
+        const libraries: { id: string; pack: string; name?: string; affectedZones: { id: string; state: string }[] }[] = [];
+        for (const col of cols) {
+          for (const entry of col.catalog.resources) {
+            if (entry.kind !== 'library') continue;
+            let name: string | undefined;
+            try {
+              const parsed = parseLibrary(await (await col.read(entry)).text());
+              name = parsed.name;
+            } catch {
+              // Keep listed even if invalid so operators can inspect/fix it.
+            }
+            libraries.push({
+              id: entry.id,
+              pack: col.catalog.id,
+              name,
+              affectedZones: await findAffectedZones(entry.id),
+            });
+          }
+        }
+        return reply({ realm: config.realm, libraries });
+      } catch {
+        return reply({ error: 'Access denied' }, 403);
+      }
+    }
+    const libMatch = path.match(/^\/libraries\/([^/]+)$/);
+    if (!stopping && libMatch) {
+      const libraryId = decodeURIComponent(libMatch[1]);
+      if (req.method === 'GET') {
+        try {
+          realm.requireLibraryAccess(bearer(req) ?? '', false);
+          const cols = await discoverAssetDirectory(env.assetsDir, { allowServer: true });
+          for (const col of cols) {
+            const entry = col.catalog.resources.find((r) => r.kind === 'library' && r.id === libraryId);
+            if (!entry) continue;
+            const raw = await (await col.read(entry)).text();
+            return reply({
+              id: libraryId,
+              pack: col.catalog.id,
+              raw,
+              affectedZones: await findAffectedZones(libraryId),
+            });
+          }
+          return reply({ error: 'Library not found' }, 404);
+        } catch {
+          return reply({ error: 'Access denied' }, 403);
+        }
+      }
+      if (req.method === 'PUT') {
+        try {
+          realm.requireLibraryAccess(bearer(req) ?? '', true);
+          const body = (await req.json()) as { raw?: string };
+          if (typeof body?.raw !== 'string' || !body.raw.trim()) {
+            return reply({ error: 'Missing library raw content' }, 400);
+          }
+          const parsed = parseLibrary(body.raw);
+          const affectedZones = await findAffectedZones(libraryId);
+          let target = await locateLibraryFile(libraryId);
+          if (!target && /^[a-z0-9_:-]{1,96}$/i.test(libraryId)) {
+            const safeName = libraryId.replace(/[^a-z0-9_-]/gi, '_');
+            const dir = join(env.assetsDir, 'libraries');
+            mkdirSync(dir, { recursive: true });
+            target = { filePath: join(dir, `${safeName}.json`), id: libraryId };
+          }
+          if (!target) return reply({ error: 'Invalid library id' }, 400);
+          writeFileSync(target.filePath, JSON.stringify(parsed, null, 2), 'utf8');
+          const onlineAffected = affectedZones.filter((z) => z.state === 'online').map((z) => z.id);
+          return reply({
+            ok: true,
+            id: libraryId,
+            affectedZones,
+            warning: onlineAffected.length
+              ? `Online zone(s) using this library will keep their active snapshot until reloaded: ${onlineAffected.join(', ')}`
+              : undefined,
+          });
+        } catch (e) {
+          const msg = (e as Error).message;
+          const denied = msg === 'Access denied' || msg === 'Session expired';
+          return reply({ error: msg }, denied ? 403 : 400);
+        }
       }
     }
     if (stopping || req.method !== 'POST') return reply({}, 404);

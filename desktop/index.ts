@@ -73,6 +73,27 @@ registerMethod('hotbar.save', async (payload: { text?: string }) => {
   return { path: hotbarsPath };
 });
 
+const playerDataPath = join(dirname(activeSettingsPath), 'playerdata.json');
+registerMethod('playerdata.load', async () => {
+  if (!existsSync(playerDataPath)) return null;
+  try {
+    return await Bun.file(playerDataPath).text();
+  } catch {
+    return null;
+  }
+});
+registerMethod('playerdata.save', async (payload: { text?: string }) => {
+  if (typeof payload?.text !== 'string' || payload.text.length > 16 * 1024 * 1024) {
+    throw Error('Invalid playerdata payload');
+  }
+  JSON.parse(payload.text);
+  await mkdir(dirname(playerDataPath), { recursive: true });
+  const temp = playerDataPath + '.' + crypto.randomUUID() + '.tmp';
+  await Bun.write(temp, payload.text);
+  await rename(temp, playerDataPath);
+  return { path: playerDataPath };
+});
+
 registerMethod('gateways', async () => {
   if (development) return null;
   const target = resolveDesktopPath(

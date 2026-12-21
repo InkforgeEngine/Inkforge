@@ -40,6 +40,8 @@ export interface Entity {
   tags?: string[];
   affordances?: EntityAffordances;
   npc?: string;
+  /** Runtime or authored faction name. Hostility is data, not a built-in allegiance table. */
+  faction?: string;
   ai?: NpcAiSpec;
   scripts: Attachment[];
   wires: Wire[];

@@ -4,6 +4,7 @@ import { settings, generate, type Settings } from './generator';
 import { entity, type Entity, type Prefab, type Script, SceneData, uid } from './scene';
 import type { Library } from './materials';
 import type { ZoneAiDefinitions } from './ai/types';
+import type { ConversationDef, EncounterDef, NarrativeDef } from './gameplay/library';
 export type Asset = { kind: string; source: string };
 export type Destination = { zone: string; spawn?: string; point?: Point };
 export type Environment = {
@@ -18,6 +19,8 @@ export type Environment = {
 export interface Zone {
   /** Project YAML for items, powers, classes, NPCs and shared effects. */
   rpg?: string;
+  /** Resource ids such as `project:vale`. Bodies are merged at simulation start, never copied back on save. */
+  libraryRefs?: string[];
   imports?: Record<string, import('../resources/catalog').Ref>;
   id: string;
   name: string;
@@ -32,6 +35,12 @@ export interface Zone {
   prefabs: Record<string, Prefab>;
   scripts: Record<string, Script>;
   assets: Record<string, Asset>;
+  /** Runtime merge of library dialogue. Not authored into the zone file by the simulation. */
+  dialogue?: { conversations: Record<string, ConversationDef> };
+  narrative?: { entries: Record<string, NarrativeDef> };
+  encounters?: Record<string, EncounterDef>;
+  /** Runtime faction table. Empty means nothing is hostile. */
+  factions?: Record<string, string[]>;
   ai?: ZoneAiDefinitions;
   camera?: { distance: number; pitch: number; yaw: number; min: number; max: number };
   library: Library;

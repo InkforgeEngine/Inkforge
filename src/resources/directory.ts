@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { readdir, realpath, stat } from 'node:fs/promises';
-import { isAbsolute, join, relative } from 'node:path';
+import { isAbsolute, join, posix, relative } from 'node:path';
 import { parse } from 'yaml';
 import {
   checkExternalNamespaces,
@@ -8,20 +8,27 @@ import {
   reference,
   sha256,
   validateCatalog,
+  type Audience,
   type Collection,
   type Descriptor,
   type Draft,
   type Ref,
   type ResourceId,
 } from './catalog';
+import { parseLibrary, resolvePackLibrary } from '../engine/gameplay/library';
 import { openPack } from './zip';
 
 const MAX_MEMBER_BYTES = 32 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_RESOURCES = 4096;
 
-type PackYamlSource = Omit<Draft, 'data' | 'audience'> & { file: string; audience?: 'client' };
+type PackYamlSource = Omit<Draft, 'data' | 'audience'> & { file: string; audience?: Audience };
 type PackYamlDoc = Ref & { requires?: Ref[]; resources: PackYamlSource[] };
+
+export type OpenPackOptions = {
+  /** Allow `audience: 'server'` script and library resources (for server-side `assets/` loading). */
+  allowServer?: boolean;
+};
 
 async function resolveSafeMember(base: string, rel: string): Promise<{ path: string; size: number }> {
   if (
@@ -49,7 +56,10 @@ async function resolveSafeMember(base: string, rel: string): Promise<{ path: str
  * Open a loose directory asset pack containing either `pack.yaml` (source layout)
  * or `manifest.json` (published/extracted layout). Reads bytes lazily on demand.
  */
-export async function openDirectoryPack(folder: string): Promise<Collection> {
+export async function openDirectoryPack(
+  folder: string,
+  options: OpenPackOptions = {},
+): Promise<Collection> {
   const base = await realpath(folder);
   const packYamlPath = join(base, 'pack.yaml');
   const manifestPath = join(base, 'manifest.json');
@@ -70,23 +80,40 @@ export async function openDirectoryPack(folder: string): Promise<Collection> {
       throw Error('Invalid pack.yaml structure');
     }
     const members = new Map<ResourceId, string>();
+    const preloaded = new Map<ResourceId, Blob>();
     const descriptors: Descriptor[] = [];
     for (const entry of doc.resources) {
       const { file, ...item } = entry;
-      if ((item.audience !== undefined && item.audience !== 'client') || item.kind === 'zone') {
+      const audience: Audience = item.audience ?? 'client';
+      if (item.kind === 'zone') throw Error('Zones are not permitted in asset packs');
+      if (audience === 'server' && !options.allowServer) {
         throw Error('Only client assets are permitted in asset packs');
       }
       const resolved = await resolveSafeMember(base, file);
-      const data = Bun.file(resolved.path);
-      const digest = await sha256(data);
+      let data: Blob;
       const ref = reference(item);
+      if (item.kind === 'library') {
+        const libRaw = await Bun.file(resolved.path).text();
+        const lib = parseLibrary(libRaw);
+        const relDir = posix.dirname(file.replaceAll('\\', '/'));
+        const resolvedLib = await resolvePackLibrary(lib, async (subPath) => {
+          const joined = relDir === '.' ? subPath : posix.join(relDir, subPath);
+          const sub = await resolveSafeMember(base, joined);
+          return Bun.file(sub.path).text();
+        });
+        data = new Blob([JSON.stringify(resolvedLib)]);
+        preloaded.set(ref.id, data);
+      } else {
+        data = new Blob([await Bun.file(resolved.path).arrayBuffer()]);
+      }
+      const digest = await sha256(data);
       members.set(ref.id, resolved.path);
       descriptors.push({
         ...ref,
         kind: item.kind,
-        audience: 'client',
+        audience,
         dependencies: item.dependencies ?? [],
-        size: resolved.size,
+        size: data.size,
         sha256: digest,
       });
     }
@@ -98,7 +125,11 @@ export async function openDirectoryPack(folder: string): Promise<Collection> {
       resources: descriptors,
     });
     checkExternalNamespaces(catalog);
-    return collection(catalog, async (d) => new Blob([await Bun.file(members.get(d.id)!).arrayBuffer()]));
+    return collection(catalog, async (d) => {
+      const cached = preloaded.get(d.id);
+      if (cached) return cached;
+      return new Blob([await Bun.file(members.get(d.id)!).arrayBuffer()]);
+    });
   }
 
   const meta = await resolveSafeMember(base, 'manifest.json');
@@ -124,9 +155,9 @@ export async function openDirectoryPack(folder: string): Promise<Collection> {
 }
 
 /** Open either a `.zip` asset pack or a loose directory pack (`pack.yaml` or `manifest.json`). */
-export async function openAssetPack(path: string): Promise<Collection> {
+export async function openAssetPack(path: string, options: OpenPackOptions = {}): Promise<Collection> {
   const info = await stat(path);
-  if (info.isDirectory()) return openDirectoryPack(path);
+  if (info.isDirectory()) return openDirectoryPack(path, options);
   return openPack(new Blob([await Bun.file(path).arrayBuffer()]));
 }
 
@@ -134,7 +165,10 @@ export async function openAssetPack(path: string): Promise<Collection> {
  * Recursively discover `.zip` packs and loose asset directories (`pack.yaml` or `manifest.json`)
  * under `assetsDir`. Hidden entries (starting with `.`) are skipped.
  */
-export async function discoverAssetDirectory(assetsDir: string): Promise<Collection[]> {
+export async function discoverAssetDirectory(
+  assetsDir: string,
+  options: OpenPackOptions = {},
+): Promise<Collection[]> {
   if (!existsSync(assetsDir)) return [];
   const discovered: Collection[] = [];
   const seenIds = new Set<string>();
@@ -147,7 +181,7 @@ export async function discoverAssetDirectory(assetsDir: string): Promise<Collect
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
         if (existsSync(join(full, 'pack.yaml')) || existsSync(join(full, 'manifest.json'))) {
-          const pack = await openDirectoryPack(full);
+          const pack = await openDirectoryPack(full, options);
           if (seenIds.has(pack.catalog.id)) {
             throw Error(`Duplicate asset catalog ID "${pack.catalog.id}" in ${full}`);
           }

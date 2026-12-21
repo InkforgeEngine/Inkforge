@@ -74,8 +74,8 @@ export type AuthorDelta =
     }
   | {
       kind: 'field';
-      field: 'rpg' | 'name' | 'environment' | 'generator' | 'camera';
-      value: Zone['name'] | Zone['environment'] | Zone['generator'] | Zone['camera'];
+      field: 'rpg' | 'name' | 'environment' | 'generator' | 'camera' | 'libraryRefs';
+      value: Zone['name'] | Zone['environment'] | Zone['generator'] | Zone['camera'] | Zone['libraryRefs'];
     }
   | {
       kind: 'prefabs';
@@ -520,6 +520,15 @@ export async function applyAuthorDelta(
       }
       if (delta.field === 'generator') {
         return { zone: { ...zone, generator: structuredClone(delta.value as Settings) }, scene };
+      }
+      if (delta.field === 'libraryRefs') {
+        check(
+          Array.isArray(delta.value) &&
+            delta.value.length <= 64 &&
+            delta.value.every((r) => typeof r === 'string' && r.length > 0 && r.length <= 256),
+          'Invalid libraryRefs',
+        );
+        return { zone: { ...zone, libraryRefs: [...new Set(delta.value as string[])] }, scene };
       }
       return { zone: { ...zone, camera: structuredClone(delta.value as Zone['camera']) }, scene };
     }

@@ -84,7 +84,9 @@ const gatewayUrl = process.env.INK_GATEWAY;
 const gatewayKey = process.env.INK_KEY;
 check(gatewayUrl && gatewayKey, 'Missing INK_GATEWAY or INK_KEY environment variable');
 
-const sharedAssets = settings.server.autoloadAssets ? await discoverAssetDirectory(env.assetsDir) : [];
+const sharedAssets = settings.server.autoloadAssets
+  ? await discoverAssetDirectory(env.assetsDir, { allowServer: true })
+  : [];
 if (sharedAssets.length) {
   log.info(
     'Assets',

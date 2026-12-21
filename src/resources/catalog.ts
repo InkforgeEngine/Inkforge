@@ -1,6 +1,6 @@
 /** Only identifiers and metadata cross this boundary. Providers own all storage locators. */
 export type ResourceId = `${string}:${string}`;
-export type Kind = 'model' | 'texture' | 'material' | 'script' | 'prefab' | 'zone';
+export type Kind = 'model' | 'texture' | 'material' | 'script' | 'prefab' | 'zone' | 'library';
 export type Audience = 'client' | 'server';
 export type Ref = Readonly<{ id: ResourceId; revision: string; sha256?: string }>;
 export type Descriptor = Ref &
@@ -28,7 +28,7 @@ export function checkExternalNamespaces(catalog: Catalog) {
     throw Error('Reserved namespace in ' + catalog.id);
 }
 export type Draft = Omit<Descriptor, 'size' | 'sha256'> & { data: Blob };
-const kinds: Kind[] = ['model', 'texture', 'material', 'script', 'prefab', 'zone'];
+const kinds: Kind[] = ['model', 'texture', 'material', 'script', 'prefab', 'zone', 'library'];
 export function resourceId(value: string): ResourceId {
   if (
     typeof value !== 'string' ||

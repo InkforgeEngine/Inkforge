@@ -78,6 +78,10 @@ export type Sheet = {
   toggles?: Record<string, boolean>;
   error?: string;
   message?: string;
+  /** Present when a health-style pool has been registered for this actor. */
+  vitals?: Record<string, { current: number; max: number }>;
+  /** Saved data still references a definition that is no longer in the catalog. Inventory is left intact. */
+  diagnostic?: string;
 };
 export const verbs = ['view', 'equip', 'unequip', 'use', 'alternate', 'activate'] as const;
 export type Verb = (typeof verbs)[number];
@@ -92,11 +96,20 @@ function validateAiSpec(ai: unknown, fail: (field: string) => never) {
     if (spec[field] !== undefined && typeof spec[field] !== 'boolean') fail('ai.' + field);
   }
   for (const field of ['role', 'dialogueRole', 'socialId'] as const) {
-    if (spec[field] !== undefined && (typeof spec[field] !== 'string' || (spec[field] as string).length > 128)) {
+    if (
+      spec[field] !== undefined &&
+      (typeof spec[field] !== 'string' || (spec[field] as string).length > 128)
+    ) {
       fail('ai.' + field);
     }
   }
-  for (const field of ['sightRadius', 'hearingRadius', 'moveSpeed', 'decisionCooldown', 'softmaxTemperature'] as const) {
+  for (const field of [
+    'sightRadius',
+    'hearingRadius',
+    'moveSpeed',
+    'decisionCooldown',
+    'softmaxTemperature',
+  ] as const) {
     const n = spec[field];
     if (n !== undefined && (typeof n !== 'number' || !Number.isFinite(n) || n <= 0 || n > 10000)) {
       fail('ai.' + field);
@@ -120,7 +133,10 @@ function validateAiSpec(ai: unknown, fail: (field: string) => never) {
   }
 }
 
-export function bagSlotCount(items: Stats | undefined, itemsCatalog: Record<string, Definition>): number {
+export function bagSlotCount(
+  items: Stats | undefined,
+  itemsCatalog: Record<string, Definition>,
+): number {
   return Object.entries(items ?? {}).reduce((count, [id, n]) => {
     const item = itemsCatalog[id];
     if (!item || !Number.isFinite(n) || n <= 0) return count;
@@ -143,7 +159,8 @@ function validateLoadout(def: Definition, data: Catalog, label: string) {
 }
 
 export function parseCatalog(src: string): Catalog {
-  if (typeof src !== 'string' || src.length > 262144) throw Error('Expected RPG YAML up to 256 KiB');
+  if (typeof src !== 'string' || src.length > 8 * 1024 * 1024)
+    throw Error('Expected RPG YAML up to 8 MiB');
   const clean = parse(src, { maxAliasCount: 0, uniqueKeys: true });
   const dict = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v);
   const isKey = (id: string) =>
@@ -155,7 +172,7 @@ export function parseCatalog(src: string): Catalog {
   const data: Catalog = { player: clean.player ?? {} } as Catalog;
   for (const group of groups) {
     const list = clean[group] ?? {};
-    if (!dict(list) || Object.keys(list).length > 1024) throw Error('Invalid ' + group);
+    if (!dict(list) || Object.keys(list).length > 8192) throw Error('Invalid ' + group);
     data[group] = list;
   }
   function check(d: Definition, id: string, group: Group | 'player') {
@@ -323,7 +340,8 @@ export function findTypedReferences(
     }
     if (group === 'effects') {
       if (d.effect === id) catalogRefs.push({ page, id: recId, name, relation: 'Timed effect' });
-      if (d.effects?.includes(id)) catalogRefs.push({ page, id: recId, name, relation: 'Possible effect' });
+      if (d.effects?.includes(id))
+        catalogRefs.push({ page, id: recId, name, relation: 'Possible effect' });
     }
     if (group === 'rarities' && d.rarities?.includes(id)) {
       catalogRefs.push({ page, id: recId, name, relation: 'Possible rarity' });

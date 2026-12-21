@@ -4,9 +4,17 @@ import { readMaterials, rectangle, type Surface } from '../engine/materials';
 import { SceneData, type Prefab, type Script } from '../engine/scene';
 import { decode, encode, type Zone, type Asset } from '../engine/world';
 import {
+  parseLibrary,
+  rememberLibraries,
+  resolvePackLibrary,
+  type GameLibrary,
+} from '../engine/gameplay/library';
+import {
   collection,
   resourceId,
   reference,
+  sha256,
+  type Audience,
   type Ref,
   type ResourceId,
   type Descriptor,
@@ -35,6 +43,76 @@ export async function loadZone(resources: Resources, id: string) {
   if (zone.id !== id) throw Error('Unexpected zone ID ' + zone.id);
   return zone;
 }
+/**
+ * Mount a `pack.yaml` served over HTTP (Vite dev or packaged Neutralino resources).
+ * Resolves `scriptFiles` and `prefabFiles` inside any `library` resources in the pack.
+ */
+export async function projectPack(manifestUrl: string) {
+  const baseUrl = manifestUrl.slice(0, manifestUrl.lastIndexOf('/') + 1);
+  const fetchText = async (rel: string) => {
+    const clean = rel.replace(/^\/+/, '').replace(/\\/g, '/');
+    if (clean.split('/').some((p) => !p || p === '..' || p === '.')) {
+      throw Error('Invalid pack member path: ' + rel);
+    }
+    const r = await fetch(baseUrl + clean);
+    if (!r.ok) throw Error('Cannot load ' + baseUrl + clean);
+    return r.text();
+  };
+  const doc = parse(await (await fetch(manifestUrl)).text(), { maxAliasCount: 50 }) as {
+    id: ResourceId;
+    revision: string;
+    requires?: Ref[];
+    resources: (Omit<Descriptor, 'size' | 'sha256' | 'dependencies' | 'audience'> & {
+      file: string;
+      audience?: Audience;
+      dependencies?: Ref[];
+    })[];
+  };
+  if (!doc || !Array.isArray(doc.resources)) throw Error('Invalid pack.yaml: ' + manifestUrl);
+  const preloaded = new Map<ResourceId, Blob>();
+  const files = new Map<ResourceId, string>();
+  const descriptors: Descriptor[] = [];
+  for (const entry of doc.resources) {
+    const { file, ...item } = entry;
+    const ref = reference(item);
+    files.set(ref.id, file);
+    if (item.kind === 'library') {
+      const lib = parseLibrary(await fetchText(file));
+      const relDir = file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '';
+      const resolved = await resolvePackLibrary(lib, (sub) =>
+        fetchText(relDir ? `${relDir}/${sub}` : sub),
+      );
+      const blob = new Blob([JSON.stringify(resolved)]);
+      preloaded.set(ref.id, blob);
+      descriptors.push({
+        ...ref,
+        kind: 'library',
+        audience: item.audience ?? 'client',
+        dependencies: item.dependencies ?? [],
+        size: blob.size,
+        sha256: await sha256(blob),
+      });
+    } else {
+      descriptors.push({
+        ...ref,
+        kind: item.kind,
+        audience: item.audience ?? 'client',
+        dependencies: item.dependencies ?? [],
+      });
+    }
+  }
+  return collection(
+    { format: 1, id: doc.id, revision: doc.revision, requires: doc.requires ?? [], resources: descriptors },
+    async (d) => {
+      const cached = preloaded.get(d.id);
+      if (cached) return cached;
+      const r = await fetch(baseUrl + files.get(d.id)!);
+      if (!r.ok) throw Error('Cannot load ' + files.get(d.id));
+      return r.blob();
+    },
+  );
+}
+
 /** Export only the client projection. Full author saves are kept separately. */
 export function clientZone(zone: Zone) {
   for (const script of Object.values(zone.scripts))
@@ -87,7 +165,22 @@ export async function loadPublishedZone(
     if (script.audience === 'server') throw Error('Private script in client zone');
     if (!approved || !(await approved(script))) script.profile = 'restricted';
   }
-  for (const dep of root.dependencies) Object.assign(zone, await importContent(zone, resources, dep));
+  const libraries: GameLibrary[] = [];
+  for (const dep of root.dependencies) {
+    const desc = resources.describe(dep);
+    if (desc.kind === 'library') {
+      if (desc.audience === 'server') throw Error('Private library in client zone');
+      const lib = parseLibrary(await (await resources.read(dep)).text());
+      for (const script of Object.values(lib.scripts ?? {})) {
+        if (script.audience === 'server') throw Error('Private script in client library');
+        if (!approved || !(await approved(script))) script.profile = 'restricted';
+      }
+      libraries.push(lib);
+      continue;
+    }
+    Object.assign(zone, await importContent(zone, resources, dep));
+  }
+  if (libraries.length) rememberLibraries(zone, libraries);
   return zone;
 }
 function validatePrefab(prefab: Prefab) {
@@ -118,6 +211,7 @@ function validatePrefab(prefab: Prefab) {
       (n.tags !== undefined && (!Array.isArray(n.tags) || n.tags.some((t) => typeof t !== 'string'))) ||
       (n.affordances !== undefined && (typeof n.affordances !== 'object' || n.affordances === null || Array.isArray(n.affordances))) ||
       (n.npc !== undefined && typeof n.npc !== 'string') ||
+      (n.faction !== undefined && (typeof n.faction !== 'string' || n.faction.length > 64)) ||
       (n.interactions !== undefined &&
         (!Array.isArray(n.interactions) ||
           n.interactions.length > 16 ||

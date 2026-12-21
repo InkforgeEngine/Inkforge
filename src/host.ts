@@ -2,7 +2,12 @@ import { parseGateways } from './multiplayer/gateways';
 import type { Session } from './engine/session';
 import { encode, type Zone } from './engine/world';
 import { Resources } from './resources/resolver';
-import { projectZones, loadZone, clientZone } from './resources/project';
+import { projectZones, projectPack, loadZone, clientZone } from './resources/project';
+import {
+  cachePlayerData,
+  registerPlayerDataBackend,
+} from './engine/gameplay/localPlayerData';
+import { parseLibrary, type GameLibrary } from './engine/gameplay/library';
 import { foundation } from './resources/foundation';
 import { checkExternalNamespaces, discover, type Ref, type Transport } from './resources/catalog';
 import { browserCache, DownloadCache, type CacheStats } from './resources/cache';
@@ -57,6 +62,28 @@ export const hotbarManager = new HotbarManager(
 );
 export async function loadHotbars() {
   return hotbarManager.load();
+}
+registerPlayerDataBackend({
+  async load() {
+    if (!native) return typeof localStorage !== 'undefined' ? localStorage.getItem('inkforge.playerdata.v1') : null;
+    const res = await (await native).run('playerdata.load');
+    return typeof res === 'string' ? res : null;
+  },
+  async save(text) {
+    if (!native) {
+      if (typeof localStorage !== 'undefined') localStorage.setItem('inkforge.playerdata.v1', text);
+      return;
+    }
+    await (await native).run('playerdata.save', { text });
+  },
+});
+export async function loadPlayerData() {
+  if (native) {
+    const res = await (await native).run('playerdata.load');
+    cachePlayerData(typeof res === 'string' ? res : null);
+  } else if (typeof localStorage !== 'undefined') {
+    cachePlayerData(localStorage.getItem('inkforge.playerdata.v1'));
+  }
 }
 export async function gatewayList() {
   const local = native ? await (await native).run('gateways') : null;
@@ -119,7 +146,7 @@ export async function ready(session: Session) {
     }
   }
 }
-let project: { version: number; start: string; zones: Record<string, string> };
+let project: { version: number; start: string; zones: Record<string, string>; packs?: string[] };
 async function bundledData(id: string) {
   const file = project.zones[id];
   if (typeof file !== 'string') throw Error('Unknown project zone ' + id);
@@ -132,6 +159,13 @@ export async function startZone() {
   if (project.version !== 1 || !project.start || !project.zones) throw Error('Invalid project.yaml');
   if (!resources.list().length) {
     resources.mount(await foundation());
+    for (const packUrl of project.packs ?? []) {
+      try {
+        resources.mount(await projectPack(packUrl));
+      } catch (err) {
+        console.warn('Pack unavailable:', packUrl, err);
+      }
+    }
     resources.mount(projectZones(Object.keys(project.zones), bundledData), { editable: true });
   }
   return loadZone(resources, project.start);
@@ -140,20 +174,31 @@ type RecordData = { id: string; name: string; data: Blob };
 let opening: Promise<IDBDatabase> | undefined;
 function database() {
   return (opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('InkforgeEngine', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore('zones', { keyPath: 'id' });
+    const request = indexedDB.open('InkforgeEngine', 2);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains('zones')) db.createObjectStore('zones', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('libraries')) db.createObjectStore('libraries', { keyPath: 'id' });
+    };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   }));
 }
-async function records<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T>) {
+async function storeRecords<T>(
+  storeName: string,
+  mode: IDBTransactionMode,
+  action: (store: IDBObjectStore) => IDBRequest<T>,
+) {
   const db = await database();
   return new Promise<T>((resolve, reject) => {
-    const tx = db.transaction('zones', mode),
-      req = action(tx.objectStore('zones'));
+    const tx = db.transaction(storeName, mode),
+      req = action(tx.objectStore(storeName));
     tx.oncomplete = () => resolve(req.result);
     tx.onabort = () => reject(tx.error);
   });
+}
+async function records<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T>) {
+  return storeRecords('zones', mode, action);
 }
 export const storage = {
   async list() {
@@ -198,6 +243,51 @@ export const storage = {
     link.download = z.name + (client ? '' : '.author') + '.inkforge';
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  },
+  listZones() {
+    return Object.keys(project?.zones ?? {});
+  },
+  async listLibraries(): Promise<{ id: string; name?: string }[]> {
+    const map = new Map<string, string | undefined>();
+    for (const d of resources.list('library')) map.set(d.id, undefined);
+    if (native) {
+      const local = (await (await native).run('library.list')) as { id: string; name?: string }[];
+      for (const item of local ?? []) map.set(item.id, item.name);
+    } else if (typeof indexedDB !== 'undefined') {
+      const rows = await storeRecords<{ id: string; name?: string }[]>('libraries', 'readonly', (s) =>
+        s.getAll(),
+      ).catch(() => []);
+      for (const row of rows ?? []) map.set(row.id, row.name);
+    }
+    return [...map.entries()].map(([id, name]) => ({ id, name }));
+  },
+  async loadLibrary(id: string): Promise<GameLibrary | undefined> {
+    if (native) {
+      const raw = (await (await native).run('library.load', id)) as string | null;
+      if (raw) return parseLibrary(raw);
+    } else if (typeof indexedDB !== 'undefined') {
+      const row = await storeRecords<{ id: string; text: string } | undefined>(
+        'libraries',
+        'readonly',
+        (s) => s.get(id),
+      ).catch(() => undefined);
+      if (row?.text) return parseLibrary(row.text);
+    }
+    try {
+      const blob = await resources.read(id as `${string}:${string}`);
+      return parseLibrary(await blob.text());
+    } catch {
+      return undefined;
+    }
+  },
+  async saveLibrary(id: string, lib: GameLibrary) {
+    access.edit('editor.save');
+    const text = JSON.stringify({ ...lib, id }, null, 2);
+    if (native) {
+      await (await native).run('library.save', { id, text });
+      return;
+    }
+    await storeRecords('libraries', 'readwrite', (s) => s.put({ id, name: lib.name, text }));
   },
 };
 export function imageData(file: Blob) {

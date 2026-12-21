@@ -39,4 +39,40 @@ export function registerStorage(root = join(homedir(), 'InkforgeEngine', 'Zones'
     const path = file(id);
     return (await Bun.file(path).exists()) ? (await readFile(path)).toString('base64') : null;
   });
+
+  const libRoot = join(root, 'libraries');
+  function libFile(id: string) {
+    if (typeof id !== 'string' || !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(id) || id.includes('..')) {
+      throw Error('Invalid library ID');
+    }
+    return join(libRoot, 'lib-' + id.replace(/[^a-zA-Z0-9_-]/g, '_') + '.json');
+  }
+  registerMethod('library.list', async () => {
+    await mkdir(libRoot, { recursive: true });
+    const out: { id: string; name?: string }[] = [];
+    for (const name of await readdir(libRoot)) {
+      if (!name.startsWith('lib-') || !name.endsWith('.json')) continue;
+      try {
+        const doc = JSON.parse(await Bun.file(join(libRoot, name)).text()) as { id?: string; name?: string };
+        if (doc?.id) out.push({ id: doc.id, name: doc.name });
+      } catch {
+        console.warn('Skipping unreadable library', name);
+      }
+    }
+    return out;
+  });
+  registerMethod('library.load', async (id: string) => {
+    const path = libFile(id);
+    return (await Bun.file(path).exists()) ? await Bun.file(path).text() : null;
+  });
+  registerMethod('library.save', async ({ id, text }: { id: string; text: string }) => {
+    if (typeof text !== 'string' || text.length > 16 * 1024 * 1024) throw Error('Invalid library payload');
+    JSON.parse(text);
+    const target = libFile(id);
+    await mkdir(libRoot, { recursive: true });
+    const temp = target + '.' + crypto.randomUUID() + '.tmp';
+    await Bun.write(temp, text);
+    await rename(temp, target);
+    return true;
+  });
 }
