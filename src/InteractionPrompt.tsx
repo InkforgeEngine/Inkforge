@@ -72,11 +72,8 @@ export function InteractionPrompt({ s, view }: { s: Session; view: EngineViewpor
         el.style.transform = 'translateX(-50%)';
       }
     };
-    view.onRuntimeFrame = updatePosition;
     updatePosition();
-    return () => {
-      if (view.onRuntimeFrame === updatePosition) view.onRuntimeFrame = undefined;
-    };
+    return view.addRuntimeFrame(updatePosition);
   }, [view, options.length]);
 
   // Focus a specific entity when clicked in the 3D viewport (for multi-action entities).

@@ -188,13 +188,30 @@ export function model(kind: string, active: boolean, material: T.Material) {
       box(dark, 0.46, 0.9, 0, 0.055, 1.8, 0.055, -0.09);
       rock(gold, 0.56, 1.86, 0, 0.13, 0.17, 0.13);
       break;
-    case 'beacon':
+    case 'beacon': {
       cone('#5c5260', 0, 0.15, 0, 0.68, 0.77, 0.42, 6);
       cone('#776978', 0, 0.75, 0, 0.4, 0.55, 1.13, 6);
       cone(gold, 0, 1.29, 0, 0.56, 0.52, 0.11, 6);
       cone(dark, 0, 1.4, 0, 0.55, 0.55, 0.17, 6);
-      add(new T.OctahedronGeometry(0.48).scale(0.75, 1.36, 0.75), active ? '#7effff' : gold, 0, 2.14, 0);
+      finish();
+      add(
+        new T.OctahedronGeometry(0.48).scale(0.75, 1.36, 0.75),
+        active ? '#7effff' : gold,
+        0,
+        0,
+        0,
+      );
+      const crystal = finish();
+      const baseY = active ? 2.75 : 2.14;
+      crystal.position.set(0, baseY, 0);
+      if (active) {
+        root.userData.animate = (t: number) => {
+          crystal.position.y = baseY + Math.sin(t * 2.5) * 0.14;
+          crystal.rotation.y = t * 1.2;
+        };
+      }
       break;
+    }
     default:
       box('#d3a26a', 0, 0.5, 0, 1, 1, 1);
   }

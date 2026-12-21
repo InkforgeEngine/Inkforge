@@ -41,6 +41,19 @@ export class EngineViewport {
     new T.BufferGeometry(),
     new T.LineBasicMaterial({ color: 0xffdc78, depthTest: false, transparent: true }),
   );
+  private targetRing = new T.Line(
+    new T.BufferGeometry(),
+    new T.LineBasicMaterial({ color: 0xef4444, depthTest: false, transparent: true, opacity: 0.92 }),
+  );
+  private targetOutline = new T.Group();
+  private targetOutlineMat = new T.MeshBasicMaterial({
+    color: 0xef4444,
+    side: T.BackSide,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+  });
+  private targetOutlineKey = '';
   private ghost = new T.Group();
   private ghostMat = new T.MeshBasicMaterial({
     color: 0xffda89,
@@ -81,7 +94,13 @@ export class EngineViewport {
     this.renderer.shadowMap.type = T.PCFShadowMap;
     this.circle.renderOrder = 5;
     this.circle.frustumCulled = false;
-    this.scene.add(this.avatar, this.circle, this.ghost);
+    this.targetRing.renderOrder = 6;
+    this.targetRing.frustumCulled = false;
+    this.targetRing.visible = false;
+    this.targetOutline.renderOrder = 4;
+    this.targetOutline.matrixAutoUpdate = false;
+    this.targetOutline.visible = false;
+    this.scene.add(this.avatar, this.circle, this.targetRing, this.targetOutline, this.ghost);
     this.report = session.log;
     this.controls = new TransformControls(this.camera, canvas);
     this.controls.enabled = false;
@@ -176,7 +195,23 @@ export class EngineViewport {
     return this.visuals.pick(this.ray);
   }
   drawMarkers?: () => void;
-  onRuntimeFrame?: () => void;
+  private runtimeFrameListeners = new Set<() => void>();
+  addRuntimeFrame(fn: () => void): () => void {
+    this.runtimeFrameListeners.add(fn);
+    return () => this.runtimeFrameListeners.delete(fn);
+  }
+  entityTopPosition(id: string): Point | undefined {
+    const s = this.session;
+    const node = s.graph.nodes.get(id);
+    if (!node) return undefined;
+    const box = this.visuals?.boundsFor(id);
+    if (box) {
+      const center = box.getCenter(new T.Vector3());
+      return { x: center.x, y: box.max.y + 0.35, z: center.z };
+    }
+    const pos = s.graph.position(id);
+    return { x: pos.x, y: pos.y + 1.85, z: pos.z };
+  }
   projectWorld(p: Point): { x: number; y: number; visible: boolean } {
     this.camera.updateMatrixWorld();
     const v = new T.Vector3(p.x, p.y, p.z).project(this.camera);
@@ -488,7 +523,72 @@ export class EngineViewport {
     const p = brush || placing ? this.pointer : s.current ? s.scene.position(s.selected) : undefined;
     this.ghost.visible = !!p && placing && !s.sim;
     this.circle.visible = !!p && !s.sim;
-    if (!p || s.sim) return;
+    if (s.sim) {
+      const target = s.targetId ? s.graph.nodes.get(s.targetId) : undefined;
+      if (s.targetId && !target) {
+        s.setTarget('');
+      }
+      if (!target || !s.graph.enabled.has(target.id)) {
+        this.targetRing.visible = false;
+        this.targetOutline.visible = false;
+        if (this.targetOutlineKey) {
+          this.targetOutline.clear();
+          this.targetOutlineKey = '';
+        }
+        return;
+      }
+      const hostile = s.sim.isFactionHostile('player', target.faction);
+      const hex = hostile ? 0xef4444 : 0xf5c86b;
+      (this.targetRing.material as T.LineBasicMaterial).color.setHex(hex);
+      const pos = s.graph.position(target.id);
+      const pulse = 1 + 0.045 * Math.sin(this.time * 4.5);
+      const radius = Math.max(0.75, (target.collider ?? 0.65) * 1.35, target.transform.scale * 0.85) * pulse;
+      const ringPts: T.Vector3[] = [];
+      for (let i = 0; i <= 64; i++) {
+        const a = (i * Math.PI) / 32;
+        const x = pos.x + Math.cos(a) * radius;
+        const z = pos.z + Math.sin(a) * radius;
+        ringPts.push(new T.Vector3(x, (s.active.terrain.sample(x, z)?.y ?? pos.y) + 0.06, z));
+      }
+      this.targetRing.geometry.setFromPoints(ringPts);
+      this.targetRing.visible = true;
+
+      const obj = this.visuals.objectFor(target.id);
+      if (obj) {
+        const key = `${target.id}:${obj.userData.signature ?? ''}`;
+        if (this.targetOutlineKey !== key) {
+          this.targetOutline.clear();
+          this.targetOutlineKey = key;
+          obj.traverse((child) => {
+            if (!(child instanceof T.Mesh)) return;
+            const geo = child.geometry;
+            if (!geo.boundingBox) geo.computeBoundingBox();
+            const c = geo.boundingBox ? geo.boundingBox.getCenter(new T.Vector3()) : new T.Vector3();
+            const m = new T.Mesh(geo, this.targetOutlineMat);
+            m.renderOrder = 4;
+            const sLocal = 1.07;
+            m.position.copy(child.position).add(c.clone().multiplyScalar(1 - sLocal));
+            m.quaternion.copy(child.quaternion);
+            m.scale.copy(child.scale).multiplyScalar(sLocal);
+            this.targetOutline.add(m);
+          });
+        }
+        this.targetOutlineMat.color.setHex(hex);
+        this.targetOutline.matrix.copy(obj.matrix);
+        this.targetOutline.matrixWorldNeedsUpdate = true;
+        this.targetOutline.visible = true;
+      } else {
+        this.targetOutline.visible = false;
+      }
+      return;
+    }
+    this.targetRing.visible = false;
+    this.targetOutline.visible = false;
+    if (this.targetOutlineKey) {
+      this.targetOutline.clear();
+      this.targetOutlineKey = '';
+    }
+    if (!p) return;
     if (placing) {
       const at = s.at(p);
       if (this.ghostSource !== s.placement) {
@@ -579,11 +679,11 @@ export class EngineViewport {
     }
     if (s.sim) this.time += dt;
     this.cameraFrame(dt);
-    if (!s.sim) this.drawMarkers?.();
-    else this.onRuntimeFrame?.();
     this.landscape.frame(this.camera, this.rig.focus, this.time);
     this.visuals.sync(s.graph, this.time);
     this.overlays();
+    if (!s.sim) this.drawMarkers?.();
+    else for (const fn of this.runtimeFrameListeners) fn();
     this.renderer.render(this.scene, this.camera);
     this.frames++;
     if (now - this.lastStats > 700 && s.access.can('developer.debug')) {
@@ -613,6 +713,10 @@ export class EngineViewport {
     this.controls.dispose();
     this.circle.geometry.dispose();
     this.circle.material.dispose();
+    this.targetRing.geometry.dispose();
+    this.targetRing.material.dispose();
+    this.targetOutline.clear();
+    this.targetOutlineMat.dispose();
     this.ghostMat.dispose();
     disposeMeshes(this.avatar);
     this.presentation.dispose();

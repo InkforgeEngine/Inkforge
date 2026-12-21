@@ -497,7 +497,7 @@ export class Simulation {
     return Boolean(this.dispatch('journal_sync', actorId));
   }
 
-  private isFactionHostile(a?: string, b?: string): boolean {
+  isFactionHostile(a?: string, b?: string): boolean {
     const ka = a?.trim().toLowerCase();
     const kb = b?.trim().toLowerCase();
     if (!ka || !kb || ka === kb) return false;

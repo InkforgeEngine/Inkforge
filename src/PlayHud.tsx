@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { BookOpen, Check, Circle, Crosshair, Heart, X } from 'lucide-react';
 import type { Session } from './engine/session';
+import type { EngineViewport } from './engine/viewport';
 import './playhud.css';
 
 function pickPrimaryPool(pools: Record<string, { current: number; max: number }> | undefined) {
@@ -12,15 +13,21 @@ function pickPrimaryPool(pools: Record<string, { current: number; max: number }>
   );
 }
 
-export function PlayHud({ s }: { s: Session }) {
+export function PlayHud({ s, view }: { s: Session; view: EngineViewport }) {
   useSyncExternalStore(s.subscribe, () => s.version);
 
   const hud = s.hudConfig;
+  const distRef = useRef<HTMLSpanElement>(null);
+  const markerRef = useRef<HTMLDivElement>(null);
+  const lastDistRef = useRef('');
   const localActor = s.sim?.context.localActorId ?? (s.realm ? s.realm.account : 'player:local');
   const playerVitals = s.actorVitals.get(localActor) ?? s.characterSheet?.vitals;
   const playerPoolEntries = useMemo(() => Object.entries(playerVitals ?? {}), [playerVitals]);
 
   const targetEntity = s.targetId ? s.graph.nodes.get(s.targetId) : undefined;
+  const targetHostile = Boolean(
+    targetEntity && s.sim?.isFactionHostile('player', targetEntity.faction),
+  );
   const targetPool = useMemo(() => {
     if (!targetEntity) return undefined;
     return pickPrimaryPool(
@@ -34,6 +41,43 @@ export function PlayHud({ s }: { s: Session }) {
     const p = s.sim.player;
     return Math.hypot(pos.x - p.x, pos.y - p.y, pos.z - p.z);
   }, [targetEntity, s.sim, s.graph, s.version]);
+
+  // Keep target distance and world-space target nameplate synced every rendered frame.
+  useEffect(() => {
+    lastDistRef.current = '';
+    if (!targetEntity) return;
+    const targetId = targetEntity.id;
+    const update = () => {
+      if (!s.sim || !s.graph.nodes.has(targetId) || !s.graph.enabled.has(targetId)) {
+        if (markerRef.current) markerRef.current.style.display = 'none';
+        return;
+      }
+      if (distRef.current) {
+        const pos = s.graph.position(targetId);
+        const p = s.sim.player;
+        const text = `${Math.round(Math.hypot(pos.x - p.x, pos.y - p.y, pos.z - p.z))}m`;
+        if (text !== lastDistRef.current) {
+          lastDistRef.current = text;
+          distRef.current.textContent = text;
+        }
+      }
+      const marker = markerRef.current;
+      if (marker) {
+        const top = view.entityTopPosition(targetId);
+        const proj = top ? view.projectWorld(top) : undefined;
+        const w = view.element.clientWidth || window.innerWidth;
+        const h = view.element.clientHeight || window.innerHeight;
+        if (proj && proj.visible && proj.x > -40 && proj.x < w + 40 && proj.y > -20 && proj.y < h + 20) {
+          marker.style.display = 'flex';
+          marker.style.transform = `translate3d(${Math.round(proj.x)}px, ${Math.round(proj.y)}px, 0) translate(-50%, -100%)`;
+        } else {
+          marker.style.display = 'none';
+        }
+      }
+    };
+    update();
+    return view.addRuntimeFrame(update);
+  }, [s, view, targetEntity?.id]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -130,41 +174,73 @@ export function PlayHud({ s }: { s: Session }) {
 
       {/* Target frame */}
       {hud.target !== false && targetEntity && (
-        <div className="ph-target" role="region" aria-label={`Target ${targetEntity.name}`}>
-          <div className="ph-target-head">
-            <Crosshair size={13} className="ph-target-icon" />
-            <span className="ph-target-name">{targetEntity.name || targetEntity.id}</span>
-            {targetEntity.faction && <span className="ph-faction">{targetEntity.faction}</span>}
-            {targetDistance !== undefined && (
-              <span className="ph-dist">{targetDistance.toFixed(0)}m</span>
+        <>
+          <div
+            ref={markerRef}
+            className={'ph-target-world ' + (targetHostile ? 'hostile' : 'friendly')}
+            aria-hidden="true"
+          >
+            <span className="ph-target-world-name">{targetEntity.name || targetEntity.id}</span>
+            {targetPool && (
+              <div className="ph-target-world-bar">
+                <div
+                  className={'ph-target-world-fill ' + (targetHostile ? 'hostile' : 'friendly')}
+                  style={{
+                    width: `${
+                      targetPool.max > 0
+                        ? Math.max(0, Math.min(100, (targetPool.current / targetPool.max) * 100))
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
             )}
-            <button
-              type="button"
-              className="ph-icon-btn"
-              aria-label="Clear target"
-              onClick={() => s.setTarget('')}
-            >
-              <X size={12} />
-            </button>
+            <span className="ph-target-world-arrow" />
           </div>
-          {targetPool && (
-            <div className="ph-bar">
-              <div
-                className="ph-bar-fill target"
-                style={{
-                  width: `${
-                    targetPool.max > 0
-                      ? Math.max(0, Math.min(100, (targetPool.current / targetPool.max) * 100))
-                      : 0
-                  }%`,
-                }}
-              />
-              <span className="ph-bar-text">
-                {Math.round(targetPool.current)} / {Math.round(targetPool.max)}
+          <div
+            className={'ph-target ' + (targetHostile ? 'hostile' : 'friendly')}
+            role="region"
+            aria-label={`Target ${targetEntity.name}`}
+          >
+            <div className="ph-target-head">
+              <Crosshair size={13} className="ph-target-icon" />
+              <span className="ph-target-name">{targetEntity.name || targetEntity.id}</span>
+              {targetEntity.faction && (
+                <span className={'ph-faction ' + (targetHostile ? 'hostile' : '')}>
+                  {targetEntity.faction}
+                </span>
+              )}
+              <span ref={distRef} className="ph-dist">
+                {targetDistance !== undefined ? `${Math.round(targetDistance)}m` : ''}
               </span>
+              <button
+                type="button"
+                className="ph-icon-btn"
+                aria-label="Clear target"
+                onClick={() => s.setTarget('')}
+              >
+                <X size={12} />
+              </button>
             </div>
-          )}
-        </div>
+            {targetPool && (
+              <div className="ph-bar">
+                <div
+                  className="ph-bar-fill target"
+                  style={{
+                    width: `${
+                      targetPool.max > 0
+                        ? Math.max(0, Math.min(100, (targetPool.current / targetPool.max) * 100))
+                        : 0
+                    }%`,
+                  }}
+                />
+                <span className="ph-bar-text">
+                  {Math.round(targetPool.current)} / {Math.round(targetPool.max)}
+                </span>
+              </div>
+            )}
+          </div>
+        </>
       )}
 
       {/* Conversation dialog */}

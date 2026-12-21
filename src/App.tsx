@@ -77,7 +77,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
           {s.mode === 'runtime' && <MultiplayerMenu s={s} view={view} />}
           {playActive && (
             <>
-              <PlayHud s={s} />
+              <PlayHud s={s} view={view} />
               <CharacterPanel s={s} view={view} />
               <InteractionPrompt s={s} view={view} />
               <Hotbar s={s} />

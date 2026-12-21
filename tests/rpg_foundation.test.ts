@@ -22,6 +22,8 @@ import {
 } from '../src/engine/gameplay/library';
 import { loadZone, projectZones } from '../src/resources/project';
 import { Resources } from '../src/resources/resolver';
+import { model as artModel } from '../src/project/art';
+import * as T from 'three';
 import {
   captureLocalDocument,
   emptyPlayerDataDocument,
@@ -441,6 +443,63 @@ describe('Authored Vale questline end-to-end across two regions', () => {
     expect(missingLogs).toEqual([]);
     expect(sim.zone.scripts['vale_mira']).toBeDefined();
     expect(sim.zone.scripts['vale_encounter_trigger']).toBeDefined();
+    sim.dispose();
+    bridge.close();
+  });
+
+  test('beacon keeps pedestal grounded and only lifts/animates crystal; signals keep entity Y fixed; hostility helper works', async () => {
+    const mat = new T.MeshBasicMaterial();
+    const offBeacon = artModel('beacon', false, mat);
+    const onBeacon = artModel('beacon', true, mat);
+    expect(offBeacon.children.length).toBe(2);
+    expect(onBeacon.children.length).toBe(2);
+    // Pedestal stays at y = 0 in both states.
+    expect(offBeacon.children[0].position.y).toBe(0);
+    expect(onBeacon.children[0].position.y).toBe(0);
+    // Only the crystal rises and animates when active.
+    expect(offBeacon.children[1].position.y).toBeCloseTo(2.14, 2);
+    expect(onBeacon.children[1].position.y).toBeGreaterThan(2.5);
+    expect(offBeacon.userData.animate).toBeUndefined();
+    expect(typeof onBeacon.userData.animate).toBe('function');
+    onBeacon.userData.animate(1.0);
+    expect(onBeacon.children[1].rotation.y).toBeCloseTo(1.2, 2);
+    mat.dispose();
+
+    const res = new Resources();
+    res.mount(await openDirectoryPack('public/packs/vale', { allowServer: true }));
+    const bytes = readFileSync('public/starter.inkforge');
+    const decoded = await decode(new Blob([bytes]));
+    res.mount(
+      projectZones([decoded.id], async () => new Blob([bytes])),
+      { editable: true },
+    );
+    const amber = await loadZone(res, decoded.id);
+    const { bridge, clock } = await makeBridge();
+    const sim = new Simulation(instance(amber), bridge, sceneLua, () => {}, undefined, {
+      side: 'standalone',
+      clock,
+      stdlibModules,
+      playerData: new PlayerDataStore(),
+    });
+    expect(sim.isFactionHostile('player', 'briar')).toBe(true);
+    expect(sim.isFactionHostile('player', 'vale')).toBe(false);
+
+    const west = sim.zone.entities.find((e) => e.name === 'West signal')!;
+    const east = sim.zone.entities.find((e) => e.name === 'East signal')!;
+    const westY = west.transform.y;
+    const eastY = east.transform.y;
+
+    sim.player = { ...west.transform, x: west.transform.x + 1, z: west.transform.z + 1 };
+    sim.interact(west.id, 'toggle');
+    sim.update(0.05);
+
+    expect(sim.scene.nodes.get(west.id)?.active).toBe(true);
+    expect(sim.scene.nodes.get(east.id)?.active).toBe(true);
+    expect(sim.scene.nodes.get(west.id)?.light).toBe('#7effff');
+    expect(sim.scene.nodes.get(east.id)?.light).toBe('#7effff');
+    expect(sim.scene.nodes.get(west.id)?.transform.y).toBe(westY);
+    expect(sim.scene.nodes.get(east.id)?.transform.y).toBe(eastY);
+
     sim.dispose();
     bridge.close();
   });

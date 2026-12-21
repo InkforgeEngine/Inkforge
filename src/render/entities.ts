@@ -50,6 +50,16 @@ export class Visuals {
     }
     return source;
   }
+  objectFor(id: string): T.Group | undefined {
+    return this.objects.get(id);
+  }
+  boundsFor(id: string): T.Box3 | undefined {
+    const obj = this.objects.get(id);
+    if (!obj) return undefined;
+    obj.updateWorldMatrix(true, true);
+    const box = new T.Box3().setFromObject(obj);
+    return box.isEmpty() ? undefined : box;
+  }
   private individual(e: Entity, s: SceneData) {
     const proto = this.prototype(e);
     const o = proto.clone();

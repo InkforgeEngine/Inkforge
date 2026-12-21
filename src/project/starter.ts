@@ -126,12 +126,10 @@ end
 function Signal:SetLit(value)
   self.on = value
   self.entity:Set("active", value)
+  self.entity:Set("light", value and "#7effff" or "")
   if self.entity.SetInteractions then
     self.entity:SetInteractions({{ id = "toggle", label = value and "Extinguish" or "Light" }})
   end
-  local p = self.entity:Position()
-  local h = World.Terrain(p.x, p.z).y
-  self.entity:SetPosition(p.x, h + (value and self.props.lift or 0), p.z)
   print(self.props.label, value)
 end
 return Signal`,
