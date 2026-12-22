@@ -12,6 +12,7 @@ import { createNav, Nav } from '../src/engine/navigation/query';
 import {
   columnAt,
   spanCeiling,
+  spanClearanceAtHeight,
   spanClearanceM,
   spanCount,
   spanFloor,
@@ -512,5 +513,373 @@ test('tile generation and warmed pathfinding stay within performance bounds', ()
   console.log(`nav warmed findPath (~48 m): ${pathMs.toFixed(1)} ms`, nav.stats());
   expect(timed.status).toBe('complete');
   expect(pathMs).toBeLessThan(250);
+  nav.dispose();
+});
+
+test('identical X/Z on disconnected floors is unreachable rather than complete', () => {
+  const zone = flatZone('DisconnectedFloors', 32, 32);
+  // Upper slab top at y=4 over the same X/Z column as the ground below it.
+  addSolid(zone, 'upper-slab', 16, 4, 16, 6, 0.3, 6);
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+  const ground = { x: 16.25, y: 0, z: 16.25 };
+  const upper = { x: 16.25, y: 4, z: 16.25 };
+  const res = nav.findPath(ground, upper, 'human');
+  expect(res.status).toBe('unreachable');
+  expect(res.points).toEqual([]);
+  expect(nav.isReachable(ground, upper, 'human')).toBe(false);
+  nav.dispose();
+});
+
+test('nearby points separated by a thin wall are unreachable', () => {
+  const zone = flatZone('ThinWall', 32, 32);
+  // 0.1-thick wall centred on the x=16.25 column line, full z extent.
+  addSolid(zone, 'thin-wall', 16.25, 3, 16, 0.1, 3, 32);
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+
+  // Direct dataset-level proof: the column inside the wall has zero clearance.
+  const tile = nav.ensureTile(1, 1);
+  const wallCol = columnAt(tile, 16.25, 16.25);
+  expect(spanCount(tile, wallCol)).toBeGreaterThan(0);
+  let minClearance = Infinity;
+  for (let i = 0; i < spanCount(tile, wallCol); i++)
+    minClearance = Math.min(minClearance, spanClearanceM(tile, wallCol, i));
+  expect(minClearance).toBe(0);
+  expect(minClearance).toBeLessThan(HUMAN_PROFILE.radius);
+
+  // Points 0.3 apart across the wall snap to the 15.75 and 16.75 columns.
+  const from = { x: 16.05, y: 0, z: 8.25 };
+  const to = { x: 16.35, y: 0, z: 8.25 };
+  expect(nav.findPath(from, to, 'human').status).toBe('unreachable');
+  nav.dispose();
+});
+
+test('detour outside tile radius reports budget while a wide radius completes', () => {
+  const zone = flatZone('DetourRadius', 64, 64);
+  // Wall along z=32.2 spanning x 12..52; only the ends (x < 12 or x > 52) link the sides.
+  addSolid(zone, 'long-wall', 32, 5, 32.2, 40, 5, 0.4);
+  const scene = sceneOf(zone);
+  const from = { x: 32.25, y: 0, z: 24.25 };
+  const to = { x: 32.25, y: 0, z: 40.25 };
+
+  const tight = createNav(
+    { zone, scene },
+    { maxExpansions: 50000, maxTilesPerQuery: 64, tileRadius: 8 },
+  );
+  const limited = tight.findPath(from, to, 'human');
+  // The detour lies outside the 8-unit tile radius, so the search is constrained.
+  expect(limited.status).toBe('budget');
+  tight.dispose();
+
+  const wide = createNav(
+    { zone, scene },
+    { maxExpansions: 50000, maxTilesPerQuery: 64, tileRadius: 64 },
+  );
+  const open = wide.findPath(from, to, 'human');
+  expect(open.status).toBe('complete');
+  wide.dispose();
+});
+
+test('exhausted tile budget during endpoint snapping reports budget with tile accounting', () => {
+  const zone = flatZone('SnapBudget', 32, 32);
+  const scene = sceneOf(zone);
+  const nav = createNav({ zone, scene }, { maxExpansions: 12000, maxTilesPerQuery: 1, tileRadius: 64 });
+  const from = { x: 8.25, y: 0, z: 8.25 };
+  const to = { x: 24.25, y: 0, z: 24.25 };
+  const res = nav.findPath(from, to, 'human');
+  expect(res.status).toBe('budget');
+  expect(res.tiles).toBeGreaterThan(0);
+  expect(res.tiles).toBe(1);
+  expect(res.points).toEqual([from]);
+  nav.dispose();
+});
+
+test('budget-limited long path stays walkable and never claims arrival', () => {
+  const zone = flatZone('BudgetWalkable', 128, 128);
+  const scene = sceneOf(zone);
+  const nav = createNav(
+    { zone, scene },
+    { maxTilesPerQuery: 200, tileRadius: 256, maxExpansions: 12000 },
+  );
+  const from = { x: 4.25, y: 0, z: 4.25 };
+  const goal = { x: 124.25, y: 0, z: 124.25 };
+  const res = nav.findPath(from, goal, 'human', { maxExpansions: 30 });
+  expect(res.status).toBe('budget');
+  expect(res.expansions).toBeLessThanOrEqual(30);
+  expect(res.points.length).toBeGreaterThan(1);
+  for (let i = 1; i < res.points.length; i++)
+    expect(walkSegment(zone, scene, res.points[i - 1], res.points[i], HUMAN_PROFILE)).toBe(true);
+  const last = res.points[res.points.length - 1];
+  expect(last).toBeDefined();
+  expect(Math.hypot(last.x - goal.x, last.z - goal.z)).toBeGreaterThan(1.0);
+  nav.dispose();
+});
+
+test('disconnected standable destinations are unreachable and random sampling never returns a non-complete point', () => {
+  const zone = flatZone('DisconnectedSample', 32, 32);
+  // Full-width wall across x 0..32 at z 16..16.4 splits the zone in two.
+  addSolid(zone, 'full-wall', 16, 3, 16.2, 32, 3, 0.4);
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+  const origin = { x: 16.25, y: 0, z: 8.25 };
+  const farSide = { x: 16.25, y: 0, z: 24.25 };
+
+  // The far-side point is standable/navigable but unreachable from the origin.
+  const snapped = nav.closestPoint(farSide, 'human');
+  expect(snapped).toBeDefined();
+  expect(Math.hypot(snapped!.x - farSide.x, snapped!.z - farSide.z)).toBeLessThanOrEqual(0.4);
+  const reach = nav.checkReachability(origin, farSide, 'human');
+  expect(reach.status).toBe('unreachable');
+  expect(reach.reachable).toBe(false);
+
+  for (let i = 0; i < 8; i++) {
+    const res = nav.randomReachablePointNear(origin, 12, 'human');
+    if (res.point) {
+      expect(res.status).toBe('complete');
+      expect(nav.findPath(origin, res.point, 'human').status).toBe('complete');
+    } else {
+      expect(res.status).toBe('unreachable');
+    }
+  }
+  nav.dispose();
+});
+
+test('randomPointNear enforces the sampling radius after snapping', () => {
+  const zone = flatZone('SampleRadius', 64, 64);
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+  const center = { x: 32.25, y: 0, z: 32.25 };
+  for (let i = 0; i < 16; i++) {
+    const p = nav.randomPointNear(center, 3, 'human');
+    expect(p).toBeDefined();
+    const d = Math.hypot(p!.x - center.x, p!.z - center.z);
+    expect(d).toBeLessThanOrEqual(3 + 1e-9);
+    expect(p!.y).toBeCloseTo(0, 3);
+  }
+  nav.dispose();
+});
+
+test('elevated platform 48 m above ground is indexed as a second span and traversable', () => {
+  const zone = flatZone('ElevatedPlatform', 32, 32);
+  // Platform top at 48 (underside 47.7), well past the old terrain+32 sweep bound.
+  addSolid(zone, 'platform', 16, 48, 16, 10, 0.3, 10);
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+  const tile = nav.ensureTile(0, 0);
+  const col = columnAt(tile, 13.25, 13.25);
+  expect(spanCount(tile, col)).toBe(2);
+  expect(spanFloor(tile, col, 0)).toBeCloseTo(0, 3);
+  expect(spanFloor(tile, col, 1)).toBeCloseTo(48, 3);
+
+  const from = { x: 12.25, y: 48, z: 13.25 };
+  const goal = { x: 20.25, y: 48, z: 13.25 };
+  const res = nav.findPath(from, goal, 'human');
+  expect(res.status).toBe('complete');
+  expect(res.points.length).toBeGreaterThan(0);
+  for (const p of res.points) expect(p.y).toBeGreaterThanOrEqual(47);
+  nav.dispose();
+});
+
+test('profile clearance at different heights: lintel blocks humans but not critters', () => {
+  const zone = lowCorridorZone('ClearanceLintel');
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+
+  // Column just north of the 1.4 m lintel edge (lintel spans z 26..38, x 30..33).
+  // Its span is open (floor 0, high ceiling) yet the band-2 probe at 1.6 hits the
+  // lintel side 0.2 away, while the critter-height probe only uses band-0.
+  const tile = nav.ensureTile(1, 1);
+  const col = columnAt(tile, 31.75, 25.75);
+  expect(spanCount(tile, col)).toBe(1);
+  expect(spanFloor(tile, col, 0)).toBeCloseTo(0, 3);
+  const critterClear = spanClearanceAtHeight(tile, col, 0, 0.8);
+  const humanClear = spanClearanceAtHeight(tile, col, 0, 1.75);
+  expect(humanClear).toBeLessThanOrEqual(critterClear);
+  expect(humanClear).toBeLessThan(critterClear);
+  // Critter clearance is not reduced by the overhead lintel.
+  const open = nav.ensureTile(1, 0);
+  const openCol = columnAt(open, 31.75, 8.25);
+  expect(spanCount(open, openCol)).toBe(1);
+  expect(critterClear).toBeCloseTo(spanClearanceAtHeight(open, openCol, 0, 0.8), 5);
+
+  const from = { x: 31.75, y: 0, z: 10.25 };
+  const to = { x: 31.75, y: 0, z: 54.25 };
+  expect(nav.findPath(from, to, 'critter').status).toBe('complete');
+  // The corridor is the only route and humans are blocked by the 1.4 m lintel
+  // (height and low band-2 clearance); the search exhausts its reachable region
+  // within the default budgets without hitting radius/tile/expansion caps.
+  const human = nav.findPath(from, to, 'human');
+  expect(human.status).toBe('unreachable');
+  nav.dispose();
+});
+
+test('corner diagonal obstruction forces the orthogonal detour and succeeds', () => {
+  const zone = flatZone('CornerGap', 32, 32);
+  // Two walls leaving only a diagonal pinch between column centres (15.75,15.75)
+  // and (16.25,16.25); the orthogonal neighbour cells are blocked.
+  addSolid(zone, 'wall-east', 20.1, 3, 15.65, 8, 3, 0.5); // x 16.1..24.1, z 15.4..15.9
+  addSolid(zone, 'wall-south', 15.65, 3, 20.1, 0.5, 3, 8); // x 15.4..15.9, z 16.1..24.1
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+  const from = { x: 15.75, y: 0, z: 15.75 };
+  const to = { x: 16.25, y: 0, z: 16.25 };
+  const res = nav.findPath(from, to, 'human');
+  expect(res.status).toBe('complete');
+
+  // Must reach beyond a wall end (x > 24 or z > 24) to get around.
+  expect(res.points.some((p) => Math.abs(p.x - 16) > 8 || Math.abs(p.z - 16) > 8)).toBe(true);
+  // And must not pass through the diagonal gap cell around the corner (16,16).
+  const inGap = (p: Point) => Math.abs(p.x - 16) < 0.5 && Math.abs(p.z - 16) < 0.5;
+  for (let i = 1; i < res.points.length - 1; i++) expect(inGap(res.points[i])).toBe(false);
+  for (let i = 1; i < res.points.length; i++) {
+    const a = res.points[i - 1];
+    const b = res.points[i];
+    for (let k = 0; k <= 10; k++) {
+      const t = k / 10;
+      const x = a.x + (b.x - a.x) * t;
+      const z = a.z + (b.z - a.z) * t;
+      expect(Math.hypot(x - 16, z - 16)).toBeGreaterThan(0.25);
+    }
+  }
+  nav.dispose();
+});
+
+test('profile-less movement preserves legacy semantics while explicit profiles add lateral clearance', () => {
+  const zone = flatZone('LegacyProfileless', 32, 32);
+  addSolid(zone, 'lateral-wall', 16.15, 3, 16, 0.3, 3, 32); // x 16..16.3, z 0..32
+  addSolid(zone, 'solid-block', 8.25, 2, 8, 0.5, 2, 5); // x 8..8.5, z 5.5..10.5
+  addSolid(zone, 'ledge', 24, 0.1, 24, 4, 0.1, 4); // x 22..26, z 22..26
+  const scene = sceneOf(zone);
+
+  // Flat ground: exact position and y.
+  const flat = walk(zone, scene, { x: 4, y: 0, z: 4 }, 6, 4);
+  expect(flat).toBeDefined();
+  expect(flat!.x).toBeCloseTo(6, 5);
+  expect(flat!.y).toBeCloseTo(0, 5);
+  expect(flat!.z).toBeCloseTo(4, 5);
+  const moved = advance(zone, scene, { x: 2, y: 0, z: 2 }, 3, 0);
+  expect(moved.x).toBeCloseTo(5, 5);
+  expect(moved.y).toBeCloseTo(0, 5);
+  expect(moved.z).toBeCloseTo(2, 5);
+
+  // Walking into a solid still returns undefined.
+  expect(walk(zone, scene, { x: 6, y: 0, z: 8 }, 8.25, 8)).toBeUndefined();
+
+  // Downward displacement is still clamped to 0.14 per walk call.
+  const drop = walk(zone, scene, { x: 4, y: 1, z: 4 }, 5, 4);
+  expect(drop).toBeDefined();
+  expect(drop!.y).toBeCloseTo(0.86, 5);
+
+  // Stepping off a 0.1 ledge succeeds and lands on the ground.
+  const ledge = walk(zone, scene, { x: 25, y: 0.1, z: 24 }, 27, 24);
+  expect(ledge).toBeDefined();
+  expect(ledge!.y).toBeCloseTo(0, 5);
+
+  // Move parallel to the lateral wall at x=15.75 (wall face at x=16.0, 0.25 away):
+  // without a profile the move is allowed, with an explicit profile the new
+  // lateral clearance probe blocks it.
+  const besideNoProfile = walk(zone, scene, { x: 15.75, y: 0, z: 8 }, 15.75, 9);
+  expect(besideNoProfile).toBeDefined();
+  expect(besideNoProfile!.z).toBeCloseTo(9, 5);
+  expect(besideNoProfile!.y).toBeCloseTo(0, 5);
+  expect(walk(zone, scene, { x: 15.75, y: 0, z: 8 }, 15.75, 9, 46, HUMAN_PROFILE)).toBeUndefined();
+  // Critter radius 0.2 fits the 0.25 gap, so the critter profile is allowed.
+  const besideCritter = walk(zone, scene, { x: 15.75, y: 0, z: 8 }, 15.75, 9, 52, CRITTER_PROFILE);
+  expect(besideCritter).toBeDefined();
+  expect(besideCritter!.z).toBeCloseTo(9, 5);
+
+  const advNoProfile = advance(zone, scene, { x: 15.75, y: 0, z: 8 }, 0, 1);
+  expect(advNoProfile.z).toBeCloseTo(9, 5);
+  const advHuman = advance(zone, scene, { x: 15.75, y: 0, z: 8 }, 0, 1, 46, HUMAN_PROFILE);
+  expect(advHuman.z).toBeCloseTo(8, 5);
+});
+
+test('a borderline-clearance column in front of a stair riser is still enterable for the human profile', () => {
+  const zone = flatZone('StairApproachBorderline', 64, 64, 2.1);
+  const ground = 2.1;
+  const upper = 6.1;
+  // Same two-storey shell as the existing test: 3-wide doorway in the south wall
+  // (x 13.5..16.5) and a 16-step staircase (0.5 run, 0.25 rise) up the stair hole.
+  addSolid(zone, 'wall-s-west', 10.75, upper, 8.2, 5.5, 4, 0.4);
+  addSolid(zone, 'wall-s-east', 19.25, upper, 8.2, 5.5, 4, 0.4);
+  addSolid(zone, 'wall-north', 15, upper, 21.8, 14, 4, 0.4);
+  addSolid(zone, 'wall-west', 8.2, upper, 15, 0.4, 4, 14);
+  addSolid(zone, 'wall-east', 21.8, upper, 15, 0.4, 4, 14);
+  addSolid(zone, 'upper-west', 9.5, upper, 15, 3, 0.3, 14);
+  addSolid(zone, 'upper-east', 18, upper, 15, 8, 0.3, 14);
+  addSolid(zone, 'upper-south', 12.5, upper, 9, 3, 0.3, 2);
+  addSolid(zone, 'upper-north', 12.5, upper, 20, 3, 0.3, 4);
+  for (let i = 0; i < 16; i++)
+    addSolid(zone, 'step-' + i, 12.5, ground + 0.25 * (i + 1), 10.25 + 0.5 * i, 3, 0.25, 0.5);
+  // The unmodified shell yields >= 0.7 m stored clearance along the stair route
+  // (the 0.25 risers sit below the 0.30 probe band), so we narrow the first step's
+  // approach to a 0.58-wide slit centred on column x=12.25: faces at x 11.96 and
+  // 12.54 sit 0.29 from the column centre -> stored human clearance quantises down
+  // to 0.2 (< 0.28 radius, deficit 0.08 <= one 0.1 quantum) on the ground span at
+  // (12.25, 9.75), immediately south of the first tread's step-up span (2.35).
+  addSolid(zone, 'approach-west', 10.18, upper, 9.75, 3.56, 4, 0.3); // x 8.4..11.96
+  addSolid(zone, 'approach-east', 17.07, upper, 9.75, 9.06, 4, 0.3); // x 12.54..21.6
+
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+  const from = { x: 15.25, y: ground, z: 4.25 };
+  const goal = { x: 12.25, y: upper, z: 20.25 };
+  const res = nav.findPath(from, goal, 'human');
+  expect(res.status).toBe('complete');
+  expect(res.points.length).toBeGreaterThan(1);
+  for (let i = 1; i < res.points.length; i++)
+    expect(walkSegment(zone, scene, res.points[i - 1], res.points[i], HUMAN_PROFILE)).toBe(true);
+
+  // The gap column is genuinely borderline and is traversed by the reported route.
+  const tile = nav.ensureTile(0, 0);
+  const gapCol = columnAt(tile, 12.25, 9.75);
+  expect(spanCount(tile, gapCol)).toBeGreaterThanOrEqual(1);
+  expect(spanFloor(tile, gapCol, 0)).toBeCloseTo(ground, 2);
+  const gapClear = spanClearanceAtHeight(tile, gapCol, 0, HUMAN_PROFILE.height);
+  expect(gapClear).toBeLessThan(HUMAN_PROFILE.radius);
+  expect(gapClear).toBeGreaterThanOrEqual(HUMAN_PROFILE.radius - 0.1 - 1e-9);
+  // Its north neighbour is the first tread's climbable step-up span (rise 0.25).
+  const stepCol = columnAt(tile, 12.25, 10.25);
+  expect(spanCount(tile, stepCol)).toBeGreaterThanOrEqual(1);
+  expect(spanFloor(tile, stepCol, 0)).toBeCloseTo(ground + 0.25, 2);
+  expect(spanClearanceAtHeight(tile, stepCol, 0, HUMAN_PROFILE.height)).toBeGreaterThanOrEqual(
+    HUMAN_PROFILE.radius,
+  );
+  let crossedGap = false;
+  for (let i = 1; i < res.points.length; i++) {
+    const a = res.points[i - 1];
+    const b = res.points[i];
+    if (Math.abs(b.z - a.z) < 1e-9) continue;
+    const t = (9.75 - a.z) / (b.z - a.z);
+    if (t < 0 || t > 1) continue;
+    const x = a.x + (b.x - a.x) * t;
+    if (Math.abs(x - 12.25) <= 0.25) crossedGap = true;
+  }
+  expect(crossedGap).toBe(true);
+  nav.dispose();
+});
+
+test('the same exemption does not open a genuine narrow gap', () => {
+  const zone = flatZone('NarrowGapNoStep', 32, 32);
+  // Plain full-width wall at z 16..16.4 with a 1.0-unit opening x 15.75..16.75
+  // centred on column x=16.25; there is no step-up span anywhere in the scene.
+  addSolid(zone, 'wall-west', 7.875, 3, 16.2, 15.75, 3, 0.4);
+  addSolid(zone, 'wall-east', 24.375, 3, 16.2, 15.25, 3, 0.4);
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+
+  const tile = nav.ensureTile(1, 1);
+  const gapCol = columnAt(tile, 16.25, 16.25);
+  expect(spanCount(tile, gapCol)).toBe(1);
+  expect(spanFloor(tile, gapCol, 0)).toBeCloseTo(0, 3);
+  const gapClear = spanClearanceAtHeight(tile, gapCol, 0, LARGE_PROFILE.height);
+  expect(gapClear).toBeLessThan(LARGE_PROFILE.radius);
+
+  const res = nav.findPath({ x: 16.25, y: 0, z: 8.25 }, { x: 16.25, y: 0, z: 24.25 }, 'large');
+  // Without a step-up neighbour and with clearance far below the large radius,
+  // the search exhausts the reachable side of the wall: proven unreachable.
+  expect(res.status).toBe('unreachable');
+  expect(res.points).toEqual([]);
   nav.dispose();
 });

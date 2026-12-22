@@ -19,6 +19,8 @@ function tree(faces: Face[]): Branch {
 export class Surfaces {
   private root?: Branch;
   faces: Face[] = [];
+  /** World-space bounds of every face added so far (empty when no faces). */
+  readonly bounds = new Box3();
   add(geometry: BufferGeometry) {
     this.root = undefined;
     const p = geometry.getAttribute('position'),
@@ -26,11 +28,13 @@ export class Surfaces {
     const vertex = (i: number) => new V().fromBufferAttribute(p, idx ? idx.getX(i) : i);
     for (let i = 0; i < (idx?.count ?? p.count); i += 3) {
       const tri = new Triangle(vertex(i), vertex(i + 1), vertex(i + 2));
+      const box = new Box3().setFromPoints([tri.a, tri.b, tri.c]);
       this.faces.push({
         tri,
         normal: tri.getNormal(new V()),
-        box: new Box3().setFromPoints([tri.a, tri.b, tri.c]),
+        box,
       });
+      this.bounds.union(box);
     }
   }
   hit(o: Point, d: Point, limit = Infinity, minY = -2, backfaceCulling = false, out?: { normal?: V }) {

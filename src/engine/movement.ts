@@ -27,13 +27,23 @@ export function walk(
     const headroom = profile ? profile.height * 0.78 : 1.36;
     if (mesh.hit({ x, y: start + base, z }, { x: 0, y: 1, z: 0 }, headroom)) return;
     const probes = profile ? [base, 0.52 * profile.height, 0.96 * profile.height] : [0.37, 0.9, 1.68];
-    const reach = Math.hypot(dx, dz) + (profile ? Math.max(0.26, profile.radius) : 0.26);
+    const reach = Math.hypot(dx, dz) + (profile ? profile.radius : 0.26);
     for (const h of probes) {
       if (mesh.hit({ x: from.x, y: start + h, z: from.z }, { x: dx, y: 0, z: dz }, reach)) return;
     }
+    // With an explicit profile, check lateral body clearance at the destination.
+    // One horizontal probe per side (near the feet) bounds the extra cost to 2 rays.
+    if (profile && (dx || dz)) {
+      const origin = { x, y: start + base, z };
+      if (
+        mesh.hit(origin, { x: -dz, y: 0, z: dx }, profile.radius) ||
+        mesh.hit(origin, { x: dz, y: 0, z: -dx }, profile.radius)
+      )
+        return;
+    }
   }
-  const skin = profile ? Math.max(0.28, profile.radius) : 0.28;
-  const vertical = profile ? Math.max(1.75, profile.height) : 1.75;
+  const skin = profile ? profile.radius : 0.28;
+  const vertical = profile ? profile.height : 1.75;
   for (const id of s.spatial.near(x, z, s.maxRadius + skin)) {
     const radius = s.nodes.get(id)!.collider;
     if (!radius) continue;

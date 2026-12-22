@@ -42,6 +42,14 @@ export type PathResult = {
   tiles: number;
 };
 
+/** Detailed reachability outcome preserving why a path was or was not found. */
+export type ReachabilityResult = {
+  /** True only when the path status is `complete`. */
+  reachable: boolean;
+  status: PathStatus;
+  path: PathResult;
+};
+
 export type NavStats = {
   tiles: number;
   spans: number;

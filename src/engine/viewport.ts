@@ -32,7 +32,7 @@ import {
   createNav,
   profile,
   spanCeiling,
-  spanClearanceM,
+  spanClearanceAtHeight,
   spanCount,
   spanFloor,
   spanSlopeDeg,
@@ -1153,7 +1153,7 @@ export class EngineViewport {
             if (quads >= maxQuads) break surface;
             const floor = spanFloor(tile, c, i);
             const ceiling = spanCeiling(tile, c, i);
-            const clearance = spanClearanceM(tile, c, i);
+            const clearance = spanClearanceAtHeight(tile, c, i, p.height);
             const slope = spanSlopeDeg(tile, c, i);
             const valid = slope <= p.maxSlope && ceiling - floor >= p.height && clearance >= p.radius;
             const color = valid ? (Math.round(floor * 2) % 2 === 0 ? teal : green) : red;

@@ -10,8 +10,9 @@
 import { walk } from '../movement';
 import type { Point } from '../terrain';
 import { profile } from './profiles';
-import type { MovementProfile, NavStats, PathResult, PathStatus } from './types';
+import type { MovementProfile, NavStats, PathResult, PathStatus, ReachabilityResult } from './types';
 import {
+  CLEARANCE_QUANTUM,
   MAX_COLUMN_SPANS,
   NAV_CELL,
   NAV_TILE,
@@ -20,7 +21,7 @@ import {
   columnZ,
   disposeTile,
   spanCeiling,
-  spanClearanceM,
+  spanClearanceAtHeight,
   spanCount,
   spanFloor,
   spanSlopeDeg,
@@ -42,6 +43,10 @@ export type NavOptions = {
 const WORLD_COLUMNS = 8192; // 4096 world units / 0.5 unit cells
 const CLOSE_ENOUGH = 0.6;
 const GOAL_FLOOR_TOLERANCE = 0.75;
+/** Endpoint level hint: floor may sit this far below the requested Y (head height). */
+const SNAP_MAX_ABOVE = 1.75;
+/** Endpoint level hint: floor may sit this far above the requested Y (jitter). */
+const SNAP_MAX_BELOW = 0.75;
 const ARRIVAL_TOLERANCE = 0.15;
 const ARRIVAL_TOLERANCE_SQ = ARRIVAL_TOLERANCE * ARRIVAL_TOLERANCE;
 const SUBSTEP = 0.1;
@@ -67,7 +72,7 @@ function spanOk(tile: NavTile, col: number, i: number, p: MovementProfile): bool
   const floor = spanFloor(tile, col, i);
   const ceiling = spanCeiling(tile, col, i);
   if (ceiling - floor < p.height) return false;
-  if (spanClearanceM(tile, col, i) < p.radius) return false;
+  if (spanClearanceAtHeight(tile, col, i, p.height) < p.radius) return false;
   return true;
 }
 
@@ -221,8 +226,22 @@ export class Nav {
   }
 
   /** Internal snapping search with a bounded number of tile builds. */
-  private snap(point: Point, p: MovementProfile, buildBudget: number): Point | undefined {
+  private snap(
+    point: Point,
+    p: MovementProfile,
+    buildBudget: number,
+    opts?: {
+      strictElevation?: boolean;
+      maxHorizontal?: number;
+      maxAbove?: number;
+      maxBelow?: number;
+    },
+  ): Point | undefined {
     let remaining = Math.max(0, buildBudget);
+    const strict = opts?.strictElevation === true;
+    const maxHorizontal = opts?.maxHorizontal ?? (strict ? 2.0 : Infinity);
+    const maxAbove = opts?.maxAbove ?? (strict ? SNAP_MAX_ABOVE : Infinity);
+    const maxBelow = opts?.maxBelow ?? (strict ? SNAP_MAX_BELOW : Infinity);
     const gx0 = Math.floor(point.x / NAV_CELL);
     const gz0 = Math.floor(point.z / NAV_CELL);
     let best: Point | undefined;
@@ -242,11 +261,14 @@ export class Nav {
       const cx = columnX(tile, col);
       const cz = columnZ(tile, col);
       const dh = Math.hypot(cx - point.x, cz - point.z);
+      if (strict && dh > maxHorizontal + EPS) return;
       if (best && dh > bestDist + EPS) return;
       for (let i = 0; i < n; i++) {
         if (!spanOk(tile, col, i, p)) continue;
         const floor = spanFloor(tile, col, i);
-        const dy = Math.abs(floor - point.y);
+        const floorDelta = floor - point.y;
+        if (strict && (floorDelta < -maxAbove - EPS || floorDelta > maxBelow + EPS)) continue;
+        const dy = Math.abs(floorDelta);
         if (
           !best ||
           dh < bestDist - EPS ||
@@ -261,11 +283,10 @@ export class Nav {
     };
 
     for (let r = 0; r <= CLOSEST_MAX_RING; r++) {
-      if (best) {
-        // Lower bound on horizontal distance for any column in ring r or beyond.
-        const lb = (r - 0.5) * NAV_CELL;
-        if (bestDist < lb - EPS) break;
-      }
+      // Lower bound on horizontal distance for any column in ring r or beyond.
+      const lb = (r - 0.5) * NAV_CELL;
+      if (best && bestDist < lb - EPS) break;
+      if (strict && lb > maxHorizontal + EPS) break;
       if (remaining > 0) {
         const built = this.ensureAround(point.x, point.z, r * NAV_CELL + NAV_TILE, remaining);
         remaining -= built;
@@ -283,9 +304,14 @@ export class Nav {
         visit(gx0 + r, gz0 + dz);
       }
     }
+    if (best && strict && bestDist > maxHorizontal + EPS) return undefined;
     return best;
   }
 
+  /**
+   * Cheap standable-point sampling. Tolerant of elevation (may return a span at
+   * a different level) but keeps the horizontal search bounded and never throws.
+   */
   closestPoint(point: Point, profileName?: string): Point | undefined {
     return this.snap(point, profile(profileName), CLOSEST_BUILD_BUDGET);
   }
@@ -393,7 +419,6 @@ export class Nav {
 
   private smoothAndVerify(
     gridPts: Point[],
-    goalPt: Point,
     p: MovementProfile,
     startPt: Point,
   ): {
@@ -459,15 +484,10 @@ export class Nav {
         if (!points.length) points = [startPt];
         break;
       }
-      simulated = r.end;
-    }
-    if (status === 'complete') {
-      const last = points[points.length - 1];
-      const dx = last.x - goalPt.x;
-      const dz = last.z - goalPt.z;
-      if (dx * dx + dz * dz > CLOSE_ENOUGH * CLOSE_ENOUGH) {
-        status = 'partial';
-      }
+      // Thread the observed height into the next segment, but restart its
+      // horizontal position at the declared waypoint so early-arrival tolerance
+      // drift does not leak into the next segment's path.
+      simulated = { x: points[i + 1].x, y: r.end.y, z: points[i + 1].z };
     }
     return { status, points };
   }
@@ -477,22 +497,58 @@ export class Nav {
     const buildsStart = this.buildCount;
     const maxTiles = Math.max(0, this.maxTilesPerQuery);
     const tilesUsed = () => this.buildCount - buildsStart;
+    const horizontalArrivalTol = Math.max(CLOSE_ENOUGH, 0.75);
+    const verticalArrivalTol = Math.max(0.3, p.stepUp);
+    const arrivedAtOriginal = (last: Point): boolean => {
+      const dx = last.x - to.x;
+      const dz = last.z - to.z;
+      // Level hint: the requested Y may be at eye height above the floor.
+      const floorDelta = last.y - to.y;
+      return (
+        dx * dx + dz * dz <= horizontalArrivalTol * horizontalArrivalTol &&
+        floorDelta >= -SNAP_MAX_ABOVE - EPS &&
+        floorDelta <= SNAP_MAX_BELOW + EPS
+      );
+    };
 
-    const startPt = this.snap(from, p, Math.min(CLOSEST_BUILD_BUDGET, maxTiles));
-    if (!startPt) return { status: 'unavailable', points: [], expansions: 0, tiles: 0 };
+    const startPt = this.snap(from, p, Math.min(CLOSEST_BUILD_BUDGET, maxTiles), {
+      strictElevation: true,
+    });
+    if (!startPt) {
+      if (this.buildCount - buildsStart >= maxTiles) {
+        return { status: 'budget', points: [], expansions: 0, tiles: tilesUsed() };
+      }
+      return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
+    }
     const usedByStart = this.buildCount - buildsStart;
-    const goalPt = this.snap(to, p, Math.min(CLOSEST_BUILD_BUDGET, Math.max(0, maxTiles - usedByStart)));
+    const goalPt = this.snap(
+      to,
+      p,
+      Math.min(CLOSEST_BUILD_BUDGET, Math.max(0, maxTiles - usedByStart)),
+      { strictElevation: true },
+    );
     if (!goalPt) {
-      if (maxTiles > 0 && this.buildCount - buildsStart >= maxTiles) {
+      if (this.buildCount - buildsStart >= maxTiles) {
         return { status: 'budget', points: [startPt], expansions: 0, tiles: tilesUsed() };
       }
-      return { status: 'unavailable', points: [], expansions: 0, tiles: 0 };
+      return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
     }
 
     const directDx = goalPt.x - startPt.x;
     const directDz = goalPt.z - startPt.z;
     if (Math.hypot(directDx, directDz) <= CLOSE_ENOUGH) {
-      return { status: 'complete', points: [startPt], expansions: 0, tiles: tilesUsed() };
+      if (Math.abs(startPt.y - goalPt.y) <= verticalArrivalTol) {
+        const directBudget: WalkBudget = { used: 0, cap: WALK_STEP_CAP };
+        const direct = this.segmentWalkable(startPt, goalPt, p, directBudget);
+        if (direct.status === 'ok') {
+          return {
+            status: arrivedAtOriginal(startPt) ? 'complete' : 'partial',
+            points: [startPt],
+            expansions: 0,
+            tiles: tilesUsed(),
+          };
+        }
+      }
     }
 
     const startGx = Math.floor(startPt.x / NAV_CELL);
@@ -500,7 +556,7 @@ export class Nav {
     const startTx = Math.floor(startGx / TILE_COLUMNS);
     const startTz = Math.floor(startGz / TILE_COLUMNS);
     const startTile = this.tiles.get(tileKey(startTx, startTz));
-    if (!startTile) return { status: 'unavailable', points: [], expansions: 0, tiles: 0 };
+    if (!startTile) return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
     const startCol =
       (startGz - startTz * TILE_COLUMNS) * TILE_COLUMNS + (startGx - startTx * TILE_COLUMNS);
     let startSpan = -1;
@@ -520,10 +576,35 @@ export class Nav {
         startSpan = i;
       }
     }
-    if (startSpan < 0) return { status: 'unavailable', points: [], expansions: 0, tiles: 0 };
+    if (startSpan < 0) return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
 
     const goalGx = Math.floor(goalPt.x / NAV_CELL);
     const goalGz = Math.floor(goalPt.z / NAV_CELL);
+    const goalTx = Math.floor(goalGx / TILE_COLUMNS);
+    const goalTz = Math.floor(goalGz / TILE_COLUMNS);
+    const goalTile = this.tiles.get(tileKey(goalTx, goalTz));
+    if (!goalTile) return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
+    const goalCol = (goalGz - goalTz * TILE_COLUMNS) * TILE_COLUMNS + (goalGx - goalTx * TILE_COLUMNS);
+    let goalSpan = -1;
+    let goalBestDy = Infinity;
+    let goalBestFloor = Infinity;
+    const goalCount = spanCount(goalTile, goalCol);
+    for (let i = 0; i < goalCount; i++) {
+      if (!spanOk(goalTile, goalCol, i, p)) continue;
+      const floor = spanFloor(goalTile, goalCol, i);
+      const dy = Math.abs(floor - goalPt.y);
+      if (dy > GOAL_FLOOR_TOLERANCE + EPS) continue;
+      if (dy < goalBestDy - EPS || (Math.abs(dy - goalBestDy) <= EPS && floor < goalBestFloor - EPS)) {
+        goalBestDy = dy;
+        goalBestFloor = floor;
+        goalSpan = i;
+      }
+    }
+    if (goalSpan < 0) {
+      return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
+    }
+    const goalNodeKey = nodeKey(goalGx, goalGz, goalSpan);
+
     const startKey = nodeKey(startGx, startGz, startSpan);
     const goalH = Math.hypot(startPt.x - goalPt.x, startPt.z - goalPt.z);
     const maxExpansions = Math.max(0, opts?.maxExpansions ?? this.maxExpansions);
@@ -540,8 +621,84 @@ export class Nav {
     let frontierH = goalH;
     let expansions = 0;
     let tileLimited = false;
+    let radiusLimited = false;
     let capHit = false;
     let goalKey = -1;
+
+    // Corner check is a navigation-data optimisation to avoid obvious diagonal
+    // squeezing; the physical authority is walk()/advance() verification with
+    // lateral clearance probes. So only positive evidence blocks a diagonal:
+    // an unavailable orthogonal tile (outside radius / no tile budget) is
+    // UNKNOWN and must fail open, never block the edge.
+    type OrthoOutcome = 'passable' | 'blocked' | 'unknown';
+    const orthoColumnOk = (
+      ogx: number,
+      ogz: number,
+      curFloor: number,
+      curCeiling: number,
+    ): OrthoOutcome => {
+      if (ogx < 0 || ogz < 0 || ogx >= WORLD_COLUMNS || ogz >= WORLD_COLUMNS) return 'blocked';
+      const otx = Math.floor(ogx / TILE_COLUMNS);
+      const otz = Math.floor(ogz / TILE_COLUMNS);
+      if (!this.tileAllowed(otx, otz, startPt, goalPt)) {
+        radiusLimited = true;
+        return 'unknown';
+      }
+      let otile = this.tiles.get(tileKey(otx, otz));
+      if (!otile) {
+        if (this.buildCount - buildsStart >= maxTiles) {
+          tileLimited = true;
+          return 'unknown';
+        }
+        otile = this.buildTile(otx, otz);
+      }
+      const ocol = (ogz - otz * TILE_COLUMNS) * TILE_COLUMNS + (ogx - otx * TILE_COLUMNS);
+      const ocount = spanCount(otile, ocol);
+      for (let oi = 0; oi < ocount; oi++) {
+        if (!spanOk(otile, ocol, oi, p)) continue;
+        const oFloor = spanFloor(otile, ocol, oi);
+        const rise = oFloor - curFloor;
+        if (rise > p.stepUp + 1e-6 || rise < -p.stepDown - 1e-6) continue;
+        const needHead = Math.max(curFloor, oFloor) + p.height - 0.01;
+        if (curCeiling < needHead - 1e-6) continue;
+        if (spanCeiling(otile, ocol, oi) < needHead - 1e-6) continue;
+        return 'passable';
+      }
+      return 'blocked';
+    };
+
+    // A column right in front of a climbable step can have its clearance probe
+    // dominated by that low riser. Allow a borderline clearance deficit (within
+    // one quantisation step) only when the column borders a compatible step-up
+    // span; a real wall has no such rising neighbour and stays blocked.
+    const clearanceBorderline = (tile: NavTile, col: number, i: number): boolean => {
+      if (spanSlopeDeg(tile, col, i) > p.maxSlope) return false;
+      const floor = spanFloor(tile, col, i);
+      const ceiling = spanCeiling(tile, col, i);
+      if (ceiling - floor < p.height) return false;
+      const clearance = spanClearanceAtHeight(tile, col, i, p.height);
+      return clearance < p.radius && clearance + CLEARANCE_QUANTUM >= p.radius;
+    };
+    const hasStepUpNeighbor = (gx: number, gz: number, floor: number): boolean => {
+      for (const dir of DIRS) {
+        const bx = gx + dir.dx;
+        const bz = gz + dir.dz;
+        if (bx < 0 || bz < 0 || bx >= WORLD_COLUMNS || bz >= WORLD_COLUMNS) continue;
+        const btx = Math.floor(bx / TILE_COLUMNS);
+        const btz = Math.floor(bz / TILE_COLUMNS);
+        const btile = this.tiles.get(tileKey(btx, btz));
+        if (!btile) continue;
+        const bcol = (bz - btz * TILE_COLUMNS) * TILE_COLUMNS + (bx - btx * TILE_COLUMNS);
+        const bcount = spanCount(btile, bcol);
+        for (let bi = 0; bi < bcount; bi++) {
+          if (!spanOk(btile, bcol, bi, p)) continue;
+          const bFloor = spanFloor(btile, bcol, bi);
+          const rise = bFloor - floor;
+          if (rise > 1e-6 && rise <= p.stepUp + 1e-6) return true;
+        }
+      }
+      return false;
+    };
 
     while (true) {
       if (open.size === 0) break;
@@ -563,7 +720,7 @@ export class Nav {
       const col = (gz - tz * TILE_COLUMNS) * TILE_COLUMNS + (gx - tx * TILE_COLUMNS);
       const curFloor = spanFloor(tile, col, span);
       const curCeiling = spanCeiling(tile, col, span);
-      if (gx === goalGx && gz === goalGz && Math.abs(curFloor - goalPt.y) <= GOAL_FLOOR_TOLERANCE) {
+      if (key === goalNodeKey) {
         goalKey = key;
         break;
       }
@@ -575,7 +732,14 @@ export class Nav {
         if (ngx < 0 || ngz < 0 || ngx >= WORLD_COLUMNS || ngz >= WORLD_COLUMNS) continue;
         const ntx = Math.floor(ngx / TILE_COLUMNS);
         const ntz = Math.floor(ngz / TILE_COLUMNS);
-        if (!this.tileAllowed(ntx, ntz, startPt, goalPt)) continue;
+        if (!this.tileAllowed(ntx, ntz, startPt, goalPt)) {
+          radiusLimited = true;
+          continue;
+        }
+        if (dir.dx !== 0 && dir.dz !== 0) {
+          if (orthoColumnOk(gx + dir.dx, gz, curFloor, curCeiling) === 'blocked') continue;
+          if (orthoColumnOk(gx, gz + dir.dz, curFloor, curCeiling) === 'blocked') continue;
+        }
         const nKeyStr = tileKey(ntx, ntz);
         let ntile = this.tiles.get(nKeyStr);
         if (!ntile) {
@@ -592,8 +756,12 @@ export class Nav {
         const nWorldZ = (ngz + 0.5) * NAV_CELL;
         const h = Math.hypot(nWorldX - goalPt.x, nWorldZ - goalPt.z);
         for (let si = 0; si < ncount; si++) {
-          if (!spanOk(ntile, ncol, si, p)) continue;
-          const nFloor = spanFloor(ntile, ncol, si);
+          const targetFloor = spanFloor(ntile, ncol, si);
+          if (!spanOk(ntile, ncol, si, p)) {
+            if (!clearanceBorderline(ntile, ncol, si)) continue;
+            if (!hasStepUpNeighbor(ngx, ngz, targetFloor)) continue;
+          }
+          const nFloor = targetFloor;
           const rise = nFloor - curFloor;
           if (rise > p.stepUp + 1e-6 || rise < -p.stepDown - 1e-6) continue;
           const needHead = Math.max(curFloor, nFloor) + p.height - 0.01;
@@ -619,44 +787,90 @@ export class Nav {
       const gridPts = this.chainPoints(keys);
       if (!gridPts.length) gridPts.push(startPt);
       gridPts.push(goalPt);
-      const verified = this.smoothAndVerify(gridPts, goalPt, p, startPt);
-      return {
-        status: verified.status,
-        points: verified.points,
-        expansions,
-        tiles: tilesUsed(),
-      };
+      const verified = this.smoothAndVerify(gridPts, p, startPt);
+      let status: PathStatus = verified.status;
+      if (status === 'complete' && !arrivedAtOriginal(verified.points[verified.points.length - 1])) {
+        status = 'partial';
+      }
+      return { status, points: verified.points, expansions, tiles: tilesUsed() };
     }
 
-    if (capHit || tileLimited) {
+    if (capHit || tileLimited || radiusLimited) {
       const keys = this.chainTo(frontierKey, prev, startKey);
       let pts = this.chainPoints(keys);
       if (!pts.length) pts = [startPt];
-      return { status: 'budget', points: pts, expansions, tiles: tilesUsed() };
+      const verified = this.smoothAndVerify(pts, p, startPt);
+      const outPts = verified.points.length ? verified.points : [startPt];
+      if (outPts.length === 1) outPts[0] = startPt;
+      return { status: 'budget', points: outPts, expansions, tiles: tilesUsed() };
     }
 
     return { status: 'unreachable', points: [], expansions, tiles: tilesUsed() };
   }
 
+  checkReachability(
+    from: Point,
+    to: Point,
+    profileName?: string,
+    opts?: { maxExpansions?: number },
+  ): ReachabilityResult {
+    const path = this.findPath(from, to, profileName, opts);
+    return { reachable: path.status === 'complete', status: path.status, path };
+  }
+
   isReachable(from: Point, to: Point, profileName?: string): boolean {
-    return this.findPath(from, to, profileName).status === 'complete';
+    return this.checkReachability(from, to, profileName).reachable;
+  }
+
+  /** One sampling attempt inside `r` around `point`; enforces the radius after snapping. */
+  private sampleCandidate(point: Point, r: number, p: MovementProfile): Point | undefined {
+    const angle = Math.random() * Math.PI * 2;
+    const dist = r * Math.sqrt(Math.random());
+    const target = {
+      x: point.x + Math.cos(angle) * dist,
+      y: point.y,
+      z: point.z + Math.sin(angle) * dist,
+    };
+    const snapped = this.snap(target, p, CLOSEST_BUILD_BUDGET);
+    if (!snapped) return undefined;
+    if (Math.hypot(snapped.x - point.x, snapped.z - point.z) > r + EPS) return undefined;
+    return snapped;
   }
 
   randomPointNear(point: Point, radius: number, profileName?: string): Point | undefined {
     const p = profile(profileName);
     const r = Math.max(0, radius);
     for (let attempt = 0; attempt < 24; attempt++) {
-      const angle = Math.random() * Math.PI * 2;
-      const dist = r * Math.sqrt(Math.random());
-      const target = {
-        x: point.x + Math.cos(angle) * dist,
-        y: point.y,
-        z: point.z + Math.sin(angle) * dist,
-      };
-      const snapped = this.snap(target, p, CLOSEST_BUILD_BUDGET);
+      const snapped = this.sampleCandidate(point, r, p);
       if (snapped) return snapped;
     }
     return undefined;
+  }
+
+  randomReachablePointNear(
+    origin: Point,
+    radius: number,
+    profileName?: string,
+    opts?: { attempts?: number },
+  ): { point?: Point; status: PathStatus } {
+    const p = profile(profileName);
+    const r = Math.max(0, radius);
+    const attempts = Math.max(0, opts?.attempts ?? 24);
+    let sawCandidate = false;
+    let inconclusive: PathStatus | undefined;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const point = this.sampleCandidate(origin, r, p);
+      if (!point) continue;
+      sawCandidate = true;
+      const path = this.findPath(origin, point, profileName);
+      if (path.status === 'complete') return { point, status: 'complete' };
+      if (path.status !== 'unreachable' && inconclusive === undefined) {
+        inconclusive = path.status;
+      }
+    }
+    if (inconclusive !== undefined) return { status: inconclusive };
+    if (!sawCandidate) return { status: 'unavailable' };
+    return { status: 'unreachable' };
   }
 
   stats(): NavStats {

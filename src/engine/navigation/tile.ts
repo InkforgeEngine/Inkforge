@@ -18,6 +18,9 @@ export const MAX_COLUMN_SPANS = 16; // cap per column
 export const CLEARANCE_QUANTUM = 0.1; // clearance stored in 0.1-unit steps
 export const CLEARANCE_LIMIT = 1.6; // max horizontal clearance measured (units)
 export const NO_CEILING = 1e3; // sentinel ceiling for open sky
+export const CLEARANCE_BANDS = 3;
+/** Probe heights above the span floor, in units (metres). */
+export const CLEARANCE_BAND_HEIGHTS = [0.3, 0.9, 1.6];
 
 export type NavTile = {
   tx: number;
@@ -30,7 +33,7 @@ export type NavTile = {
   // Per-span parallel arrays (length = spans):
   floors: Float32Array;
   ceilings: Float32Array;
-  /** Horizontal clearance quantized to 0.1 (0..254); 255 = >= CLEARANCE_LIMIT. */
+  /** Horizontal clearance quantized to 0.1 (0..254); 255 = >= CLEARANCE_LIMIT. Layout: span * CLEARANCE_BANDS + band. */
   clearance: Uint8Array;
   /** Ground slope in whole degrees 0..90. */
   slopes: Uint8Array;
@@ -84,7 +87,38 @@ export function spanCeiling(tile: NavTile, col: number, i: number): number {
 
 /** Decoded horizontal clearance in metres (255 sentinel decodes to CLEARANCE_LIMIT). */
 export function spanClearanceM(tile: NavTile, col: number, i: number): number {
-  const q = tile.clearance[tile.offsets[col] + i];
+  const base = (tile.offsets[col] + i) * CLEARANCE_BANDS;
+  let q = 255;
+  for (let b = 0; b < CLEARANCE_BANDS; b++) {
+    const raw = tile.clearance[base + b];
+    if (raw < q) q = raw;
+  }
+  return q >= 255 ? CLEARANCE_LIMIT : q * CLEARANCE_QUANTUM;
+}
+
+/** Decoded horizontal clearance in metres for one probe band. */
+export function spanClearanceBandM(tile: NavTile, col: number, i: number, band: number): number {
+  const q = tile.clearance[(tile.offsets[col] + i) * CLEARANCE_BANDS + band];
+  return q >= 255 ? CLEARANCE_LIMIT : q * CLEARANCE_QUANTUM;
+}
+
+/**
+ * Clearance usable by an actor of the given standing height: minimum over the
+ * probe bands at or below the actor's head (probe height <= height + 0.05).
+ * Falls back to band 0 when no band qualifies.
+ */
+export function spanClearanceAtHeight(tile: NavTile, col: number, i: number, height: number): number {
+  const base = (tile.offsets[col] + i) * CLEARANCE_BANDS;
+  const limit = height + 0.05;
+  let q = 255;
+  let any = false;
+  for (let b = 0; b < CLEARANCE_BANDS; b++) {
+    if (CLEARANCE_BAND_HEIGHTS[b] > limit) break;
+    any = true;
+    const raw = tile.clearance[base + b];
+    if (raw < q) q = raw;
+  }
+  if (!any) q = tile.clearance[base];
   return q >= 255 ? CLEARANCE_LIMIT : q * CLEARANCE_QUANTUM;
 }
 
