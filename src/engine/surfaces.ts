@@ -33,11 +33,11 @@ export class Surfaces {
       });
     }
   }
-  hit(o: Point, d: Point, limit = Infinity, minY = -2, backfaceCulling = false) {
+  hit(o: Point, d: Point, limit = Infinity, minY = -2, backfaceCulling = false, out?: { normal?: V }) {
     if (!this.faces.length) return;
     const ray = new Ray(new V().copy(o), new V().copy(d).normalize()),
       tmp = new V();
-    let best: V | undefined;
+    let best: V | undefined, bestNormal: V | undefined;
     this.root ??= tree(this.faces);
     const visit = (branch: Branch) => {
       if (!ray.intersectsBox(branch.box) || branch.box.distanceToPoint(ray.origin) > limit) return;
@@ -53,11 +53,16 @@ export class Surfaces {
           if (dist <= limit) {
             limit = dist;
             best = tmp.clone();
+            bestNormal = normal;
           }
         }
       }
     };
     visit(this.root);
+    if (out && bestNormal) {
+      // Direct reference to the stored per-face normal; callers must not mutate it.
+      out.normal = bestNormal;
+    }
     return best;
   }
 }

@@ -1,0 +1,51 @@
+import type { Point } from '../terrain';
+
+/**
+ * Engine-level movement capability set.
+ *
+ * Profiles are reusable movement configurations referenced by NPC archetypes,
+ * navigation queries and the generalized movement primitives. They replace the
+ * hardcoded actor dimensions that used to live inside `walk()` (radius skin
+ * 0.26/0.28, head probe at 1.68, 46° slope).
+ *
+ * Note on inherited constants: `walk()`'s `from.y - 0.14` limits downward
+ * displacement *per substep* of continuous movement — it is not the maximum
+ * traversable drop. `stepDown` below is the navigation-side equivalent and must
+ * stay consistent with what the physical movement functions accept.
+ */
+export type MovementProfile = {
+  name: string;
+  /** Body radius in units (1 unit = 1 metre) used for horizontal clearance. */
+  radius: number;
+  /** Standing height; vertical clearance requirement. */
+  height: number;
+  /** Maximum upward step between connected floors. */
+  stepUp: number;
+  /** Maximum controlled downward step between connected floors (not a fall). */
+  stepDown: number;
+  /** Maximum walkable ground slope in degrees. */
+  maxSlope: number;
+  /** Optional path cost multiplier (higher = avoided). Defaults to 1. */
+  cost?: number;
+};
+
+/** Query outcome discriminators. Only `complete` confirms arrival; `partial` and `budget` do not. */
+export type PathStatus = 'complete' | 'partial' | 'unreachable' | 'budget' | 'unavailable';
+
+export type PathResult = {
+  status: PathStatus;
+  /** Movement-verified waypoints; empty unless status is `complete` or `partial`. */
+  points: Point[];
+  /** A* node expansions consumed by the search. */
+  expansions: number;
+  /** Number of tiles generated or consulted during the query. */
+  tiles: number;
+};
+
+export type NavStats = {
+  tiles: number;
+  spans: number;
+  buildMs: number;
+  /** Approximate bytes held by typed-array tile data. */
+  bytes: number;
+};

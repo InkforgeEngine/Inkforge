@@ -23,6 +23,22 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { entity, matrix, transform } from './scene';
 import { DEFAULT_CLIENT_SETTINGS, type ClientSettings } from '../settingManager';
 import { effectiveZone } from './gameplay/library';
+import {
+  NAV_CELL,
+  NAV_TILE,
+  TILE_COLUMNS,
+  columnX,
+  columnZ,
+  createNav,
+  profile,
+  spanCeiling,
+  spanClearanceM,
+  spanCount,
+  spanFloor,
+  spanSlopeDeg,
+  tileCoordAt,
+  type Nav,
+} from './navigation';
 import type { Session } from './session';
 import type { Zone } from './world';
 
@@ -71,6 +87,12 @@ export class EngineViewport {
   private dungeonOverlay = new T.Group();
   private dungeonHover?: { entityId: string; kind: 'section' | 'tunnel'; id: string };
   private dungeonOverlaySig = '';
+  private navOverlay = new T.Group();
+  private nav?: Nav;
+  private navZone?: Zone;
+  private navRev = -1;
+  private navSig = '';
+  private navBuild = 0;
   private controlledDungeon?: {
     entityId: string;
     sectionId: string;
@@ -128,12 +150,14 @@ export class EngineViewport {
     this.targetOutline.matrixAutoUpdate = false;
     this.targetOutline.visible = false;
     this.dungeonOverlay.renderOrder = 10;
+    this.navOverlay.renderOrder = 10;
     this.scene.add(
       this.avatar,
       this.circle,
       this.targetRing,
       this.targetOutline,
       this.dungeonOverlay,
+      this.navOverlay,
       this.ghost,
     );
     this.report = session.log;
@@ -156,13 +180,12 @@ export class EngineViewport {
           const scl = new T.Vector3();
           localMat.decompose(pos, quat, scl);
           const euler = new T.Euler().setFromQuaternion(quat, 'YXZ');
-          const mode = s.dungeonTool === 'resize' ? 'scale' : s.dungeonTool === 'rotate' ? 'rotate' : 'translate';
+          const mode =
+            s.dungeonTool === 'resize' ? 'scale' : s.dungeonTool === 'rotate' ? 'rotate' : 'translate';
           const r2 = (n: number) => Math.round(n * 100) / 100;
           const updated: DungeonSection = {
             ...cd.startSec,
-            ...(mode === 'translate'
-              ? { position: { x: r2(pos.x), y: r2(pos.y), z: r2(pos.z) } }
-              : {}),
+            ...(mode === 'translate' ? { position: { x: r2(pos.x), y: r2(pos.y), z: r2(pos.z) } } : {}),
             ...(mode === 'scale'
               ? {
                   width: r2(clamp(cd.startSec.width * Math.abs(scl.x), 2, 128)),
@@ -170,9 +193,7 @@ export class EngineViewport {
                   length: r2(clamp(cd.startSec.length * Math.abs(scl.z), 2, 128)),
                 }
               : {}),
-            ...(mode === 'rotate'
-              ? { yaw: Math.round(((euler.y * 180) / Math.PI) * 10) / 10 }
-              : {}),
+            ...(mode === 'rotate' ? { yaw: Math.round(((euler.y * 180) / Math.PI) * 10) / 10 } : {}),
           };
           const next: Dungeon = {
             ...d,
@@ -332,7 +353,11 @@ export class EngineViewport {
         if (s.dungeonSelection.kind === 'section') {
           const sec = d.sections.find((x) => x.id === s.dungeonSelection!.id);
           if (sec) {
-            const center = new T.Vector3(sec.position.x, sec.position.y + sec.height * 0.5, sec.position.z).applyMatrix4(mat);
+            const center = new T.Vector3(
+              sec.position.x,
+              sec.position.y + sec.height * 0.5,
+              sec.position.z,
+            ).applyMatrix4(mat);
             const r = Math.hypot(sec.width, sec.length, sec.height) * 0.5;
             this.focusPoint(center, Math.max(8, r * 2.2));
             return;
@@ -372,13 +397,30 @@ export class EngineViewport {
   }
   private key = (e: KeyboardEvent) => {
     if (document.querySelector('dialog[open]')) return;
-    if (
-      (e.target as HTMLElement).closest('input,select,textarea,[contenteditable=true]') ||
-      e.ctrlKey ||
-      e.metaKey ||
-      e.altKey
-    )
+    const typing = (e.target as HTMLElement).closest('input,select,textarea,[contenteditable=true]');
+    if (!typing && !e.metaKey && !e.altKey && e.code === 'F9') {
+      const s = this.session;
+      if (e.ctrlKey || e.shiftKey) {
+        if (!s.sim && s.access.can('developer.debug')) {
+          e.preventDefault();
+          if (e.repeat) return;
+          const names = ['human', 'critter', 'large'];
+          s.navProfile = names[(names.indexOf(s.navProfile) + 1) % names.length];
+          s.toast(`Navigation profile: ${s.navProfile}`);
+          s.notify();
+        }
+        return;
+      }
+      if (!s.sim && s.access.can('developer.debug')) {
+        e.preventDefault();
+        if (e.repeat) return;
+        s.navDebug = !s.navDebug;
+        s.toast(`Navigation overlay: ${s.navDebug ? 'on' : 'off'} (${s.navProfile})`);
+        s.notify();
+      }
       return;
+    }
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
     const s = this.session;
     this.keys.add(e.code);
     if (e.repeat) return;
@@ -726,8 +768,7 @@ export class EngineViewport {
         this.session.sim ? 0.11 : -1.48,
         this.session.sim ? 1.53 : 1.48,
       );
-    } else if (d.button === 1 && !s.sim)
-      this.panScreen(-dx, dy, c.distance / this.canvas.clientHeight);
+    } else if (d.button === 1 && !s.sim) this.panScreen(-dx, dy, c.distance / this.canvas.clientHeight);
     else if (d.button === 0) {
       const p = this.hit(e);
       if (s.sim) {
@@ -791,12 +832,7 @@ export class EngineViewport {
       z = Number(this.keys.has('KeyS')) - Number(this.keys.has('KeyW'));
     if (s.sim && this.held) s.sim.goal = this.hit({ clientX: this.held.x, clientY: this.held.y });
     if (x || z) {
-      if (s.sim)
-        this.pan(
-          x,
-          z,
-          s.remote ? s.sim.speed * networkStep : Math.max(0.12, s.sim.speed * dt),
-        );
+      if (s.sim) this.pan(x, z, s.remote ? s.sim.speed * networkStep : Math.max(0.12, s.sim.speed * dt));
       else this.fly(x, -z, dt * c.distance * 0.74);
     }
     if (s.sim) {
@@ -874,7 +910,10 @@ export class EngineViewport {
     const s = this.session;
     const show =
       !s.sim &&
-      (s.shelf === 'Dimensions' || !!s.dungeonSelection || s.dungeonTool !== 'select' || !!s.dungeonDrawFrom);
+      (s.shelf === 'Dimensions' ||
+        !!s.dungeonSelection ||
+        s.dungeonTool !== 'select' ||
+        !!s.dungeonDrawFrom);
     if (!show) {
       if (this.dungeonOverlay.children.length) {
         this.clearDungeonOverlay();
@@ -912,7 +951,8 @@ export class EngineViewport {
         const scl = new T.Vector3();
         localMat.decompose(pos, quat, scl);
         const euler = new T.Euler().setFromQuaternion(quat, 'YXZ');
-        const mode = s.dungeonTool === 'resize' ? 'scale' : s.dungeonTool === 'rotate' ? 'rotate' : 'translate';
+        const mode =
+          s.dungeonTool === 'resize' ? 'scale' : s.dungeonTool === 'rotate' ? 'rotate' : 'translate';
         previewSec = {
           ...cd.startSec,
           ...(mode === 'translate' ? { position: { x: pos.x, y: pos.y, z: pos.z } } : {}),
@@ -941,13 +981,7 @@ export class EngineViewport {
           this.dungeonHover?.entityId === node.id &&
           this.dungeonHover.kind === 'section' &&
           this.dungeonHover.id === sec.id;
-        const color = isDrawStart
-          ? 0x7effff
-          : isSel
-            ? 0xffc676
-            : isHover
-              ? 0xe8d9a8
-              : 0x64748b;
+        const color = isDrawStart ? 0x7effff : isSel ? 0xffc676 : isHover ? 0xe8d9a8 : 0x64748b;
         const opacity = isSel || isDrawStart ? 0.95 : isHover ? 0.75 : 0.32;
         const box = new T.BoxGeometry(sec.width, sec.height, sec.length);
         const edges = new T.EdgesGeometry(box);
@@ -977,7 +1011,9 @@ export class EngineViewport {
         const isCutHover = isHover && s.dungeonTool === 'cutTunnel';
         const color = isCutHover ? 0xef4444 : isSel ? 0xffc676 : isHover ? 0xf5c86b : 0x475569;
         const opacity = isCutHover || isSel ? 1 : isHover ? 0.85 : 0.55;
-        const linePts = pts.map((pt) => new T.Vector3(pt.x, pt.y + tun.height * 0.5, pt.z).applyMatrix4(mat));
+        const linePts = pts.map((pt) =>
+          new T.Vector3(pt.x, pt.y + tun.height * 0.5, pt.z).applyMatrix4(mat),
+        );
         const line = new T.Line(
           new T.BufferGeometry().setFromPoints(linePts),
           new T.LineBasicMaterial({ color, transparent: true, opacity, depthTest: false }),
@@ -1050,6 +1086,204 @@ export class EngineViewport {
       }
     }
   }
+  private clearNavOverlay() {
+    this.navOverlay.traverse((o) => {
+      if (o instanceof T.Line || o instanceof T.LineSegments || o instanceof T.Mesh) {
+        o.geometry.dispose();
+        if (o.material instanceof T.Material) o.material.dispose();
+      }
+    });
+    this.navOverlay.clear();
+  }
+  private drawNavOverlay() {
+    const s = this.session;
+    const show = !s.sim && s.navDebug && s.access.can('developer.debug');
+    if (!show) {
+      if (this.navOverlay.children.length) {
+        this.clearNavOverlay();
+        this.navSig = '';
+      }
+      return;
+    }
+    if (this.controls.dragging) return;
+    if (this.navZone !== s.zone || s.history.revision !== this.navRev || !this.nav) {
+      this.nav?.dispose();
+      this.nav = createNav({ zone: s.zone, scene: s.scene });
+      this.navZone = s.zone;
+      this.navRev = s.history.revision;
+      this.navSig = '';
+    }
+    const focus = this.rig.focus;
+    const { tx: focusTx, tz: focusTz } = tileCoordAt(focus.x, focus.z);
+    const hardSig = `${s.zone.id}:${s.history.revision}:${s.navProfile}:${s.selected}`;
+    const sig = `${hardSig}:${focusTx}:${focusTz}`;
+    if (sig === this.navSig) return;
+    const now = performance.now();
+    // Focus-tile drift is throttled to one rebuild per 250 ms; profile / revision /
+    // selection / zone changes rebuild immediately via the hard-signature prefix.
+    if (this.navSig.startsWith(hardSig + ':') && now - this.navBuild < 250) return;
+    this.navSig = sig;
+    this.navBuild = now;
+    this.clearNavOverlay();
+    const nav = this.nav;
+    nav.ensureAround(focus.x, focus.z, 40, 24);
+    const p = profile(s.navProfile);
+    const teal = new T.Color(0x35d0ba);
+    const green = new T.Color(0x7dd968);
+    const red = new T.Color(0xb34141);
+    const pos: number[] = [];
+    const col: number[] = [];
+    const half = NAV_CELL / 2;
+    const columns = TILE_COLUMNS * TILE_COLUMNS;
+    const maxQuads = 40000;
+    let quads = 0;
+
+    surface: for (let tz = focusTz - 3; tz <= focusTz + 3; tz++) {
+      for (let tx = focusTx - 3; tx <= focusTx + 3; tx++) {
+        const tile = nav.tileAt((tx + 0.5) * NAV_TILE, (tz + 0.5) * NAV_TILE);
+        if (!tile) continue;
+        for (let c = 0; c < columns; c++) {
+          const n = spanCount(tile, c);
+          if (!n) continue;
+          const x0 = columnX(tile, c) - half;
+          const x1 = x0 + NAV_CELL;
+          const z0 = columnZ(tile, c) - half;
+          const z1 = z0 + NAV_CELL;
+          for (let i = 0; i < n; i++) {
+            if (quads >= maxQuads) break surface;
+            const floor = spanFloor(tile, c, i);
+            const ceiling = spanCeiling(tile, c, i);
+            const clearance = spanClearanceM(tile, c, i);
+            const slope = spanSlopeDeg(tile, c, i);
+            const valid = slope <= p.maxSlope && ceiling - floor >= p.height && clearance >= p.radius;
+            const color = valid ? (Math.round(floor * 2) % 2 === 0 ? teal : green) : red;
+            const y = floor + 0.03;
+            pos.push(x0, y, z0, x0, y, z1, x1, y, z1, x0, y, z0, x1, y, z1, x1, y, z0);
+            for (let k = 0; k < 6; k++) col.push(color.r, color.g, color.b);
+            quads++;
+          }
+        }
+      }
+    }
+    if (quads > 0) {
+      const geo = new T.BufferGeometry();
+      geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+      geo.setAttribute('color', new T.Float32BufferAttribute(col, 3));
+      const mesh = new T.Mesh(
+        geo,
+        new T.MeshBasicMaterial({
+          vertexColors: true,
+          transparent: true,
+          opacity: 0.55,
+          depthWrite: false,
+          side: T.DoubleSide,
+        }),
+      );
+      mesh.renderOrder = 10;
+      this.navOverlay.add(mesh);
+    }
+
+    const edges: number[] = [];
+    for (let tz = focusTz - 3; tz <= focusTz + 3; tz++) {
+      for (let tx = focusTx - 3; tx <= focusTx + 3; tx++) {
+        const tile = nav.tileAt((tx + 0.5) * NAV_TILE, (tz + 0.5) * NAV_TILE);
+        if (!tile) continue;
+        let low = Infinity;
+        for (let c = 0; c < columns; c++) {
+          const n = spanCount(tile, c);
+          for (let i = 0; i < n; i++) {
+            const f = spanFloor(tile, c, i);
+            if (f < low) low = f;
+          }
+        }
+        const y = (Number.isFinite(low) ? low : 0) + 0.06;
+        const x0 = tx * NAV_TILE;
+        const x1 = x0 + NAV_TILE;
+        const z0 = tz * NAV_TILE;
+        const z1 = z0 + NAV_TILE;
+        edges.push(
+          x0,
+          y,
+          z0,
+          x1,
+          y,
+          z0,
+          x1,
+          y,
+          z0,
+          x1,
+          y,
+          z1,
+          x1,
+          y,
+          z1,
+          x0,
+          y,
+          z1,
+          x0,
+          y,
+          z1,
+          x0,
+          y,
+          z0,
+        );
+      }
+    }
+    if (edges.length) {
+      const geo = new T.BufferGeometry();
+      geo.setAttribute('position', new T.Float32BufferAttribute(edges, 3));
+      const lines = new T.LineSegments(
+        geo,
+        new T.LineBasicMaterial({
+          color: 0xffdc78,
+          transparent: true,
+          opacity: 0.8,
+          depthTest: false,
+        }),
+      );
+      lines.renderOrder = 10;
+      this.navOverlay.add(lines);
+    }
+
+    const from = s.zone.spawns.start;
+    const to = s.current ? s.scene.position(s.current.id) : undefined;
+    if (from && to && Math.hypot(to.x - from.x, to.z - from.z) > 2) {
+      const res = nav.findPath(from, to, s.navProfile);
+      const pathColor =
+        res.status === 'complete' ? 0xffe066 : res.status === 'partial' ? 0xff9f43 : 0xef4444;
+      if (res.points.length >= 2) {
+        const pts = res.points.map((pt) => new T.Vector3(pt.x, pt.y + 0.08, pt.z));
+        const line = new T.Line(
+          new T.BufferGeometry().setFromPoints(pts),
+          new T.LineBasicMaterial({ color: pathColor, depthTest: false }),
+        );
+        line.renderOrder = 11;
+        this.navOverlay.add(line);
+      }
+      const ring = (pt: Point) => {
+        const pts: T.Vector3[] = [];
+        for (let i = 0; i < 16; i++) {
+          const a = (i * Math.PI) / 8;
+          pts.push(new T.Vector3(pt.x + Math.cos(a) * 0.28, pt.y + 0.08, pt.z + Math.sin(a) * 0.28));
+        }
+        const loop = new T.LineLoop(
+          new T.BufferGeometry().setFromPoints(pts),
+          new T.LineBasicMaterial({
+            color: pathColor,
+            transparent: true,
+            opacity: 0.9,
+            depthTest: false,
+          }),
+        );
+        loop.renderOrder = 11;
+        this.navOverlay.add(loop);
+      };
+      const first = res.points[0] ?? from;
+      const last = res.points[res.points.length - 1] ?? to;
+      ring(first);
+      if (last !== first) ring(last);
+    }
+  }
   private overlays() {
     const s = this.session,
       t = s.zone.terrain;
@@ -1087,11 +1321,14 @@ export class EngineViewport {
           ),
           new T.Vector3(1, 1, 1),
         );
-        localM.premultiply(dungeonMat).decompose(this.pivot.position, this.pivot.quaternion, this.pivot.scale);
+        localM
+          .premultiply(dungeonMat)
+          .decompose(this.pivot.position, this.pivot.quaternion, this.pivot.scale);
         this.controls.enabled = true;
         this.controls.attach(this.pivot);
       }
-      const mode = s.dungeonTool === 'resize' ? 'scale' : s.dungeonTool === 'rotate' ? 'rotate' : 'translate';
+      const mode =
+        s.dungeonTool === 'resize' ? 'scale' : s.dungeonTool === 'rotate' ? 'rotate' : 'translate';
       this.controls.setMode(mode);
       this.controls.setTranslationSnap(s.snap ? 1 : null);
       this.controls.setRotationSnap(s.snap ? Math.PI / 12 : null);
@@ -1122,6 +1359,7 @@ export class EngineViewport {
       }
     }
     this.drawDungeonOverlay();
+    this.drawNavOverlay();
     const brush = s.shelf === 'Terrain',
       placing = !!s.placement;
     const p =
@@ -1389,6 +1627,12 @@ export class EngineViewport {
     this.targetOutline.clear();
     this.targetOutlineMat.dispose();
     this.clearDungeonOverlay();
+    this.nav?.dispose();
+    this.nav = undefined;
+    this.navZone = undefined;
+    this.navRev = -1;
+    this.navSig = '';
+    this.clearNavOverlay();
     this.ghostMat.dispose();
     disposeMeshes(this.avatar);
     this.presentation.dispose();

@@ -48,7 +48,8 @@ import {
 } from './simulation';
 import type { EngineBridge } from '../scripting/runtime';
 import { getStdlibModules } from '../scripting/vfs';
-export type Shelf = 'Dimensions' | 'Scene' | 'Terrain' | 'Library' | 'Materials' | 'Zone' | 'Lua' | 'RPG';
+export type Shelf =
+  'Dimensions' | 'Scene' | 'Terrain' | 'Library' | 'Materials' | 'Zone' | 'Lua' | 'RPG';
 type Store = { load(id: string): Promise<Zone>; save(zone: Zone): Promise<void> };
 export type DungeonTool = 'select' | 'move' | 'resize' | 'rotate' | 'drawTunnel' | 'cutTunnel';
 export type DungeonSelection = { entityId: string; kind: 'section' | 'tunnel'; id: string };
@@ -118,6 +119,8 @@ export class Session extends EventTarget {
   rotation = 0;
   scale = 1;
   consoleOpen = false;
+  navDebug = false;
+  navProfile = 'human';
   logs: string[] = [];
   message = '';
   stats = '';

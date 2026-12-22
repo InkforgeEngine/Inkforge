@@ -2,6 +2,7 @@ import { support, surfaces } from './surfaces';
 import type { SceneData } from './scene';
 import type { Zone } from './world';
 import type { Point } from './terrain';
+import type { MovementProfile } from './navigation/types';
 
 export function walk(
   zone: Zone,
@@ -10,6 +11,7 @@ export function walk(
   x: number,
   z: number,
   maxSlope = 46,
+  profile?: MovementProfile,
 ): Point | undefined {
   if (!zone.terrain.inside(x, z)) return;
   const floor = support(zone, s, { x, y: from.y, z }, maxSlope);
@@ -20,26 +22,26 @@ export function walk(
       dx = x - from.x,
       dz = z - from.z;
     const start = Math.max(from.y, y);
-    if (mesh.hit({ x, y: start + 0.37, z }, { x: 0, y: 1, z: 0 }, 1.36)) return;
-    for (const h of [0.37, 0.9, 1.68]) {
-      if (
-        mesh.hit(
-          { x: from.x, y: start + h, z: from.z },
-          { x: dx, y: 0, z: dz },
-          Math.hypot(dx, dz) + 0.26,
-        )
-      )
-        return;
+    // Without a profile, keep the original hardcoded human probes bit-for-bit.
+    const base = profile ? 0.21 * profile.height : 0.37;
+    const headroom = profile ? profile.height * 0.78 : 1.36;
+    if (mesh.hit({ x, y: start + base, z }, { x: 0, y: 1, z: 0 }, headroom)) return;
+    const probes = profile ? [base, 0.52 * profile.height, 0.96 * profile.height] : [0.37, 0.9, 1.68];
+    const reach = Math.hypot(dx, dz) + (profile ? Math.max(0.26, profile.radius) : 0.26);
+    for (const h of probes) {
+      if (mesh.hit({ x: from.x, y: start + h, z: from.z }, { x: dx, y: 0, z: dz }, reach)) return;
     }
   }
-  for (const id of s.spatial.near(x, z, s.maxRadius + 0.28)) {
+  const skin = profile ? Math.max(0.28, profile.radius) : 0.28;
+  const vertical = profile ? Math.max(1.75, profile.height) : 1.75;
+  for (const id of s.spatial.near(x, z, s.maxRadius + skin)) {
     const radius = s.nodes.get(id)!.collider;
     if (!radius) continue;
     const q = s.position(id),
       d = Math.hypot(x - q.x, z - q.z);
     if (
-      (!s.solidRevision || Math.abs(q.y - y) < 1.75) &&
-      d < radius * s.world.get(id)!.getMaxScaleOnAxis() + 0.28 &&
+      (!s.solidRevision || Math.abs(q.y - y) < vertical) &&
+      d < radius * s.world.get(id)!.getMaxScaleOnAxis() + skin &&
       d < Math.hypot(from.x - q.x, from.z - q.z)
     )
       return;
@@ -47,16 +49,24 @@ export function walk(
   return { x, y, z };
 }
 /** Slide along obstructions. Short substeps keep movement below collider skin width. */
-export function advance(zone: Zone, scene: SceneData, p: Point, dx: number, dz: number, maxSlope = 46) {
+export function advance(
+  zone: Zone,
+  scene: SceneData,
+  p: Point,
+  dx: number,
+  dz: number,
+  maxSlope = 46,
+  profile?: MovementProfile,
+) {
   const steps = Math.ceil(Math.hypot(dx, dz) / Math.min(0.1, zone.terrain.grid.cell / 2));
   if (!Number.isFinite(steps) || steps > 1024) return p;
   for (let i = 0; i < steps; i++) {
     const x = p.x + dx / steps,
       z = p.z + dz / steps;
     const next =
-      walk(zone, scene, p, x, z, maxSlope) ??
-      (dx ? walk(zone, scene, p, x, p.z, maxSlope) : undefined) ??
-      (dz ? walk(zone, scene, p, p.x, z, maxSlope) : undefined);
+      walk(zone, scene, p, x, z, maxSlope, profile) ??
+      (dx ? walk(zone, scene, p, x, p.z, maxSlope, profile) : undefined) ??
+      (dz ? walk(zone, scene, p, p.x, z, maxSlope, profile) : undefined);
     if (!next) break;
     p = next;
   }
