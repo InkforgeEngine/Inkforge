@@ -313,3 +313,107 @@
 .realm .online-tabs button {
   padding-inline: 9px;
 }
+.pocket-access {
+  display: grid;
+  gap: 10px;
+}
+.pocket-access .collaborator-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.pocket-access .collaborator-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: #101318cc;
+  border: 1px solid var(--line);
+}
+.pocket-access .collaborator-info {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.pocket-access .collaborator-rights {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.pocket-access .right-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #ffffff14;
+  color: var(--muted);
+  text-transform: capitalize;
+}
+.pocket-access .collaborator-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.pocket-access .collaborator-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+.pocket-access .collaborator-actions button.danger {
+  color: #ffb6a4;
+}
+.pocket-access .invite-form {
+  display: grid;
+  gap: 9px;
+  padding: 10px;
+  border-radius: 8px;
+  background: #101318cc;
+  border: 1px solid var(--line);
+}
+.pocket-access .invite-account {
+  display: grid;
+  gap: 5px;
+}
+.pocket-access .invite-account input {
+  width: 100%;
+  box-sizing: border-box;
+  background: #0b0e13;
+  color: white;
+  border: 1px solid #ffffff28;
+  border-radius: 5px;
+  padding: 7px 9px;
+}
+.pocket-access .rights-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.pocket-access .right-pill {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: #ffffff0c;
+  border: 1px solid var(--line);
+  font-size: 11px;
+  text-transform: capitalize;
+  cursor: pointer;
+}
+.pocket-access .right-pill input[type='checkbox'] {
+  width: auto;
+  margin: 0;
+  accent-color: var(--gold);
+}
+.pocket-access .invite-form > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}

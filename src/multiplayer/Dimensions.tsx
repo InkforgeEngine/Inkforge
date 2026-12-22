@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Box, ChevronRight, House, Plus, RefreshCw, Users } from 'lucide-react';
+import { Box, ChevronRight, House, Pencil, Plus, RefreshCw, Trash2, UserPlus, Users } from 'lucide-react';
 import type { Session } from '../engine/session';
 import type { RealmSession } from './client';
 import type { PocketAccess } from '../../Server/packages/shared/permissions';
@@ -100,7 +100,7 @@ export function Dimensions({
             const Icon = own ? House : Users;
             return list.length ? (
               <section key={String(own)}>
-                <h3>{own ? 'My dimensions' : 'Shared dimensions'}</h3>
+                <h3>{own ? 'My dimensions' : 'Shared with me'}</h3>
                 {list.map((p) => (
                   <button className="destination" key={p.id} onClick={() => select(p.id)}>
                     <Icon size={17} />
@@ -193,51 +193,96 @@ export function Dimensions({
             </button>
           )}
           {space.grants && (
-            <details>
-              <summary>Access · {Object.keys(space.grants).length} collaborators</summary>
-              {Object.entries(space.grants).map(([id, r]) => (
+            <section className="pocket-access">
+              <h3>Access &amp; invites ({Object.keys(space.grants).length})</h3>
+              {Object.keys(space.grants).length > 0 ? (
+                <ul className="collaborator-list">
+                  {Object.entries(space.grants).map(([id, r]) => (
+                    <li className="collaborator-row" key={id}>
+                      <div className="collaborator-info">
+                        <strong>{id}</strong>
+                        <span className="collaborator-rights">
+                          {r.map((right) => (
+                            <span className="right-badge" key={right}>
+                              {right}
+                            </span>
+                          ))}
+                        </span>
+                      </div>
+                      <div className="collaborator-actions">
+                        <button
+                          type="button"
+                          title={`Edit ${id}'s access`}
+                          aria-label={`Edit ${id}'s access`}
+                          disabled={busy}
+                          onClick={() => {
+                            user(id);
+                            grant([...r]);
+                          }}
+                        >
+                          <Pencil size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="danger"
+                          title={`Remove ${id}`}
+                          aria-label={`Remove ${id}`}
+                          disabled={busy}
+                          onClick={() =>
+                            void request({ op: 'grant', id: space.id, account: id, rights: [] })
+                          }
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <small>No players invited yet.</small>
+              )}
+              <div className="invite-form">
+                <label className="invite-account">
+                  <span>Player account</span>
+                  <input
+                    value={account}
+                    onChange={(e) => user(e.target.value)}
+                    placeholder="Account name"
+                  />
+                </label>
+                <div className="rights-grid" role="group" aria-label="Permissions">
+                  {(['visit', 'edit', 'publish', 'manage'] as const).map((r) => (
+                    <label className="right-pill" key={r}>
+                      <input
+                        type="checkbox"
+                        checked={rights.includes(r)}
+                        onChange={(e) =>
+                          grant(e.target.checked ? [...rights, r] : rights.filter((k) => k !== r))
+                        }
+                      />
+                      <span>{r}</span>
+                    </label>
+                  ))}
+                </div>
+                <small>
+                  Invited players see this space under Dimensions → Shared with me. Manage grants full
+                  control.
+                </small>
                 <button
-                  key={id}
-                  onClick={() => {
-                    user(id);
-                    grant(r);
-                  }}
+                  type="button"
+                  className="confirm"
+                  disabled={!account.trim() || !rights.length || busy}
+                  onClick={() =>
+                    void request({ op: 'grant', id: space.id, account: account.trim(), rights })
+                  }
                 >
-                  {id} · {r.join(', ')}
+                  <UserPlus size={14} />
+                  {Object.hasOwn(space.grants, account.trim().toLowerCase())
+                    ? 'Update access'
+                    : 'Invite player'}
                 </button>
-              ))}
-              <label>
-                Account
-                <input
-                  value={account}
-                  onChange={(e) => user(e.target.value)}
-                  placeholder="Account name"
-                />
-              </label>
-              <div className="zone-actions">
-                {(['visit', 'edit', 'publish', 'manage'] as const).map((r) => (
-                  <label key={r}>
-                    <input
-                      type="checkbox"
-                      checked={rights.includes(r)}
-                      onChange={(e) =>
-                        grant(e.target.checked ? [...rights, r] : rights.filter((k) => k !== r))
-                      }
-                    />
-                    {r}
-                  </label>
-                ))}
               </div>
-              <p>Manage grants full control. Clear every box to revoke direct access.</p>
-              <button
-                disabled={!account.trim() || busy}
-                onClick={() =>
-                  void request({ op: 'grant', id: space.id, account: account.trim(), rights })
-                }
-              >
-                Save access
-              </button>
-            </details>
+            </section>
           )}
           {space.rights.some((r) => r !== 'visit') && (
             <ZonePanel

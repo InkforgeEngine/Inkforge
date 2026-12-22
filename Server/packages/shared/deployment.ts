@@ -91,6 +91,7 @@ export type NodeAction =
       reason?: string;
     }
   | { op: 'unmountPocket'; zone: string }
+  | { op: 'syncPocketHost'; pocketHost: { capacity: number; idleSeconds: number } | null }
   | { op: 'announce'; zone: string; message: string; state?: WorldStatus; remainingSeconds?: number }
   | { op: 'enterMaintenance'; zone: string; reason: string }
   | { op: 'bringOnline'; zone: string }

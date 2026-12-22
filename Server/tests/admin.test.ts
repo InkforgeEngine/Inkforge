@@ -497,6 +497,21 @@ return M
       );
       expect(resetSpace.status).toBe(200);
 
+      // Live pocketHost policy sync: enable pockets on running `east` without restarting it
+      const patchEastPocket = await reqJson(gwUrl, '/admin/servers/east', adminAuth.session, {
+        method: 'PATCH',
+        body: JSON.stringify({ pocketHost: { capacity: 2, idleSeconds: 60 } }),
+      });
+      expect(patchEastPocket.status).toBe(200);
+      const startOnEast = await reqJson<{ id: string; node: string }>(
+        gwUrl,
+        `/admin/pockets/${spaceId}/start`,
+        adminAuth.session,
+        { method: 'POST', body: JSON.stringify({ nodeId: 'east' }) },
+      );
+      expect(startOnEast.status).toBe(200);
+      expect(startOnEast.data.node).toBe('east');
+
       const tplSave = await reqJson(gwUrl, '/admin/pocket-templates/arena', adminAuth.session, {
         method: 'PUT',
         body: JSON.stringify({

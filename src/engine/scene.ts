@@ -19,7 +19,14 @@ export type Script = {
 export type Attachment = { script: string; props: Properties };
 export type InteractionAction = { id: string; label: string };
 export type Wire = { signal: string; target: string; method: string };
-export type Transfer = { key: string; zone: string; spawn?: string; point?: Point };
+export type Transfer = {
+  key: string;
+  zone: string;
+  spawn?: string;
+  point?: Point;
+  menuTravel?: boolean;
+  requiresDiscovery?: string;
+};
 export type Transform = Point & { pitch: number; yaw: number; roll: number; scale: number };
 export interface Entity {
   id: string;

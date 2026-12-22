@@ -98,6 +98,23 @@ export class Realm {
     } else if (req.op === 'grant') {
       const user = this.pockets.grant(account, access, req);
       this.syncPocketAccess(user, req.id);
+      if (user !== account) {
+        const lease = this.occupied.get(user);
+        const host = lease ? this.owners.get(lease) : undefined;
+        if (host?.node.data.ready) {
+          const spaceName = this.pockets.entries.get(req.id)?.space?.pocket?.name ?? req.id;
+          const text = req.rights.length
+            ? `${account} shared "${spaceName}" with you (${req.rights.join(', ')}). Open Online → Dimensions → Shared with me.`
+            : `${account} removed your access to "${spaceName}".`;
+          void this.callNode(host.node, {
+            op: 'adminMessage',
+            account: user,
+            sender: 'System',
+            channel: 'system',
+            text,
+          }).catch(() => {});
+        }
+      }
     } else check(req.op === 'list');
     const result = this.pockets.list(account, access);
     return {

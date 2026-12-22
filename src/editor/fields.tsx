@@ -45,10 +45,12 @@ export function Field({
   label,
   value,
   set,
+  placeholder,
 }: {
   label: string;
   value: string;
   set: (v: string) => void;
+  placeholder?: string;
 }) {
   return (
     <label>
@@ -56,6 +58,7 @@ export function Field({
       <input
         key={value}
         defaultValue={value}
+        placeholder={placeholder}
         onKeyDown={(e) => {
           if (e.key === 'Enter') e.currentTarget.blur();
         }}

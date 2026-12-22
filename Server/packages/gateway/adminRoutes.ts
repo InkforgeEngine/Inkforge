@@ -758,6 +758,9 @@ export async function handleAdminRequest(req: Request, url: URL, ctx: AdminConte
         const rt = ctx.nodeStates.get(nodeId);
         if (rt && typeof body.autoRestart === 'boolean') rt.autoRestart = body.autoRestart;
         ctx.persistRealm();
+        if (body.pocketHost !== undefined && ctx.realm.nodes.has(nodeId)) {
+          await ctx.callNode(nodeId, { op: 'syncPocketHost', pocketHost: node.pocketHost ?? null });
+        }
         ctx.realm.audit(account, 'servers', 'edit', nodeId, undefined, 'ok', body as Record<string, unknown>);
         return ctx.reply({ ok: true, server: buildServerEntries(ctx).find((s) => s.id === nodeId) });
       }

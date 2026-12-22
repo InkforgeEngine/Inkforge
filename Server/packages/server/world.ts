@@ -5,6 +5,7 @@ import { dirname, join, relative } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { createLuaBridge, jsonBindings } from 'webluabridge';
 import { Simulation, type DeployableRecord } from '../../../src/engine/simulation';
+import type { Destination } from '../../../src/engine/world';
 import { Sectors } from '../../../src/engine/scene';
 import { advance } from '../../../src/engine/movement';
 import { PlayerDataStore } from '../../../src/engine/gameplay/playerData';
@@ -701,12 +702,63 @@ export class World {
     this.peers.set(p.grant.account, p);
     this.byId.set(p.avatar.id, p);
     this.playerData.hydrateActor(p.grant.account, p.grant.playerData, 'realm');
+    const prevTravel = this.playerData.get(p.grant.account, 'travel', 'realm');
+    const travelMap =
+      prevTravel && typeof prevTravel === 'object' && !Array.isArray(prevTravel)
+        ? { ...(prevTravel as Record<string, unknown>) }
+        : {};
+    travelMap['discovered.' + this.content.zone.id] = true;
+    this.playerData.set(p.grant.account, 'travel', travelMap, 'realm');
     p.ready = true;
     for (const packet of this.latest.values()) p.send(packet);
     this.net.snapshot(p.send);
     this.dirty.add(p.avatar.id);
     this.sim.playerJoined(p.grant.account);
     p.send(new Writer(Op.Sync).finish());
+  }
+  private isMenuTravelEligible(key: string, dest: Destination): boolean {
+    return (
+      dest.menuTravel === true ||
+      (dest.menuTravel === undefined && this.content.publicExits.includes(key))
+    );
+  }
+  private hasDiscovery(account: string, discoveryKey: string, snapshot?: Record<string, unknown>): boolean {
+    const liveTravel = this.playerData.get(account, 'travel', 'realm');
+    const travel =
+      liveTravel !== undefined
+        ? liveTravel
+        : snapshot && typeof snapshot === 'object'
+          ? snapshot.travel
+          : undefined;
+    if (
+      travel &&
+      typeof travel === 'object' &&
+      !Array.isArray(travel) &&
+      (travel as Record<string, unknown>)[discoveryKey] === true
+    ) {
+      return true;
+    }
+    const keyRec = this.gameKeys.get(discoveryKey);
+    return Boolean(keyRec && keyRec.state !== 'consumed' && keyRec.value);
+  }
+  canMenuTravel(p: Participant, key: string): boolean {
+    if (!p.can('server.travel')) return false;
+    const routes = this.content.zone.transitions;
+    if (!Object.hasOwn(routes, key)) return false;
+    const dest = routes[key];
+    if (!this.isMenuTravelEligible(key, dest)) return false;
+    if (
+      dest.requiresDiscovery &&
+      !this.hasDiscovery(p.grant.account, dest.requiresDiscovery, p.grant.playerData)
+    ) {
+      return false;
+    }
+    return true;
+  }
+  availableMenuExits(p: Participant): string[] {
+    if (!p.can('server.travel')) return [];
+    const routes = this.content.zone.transitions;
+    return Object.keys(routes).filter((key) => this.canMenuTravel(p, key));
   }
   detach(p: Participant): Record<string, unknown> | undefined {
     if (!p.ready) return undefined;
@@ -794,7 +846,7 @@ export class World {
           p.travel({ zone: key });
           break;
         }
-        check(p.can('server.travel') && this.content.publicExits.includes(key));
+        check(this.canMenuTravel(p, key));
         this.transition(p, key);
         break;
       }

@@ -264,6 +264,19 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
       locks.delete(id);
       return { ok: true };
     }
+    case 'syncPocketHost': {
+      if (action.pocketHost) {
+        config.pocketHost = {
+          capacity: action.pocketHost.capacity,
+          idleSeconds: action.pocketHost.idleSeconds,
+        };
+        log.info('Updated pocketHost policy', config.id, config.pocketHost);
+      } else {
+        delete config.pocketHost;
+        log.info('Disabled pocketHost policy', config.id);
+      }
+      return { ok: true };
+    }
     case 'maintenanceList':
       maintenanceZones.clear();
       for (const id of action.zones) maintenanceZones.add(id);
@@ -826,7 +839,7 @@ async function admit(ws: PlayPeer, ticket: string) {
       access: d.access,
       root,
       catalogs: Array.from(catalogs.values(), reference),
-      exits: world.content.publicExits,
+      exits: world.availableMenuExits(p),
       capabilities: p.capabilities,
     };
     d.busy = false;

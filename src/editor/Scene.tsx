@@ -1192,6 +1192,58 @@ export function Inspector({
               tryEdit(() => s.edit({ transfer: { ...e.transfer!, spawn: spawn || undefined } }))
             }
           />
+          <label className="row">
+            <input
+              type="checkbox"
+              checked={Boolean(e.transfer.menuTravel)}
+              onChange={(ev) =>
+                tryEdit(() =>
+                  s.edit({
+                    transfer: {
+                      ...e.transfer!,
+                      menuTravel: ev.target.checked,
+                    },
+                  }),
+                )
+              }
+            />
+            <span>Show in travel menu</span>
+          </label>
+          {e.transfer.menuTravel && (
+            <div className="row">
+              <Field
+                label="Requires discovery key"
+                value={e.transfer.requiresDiscovery ?? ''}
+                placeholder={`discovered.${e.transfer.zone}`}
+                set={(requiresDiscovery) =>
+                  tryEdit(() =>
+                    s.edit({
+                      transfer: {
+                        ...e.transfer!,
+                        requiresDiscovery: requiresDiscovery.trim() || undefined,
+                      },
+                    }),
+                  )
+                }
+              />
+              <button
+                type="button"
+                title={`Set to discovered.${e.transfer.zone}`}
+                onClick={() =>
+                  tryEdit(() =>
+                    s.edit({
+                      transfer: {
+                        ...e.transfer!,
+                        requiresDiscovery: `discovered.${e.transfer!.zone}`,
+                      },
+                    }),
+                  )
+                }
+              >
+                Use zone
+              </button>
+            </div>
+          )}
         </div>
       )}
       <Attachments s={s} e={e} onOpenScript={onOpenScript} />

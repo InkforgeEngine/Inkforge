@@ -8,7 +8,13 @@ import type { Library } from './materials';
 import type { ZoneAiDefinitions } from './ai/types';
 import type { ConversationDef, EncounterDef, NarrativeDef } from './gameplay/library';
 export type Asset = { kind: string; source: string };
-export type Destination = { zone: string; spawn?: string; point?: Point };
+export type Destination = {
+  zone: string;
+  spawn?: string;
+  point?: Point;
+  menuTravel?: boolean;
+  requiresDiscovery?: string;
+};
 export type Environment = {
   sky: string;
   fog: string;
@@ -135,6 +141,8 @@ export function syncLandmarks(
         zone: t.zone,
         ...(t.spawn ? { spawn: t.spawn } : {}),
         ...(t.point ? { point: t.point } : {}),
+        ...(t.menuTravel !== undefined ? { menuTravel: t.menuTravel } : {}),
+        ...(t.requiresDiscovery ? { requiresDiscovery: t.requiresDiscovery } : {}),
         marker: graph.position(e.id),
       };
     }
