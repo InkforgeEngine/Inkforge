@@ -1,4 +1,16 @@
 import { surfaces } from './surfaces';
+import {
+  addTunnel,
+  carve,
+  removeSection,
+  removeTunnel,
+  routeTunnel,
+  sectionAnchor,
+  sectionLocalHit,
+  tunnelLocalHit,
+  type Dungeon,
+  type DungeonSection,
+} from './dungeon';
 import { step as networkStep } from '../../Server/packages/shared/protocol';
 import * as T from 'three';
 import { Atlas } from '../render/atlas';
@@ -55,6 +67,17 @@ export class EngineViewport {
     depthWrite: false,
   });
   private targetOutlineKey = '';
+  private dungeonOverlay = new T.Group();
+  private dungeonHover?: { entityId: string; kind: 'section' | 'tunnel'; id: string };
+  private dungeonOverlaySig = '';
+  private controlledDungeon?: {
+    entityId: string;
+    sectionId: string;
+    startSec: DungeonSection;
+    entityMatrix: T.Matrix4;
+    invEntityMatrix: T.Matrix4;
+  };
+  private lastPointerEvent?: { clientX: number; clientY: number };
   private ghost = new T.Group();
   private ghostMat = new T.MeshBasicMaterial({
     color: 0xffda89,
@@ -103,16 +126,70 @@ export class EngineViewport {
     this.targetOutline.renderOrder = 4;
     this.targetOutline.matrixAutoUpdate = false;
     this.targetOutline.visible = false;
-    this.scene.add(this.avatar, this.circle, this.targetRing, this.targetOutline, this.ghost);
+    this.dungeonOverlay.renderOrder = 10;
+    this.scene.add(
+      this.avatar,
+      this.circle,
+      this.targetRing,
+      this.targetOutline,
+      this.dungeonOverlay,
+      this.ghost,
+    );
     this.report = session.log;
     this.controls = new TransformControls(this.camera, canvas);
     this.controls.enabled = false;
     this.controls.setSize(0.72);
     this.scene.add(this.controls.getHelper(), this.pivot);
     this.controls.addEventListener('mouseUp', () => {
-      const s = this.session,
-        e = s.current;
-      if (!e || s.mode !== 'editor' || this.controlled !== s.scene.world.get(e.id)) return;
+      const s = this.session;
+      if (s.mode !== 'editor') return;
+      if (this.controlledDungeon) {
+        const cd = this.controlledDungeon;
+        const node = s.scene.nodes.get(cd.entityId);
+        const d = node?.dungeon;
+        if (d) {
+          this.pivot.updateMatrix();
+          const localMat = this.pivot.matrix.clone().premultiply(cd.invEntityMatrix);
+          const pos = new T.Vector3();
+          const quat = new T.Quaternion();
+          const scl = new T.Vector3();
+          localMat.decompose(pos, quat, scl);
+          const euler = new T.Euler().setFromQuaternion(quat, 'YXZ');
+          const mode = s.dungeonTool === 'resize' ? 'scale' : s.dungeonTool === 'rotate' ? 'rotate' : 'translate';
+          const r2 = (n: number) => Math.round(n * 100) / 100;
+          const updated: DungeonSection = {
+            ...cd.startSec,
+            ...(mode === 'translate'
+              ? { position: { x: r2(pos.x), y: r2(pos.y), z: r2(pos.z) } }
+              : {}),
+            ...(mode === 'scale'
+              ? {
+                  width: r2(clamp(cd.startSec.width * Math.abs(scl.x), 2, 128)),
+                  height: r2(clamp(cd.startSec.height * Math.abs(scl.y), 2, 128)),
+                  length: r2(clamp(cd.startSec.length * Math.abs(scl.z), 2, 128)),
+                }
+              : {}),
+            ...(mode === 'rotate'
+              ? { yaw: Math.round(((euler.y * 180) / Math.PI) * 10) / 10 }
+              : {}),
+          };
+          const next: Dungeon = {
+            ...d,
+            sections: d.sections.map((sec) => (sec.id === cd.sectionId ? updated : sec)),
+          };
+          try {
+            carve(next).dispose();
+            s.editId(cd.entityId, { dungeon: next });
+          } catch (err) {
+            s.error(err);
+          }
+        }
+        this.controlledDungeon = undefined;
+        this.dungeonOverlaySig = '';
+        return;
+      }
+      const e = s.current;
+      if (!e || this.controlled !== s.scene.world.get(e.id)) return;
       this.pivot.updateMatrix();
       const m = this.pivot.matrix.clone();
       if (e.parent) m.premultiply(s.scene.world.get(e.parent)!.clone().invert());
@@ -237,6 +314,33 @@ export class EngineViewport {
   };
   focus = () => {
     const s = this.session;
+    if (!s.sim && s.dungeonSelection) {
+      const node = s.scene.nodes.get(s.dungeonSelection.entityId);
+      const d = node?.dungeon;
+      const mat = s.scene.world.get(s.dungeonSelection.entityId);
+      if (d && mat) {
+        if (s.dungeonSelection.kind === 'section') {
+          const sec = d.sections.find((x) => x.id === s.dungeonSelection!.id);
+          if (sec) {
+            const center = new T.Vector3(sec.position.x, sec.position.y + sec.height * 0.5, sec.position.z).applyMatrix4(mat);
+            const r = Math.hypot(sec.width, sec.length, sec.height) * 0.5;
+            this.focusPoint(center, Math.max(8, r * 2.2));
+            return;
+          }
+        } else {
+          const tun = d.tunnels.find((x) => x.id === s.dungeonSelection!.id);
+          if (tun) {
+            const pts = routeTunnel(tun, d.sections);
+            if (pts.length >= 2) {
+              const mid = pts[Math.floor(pts.length / 2)];
+              const center = new T.Vector3(mid.x, mid.y + tun.height * 0.5, mid.z).applyMatrix4(mat);
+              this.focusPoint(center, Math.max(8, tun.width * 3.5));
+              return;
+            }
+          }
+        }
+      }
+    }
     if (!s.sim && s.current) {
       // Include child geometry even when the selected parent is an empty grouping node.
       const bounds = new T.Box3();
@@ -297,11 +401,42 @@ export class EngineViewport {
       if (s.placement) {
         s.placement = undefined;
         s.notify();
+      } else if (s.dungeonDrawFrom) {
+        s.dungeonDrawFrom = undefined;
+        s.notify();
+      } else if (s.dungeonTool !== 'select') {
+        s.dungeonTool = 'select';
+        s.notify();
+      } else if (s.dungeonSelection) {
+        s.dungeonSelection = undefined;
+        s.notify();
       } else if (s.shelf !== 'Scene') {
         s.shelf = 'Scene';
         s.notify();
       } else if (s.selected) {
         s.select('');
+      }
+    }
+    if (
+      (e.code === 'Delete' || e.code === 'Backspace') &&
+      s.mode === 'editor' &&
+      s.dungeonSelection &&
+      s.access.can('editor.entities')
+    ) {
+      const sel = s.dungeonSelection;
+      const node = s.scene.nodes.get(sel.entityId);
+      const d = node?.dungeon;
+      if (d) {
+        try {
+          const next = sel.kind === 'section' ? removeSection(d, sel.id) : removeTunnel(d, sel.id);
+          carve(next).dispose();
+          s.editId(sel.entityId, { dungeon: next });
+          s.dungeonSelection = undefined;
+          s.notify();
+        } catch (err) {
+          s.error(err);
+        }
+        return;
       }
     }
     if (
@@ -324,6 +459,43 @@ export class EngineViewport {
       s.notify();
     }
   };
+  private pickDungeon(
+    e: Pick<PointerEvent, 'clientX' | 'clientY'>,
+    prefer?: 'section' | 'tunnel',
+  ): { entityId: string; kind: 'section' | 'tunnel'; id: string } | undefined {
+    const b = this.canvas.getBoundingClientRect();
+    this.ray.setFromCamera(
+      new T.Vector2(((e.clientX - b.left) / b.width) * 2 - 1, 1 - ((e.clientY - b.top) / b.height) * 2),
+      this.camera,
+    );
+    const s = this.session;
+    let best: { entityId: string; kind: 'section' | 'tunnel'; id: string; dist: number } | undefined;
+    for (const node of s.scene.nodes.values()) {
+      if (!node.dungeon || !s.scene.enabled.has(node.id)) continue;
+      const mat = s.scene.world.get(node.id);
+      if (!mat) continue;
+      const inv = mat.clone().invert();
+      const lo = this.ray.ray.origin.clone().applyMatrix4(inv);
+      const ld = this.ray.ray.direction.clone().transformDirection(inv).normalize();
+      if (prefer !== 'tunnel') {
+        for (const sec of node.dungeon.sections) {
+          const t = sectionLocalHit(lo, ld, sec);
+          if (t !== undefined && (!best || t < best.dist)) {
+            best = { entityId: node.id, kind: 'section', id: sec.id, dist: t };
+          }
+        }
+      }
+      if (prefer !== 'section') {
+        for (const tun of node.dungeon.tunnels) {
+          const t = tunnelLocalHit(lo, ld, tun, node.dungeon.sections);
+          if (t !== undefined && (!best || t < best.dist)) {
+            best = { entityId: node.id, kind: 'tunnel', id: tun.id, dist: t };
+          }
+        }
+      }
+    }
+    return best ? { entityId: best.entityId, kind: best.kind, id: best.id } : undefined;
+  }
   private hit(e: Pick<PointerEvent, 'clientX' | 'clientY'>) {
     const b = this.canvas.getBoundingClientRect();
     this.ray.setFromCamera(
@@ -386,7 +558,82 @@ export class EngineViewport {
       if (p) s.paint(p);
     } else if (s.placement) {
       if (p) s.place(p);
-    } else s.select(this.visuals.pick(this.ray) ?? '');
+    } else {
+      const hasDungeon = s.zone.entities.some((n) => n.dungeon);
+      if (hasDungeon && s.access.can('editor.entities')) {
+        if (s.dungeonTool === 'cutTunnel') {
+          const hit = this.pickDungeon(e, 'tunnel');
+          if (hit) {
+            const node = s.scene.nodes.get(hit.entityId);
+            if (node?.dungeon) {
+              try {
+                const next = removeTunnel(node.dungeon, hit.id);
+                carve(next).dispose();
+                s.editId(hit.entityId, { dungeon: next });
+                if (s.dungeonSelection?.id === hit.id) s.dungeonSelection = undefined;
+                s.toast('Cut tunnel');
+                s.notify();
+              } catch (err) {
+                s.error(err);
+              }
+            }
+          }
+          return;
+        }
+        if (s.dungeonTool === 'drawTunnel') {
+          const hit = this.pickDungeon(e, 'section');
+          if (hit) {
+            if (!s.dungeonDrawFrom) {
+              s.dungeonDrawFrom = { entityId: hit.entityId, sectionId: hit.id };
+              s.dungeonSelection = hit;
+              s.selected = hit.entityId;
+              s.notify();
+            } else if (
+              s.dungeonDrawFrom.entityId === hit.entityId &&
+              s.dungeonDrawFrom.sectionId !== hit.id
+            ) {
+              const node = s.scene.nodes.get(hit.entityId);
+              if (node?.dungeon) {
+                try {
+                  const res = addTunnel(
+                    node.dungeon,
+                    s.dungeonDrawFrom.sectionId,
+                    hit.id,
+                    s.dungeonNewTunnel,
+                  );
+                  carve(res.dungeon).dispose();
+                  s.editId(hit.entityId, { dungeon: res.dungeon });
+                  s.dungeonSelection = { entityId: hit.entityId, kind: 'tunnel', id: res.tunnelId };
+                  s.dungeonDrawFrom = undefined;
+                  s.notify();
+                } catch (err) {
+                  s.error(err);
+                }
+              }
+            } else {
+              s.dungeonDrawFrom = undefined;
+              s.notify();
+            }
+          }
+          return;
+        }
+        if (s.shelf === 'Dimensions' || s.dungeonSelection || s.dungeonTool !== 'select') {
+          const hit = this.pickDungeon(e);
+          if (hit) {
+            s.dungeonSelection = hit;
+            s.selected = hit.entityId;
+            s.notify();
+            return;
+          }
+          if (s.dungeonSelection) {
+            s.dungeonSelection = undefined;
+            s.notify();
+            return;
+          }
+        }
+      }
+      s.select(this.visuals.pick(this.ray) ?? '');
+    }
   };
   private up = () => {
     const quickRmb = this.rmb && !this.rmb.moved;
@@ -406,8 +653,25 @@ export class EngineViewport {
       this.rmb.moved = true;
     }
     if (!d) {
+      this.lastPointerEvent = { clientX: e.clientX, clientY: e.clientY };
       const hit = this.hit(e);
       if (s.sim) s.aimPoint = hit;
+      else if (s.zone.entities.some((n) => n.dungeon) && !this.controls.dragging) {
+        const prefer =
+          s.dungeonTool === 'cutTunnel'
+            ? 'tunnel'
+            : s.dungeonTool === 'drawTunnel'
+              ? 'section'
+              : undefined;
+        const dh =
+          s.shelf === 'Dimensions' || s.dungeonTool !== 'select' || s.dungeonSelection
+            ? this.pickDungeon(e, prefer)
+            : undefined;
+        const prev = this.dungeonHover;
+        if (prev?.entityId !== dh?.entityId || prev?.kind !== dh?.kind || prev?.id !== dh?.id) {
+          this.dungeonHover = dh;
+        }
+      }
       return;
     }
     const dx = e.clientX - d.x,
@@ -558,29 +822,275 @@ export class EngineViewport {
     this.camera.lookAt(c.focus);
     this.camera.updateMatrixWorld();
   }
+  private clearDungeonOverlay() {
+    this.dungeonOverlay.traverse((o) => {
+      if (o instanceof T.Line || o instanceof T.LineSegments || o instanceof T.Mesh) {
+        o.geometry.dispose();
+        if (o.material instanceof T.Material) o.material.dispose();
+      }
+    });
+    this.dungeonOverlay.clear();
+  }
+  private drawDungeonOverlay() {
+    const s = this.session;
+    const show =
+      !s.sim &&
+      (s.shelf === 'Dimensions' || !!s.dungeonSelection || s.dungeonTool !== 'select' || !!s.dungeonDrawFrom);
+    if (!show) {
+      if (this.dungeonOverlay.children.length) {
+        this.clearDungeonOverlay();
+        this.dungeonOverlaySig = '';
+      }
+      return;
+    }
+    const dragging = !!this.controls.dragging && !!this.controlledDungeon;
+    const dragKey = dragging
+      ? `${this.pivot.position.x.toFixed(2)},${this.pivot.position.y.toFixed(2)},${this.pivot.position.z.toFixed(2)},${this.pivot.scale.x.toFixed(2)},${this.pivot.scale.y.toFixed(2)},${this.pivot.scale.z.toFixed(2)},${this.pivot.rotation.y.toFixed(2)}`
+      : '';
+    const hoverKey = this.dungeonHover ? `${this.dungeonHover.kind}:${this.dungeonHover.id}` : '';
+    const selKey = s.dungeonSelection ? `${s.dungeonSelection.kind}:${s.dungeonSelection.id}` : '';
+    const drawKey = s.dungeonDrawFrom
+      ? `${s.dungeonDrawFrom.sectionId}:${this.lastPointerEvent?.clientX ?? 0}:${this.lastPointerEvent?.clientY ?? 0}:${s.dungeonNewTunnel.width}:${s.dungeonNewTunnel.height}`
+      : '';
+    const dSig = `${s.zone.id}:${s.history.revision}:${s.dungeonTool}:${selKey}:${hoverKey}:${dragKey}:${drawKey}`;
+    if (dSig === this.dungeonOverlaySig) return;
+    this.dungeonOverlaySig = dSig;
+    this.clearDungeonOverlay();
+
+    for (const node of s.scene.nodes.values()) {
+      const d = node.dungeon;
+      const mat = s.scene.world.get(node.id);
+      if (!d || !mat || !s.scene.enabled.has(node.id)) continue;
+      const invMat = mat.clone().invert();
+
+      let previewSec: DungeonSection | undefined;
+      if (dragging && this.controlledDungeon?.entityId === node.id) {
+        const cd = this.controlledDungeon;
+        this.pivot.updateMatrix();
+        const localMat = this.pivot.matrix.clone().premultiply(invMat);
+        const pos = new T.Vector3();
+        const quat = new T.Quaternion();
+        const scl = new T.Vector3();
+        localMat.decompose(pos, quat, scl);
+        const euler = new T.Euler().setFromQuaternion(quat, 'YXZ');
+        const mode = s.dungeonTool === 'resize' ? 'scale' : s.dungeonTool === 'rotate' ? 'rotate' : 'translate';
+        previewSec = {
+          ...cd.startSec,
+          ...(mode === 'translate' ? { position: { x: pos.x, y: pos.y, z: pos.z } } : {}),
+          ...(mode === 'scale'
+            ? {
+                width: clamp(cd.startSec.width * Math.abs(scl.x), 2, 128),
+                height: clamp(cd.startSec.height * Math.abs(scl.y), 2, 128),
+                length: clamp(cd.startSec.length * Math.abs(scl.z), 2, 128),
+              }
+            : {}),
+          ...(mode === 'rotate' ? { yaw: (euler.y * 180) / Math.PI } : {}),
+        };
+      }
+      const sections = previewSec
+        ? d.sections.map((sec) => (sec.id === previewSec!.id ? previewSec! : sec))
+        : d.sections;
+
+      for (const sec of sections) {
+        const isSel =
+          s.dungeonSelection?.entityId === node.id &&
+          s.dungeonSelection.kind === 'section' &&
+          s.dungeonSelection.id === sec.id;
+        const isDrawStart =
+          s.dungeonDrawFrom?.entityId === node.id && s.dungeonDrawFrom.sectionId === sec.id;
+        const isHover =
+          this.dungeonHover?.entityId === node.id &&
+          this.dungeonHover.kind === 'section' &&
+          this.dungeonHover.id === sec.id;
+        const color = isDrawStart
+          ? 0x7effff
+          : isSel
+            ? 0xffc676
+            : isHover
+              ? 0xe8d9a8
+              : 0x64748b;
+        const opacity = isSel || isDrawStart ? 0.95 : isHover ? 0.75 : 0.32;
+        const box = new T.BoxGeometry(sec.width, sec.height, sec.length);
+        const edges = new T.EdgesGeometry(box);
+        box.dispose();
+        const wire = new T.LineSegments(
+          edges,
+          new T.LineBasicMaterial({ color, transparent: true, opacity, depthTest: false }),
+        );
+        wire.position.set(sec.position.x, sec.position.y + sec.height * 0.5, sec.position.z);
+        wire.rotation.y = ((sec.yaw ?? 0) * Math.PI) / 180;
+        wire.applyMatrix4(mat);
+        wire.renderOrder = isSel || isDrawStart ? 12 : 10;
+        this.dungeonOverlay.add(wire);
+      }
+
+      for (const tun of d.tunnels) {
+        const pts = routeTunnel(tun, sections);
+        if (pts.length < 2) continue;
+        const isSel =
+          s.dungeonSelection?.entityId === node.id &&
+          s.dungeonSelection.kind === 'tunnel' &&
+          s.dungeonSelection.id === tun.id;
+        const isHover =
+          this.dungeonHover?.entityId === node.id &&
+          this.dungeonHover.kind === 'tunnel' &&
+          this.dungeonHover.id === tun.id;
+        const isCutHover = isHover && s.dungeonTool === 'cutTunnel';
+        const color = isCutHover ? 0xef4444 : isSel ? 0xffc676 : isHover ? 0xf5c86b : 0x475569;
+        const opacity = isCutHover || isSel ? 1 : isHover ? 0.85 : 0.55;
+        const linePts = pts.map((pt) => new T.Vector3(pt.x, pt.y + tun.height * 0.5, pt.z).applyMatrix4(mat));
+        const line = new T.Line(
+          new T.BufferGeometry().setFromPoints(linePts),
+          new T.LineBasicMaterial({ color, transparent: true, opacity, depthTest: false }),
+        );
+        line.renderOrder = isCutHover || isSel ? 13 : 9;
+        this.dungeonOverlay.add(line);
+      }
+
+      if (s.dungeonTool === 'drawTunnel' && s.dungeonDrawFrom?.entityId === node.id) {
+        const fromSec = sections.find((x) => x.id === s.dungeonDrawFrom!.sectionId);
+        if (fromSec) {
+          let targetPt: T.Vector3 | undefined;
+          const hoverSec =
+            this.dungeonHover?.entityId === node.id &&
+            this.dungeonHover.kind === 'section' &&
+            this.dungeonHover.id !== fromSec.id
+              ? sections.find((x) => x.id === this.dungeonHover!.id)
+              : undefined;
+          if (hoverSec) {
+            const p = sectionAnchor(hoverSec);
+            targetPt = new T.Vector3(p.x, p.y + s.dungeonNewTunnel.height * 0.5, p.z);
+          } else if (this.lastPointerEvent) {
+            const b = this.canvas.getBoundingClientRect();
+            this.ray.setFromCamera(
+              new T.Vector2(
+                ((this.lastPointerEvent.clientX - b.left) / b.width) * 2 - 1,
+                1 - ((this.lastPointerEvent.clientY - b.top) / b.height) * 2,
+              ),
+              this.camera,
+            );
+            const lo = this.ray.ray.origin.clone().applyMatrix4(invMat);
+            const ld = this.ray.ray.direction.clone().transformDirection(invMat).normalize();
+            if (Math.abs(ld.y) > 1e-4) {
+              const tHit = (fromSec.position.y + s.dungeonNewTunnel.height * 0.5 - lo.y) / ld.y;
+              if (tHit > 0) targetPt = lo.addScaledVector(ld, tHit);
+            }
+          }
+          if (targetPt) {
+            const startPt = new T.Vector3(
+              fromSec.position.x,
+              fromSec.position.y + s.dungeonNewTunnel.height * 0.5,
+              fromSec.position.z,
+            );
+            const delta = targetPt.clone().sub(startPt);
+            const len = delta.length();
+            if (len > 0.2) {
+              const previewGeo = new T.BoxGeometry(
+                s.dungeonNewTunnel.width,
+                s.dungeonNewTunnel.height,
+                len,
+              );
+              const previewMesh = new T.Mesh(
+                previewGeo,
+                new T.MeshBasicMaterial({
+                  color: hoverSec ? 0x7effff : 0xffc676,
+                  transparent: true,
+                  opacity: 0.28,
+                  depthTest: false,
+                  depthWrite: false,
+                }),
+              );
+              previewMesh.position.copy(startPt).lerp(targetPt, 0.5);
+              previewMesh.lookAt(targetPt);
+              previewMesh.applyMatrix4(mat);
+              previewMesh.renderOrder = 14;
+              this.dungeonOverlay.add(previewMesh);
+            }
+          }
+        }
+      }
+    }
+  }
   private overlays() {
     const s = this.session,
       t = s.zone.terrain;
-    const selection =
-      !s.sim && !s.placement && s.current && s.shelf === 'Scene' && s.access.can('editor.entities')
-        ? s.scene.world.get(s.selected)
+    const selDungeon =
+      !s.sim &&
+      !s.placement &&
+      s.dungeonSelection?.kind === 'section' &&
+      s.access.can('editor.entities') &&
+      ['select', 'move', 'resize', 'rotate'].includes(s.dungeonTool)
+        ? s.dungeonSelection
         : undefined;
-    if (selection !== this.controlled) {
-      this.controlled = selection;
-      this.controls.enabled = !!selection;
-      if (selection) {
-        selection.decompose(this.pivot.position, this.pivot.quaternion, this.pivot.scale);
+    const dungeonNode = selDungeon ? s.scene.nodes.get(selDungeon.entityId) : undefined;
+    const dungeonSec = dungeonNode?.dungeon?.sections.find((x) => x.id === selDungeon?.id);
+    const dungeonMat = selDungeon ? s.scene.world.get(selDungeon.entityId) : undefined;
+
+    if (selDungeon && dungeonSec && dungeonMat) {
+      const sameTarget =
+        this.controlledDungeon?.entityId === selDungeon.entityId &&
+        this.controlledDungeon?.sectionId === selDungeon.id &&
+        this.controlledDungeon?.startSec === dungeonSec;
+      if (!sameTarget && !this.controls.dragging) {
+        this.controlled = undefined;
+        this.controlledDungeon = {
+          entityId: selDungeon.entityId,
+          sectionId: selDungeon.id,
+          startSec: dungeonSec,
+          entityMatrix: dungeonMat.clone(),
+          invEntityMatrix: dungeonMat.clone().invert(),
+        };
+        const localM = new T.Matrix4().compose(
+          new T.Vector3(dungeonSec.position.x, dungeonSec.position.y, dungeonSec.position.z),
+          new T.Quaternion().setFromAxisAngle(
+            new T.Vector3(0, 1, 0),
+            ((dungeonSec.yaw ?? 0) * Math.PI) / 180,
+          ),
+          new T.Vector3(1, 1, 1),
+        );
+        localM.premultiply(dungeonMat).decompose(this.pivot.position, this.pivot.quaternion, this.pivot.scale);
+        this.controls.enabled = true;
         this.controls.attach(this.pivot);
-      } else this.controls.detach();
-    }
-    if (selection) {
-      this.controls.setMode(s.gizmo);
+      }
+      const mode = s.dungeonTool === 'resize' ? 'scale' : s.dungeonTool === 'rotate' ? 'rotate' : 'translate';
+      this.controls.setMode(mode);
       this.controls.setTranslationSnap(s.snap ? 1 : null);
       this.controls.setRotationSnap(s.snap ? Math.PI / 12 : null);
+      this.controls.setScaleSnap(s.snap ? 0.25 : null);
+    } else {
+      if (this.controlledDungeon) {
+        this.controlledDungeon = undefined;
+        this.controls.detach();
+        this.controls.enabled = false;
+      }
+      const selection =
+        !s.sim && !s.placement && s.current && s.shelf === 'Scene' && s.access.can('editor.entities')
+          ? s.scene.world.get(s.selected)
+          : undefined;
+      if (selection !== this.controlled) {
+        this.controlled = selection;
+        this.controls.enabled = !!selection;
+        if (selection) {
+          selection.decompose(this.pivot.position, this.pivot.quaternion, this.pivot.scale);
+          this.controls.attach(this.pivot);
+        } else this.controls.detach();
+      }
+      if (selection) {
+        this.controls.setMode(s.gizmo);
+        this.controls.setTranslationSnap(s.snap ? 1 : null);
+        this.controls.setRotationSnap(s.snap ? Math.PI / 12 : null);
+        this.controls.setScaleSnap(null);
+      }
     }
+    this.drawDungeonOverlay();
     const brush = s.shelf === 'Terrain',
       placing = !!s.placement;
-    const p = brush || placing ? this.pointer : s.current ? s.scene.position(s.selected) : undefined;
+    const p =
+      brush || placing
+        ? this.pointer
+        : s.current && !s.dungeonSelection
+          ? s.scene.position(s.selected)
+          : undefined;
     this.ghost.visible = !!p && placing && !s.sim;
     this.circle.visible = !!p && !s.sim;
     if (s.sim) {
@@ -800,6 +1310,7 @@ export class EngineViewport {
     this.targetRing.material.dispose();
     this.targetOutline.clear();
     this.targetOutlineMat.dispose();
+    this.clearDungeonOverlay();
     this.ghostMat.dispose();
     disposeMeshes(this.avatar);
     this.presentation.dispose();

@@ -609,6 +609,62 @@
   background: #ffc67626;
   color: var(--gold);
 }
+.editor .dungeon-bar-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: #3c4350;
+}
+.editor .dungeon-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.editor .dungeon-tool-grid button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 5px 8px;
+  font-size: 11.5px;
+}
+.editor .dungeon-tool-grid button.chosen {
+  background: #ffc67626;
+  border-color: #ffc67680;
+  color: var(--gold);
+}
+.editor .dungeon-subpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+  padding: 8px;
+  border: 1px solid #303744;
+  border-radius: 6px;
+  background: #141820;
+}
+.editor .dungeon-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 180px;
+  overflow: auto;
+}
+.editor .dungeon-list-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.editor .dungeon-list-row.chosen .item {
+  border-color: #ffc67680;
+  background: #ffc6761c;
+  color: var(--gold);
+}
+.editor .dungeon-list-row .item {
+  flex: 1;
+  min-width: 0;
+}
 
 /* Context Menu */
 .editor .context-menu {

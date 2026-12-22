@@ -1,168 +1,482 @@
-import { useEffect, useState } from 'react';
-import { Mesh, MeshBasicMaterial, DoubleSide, Vector3 } from 'three';
-import { carve, generateDungeon, type Passage, type Dungeon } from '../engine/dungeon';
+import { useState } from 'react';
+import {
+  Crosshair,
+  Maximize2,
+  MousePointer2,
+  Move,
+  Plus,
+  RotateCw,
+  Scissors,
+  Spline,
+  Trash2,
+} from 'lucide-react';
+import {
+  addConnectedSection,
+  carve,
+  generateDungeon,
+  removeSection,
+  removeTunnel,
+  routeTunnel,
+  type Dungeon,
+  type DungeonGenerationSettings,
+  type DungeonSection,
+  type DungeonTunnel,
+} from '../engine/dungeon';
 import type { EngineViewport } from '../engine/viewport';
-import type { Point } from '../engine/terrain';
+import type { DungeonTool } from '../engine/session';
 import { instantiate, type Entity } from '../engine/scene';
-import { Num, type Props } from './fields';
+import { Field, Num, type Props } from './fields';
+import { Vector3 } from 'three';
+
+const toolDefs: { id: DungeonTool; label: string; hint: string; icon: typeof MousePointer2 }[] = [
+  { id: 'select', label: 'Select', hint: 'Click a section or tunnel in the viewport.', icon: MousePointer2 },
+  { id: 'move', label: 'Move', hint: 'Drag the X/Y/Z handles to move sections; tunnels follow.', icon: Move },
+  { id: 'resize', label: 'Resize', hint: 'Drag X (width), Y (height), or Z (length) handles.', icon: Maximize2 },
+  { id: 'rotate', label: 'Rotate', hint: 'Rotate the selected section around Y.', icon: RotateCw },
+  { id: 'drawTunnel', label: 'Draw Tunnel', hint: 'Click a start section, then a destination section.', icon: Spline },
+  { id: 'cutTunnel', label: 'Cut Tunnel', hint: 'Click any tunnel in the viewport to remove it.', icon: Scissors },
+];
 
 export function DungeonTools({ s, view, node }: { view: EngineViewport; node: Entity } & Props) {
-  const d = node.dungeon!,
-    list = d.sections;
-  const [g, set] = useState(d.settings),
-    [autoSeed, setAutoSeed] = useState(true),
-    [index, choose] = useState(0),
-    [anchor, pick] = useState<Point>();
-  const [offset, move] = useState({ x: 8, y: 0, z: 0 }),
-    [preview, show] = useState(false);
-  const [prefab, select] = useState(''),
-    [density, amount] = useState(0.3);
-  const i = Math.min(index, list.length - 1),
-    current = list[i],
-    a = anchor ?? current.b;
-  const draft = { ...current, a, b: { x: a.x + offset.x, y: a.y + offset.y, z: a.z + offset.z } };
+  const d = node.dungeon!;
+  const [g, setG] = useState<DungeonGenerationSettings>(d.settings);
+  const [autoSeed, setAutoSeed] = useState(true);
+  const [newSec, setNewSec] = useState({ width: 8, length: 8, height: 5, tunnelWidth: 4, tunnelHeight: 4 });
+  const [prefab, setPrefab] = useState('');
+  const [density, setDensity] = useState(0.35);
+
   const matrix = s.graph.world.get(node.id)!;
-  useEffect(() => {
-    if (!preview) return;
-    const ghost = new Mesh(
-      carve({ settings: g, sections: [draft] }),
-      new MeshBasicMaterial({
-        color: '#ffcf75',
-        transparent: true,
-        opacity: 0.35,
-        side: DoubleSide,
-        depthTest: false,
-        depthWrite: false,
-      }),
-    );
-    ghost.applyMatrix4(matrix);
-    ghost.renderOrder = 100;
-    view.scene.add(ghost);
-    return () => {
-      ghost.removeFromParent();
-      ghost.geometry.dispose();
-      ghost.material.dispose();
-    };
-  }, [preview, current, anchor, offset, g, matrix, view]);
-  useEffect(() => {
-    const handler = (e: PointerEvent) => {
-      if (e.button !== 0 || !e.altKey) return;
-      e.stopImmediatePropagation();
-      const p = view.pickTerrain(e.clientX, e.clientY);
-      if (!p) return;
-      const v = new Vector3().copy(p).applyMatrix4(matrix.clone().invert());
-      let best = Infinity,
-        section = 0,
-        floor = v.y;
-      list.forEach(({ a, b }, j) => {
-        const dir = new Vector3().subVectors(b, a);
-        const t = Math.max(
-          0,
-          Math.min(1, new Vector3().subVectors(v, a).dot(dir) / (dir.lengthSq() || 1)),
-        );
-        const q = new Vector3().lerpVectors(a, b, t),
-          dist = q.distanceTo(v);
-        if (dist < best) {
-          best = dist;
-          section = j;
-          floor = q.y;
-        }
-      });
-      choose(section);
-      pick({ x: v.x, y: floor, z: v.z });
-      show(true);
-    };
-    view.element.addEventListener('pointerdown', handler, true);
-    return () => view.element.removeEventListener('pointerdown', handler, true);
-  }, [list, matrix, view]);
-  function apply(next: Dungeon, selected = i) {
+  const finish = d.finish ?? { variation: 0.85, scale: 1, veins: 0.32 };
+
+  const sel = s.dungeonSelection?.entityId === node.id ? s.dungeonSelection : undefined;
+  const selectedSection =
+    sel?.kind === 'section' ? d.sections.find((sec) => sec.id === sel.id) : undefined;
+  const selectedTunnel =
+    sel?.kind === 'tunnel' ? d.tunnels.find((tun) => tun.id === sel.id) : undefined;
+
+  const sectionName = (id: string) => d.sections.find((sec) => sec.id === id)?.name || id;
+
+  function apply(next: Dungeon, nextSel = sel) {
     try {
       carve(next).dispose();
       s.editId(node.id, { dungeon: next });
-      choose(selected);
-      pick(undefined);
-      show(false);
+      s.dungeonSelection = nextSel;
+      s.notify();
     } catch (e) {
       s.error(e);
     }
   }
-  const finish = d.finish ?? { variation: 0.85, scale: 1, veins: 0.32 };
-  function edit(patch: Partial<Passage>) {
-    apply({ ...d, sections: list.map((p, j) => (i === j ? { ...p, ...patch } : p)) });
+
+  function updateSection(id: string, patch: Partial<DungeonSection>) {
+    apply(
+      { ...d, sections: d.sections.map((sec) => (sec.id === id ? { ...sec, ...patch } : sec)) },
+      { entityId: node.id, kind: 'section', id },
+    );
   }
+
+  function updateTunnel(id: string, patch: Partial<DungeonTunnel>) {
+    apply(
+      { ...d, tunnels: d.tunnels.map((tun) => (tun.id === id ? { ...tun, ...patch } : tun)) },
+      { entityId: node.id, kind: 'tunnel', id },
+    );
+  }
+
+  function focusSection(sec: DungeonSection) {
+    const center = new Vector3(sec.position.x, sec.position.y + sec.height * 0.5, sec.position.z).applyMatrix4(matrix);
+    view.focusPoint(center, Math.max(10, Math.hypot(sec.width, sec.length, sec.height) * 1.4));
+  }
+
+  function focusTunnel(tun: DungeonTunnel) {
+    const pts = routeTunnel(tun, d.sections);
+    if (pts.length < 2) return;
+    const mid = pts[Math.floor(pts.length / 2)];
+    view.focusPoint(new Vector3(mid.x, mid.y + tun.height * 0.5, mid.z).applyMatrix4(matrix), Math.max(10, tun.width * 3.5));
+  }
+
+  const activeTool = toolDefs.find((t) => t.id === s.dungeonTool) ?? toolDefs[0];
+
   return (
     <fieldset disabled={!s.access.can('editor.entities')}>
-      <legend>Passages · {list.length}</legend>
-      <div className="segmented" role="group" aria-label="Dungeon view mode">
-        <button
-          type="button"
-          className={s.dungeonView === 'interior' ? 'chosen' : ''}
-          title="Interior: cull near walls to see inside"
-          onClick={() => {
-            s.dungeonView = 'interior';
-            s.notify();
-          }}
-        >
-          Interior
-        </button>
-        <button
-          type="button"
-          className={s.dungeonView === 'skinned' ? 'chosen' : ''}
-          title="Skinned: show exterior rock shell"
-          onClick={() => {
-            s.dungeonView = 'skinned';
-            s.notify();
-          }}
-        >
-          Skinned
-        </button>
+      <legend>
+        Dungeon · {d.sections.length} sections · {d.tunnels.length} tunnels
+      </legend>
+
+      <div className="dungeon-tool-grid" role="group" aria-label="Dungeon authoring tools">
+        {toolDefs.map(({ id, label, hint, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            className={s.dungeonTool === id ? 'chosen' : ''}
+            title={hint}
+            onClick={() => {
+              s.dungeonTool = id;
+              if (id !== 'drawTunnel') s.dungeonDrawFrom = undefined;
+              s.notify();
+            }}
+          >
+            <Icon size={14} />
+            <span>{label}</span>
+          </button>
+        ))}
       </div>
+      <p className="field-hint">{activeTool.hint}</p>
+
+      {s.dungeonTool === 'drawTunnel' && (
+        <div className="dungeon-subpanel">
+          <div className="axes">
+            <Num
+              label="Width"
+              min={1}
+              max={64}
+              value={s.dungeonNewTunnel.width}
+              set={(width) => {
+                s.dungeonNewTunnel = { ...s.dungeonNewTunnel, width };
+                s.notify();
+              }}
+            />
+            <Num
+              label="Height"
+              min={2}
+              max={64}
+              value={s.dungeonNewTunnel.height}
+              set={(height) => {
+                s.dungeonNewTunnel = { ...s.dungeonNewTunnel, height };
+                s.notify();
+              }}
+            />
+          </div>
+          {s.dungeonDrawFrom && (
+            <button
+              type="button"
+              onClick={() => {
+                s.dungeonDrawFrom = undefined;
+                s.notify();
+              }}
+            >
+              Cancel connection from {sectionName(s.dungeonDrawFrom.sectionId)}
+            </button>
+          )}
+        </div>
+      )}
+
+      <details open>
+        <summary>Add section</summary>
+        <div className="axes">
+          <Num label="W" min={2} max={128} value={newSec.width} set={(width) => setNewSec({ ...newSec, width })} />
+          <Num label="L" min={2} max={128} value={newSec.length} set={(length) => setNewSec({ ...newSec, length })} />
+          <Num label="H" min={2} max={128} value={newSec.height} set={(height) => setNewSec({ ...newSec, height })} />
+        </div>
+        <div className="axes">
+          <Num
+            label="Tunnel W"
+            min={1}
+            max={64}
+            value={newSec.tunnelWidth}
+            set={(tunnelWidth) => setNewSec({ ...newSec, tunnelWidth })}
+          />
+          <Num
+            label="Tunnel H"
+            min={2}
+            max={64}
+            value={newSec.tunnelHeight}
+            set={(tunnelHeight) => setNewSec({ ...newSec, tunnelHeight })}
+          />
+        </div>
+        <button
+          type="button"
+          className="primary wide"
+          onClick={() => {
+            const parentId = selectedSection?.id ?? d.sections[0].id;
+            const res = addConnectedSection(d, parentId, {
+              ...newSec,
+              extent: s.zone.terrain.width,
+            });
+            s.dungeonTool = 'move';
+            apply(res.dungeon, { entityId: node.id, kind: 'section', id: res.sectionId });
+            const created = res.dungeon.sections.find((sec) => sec.id === res.sectionId);
+            if (created) focusSection(created);
+          }}
+        >
+          <Plus size={14} />
+          Add connected section
+        </button>
+      </details>
+
+      {selectedSection && (
+        <div className="dungeon-subpanel">
+          <div className="row">
+            <strong>Section</strong>
+            <button type="button" className="end" title="Focus section" onClick={() => focusSection(selectedSection)}>
+              <Crosshair size={13} />
+            </button>
+            <button
+              type="button"
+              className="danger"
+              title="Delete section and its tunnels"
+              disabled={d.sections.length <= 1}
+              onClick={() => {
+                try {
+                  apply(removeSection(d, selectedSection.id), undefined);
+                } catch (e) {
+                  s.error(e);
+                }
+              }}
+            >
+              <Trash2 size={13} />
+            </button>
+          </div>
+          <Field
+            label="Name"
+            value={selectedSection.name ?? ''}
+            set={(name) => updateSection(selectedSection.id, { name })}
+          />
+          <div className="axes">
+            {(['x', 'y', 'z'] as const).map((axis) => (
+              <Num
+                key={axis}
+                label={axis.toUpperCase()}
+                step={0.25}
+                value={selectedSection.position[axis]}
+                set={(v) =>
+                  updateSection(selectedSection.id, {
+                    position: { ...selectedSection.position, [axis]: v },
+                  })
+                }
+              />
+            ))}
+          </div>
+          <div className="axes">
+            <Num
+              label="W"
+              min={2}
+              max={128}
+              value={selectedSection.width}
+              set={(width) => updateSection(selectedSection.id, { width })}
+            />
+            <Num
+              label="L"
+              min={2}
+              max={128}
+              value={selectedSection.length}
+              set={(length) => updateSection(selectedSection.id, { length })}
+            />
+            <Num
+              label="H"
+              min={2}
+              max={128}
+              value={selectedSection.height}
+              set={(height) => updateSection(selectedSection.id, { height })}
+            />
+          </div>
+          <div className="axes">
+            <Num
+              label="Yaw"
+              step={5}
+              value={selectedSection.yaw ?? 0}
+              set={(yaw) => updateSection(selectedSection.id, { yaw })}
+            />
+            <Num
+              label="Rough"
+              min={0}
+              max={1}
+              step={0.05}
+              value={selectedSection.roughness ?? d.settings.roughness}
+              set={(roughness) => updateSection(selectedSection.id, { roughness })}
+            />
+          </div>
+          <label>
+            Color
+            <input
+              type="color"
+              value={selectedSection.color}
+              onChange={(e) => updateSection(selectedSection.id, { color: e.target.value })}
+            />
+          </label>
+        </div>
+      )}
+
+      {selectedTunnel && (
+        <div className="dungeon-subpanel">
+          <div className="row">
+            <strong>
+              {sectionName(selectedTunnel.from)} ↔ {sectionName(selectedTunnel.to)}
+            </strong>
+            <button type="button" className="end" title="Focus tunnel" onClick={() => focusTunnel(selectedTunnel)}>
+              <Crosshair size={13} />
+            </button>
+            <button
+              type="button"
+              className="danger"
+              title="Cut tunnel"
+              onClick={() => apply(removeTunnel(d, selectedTunnel.id), undefined)}
+            >
+              <Scissors size={13} />
+            </button>
+          </div>
+          <div className="axes">
+            <Num
+              label="Width"
+              min={1}
+              max={64}
+              value={selectedTunnel.width}
+              set={(width) => updateTunnel(selectedTunnel.id, { width })}
+            />
+            <Num
+              label="Height"
+              min={2}
+              max={64}
+              value={selectedTunnel.height}
+              set={(height) => updateTunnel(selectedTunnel.id, { height })}
+            />
+          </div>
+          <Num
+            label="Roughness"
+            min={0}
+            max={1}
+            step={0.05}
+            value={selectedTunnel.roughness ?? d.settings.roughness}
+            set={(roughness) => updateTunnel(selectedTunnel.id, { roughness })}
+          />
+          <label>
+            Color
+            <input
+              type="color"
+              value={selectedTunnel.color}
+              onChange={(e) => updateTunnel(selectedTunnel.id, { color: e.target.value })}
+            />
+          </label>
+        </div>
+      )}
+
+      <details open>
+        <summary>Sections ({d.sections.length})</summary>
+        <div className="dungeon-list">
+          {d.sections.map((sec) => {
+            const active = selectedSection?.id === sec.id;
+            return (
+              <div key={sec.id} className={'dungeon-list-row' + (active ? ' chosen' : '')}>
+                <button
+                  type="button"
+                  className="item"
+                  onClick={() => {
+                    s.dungeonSelection = { entityId: node.id, kind: 'section', id: sec.id };
+                    s.selected = node.id;
+                    s.notify();
+                  }}
+                  onDoubleClick={() => focusSection(sec)}
+                >
+                  <span>{sec.name || sec.id}</span>
+                  <small>
+                    {Math.round(sec.width)}×{Math.round(sec.length)}×{Math.round(sec.height)} · y{Math.round(sec.position.y)}
+                  </small>
+                </button>
+                <button
+                  type="button"
+                  title="Delete section"
+                  disabled={d.sections.length <= 1}
+                  onClick={() => {
+                    try {
+                      apply(removeSection(d, sec.id), active ? undefined : sel);
+                    } catch (e) {
+                      s.error(e);
+                    }
+                  }}
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </details>
+
+      <details>
+        <summary>Tunnels ({d.tunnels.length})</summary>
+        <div className="dungeon-list">
+          {d.tunnels.map((tun) => {
+            const active = selectedTunnel?.id === tun.id;
+            return (
+              <div key={tun.id} className={'dungeon-list-row' + (active ? ' chosen' : '')}>
+                <button
+                  type="button"
+                  className="item"
+                  onClick={() => {
+                    s.dungeonSelection = { entityId: node.id, kind: 'tunnel', id: tun.id };
+                    s.selected = node.id;
+                    s.notify();
+                  }}
+                  onDoubleClick={() => focusTunnel(tun)}
+                >
+                  <span>
+                    {sectionName(tun.from)} ↔ {sectionName(tun.to)}
+                  </span>
+                  <small>
+                    {Math.round(tun.width)}×{Math.round(tun.height)}
+                  </small>
+                </button>
+                <button
+                  type="button"
+                  title="Cut tunnel"
+                  onClick={() => apply(removeTunnel(d, tun.id), active ? undefined : sel)}
+                >
+                  <Scissors size={12} />
+                </button>
+              </div>
+            );
+          })}
+          {!d.tunnels.length && <p className="field-hint">No tunnels yet. Use Draw Tunnel to connect sections.</p>}
+        </div>
+      </details>
+
       <details>
         <summary>Generation</summary>
-        {Object.entries(g).map(([k, v]) => (
-          <Num
-            key={k}
-            label={k}
-            value={v}
-            min={k === 'width' || k === 'chamber' ? 1 : k === 'height' ? 2 : 0}
-            step={k === 'seed' || k === 'branches' ? 1 : 0.05}
-            max={
-              k === 'seed'
-                ? 999999
-                : k === 'branches'
-                  ? 48
-                  : k === 'frequency' || k === 'roughness'
-                    ? 1
-                    : k === 'rise'
-                      ? 0.5
-                      : 32
-            }
-            set={(n) => {
-              set({ ...g, [k]: n });
-              if (k === 'seed') setAutoSeed(false);
-            }}
-          />
-        ))}
+        <Num
+          label="Seed"
+          value={g.seed}
+          step={1}
+          min={0}
+          max={999999}
+          set={(seed) => {
+            setG({ ...g, seed });
+            setAutoSeed(false);
+          }}
+        />
         <label>
-          <input
-            type="checkbox"
-            checked={autoSeed}
-            onChange={(e) => setAutoSeed(e.target.checked)}
-          />
+          <input type="checkbox" checked={autoSeed} onChange={(e) => setAutoSeed(e.target.checked)} />
           Randomize seed
         </label>
+        <Num label="Sections" min={1} max={48} step={1} value={g.sections} set={(sections) => setG({ ...g, sections })} />
+        <div className="axes">
+          <Num label="Min size" min={2} max={64} value={g.minSize} set={(minSize) => setG({ ...g, minSize })} />
+          <Num label="Max size" min={2} max={64} value={g.maxSize} set={(maxSize) => setG({ ...g, maxSize })} />
+        </div>
+        <div className="axes">
+          <Num label="Min H" min={2} max={64} value={g.minHeight} set={(minHeight) => setG({ ...g, minHeight })} />
+          <Num label="Max H" min={2} max={64} value={g.maxHeight} set={(maxHeight) => setG({ ...g, maxHeight })} />
+        </div>
+        <div className="axes">
+          <Num label="Tunnel W" min={1} max={64} value={g.tunnelWidth} set={(tunnelWidth) => setG({ ...g, tunnelWidth })} />
+          <Num label="Tunnel H" min={2} max={64} value={g.tunnelHeight} set={(tunnelHeight) => setG({ ...g, tunnelHeight })} />
+        </div>
+        <Num label="Connectivity" min={0} max={1} step={0.05} value={g.connectivity} set={(connectivity) => setG({ ...g, connectivity })} />
+        <Num label="Rise" min={0} max={0.5} step={0.02} value={g.rise} set={(rise) => setG({ ...g, rise })} />
+        <Num label="Roughness" min={0} max={1} step={0.05} value={g.roughness} set={(roughness) => setG({ ...g, roughness })} />
         <button
+          type="button"
+          className="wide"
           onClick={() => {
             const nextG = autoSeed
               ? { ...g, seed: Math.floor(Math.random() * 999999) + 1 }
               : g;
-            if (autoSeed) set(nextG);
-            apply({ ...generateDungeon(s.zone.terrain.width, nextG), finish }, 0);
+            if (autoSeed) setG(nextG);
+            const gen = generateDungeon(s.zone.terrain.width, nextG);
+            apply({ ...gen, finish }, { entityId: node.id, kind: 'section', id: gen.sections[0].id });
           }}
         >
-          Regenerate passages
+          Regenerate dungeon
         </button>
       </details>
+
       <details>
         <summary>Rock texture</summary>
         {(['variation', 'scale', 'veins'] as const).map((k) => (
@@ -177,118 +491,10 @@ export function DungeonTools({ s, view, node }: { view: EngineViewport; node: En
           />
         ))}
       </details>
-      <label>
-        Section
-        <select
-          value={i}
-          onChange={(e) => {
-            choose(+e.target.value);
-            pick(undefined);
-            show(false);
-          }}
-        >
-          {list.map((p, j) => (
-            <option key={j} value={j}>
-              {j + 1} · {new Vector3().subVectors(p.a, p.b).length() < 0.01 ? 'Chamber' : 'Tunnel'} ·{' '}
-              {p.width} m
-            </option>
-          ))}
-        </select>
-      </label>
-      <button onClick={() => view.focusPoint(new Vector3().copy(a).applyMatrix4(matrix))}>
-        Focus endpoint
-      </button>
-      <div className="axes">
-        {(['width', 'height'] as const).map((k) => (
-          <Num
-            key={k}
-            label={k}
-            value={current[k]}
-            min={k === 'height' ? 2 : 1}
-            max={128}
-            set={(n) => edit({ [k]: n })}
-          />
-        ))}
-      </div>
-      <label>
-        Surface
-        <input type="color" value={current.color} onChange={(e) => edit({ color: e.target.value })} />
-      </label>
-      <details>
-        <summary>Reshape endpoints</summary>
-        {(['a', 'b'] as const).map((k) => (
-          <div key={k} className="axes">
-            {(['x', 'y', 'z'] as const).map((axis) => (
-              <Num
-                key={axis}
-                label={k + '.' + axis}
-                value={current[k][axis]}
-                set={(n) => edit({ [k]: { ...current[k], [axis]: n } })}
-              />
-            ))}
-          </div>
-        ))}
-        <button
-          disabled={list.length === 1}
-          onClick={() => apply({ ...d, sections: list.filter((_, j) => j !== i) }, 0)}
-        >
-          Remove section
-        </button>
-      </details>
-      <p>Alt + click a wall to branch, or extend the selected endpoint. Y controls rise.</p>
-      <div className="axes">
-        {(['x', 'y', 'z'] as const).map((k) => (
-          <Num
-            key={k}
-            label={'Δ ' + k}
-            value={offset[k]}
-            set={(n) => {
-              move({ ...offset, [k]: n });
-              show(true);
-            }}
-          />
-        ))}
-      </div>
-      <label>
-        Connect to
-        <select
-          value=""
-          onChange={(e) => {
-            const b = list[+e.target.value].b;
-            move({ x: b.x - a.x, y: b.y - a.y, z: b.z - a.z });
-            show(true);
-          }}
-        >
-          <option value="" disabled>
-            Endpoint…
-          </option>
-          {list.map((_, j) => (
-            <option key={j} value={j}>
-              Section {j + 1}
-            </option>
-          ))}
-        </select>
-      </label>
-      <div className="row">
-        <button onClick={() => show(!preview)}>{preview ? 'Cancel' : 'Preview'}</button>
-        <button
-          disabled={!preview}
-          className="primary"
-          onClick={() => apply({ ...d, sections: [...list, draft] }, list.length)}
-        >
-          Extrude
-        </button>
-      </div>
-      <button
-        onClick={() =>
-          apply({ ...d, sections: [...list, { ...draft, b: a, width: g.chamber }] }, list.length)
-        }
-      >
-        Add chamber here
-      </button>
+
       <details>
         <summary>Environmental scatter</summary>
-        <select value={prefab} onChange={(e) => select(e.target.value)}>
+        <select value={prefab} onChange={(e) => setPrefab(e.target.value)}>
           <option value="">Choose prefab…</option>
           {Object.entries(s.zone.prefabs).map(([k, v]) => (
             <option key={k} value={k}>
@@ -296,17 +502,17 @@ export function DungeonTools({ s, view, node }: { view: EngineViewport; node: En
             </option>
           ))}
         </select>
-        <Num label="Density" min={0} max={1} value={density} set={amount} />
+        <Num label="Density" min={0} max={1} step={0.05} value={density} set={setDensity} />
         <button
+          type="button"
           disabled={!prefab}
           onClick={() => {
             try {
-              const nodes = list.flatMap(({ a, b, width }, j) => {
-                if (Math.abs(Math.sin((j + 1) * g.seed * 3.17)) > density) return [];
-                const p = new Vector3()
-                  .lerpVectors(a, b, 0.5)
-                  .add(new Vector3(b.z - a.z, 0, a.x - b.x).normalize().multiplyScalar(width * 0.33))
-                  .applyMatrix4(matrix);
+              const nodes = d.sections.flatMap((sec, j) => {
+                if (Math.abs(Math.sin((j + 1) * d.settings.seed * 3.17)) > density) return [];
+                const ox = Math.sin(j * 17.3) * sec.width * 0.25;
+                const oz = Math.cos(j * 11.7) * sec.length * 0.25;
+                const p = new Vector3(sec.position.x + ox, sec.position.y, sec.position.z + oz).applyMatrix4(matrix);
                 return instantiate(s.zone.prefabs[prefab], {
                   x: p.x,
                   y: p.y,

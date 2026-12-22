@@ -10,10 +10,16 @@ import {
   Layers3,
   LogOut,
   Map,
+  Maximize2,
   Mountain,
+  MousePointer2,
+  Move,
   Play,
   Redo2,
+  RotateCw,
   Save,
+  Scissors,
+  Spline,
   Terminal,
   Undo2,
 } from 'lucide-react';
@@ -430,7 +436,33 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
       )}
 
       {showDock && (z.dimension === 'dungeon' || z.entities.some((e) => e.dungeon)) && (
-        <div className="dungeon-view-bar" role="group" aria-label="Dungeon viewport mode">
+        <div className="dungeon-view-bar" role="group" aria-label="Dungeon viewport tools">
+          {(
+            [
+              ['select', 'Select', MousePointer2],
+              ['move', 'Move section', Move],
+              ['resize', 'Resize section', Maximize2],
+              ['rotate', 'Rotate section', RotateCw],
+              ['drawTunnel', 'Draw tunnel', Spline],
+              ['cutTunnel', 'Cut tunnel', Scissors],
+            ] as const
+          ).map(([id, title, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              className={s.dungeonTool === id ? 'chosen' : ''}
+              title={title}
+              aria-label={title}
+              onClick={() => {
+                s.dungeonTool = id;
+                if (id !== 'drawTunnel') s.dungeonDrawFrom = undefined;
+                s.notify();
+              }}
+            >
+              <Icon size={13} />
+            </button>
+          ))}
+          <span className="dungeon-bar-sep" aria-hidden="true" />
           <button
             type="button"
             className={s.dungeonView === 'interior' ? 'chosen' : ''}

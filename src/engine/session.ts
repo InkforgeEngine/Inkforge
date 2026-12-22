@@ -49,6 +49,8 @@ import type { EngineBridge } from '../scripting/runtime';
 import { getStdlibModules } from '../scripting/vfs';
 export type Shelf = 'Dimensions' | 'Scene' | 'Terrain' | 'Library' | 'Zone' | 'Lua' | 'RPG';
 type Store = { load(id: string): Promise<Zone>; save(zone: Zone): Promise<void> };
+export type DungeonTool = 'select' | 'move' | 'resize' | 'rotate' | 'drawTunnel' | 'cutTunnel';
+export type DungeonSelection = { entityId: string; kind: 'section' | 'tunnel'; id: string };
 export class Session extends EventTarget {
   history: History;
   saved = 0;
@@ -108,6 +110,10 @@ export class Session extends EventTarget {
   gizmo: 'translate' | 'rotate' = 'translate';
   snap = false;
   dungeonView: DungeonViewMode = 'interior';
+  dungeonTool: DungeonTool = 'select';
+  dungeonSelection?: DungeonSelection;
+  dungeonNewTunnel = { width: 4, height: 4 };
+  dungeonDrawFrom?: { entityId: string; sectionId: string };
   rotation = 0;
   scale = 1;
   consoleOpen = false;
@@ -653,6 +659,10 @@ export class Session extends EventTarget {
       }
     }
     this.access.change(mode);
+    if (mode !== 'editor') {
+      this.dungeonSelection = undefined;
+      this.dungeonDrawFrom = undefined;
+    }
     this.stop();
     if (mode !== 'editor') this.run(this.zone);
     this.notify();
@@ -722,6 +732,9 @@ export class Session extends EventTarget {
     else if (this.shelf === 'Dimensions') this.shelf = 'Zone';
     this.scene = scene;
     this.selected = '';
+    this.dungeonSelection = undefined;
+    this.dungeonDrawFrom = undefined;
+    this.dungeonTool = 'select';
     this.placement = undefined;
     this.brush.layer = 'base';
     const firstBase = zone.library.surfaces.findIndex((s) => surfaceRole(s) === 'base');
