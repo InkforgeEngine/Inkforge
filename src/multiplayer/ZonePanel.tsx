@@ -27,7 +27,11 @@ export function ZonePanel({
   s,
   realm,
   onDone,
+  only,
+  onStatus,
 }: {
+  onStatus?: (world: WorldSummary) => void;
+  only?: string;
   s: Session;
   realm: RealmSession;
   onDone: () => void;
@@ -50,7 +54,7 @@ export function ZonePanel({
     const id = ++request.current;
     try {
       const data = await realm.worlds();
-      if (request.current === id) set(data.worlds);
+      if (request.current === id) set(only ? data.worlds.filter((w) => w.id === only) : data.worlds);
     } catch (e) {
       if (request.current === id) report((e as Error).message);
     }
@@ -65,7 +69,10 @@ export function ZonePanel({
       clearInterval(poll);
       clearInterval(clock);
     };
-  }, [realm, busy]);
+  }, [realm, busy, only]);
+  useEffect(() => {
+    if (w && w.id === only) onStatus?.(w);
+  }, [w, only, onStatus]);
   useEffect(() => ask(undefined), [w?.id, w?.state]);
   async function run(fn: () => Promise<void>) {
     report('');
@@ -109,7 +116,7 @@ export function ZonePanel({
   return (
     <section className="zone-panel">
       <div className="zone-heading">
-        <h3>Zones</h3>
+        <h3>{only ? 'Maintenance' : 'Zones'}</h3>
         <button
           aria-label="Refresh zones"
           disabled={busy}
@@ -127,8 +134,8 @@ export function ZonePanel({
         <p>No zones visible to this account. Ask a realm admin for world access.</p>
       )}
       {w && (
-        <div className="zone-grid">
-          <div className="zone-picker">
+        <div className={only ? '' : 'zone-grid'}>
+          <div className="zone-picker" style={only ? { display: 'none' } : undefined}>
             {worlds?.map((item) => (
               <button
                 key={item.id}
@@ -141,7 +148,7 @@ export function ZonePanel({
                 }}
               >
                 <span>
-                  <strong>{item.id}</strong>
+                  <strong>{item.name}</strong>
                   <small className={'zone-state ' + item.state}>
                     {item.state === 'maintenance'
                       ? 'Offline'
@@ -156,12 +163,12 @@ export function ZonePanel({
           </div>
           <div className="zone-details">
             <div className="zone-heading">
-              <strong>{w.id}</strong>
+              <strong>{w.name}</strong>
               {realm.zone === w.id && s.remote && <small>Playing here</small>}
             </div>
             <p className="zone-stats">
               <Server size={14} />
-              {w.node} · {w.players} playing · {w.editors} editing · r{w.revision}
+              {w.node || 'On demand'} · {w.players} playing · {w.editors} editing · r{w.revision}
             </p>
             {w.state === 'closing' && (
               <p>

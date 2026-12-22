@@ -1,4 +1,4 @@
-import {DungeonTools} from './DungeonTools'
+import { DungeonTools } from './DungeonTools';
 import { useEffect, useState } from 'react';
 import {
   ArrowDown,
@@ -17,7 +17,7 @@ import { brushes, defaults, terrainLayers, type Grid } from '../engine/terrain';
 import { surfaceRole } from '../engine/materials';
 import { buildTerrain } from './generate';
 import { settings, type Settings } from '../engine/generator';
-import { decode, makeZone,makeDimension,type Preset } from '../engine/world';
+import { decode, makeZone, makeDimension, type Preset } from '../engine/world';
 import { hydrateZoneLibraries, storage } from '../host';
 import { Field, Num, Range, UploadFiles, type Props } from './fields';
 import type { EngineViewport } from '../engine/viewport';
@@ -43,7 +43,10 @@ const noiseLabels: Record<keyof Settings, string> = {
   snow: 'Snow height',
   resourceDensity: 'Resource density',
 };
-const envLabels: Record<'water' | 'distance' | 'ambient' | 'sun' | 'sky' | 'fog' | 'waterColor', string> = {
+const envLabels: Record<
+  'water' | 'distance' | 'ambient' | 'sun' | 'sky' | 'fog' | 'waterColor',
+  string
+> = {
   water: 'Water level',
   distance: 'Fog distance',
   ambient: 'Ambient light',
@@ -248,9 +251,9 @@ export function Sculpt({ s }: Props) {
             })}
           </div>
           <h3>
-            {((b.layer ?? 'base') === 'base'
+            {(b.layer ?? 'base') === 'base'
               ? 'Base material'
-              : (b.layer ?? 'base')[0].toUpperCase() + (b.layer ?? 'base').slice(1) + ' overlay')}
+              : (b.layer ?? 'base')[0].toUpperCase() + (b.layer ?? 'base').slice(1) + ' overlay'}
           </h3>
           {(b.layer ?? 'base') !== 'base' && (
             <button
@@ -293,7 +296,7 @@ export function Sculpt({ s }: Props) {
       <button
         className="wide"
         onClick={() => {
-          s.shelf = s.zone.dimension?'Dimensions':'Zone';
+          s.shelf = s.zone.dimension ? 'Dimensions' : 'Zone';
           s.notify();
         }}
       >
@@ -310,10 +313,10 @@ export function ZonePanel({
 }: Props & { view: EngineViewport; onOpenRemote?: () => void }) {
   const z = s.zone;
   const ra = s.remoteAuthor;
-  const dimensions=s.shelf==='Dimensions'
-  const [preset,setPreset]=useState<Preset>('interior')
-  const [title,setTitle]=useState('Guildhall')
-  const [extent,setExtent]=useState(64)
+  const dimensions = s.shelf === 'Dimensions';
+  const [preset, setPreset] = useState<Preset>('interior');
+  const [title, setTitle] = useState('Guildhall');
+  const [extent, setExtent] = useState(64);
   const [maintDelay, setMaintDelay] = useState(30);
   const [maintReason, setMaintReason] = useState('Scheduled world maintenance');
   const [maintBusy, setMaintBusy] = useState(false);
@@ -334,7 +337,9 @@ export function ZonePanel({
             ? { op, reason: maintReason }
             : { op },
       );
-      s.toast(`World ${op === 'online' ? 'is now online' : op === 'cancel' ? 'maintenance cancelled' : 'updated'}`);
+      s.toast(
+        `World ${op === 'online' ? 'is now online' : op === 'cancel' ? 'maintenance cancelled' : 'updated'}`,
+      );
     } catch (err) {
       s.error(err);
     } finally {
@@ -378,7 +383,7 @@ export function ZonePanel({
     const revision = s.history.revision;
     const build = async () => {
       setBusy(true);
-      const terrain = await buildTerrain({...grid,empty:false}, g, z.library.surfaces);
+      const terrain = await buildTerrain({ ...grid, empty: false }, g, z.library.surfaces);
       if (s.zone !== z || s.mode !== 'editor' || s.history.revision !== revision)
         throw Error('Zone changed during generation. Try again.');
       return terrain;
@@ -411,6 +416,7 @@ export function ZonePanel({
           apply: () => Object.assign(z, next),
           revert: () => Object.assign(z, old),
         });
+        if (ra) await ra.sendTerrainReplace(z);
       }
       s.shelf = 'Terrain';
       s.notify();
@@ -424,7 +430,7 @@ export function ZonePanel({
   const env = z.environment;
   return (
     <>
-      <h2>{dimensions?'Dimensions':'Zone'}</h2>
+      <h2>{dimensions ? 'Dimensions' : 'Zone'}</h2>
       {ra ? (
         <div className="remote-zone-panel">
           <div className="row">
@@ -509,10 +515,7 @@ export function ZonePanel({
                 <div className="row" key={sc.sha256}>
                   <span>{sc.id}</span>
                   {ra.permissions['scripts.server'] && (
-                    <button
-                      className="end"
-                      onClick={() => ra.approveScript(sc.id, sc.sha256)}
-                    >
+                    <button className="end" onClick={() => ra.approveScript(sc.id, sc.sha256)}>
                       Approve
                     </button>
                   )}
@@ -531,125 +534,177 @@ export function ZonePanel({
             </div>
           )}
           <div className="row">
-            {onOpenRemote && (
-              <button onClick={onOpenRemote}>Remote Worlds…</button>
-            )}
+            {onOpenRemote && <button onClick={onOpenRemote}>Remote Worlds…</button>}
             <button onClick={() => s.closeRemote()}>Disconnect</button>
           </div>
         </div>
       ) : (
         onOpenRemote && (
           <button className="wide" onClick={onOpenRemote}>
-            {dimensions?'Open Remote Dimensions…':'Open Remote Worlds…'}
+            {dimensions ? 'Open Remote Dimensions…' : 'Open Remote Worlds…'}
           </button>
         )
       )}
-      {dimensions&&!ra&&<fieldset>
-      <legend>Create dimension</legend>
-      <Field label="Name" value={title} set={setTitle}/>
-      <label>Preset<select value={preset} onChange={e=>setPreset(e.target.value as Preset)}>
-      <option value="interior">Interior</option><option value="exterior">Exterior</option><option value="dungeon">Dungeon</option></select></label>
-      <Num label="Extent" min={16} max={512} step={1} value={extent} set={setExtent}/>
-      <button className="primary wide" disabled={!title.trim()} onClick={()=>{
-      if(!discard()||!s.applyDrafts())return
-      try{
-      const next=makeDimension(title.trim(),z.library,preset,Math.round(extent))
-      Object.assign(next,structuredClone({assets:z.assets,prefabs:z.prefabs,imports:z.imports,scripts:z.scripts,libraryRefs:z.libraryRefs}))
-      s.replace(next,false)
-      void hydrateZoneLibraries(next,s.resources).then(()=>s.notify()).catch(s.error)
-      }catch(err){s.error(err)}
-      }}><Plus/>New dimension</button>
-      </fieldset>}
-      {dimensions&&z.entities.filter(e=>e.dungeon).map(node=><DungeonTools key={node.id} s={s} view={view} node={node}/>)}
-      <h3>Current {z.dimension??'zone'}</h3>
+      {dimensions && !ra && (
+        <fieldset>
+          <legend>Create dimension</legend>
+          <Field label="Name" value={title} set={setTitle} />
+          <label>
+            Preset
+            <select value={preset} onChange={(e) => setPreset(e.target.value as Preset)}>
+              <option value="interior">Interior</option>
+              <option value="exterior">Exterior</option>
+              <option value="dungeon">Dungeon</option>
+            </select>
+          </label>
+          <Num label="Extent" min={16} max={512} step={1} value={extent} set={setExtent} />
+          <button
+            className="primary wide"
+            disabled={!title.trim()}
+            onClick={() => {
+              if (!discard() || !s.applyDrafts()) return;
+              try {
+                const next = makeDimension(title.trim(), z.library, preset, Math.round(extent));
+                Object.assign(
+                  next,
+                  structuredClone({
+                    assets: z.assets,
+                    prefabs: { ...next.prefabs, ...z.prefabs },
+                    imports: z.imports,
+                    scripts: z.scripts,
+                    libraryRefs: z.libraryRefs,
+                  }),
+                );
+                s.replace(next, false);
+                void hydrateZoneLibraries(next, s.resources)
+                  .then(() => s.notify())
+                  .catch(s.error);
+              } catch (err) {
+                s.error(err);
+              }
+            }}
+          >
+            <Plus />
+            New dimension
+          </button>
+        </fieldset>
+      )}
+      {dimensions &&
+        z.entities
+          .filter((e) => e.dungeon)
+          .map((node) => <DungeonTools key={node.id} s={s} view={view} node={node} />)}
+      <h3>Current {z.dimension ?? 'zone'}</h3>
       <fieldset disabled={busy || !s.access.can('editor.terrain')}>
         {busy && <p role="status">Generating terrain…</p>}
         <small className="zone-id" title="Zone ID">
           {z.id}
         </small>
-        <Field value={z.name} label="Name" set={(name) => s.change('name', name, 'editor.terrain')} />
-        {(!z.terrain.grid.empty||(!dimensions&&!ra))&&<>
-        <h3>Generation</h3>
-        <div className="axes">
-          {(['width', 'depth', 'cell'] as const).map((k) => (
+        {!ra?.space?.pocket && (
+          <Field value={z.name} label="Name" set={(name) => s.change('name', name, 'editor.terrain')} />
+        )}
+        {!ra?.space?.pocket && (!z.terrain.grid.empty || (!dimensions && !ra)) && (
+          <>
+            <h3>Generation</h3>
+            <div className="axes">
+              {(['width', 'depth', 'cell'] as const).map((k) => (
+                <Num
+                  key={k}
+                  label={k}
+                  min={k === 'cell' ? 0.25 : 1}
+                  step={k === 'cell' ? 0.25 : 1}
+                  max={4096}
+                  value={grid[k]}
+                  set={(v) => size({ ...grid, [k]: v })}
+                />
+              ))}
+            </div>
+            <Num label="Seed" value={g.seed} step={1} set={(v) => config({ ...g, seed: v })} />
+            <details>
+              <summary>Noise &amp; materials</summary>
+              <Num
+                label="Chunk cells"
+                min={4}
+                max={256}
+                step={1}
+                value={grid.chunk}
+                set={(v) => size({ ...grid, chunk: v })}
+              />
+              <label>
+                Diagonal
+                <select
+                  value={grid.diagonal}
+                  onChange={(e) => size({ ...grid, diagonal: e.target.value as Grid['diagonal'] })}
+                >
+                  {['forward', 'backward', 'alternating'].map((k) => (
+                    <option key={k}>{k}</option>
+                  ))}
+                </select>
+              </label>
+              {(Object.keys(g) as (keyof Settings)[])
+                .filter((k) => k !== 'seed')
+                .map((k) => (
+                  <Num
+                    key={k}
+                    label={noiseLabels[k]}
+                    value={g[k]}
+                    step={k === 'octaves' ? 1 : 0.1}
+                    set={(v) => config({ ...g, [k]: v })}
+                  />
+                ))}
+            </details>
+            <div className="row">
+              {!dimensions && !ra && (
+                <button className="primary" onClick={() => create(true)}>
+                  <Plus />
+                  New zone
+                </button>
+              )}
+              {!z.terrain.grid.empty && (
+                <button onClick={() => create(false)}>
+                  <RefreshCw />
+                  Regenerate
+                </button>
+              )}
+            </div>
+          </>
+        )}
+        <h3>Environment</h3>
+        {z.dimension === 'dungeon' && (
+          <Num
+            label="Player light"
+            min={0}
+            max={100}
+            value={env.lantern ?? 13}
+            set={(lantern) => s.change('environment', { ...env, lantern }, 'editor.terrain')}
+          />
+        )}
+
+        {(['water', 'distance', 'ambient', 'sun'] as const)
+          .filter((k) => k !== 'water' || !z.terrain.grid.empty)
+          .map((k) => (
             <Num
               key={k}
-              label={k}
-              min={k === 'cell' ? 0.25 : 1}
-              step={k === 'cell' ? 0.25 : 1}
-              max={4096}
-              value={grid[k]}
-              set={(v) => size({ ...grid, [k]: v })}
+              label={envLabels[k]}
+              min={k === 'water' ? -1000 : k === 'distance' ? 10 : 0}
+              max={k === 'distance' ? 1200 : 1000}
+              value={env[k]}
+              set={(v) => s.change('environment', { ...env, [k]: v }, 'editor.terrain')}
             />
           ))}
-        </div>
-        <Num label="Seed" value={g.seed} step={1} set={(v) => config({ ...g, seed: v })} />
-        <details>
-          <summary>Noise &amp; materials</summary>
-          <Num
-            label="Chunk cells"
-            min={4}
-            max={256}
-            step={1}
-            value={grid.chunk}
-            set={(v) => size({ ...grid, chunk: v })}
-          />
-          <label>
-            Diagonal
-            <select
-              value={grid.diagonal}
-              onChange={(e) => size({ ...grid, diagonal: e.target.value as Grid['diagonal'] })}
-            >
-              {['forward', 'backward', 'alternating'].map((k) => (
-                <option key={k}>{k}</option>
-              ))}
-            </select>
-          </label>
-          {(Object.keys(g) as (keyof Settings)[])
-            .filter((k) => k !== 'seed')
-            .map((k) => (
-              <Num
-                key={k}
-                label={noiseLabels[k]}
-                value={g[k]}
-                step={k === 'octaves' ? 1 : 0.1}
-                set={(v) => config({ ...g, [k]: v })}
+        {(['sky', 'fog', 'waterColor'] as const)
+          .filter((k) => k !== 'waterColor' || !z.terrain.grid.empty)
+          .map((k) => (
+            <label key={k}>
+              {envLabels[k]}
+              <input
+                type="color"
+                value={env[k]}
+                onChange={(e) =>
+                  s.change('environment', { ...env, [k]: e.target.value }, 'editor.terrain')
+                }
               />
-            ))}
-        </details>
-        <div className="row">
-          {!dimensions&&!ra&&<button className="primary" onClick={() => create(true)}>
-            <Plus />
-            New zone
-          </button>}
-          {!z.terrain.grid.empty&&<button onClick={() => create(false)}>
-            <RefreshCw />
-            Regenerate
-          </button>}
-        </div></>}
-        <h3>Environment</h3>
-        {(['water', 'distance', 'ambient', 'sun'] as const).map((k) => (
-          <Num
-            key={k}
-            label={envLabels[k]}
-            min={k === 'water' ? -1000 : k === 'distance' ? 10 : 0}
-            max={k === 'distance' ? 1200 : 1000}
-            value={env[k]}
-            set={(v) => s.change('environment', { ...env, [k]: v }, 'editor.terrain')}
-          />
-        ))}
-        {(['sky', 'fog', 'waterColor'] as const).map((k) => (
-          <label key={k}>
-            {envLabels[k]}
-            <input
-              type="color"
-              value={env[k]}
-              onChange={(e) =>
-                s.change('environment', { ...env, [k]: e.target.value }, 'editor.terrain')
-              }
-            />
-          </label>
-        ))}
+            </label>
+          ))}
         <details>
           <summary>Runtime camera</summary>
           {(['distance', 'pitch', 'yaw', 'min', 'max'] as const).map((k) => (
@@ -667,13 +722,16 @@ export function ZonePanel({
             />
           ))}
         </details>
-        <details>
-          <summary>Shared libraries ({(z.libraryRefs ?? []).length})</summary>
-          <p>
-            Attach reusable RPG, script, prefab, dialogue, narrative, and encounter libraries shared across regions.
-          </p>
-          <SharedLibrariesSection s={s} />
-        </details>
+        {!ra?.space?.pocket && (
+          <details>
+            <summary>Shared libraries ({(z.libraryRefs ?? []).length})</summary>
+            <p>
+              Attach reusable RPG, script, prefab, dialogue, narrative, and encounter libraries shared
+              across regions.
+            </p>
+            <SharedLibrariesSection s={s} />
+          </details>
+        )}
         <details>
           <summary>
             Landmarks ({spawnEntities.length + transferEntities.length + headlessTransitions.length})
@@ -741,51 +799,55 @@ export function ZonePanel({
           </button>
         </details>
       </fieldset>
-      {!ra&&<><h3>Saved locations</h3>
-      {zones.map((item) => (
-        <button
-          className="item"
-          key={item.id}
-          onClick={async () => {
-            try {
-              if (discard()) s.replace(await storage.load(item.id));
-            } catch (e) {
-              s.error(e);
-            }
-          }}
-        >
-          {item.name}
-          <small>Open</small>
-        </button>
-      ))}
-      {!zones.length && <p>Saved zones on this device appear here.</p>}
-      <div className="row">
-        <UploadFiles
-          label="Open file"
-          accept=".inkforge"
-          s={s}
-          read={async ([file]) => {
-            if (discard()) s.replace(await decode(file));
-          }}
-        />
-        <button
-          disabled={!s.access.can('editor.save')}
-          onClick={() => {
-            if (s.applyDrafts()) storage.export(z);
-          }}
-        >
-          Export client file
-        </button>
-      </div>
-      <button
-        disabled={!s.access.can('editor.save')}
-        onClick={() => {
-          if (s.applyDrafts()) storage.export(z, false);
-        }}
-      >
-        Back up author file
-      </button>
-      <p>Author files include server-only scripts. Keep them private.</p></>}
+      {!ra && (
+        <>
+          <h3>Saved locations</h3>
+          {zones.map((item) => (
+            <button
+              className="item"
+              key={item.id}
+              onClick={async () => {
+                try {
+                  if (discard()) s.replace(await storage.load(item.id));
+                } catch (e) {
+                  s.error(e);
+                }
+              }}
+            >
+              {item.name}
+              <small>Open</small>
+            </button>
+          ))}
+          {!zones.length && <p>Saved zones on this device appear here.</p>}
+          <div className="row">
+            <UploadFiles
+              label="Open file"
+              accept=".inkforge"
+              s={s}
+              read={async ([file]) => {
+                if (discard()) s.replace(await decode(file));
+              }}
+            />
+            <button
+              disabled={!s.access.can('editor.save')}
+              onClick={() => {
+                if (s.applyDrafts()) storage.export(z);
+              }}
+            >
+              Export client file
+            </button>
+          </div>
+          <button
+            disabled={!s.access.can('editor.save')}
+            onClick={() => {
+              if (s.applyDrafts()) storage.export(z, false);
+            }}
+          >
+            Back up author file
+          </button>
+          <p>Author files include server-only scripts. Keep them private.</p>
+        </>
+      )}
     </>
   );
 }

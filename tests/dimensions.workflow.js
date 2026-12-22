@@ -1,0 +1,25 @@
+async page=>{
+ const errors=[]
+ page.on('console',msg=>{if(msg.type()==='error'&&/shader|WebGLProgram/i.test(msg.text()))errors.push(msg.text())})
+ page.on('pageerror',err=>errors.push(err.message))
+ const click=name=>page.getByRole('button',{name,exact:true}).click({timeout:5000})
+ await page.locator('.hud').waitFor()
+ await page.keyboard.press('F2')
+ await click('Dimensions')
+ await page.getByRole('combobox',{name:'Preset'}).selectOption('dungeon')
+ await click('New dimension')
+ const count=()=>page.getByRole('combobox',{name:'Section',exact:true}).locator('option').count()
+ const initial=await count()
+ await click('Preview')
+ await click('Extrude')
+ if(await count()!==initial+1)throw Error('Extrusion failed')
+ await click('Undo (Ctrl Z)')
+ if(await count()!==initial)throw Error('Undo failed')
+ await click('Redo (Ctrl Y)')
+ await click('Save')
+ await click('Playtest')
+ await page.getByRole('button',{name:/Stop playtest/}).waitFor()
+ await page.waitForTimeout(600)
+ if(errors.length)throw Error(errors.join('\\n'))
+ return 'Dungeon playtest rendered without shader errors'
+}

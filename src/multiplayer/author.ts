@@ -17,7 +17,8 @@ import { SceneData } from '../engine/scene';
 import type { Grant } from '../engine/access';
 import { MaintenanceError, worldMaintenance, type Gateway } from './client';
 
-export type AuthorSyncStatus = 'connecting' | 'downloading' | 'ready' | 'syncing' | 'saving' | 'conflict' | 'error';
+export type AuthorSyncStatus =
+  'connecting' | 'downloading' | 'ready' | 'syncing' | 'saving' | 'conflict' | 'error';
 
 export class RemoteAuthorSession {
   private ws?: WebSocket;
@@ -81,7 +82,11 @@ export class RemoteAuthorSession {
   effectiveGrants(): Grant[] {
     const out: Grant[] = ['editor.access', 'developer.console', 'developer.debug', 'developer.inspect'];
     const writable = this.state === 'maintenance' && this.syncStatus !== 'error' && !this.disposed;
-    if (writable && this.permissions.edit && (!this.space || this.space.allowTerrain !== false)) {
+    if (
+      writable &&
+      this.permissions.edit &&
+      (this.space?.pocket || this.space?.allowTerrain !== false)
+    ) {
       out.push('editor.terrain');
     }
     if (writable && (this.permissions.edit || this.permissions.resources)) {
@@ -273,6 +278,7 @@ export class RemoteAuthorSession {
           this.syncStatus = 'ready';
           this.syncProgress = '';
         }
+        if (msg.clientSeq !== undefined && this.space?.pocket) await this.downloadWorld();
         this.hooks.onToast(msg.message);
         this.hooks.onUpdate();
         return;
@@ -426,7 +432,9 @@ export class RemoteAuthorSession {
 
   approveScript(script: string, sha256Hex: string) {
     if (!this.ws || this.ws.readyState !== 1) throw Error('Not connected to authoring server');
-    this.ws.send(JSON.stringify({ op: 'approveScript', script, sha256: sha256Hex } satisfies AuthorClientMessage));
+    this.ws.send(
+      JSON.stringify({ op: 'approveScript', script, sha256: sha256Hex } satisfies AuthorClientMessage),
+    );
   }
 
   revert() {

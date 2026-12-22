@@ -1,4 +1,4 @@
-import {support,settle,clearSight} from '../../../src/engine/surfaces'
+import { support, settle, clearSight } from '../../../src/engine/surfaces';
 import { parseCatalog, sourceFor, verbs, type Verb } from '../../../src/engine/gameplay/catalog';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -70,12 +70,12 @@ export class Participant {
     const { state } = grant,
       z = world.content.zone;
     let p = state.point ?? z.spawns[state.spawn ?? 'start'];
-    if (!p || support(z,world.sim.scene,p)===undefined) p = z.spawns.start;
+    if (!p || support(z, world.sim.scene, p) === undefined) p = z.spawns.start;
     this.avatar = {
       id,
       x: p.x,
       z: p.z,
-      y: support(z,world.sim.scene,p)??p.y,
+      y: support(z, world.sim.scene, p) ?? p.y,
       yaw: state.yaw ?? 0,
       moving: false,
       ack: 0,
@@ -94,7 +94,10 @@ export class Participant {
   }
 }
 
-function loadStdlibFromRuntime(runtimeDir: string): { bootstrap: string; stdlibModules: Record<string, string> } {
+function loadStdlibFromRuntime(runtimeDir: string): {
+  bootstrap: string;
+  stdlibModules: Record<string, string>;
+} {
   const luaRoot = join(runtimeDir, 'lua');
   const sceneLuaPath = existsSync(join(luaRoot, 'engine', 'scene.lua'))
     ? join(luaRoot, 'engine', 'scene.lua')
@@ -141,10 +144,7 @@ export class World {
   private config!: ZoneConfig;
   content: Content;
 
-  private constructor(
-    content: Content,
-    options: WorldLoadOptions,
-  ) {
+  private constructor(content: Content, options: WorldLoadOptions) {
     this.content = content;
     this.settings = options.settings ?? DEFAULT_SERVER_SETTINGS.server;
     this.log = options.logger ?? createLogger('info');
@@ -204,18 +204,23 @@ export class World {
       .query<{ sha256: string }, [string]>('SELECT sha256 FROM approved_scripts WHERE zone=?')
       .all(config.id)
       .map((r) => r.sha256);
-    const content = await prepare(config, {
-      worldsDir: options.worldsDir,
-      assetsDir: options.assetsDir,
-      sharedAssets: options.sharedAssets,
-      extraApprovals,
-    });
-    const world = new World(content, options);
-    world.db = db;
-    world.runtimeDir = options.runtimeDir;
-    world.config = config;
-    await world.mountSimulation();
-    return world;
+    try {
+      const content = await prepare(config, {
+        worldsDir: options.worldsDir,
+        assetsDir: options.assetsDir,
+        sharedAssets: options.sharedAssets,
+        extraApprovals,
+      });
+      const world = new World(content, options);
+      world.db = db;
+      world.runtimeDir = options.runtimeDir;
+      world.config = config;
+      await world.mountSimulation();
+      return world;
+    } catch (e) {
+      db.close();
+      throw e;
+    }
   }
 
   approvedHashes(): Set<string> {
@@ -228,10 +233,13 @@ export class World {
   }
 
   approveScript(script: string, sha256: string, actor: string) {
-    this.db.run(
-      'INSERT OR REPLACE INTO approved_scripts VALUES (?,?,?,?,?)',
-      [this.config.id, sha256, script, actor, Date.now()],
-    );
+    this.db.run('INSERT OR REPLACE INTO approved_scripts VALUES (?,?,?,?,?)', [
+      this.config.id,
+      sha256,
+      script,
+      actor,
+      Date.now(),
+    ]);
   }
 
   /** Reload the world's runtime simulation with newly validated content while preserving surviving entity state. */
@@ -279,7 +287,9 @@ export class World {
 
   private loadNpcState(zoneId: string, aiEntityIds: Set<string>): Record<string, SavedNpcState> {
     const rows = this.db
-      .query<{ entity: string; state: string }, [string]>('SELECT entity, state FROM npc_state WHERE zone=?')
+      .query<{ entity: string; state: string }, [string]>(
+        'SELECT entity, state FROM npc_state WHERE zone=?',
+      )
       .all(zoneId);
     const prune = this.db.prepare('DELETE FROM npc_state WHERE zone=? AND entity=?');
     const out: Record<string, SavedNpcState> = {};
@@ -313,7 +323,9 @@ export class World {
       'INSERT OR REPLACE INTO world_player_data(zone, actor_key, actor_id, section, value, updated_at) VALUES (?,?,?,?,?,?)',
     );
     const pdDelAll = this.db.prepare('DELETE FROM world_player_data WHERE zone=? AND actor_key=?');
-    const pdDelSec = this.db.prepare('DELETE FROM world_player_data WHERE zone=? AND actor_key=? AND section=?');
+    const pdDelSec = this.db.prepare(
+      'DELETE FROM world_player_data WHERE zone=? AND actor_key=? AND section=?',
+    );
     this.playerData = new PlayerDataStore({
       loadAll: () =>
         this.db
@@ -410,8 +422,7 @@ export class World {
       zone.entities,
       this.broadcast,
       this.config.channels,
-      (id, slot, k, v) =>
-        store.run(zone.id, id, resolveScriptKey(id, slot), k, JSON.stringify(v)),
+      (id, slot, k, v) => store.run(zone.id, id, resolveScriptKey(id, slot), k, JSON.stringify(v)),
       (id, slot, k) => {
         const scriptKey = resolveScriptKey(id, slot);
         const row = load.get(zone.id, id, scriptKey, k);
@@ -459,78 +470,71 @@ export class World {
       onTick: (f: (dt: number) => void) => clock.onTick(f),
       cancel: clock.cancelTimer,
     });
-    this.sim = new Simulation(
-      zone,
-      bridge,
-      bootstrap,
-      (s) => this.log.info(zone.id, s),
-      undefined,
-      {
-        side: 'server',
-        network: this.net,
-        clock,
-        playerData: this.playerData,
-        gameKeys: this.gameKeys,
-        stdlibModules,
-        initialNpcState,
-        onNpcSpeak: (evt) => {
-          this.broadcast(encodeChannel('ink:npc', 'speak', evt));
-        },
-        onActorVitals: (event) => {
-          const msg = JSON.stringify({ op: 'vitals', event });
-          for (const p of this.peers.values()) p.sendControl(msg);
-        },
-        onFeedback: (event) => {
-          const msg = JSON.stringify({ op: 'feedback', event });
-          if (event.actorId) {
-            this.peers.get(event.actorId)?.sendControl(msg);
-          } else {
-            for (const p of this.peers.values()) p.sendControl(msg);
-          }
-        },
-        onAudio: (event) => {
-          const msg = JSON.stringify({ op: 'audio', event });
-          for (const p of this.peers.values()) p.sendControl(msg);
-        },
-        onDialogueView: (actorId, view) => {
-          this.peers.get(actorId)?.sendControl(JSON.stringify({ op: 'dialogue', view }));
-        },
-        onJournalView: (actorId, view) => {
-          this.peers.get(actorId)?.sendControl(JSON.stringify({ op: 'journal', view }));
-        },
-        onHudConfig: (config) => {
-          const msg = JSON.stringify({ op: 'hud', config });
-          for (const p of this.peers.values()) p.sendControl(msg);
-        },
-        approveProject: (id) => approved.has(id),
-        playerInfo: (account) => this.peers.get(account)?.state.point,
-        getPlayers: () =>
-          [...this.peers.values()].map((p) => ({
-            actorId: p.grant.account,
-            position: { x: p.avatar.x, y: p.avatar.y, z: p.avatar.z },
-            yaw: p.avatar.yaw,
-          })),
-        can: (account, key) => this.peers.get(account)?.can(key) ?? false,
-        hasRole: (account, role) => this.peers.get(account)?.grant.access.roles.includes(role) ?? false,
-        teleport: (account, x, z) => {
-          const p = this.peers.get(account),
-            ground = p&&support(zone,this.sim.scene,{x,z,y:p.avatar.y});
-          if (!p || ground===undefined) return;
-          Object.assign(p.avatar, {
-            x,
-            z,
-            y: ground,
-            ack: p.seq,
-          });
-          p.inputs.length = 0;
-          this.dirty.add(p.avatar.id);
-        },
-        travel: (account, key) => {
-          const p = this.peers.get(account);
-          if (p) this.transition(p, key);
-        },
+    this.sim = new Simulation(zone, bridge, bootstrap, (s) => this.log.info(zone.id, s), undefined, {
+      side: 'server',
+      network: this.net,
+      clock,
+      playerData: this.playerData,
+      gameKeys: this.gameKeys,
+      stdlibModules,
+      initialNpcState,
+      onNpcSpeak: (evt) => {
+        this.broadcast(encodeChannel('ink:npc', 'speak', evt));
       },
-    );
+      onActorVitals: (event) => {
+        const msg = JSON.stringify({ op: 'vitals', event });
+        for (const p of this.peers.values()) p.sendControl(msg);
+      },
+      onFeedback: (event) => {
+        const msg = JSON.stringify({ op: 'feedback', event });
+        if (event.actorId) {
+          this.peers.get(event.actorId)?.sendControl(msg);
+        } else {
+          for (const p of this.peers.values()) p.sendControl(msg);
+        }
+      },
+      onAudio: (event) => {
+        const msg = JSON.stringify({ op: 'audio', event });
+        for (const p of this.peers.values()) p.sendControl(msg);
+      },
+      onDialogueView: (actorId, view) => {
+        this.peers.get(actorId)?.sendControl(JSON.stringify({ op: 'dialogue', view }));
+      },
+      onJournalView: (actorId, view) => {
+        this.peers.get(actorId)?.sendControl(JSON.stringify({ op: 'journal', view }));
+      },
+      onHudConfig: (config) => {
+        const msg = JSON.stringify({ op: 'hud', config });
+        for (const p of this.peers.values()) p.sendControl(msg);
+      },
+      approveProject: (id) => approved.has(id),
+      playerInfo: (account) => this.peers.get(account)?.state.point,
+      getPlayers: () =>
+        [...this.peers.values()].map((p) => ({
+          actorId: p.grant.account,
+          position: { x: p.avatar.x, y: p.avatar.y, z: p.avatar.z },
+          yaw: p.avatar.yaw,
+        })),
+      can: (account, key) => this.peers.get(account)?.can(key) ?? false,
+      hasRole: (account, role) => this.peers.get(account)?.grant.access.roles.includes(role) ?? false,
+      teleport: (account, x, z) => {
+        const p = this.peers.get(account),
+          ground = p && support(zone, this.sim.scene, { x, z, y: p.avatar.y });
+        if (!p || ground === undefined) return;
+        Object.assign(p.avatar, {
+          x,
+          z,
+          y: ground,
+          ack: p.seq,
+        });
+        p.inputs.length = 0;
+        this.dirty.add(p.avatar.id);
+      },
+      travel: (account, key) => {
+        const p = this.peers.get(account);
+        if (p) this.transition(p, key);
+      },
+    });
     this.changes();
   }
 
@@ -584,7 +588,10 @@ export class World {
   private nearby(p: Participant, id: string) {
     if (!this.sim.scene.enabled.has(id)) return false;
     const q = this.sim.scene.position(id);
-    return Math.hypot(p.avatar.x - q.x, p.avatar.z - q.z, p.avatar.y - q.y) <= interactionRadius && clearSight(this.sim.scene,p.avatar,q,1);
+    return (
+      Math.hypot(p.avatar.x - q.x, p.avatar.z - q.z, p.avatar.y - q.y) <= interactionRadius &&
+      clearSight(this.sim.scene, p.avatar, q, 1)
+    );
   }
   attach(p: Participant) {
     check(!p.ready && !this.peers.has(p.grant.account));
@@ -648,7 +655,13 @@ export class World {
         const { verb, id, uid, intent } = readCharacter(r);
         check(verbs.includes(verb as Verb));
         const allowed = verb === 'view' || p.can('server.interact');
-        const sheet = this.sim.character(p.grant.account, allowed ? (verb as Verb) : 'view', id, uid, intent);
+        const sheet = this.sim.character(
+          p.grant.account,
+          allowed ? (verb as Verb) : 'view',
+          id,
+          uid,
+          intent,
+        );
         if (!allowed) sheet.error = 'Missing server.interact permission';
         p.sendControl(JSON.stringify({ op: 'character', sheet }));
         break;
@@ -658,7 +671,9 @@ export class World {
         const action = r.str(64);
         r.end();
         if (id && p.can('server.interact') && this.nearby(p, id)) {
-          if (action) this.sim.emit(id, 'interacted', p.grant.account, action);
+          const door = this.sim.scene.nodes.get(id)?.transfer;
+          if (door && (!action || action === 'travel')) this.transition(p, door.key);
+          else if (action) this.sim.emit(id, 'interacted', p.grant.account, action);
           else this.sim.emit(id, 'interacted', p.grant.account);
         }
         break;
@@ -666,7 +681,10 @@ export class World {
       case Op.Travel: {
         const key = r.str(64);
         r.end();
-        if(/^pd_[a-f0-9-]{36}$/.test(key)&&p.can('server.travel')){p.travel({zone:key});break}
+        if (/^pd_[a-f0-9-]{36}$/.test(key) && p.can('server.travel')) {
+          p.travel({ zone: key });
+          break;
+        }
         check(p.can('server.travel') && this.content.publicExits.includes(key));
         this.transition(p, key);
         break;
@@ -697,8 +715,11 @@ export class World {
           Object.assign(a, q);
         }
       }
-      const grounded=settle(sim.zone,sim.scene,a,step)
-      if(grounded!==a){Object.assign(a,grounded);this.dirty.add(a.id)}
+      const grounded = settle(sim.zone, sim.scene, a, step);
+      if (grounded !== a) {
+        Object.assign(a, grounded);
+        this.dirty.add(a.id);
+      }
       if (input || old !== a.moving) this.dirty.add(a.id);
       p.triggers = sim.checkTriggers(p.grant.account, a, p.triggers);
     }

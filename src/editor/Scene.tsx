@@ -1,3 +1,4 @@
+import { support } from '../engine/surfaces';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
@@ -27,16 +28,18 @@ import { Field, Num, nameFor, type Props } from './fields';
 import type { EngineViewport } from '../engine/viewport';
 import { uniqueKey } from './Markers';
 import { endDrag, getDrag, readDrag, startDrag } from './dnd';
-import {
-  assetPickerItems,
-  groupFromId,
-  ResourcePicker,
-  type PickerItem,
-} from './ResourcePicker';
+import { assetPickerItems, groupFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
 import { attachScriptToEntity, baseName } from './vfs';
 
 const isFolder = (e: Entity) =>
-  !e.solid && !e.mesh && !e.spawn && !e.transfer && !e.light && !e.collider && !e.trigger && !e.scripts.length;
+  !e.solid &&
+  !e.mesh &&
+  !e.spawn &&
+  !e.transfer &&
+  !e.light &&
+  !e.collider &&
+  !e.trigger &&
+  !e.scripts.length;
 
 export function duplicateSelected(s: Session) {
   const e = s.current;
@@ -314,9 +317,7 @@ export function Tree({
       <div key={id}>
         <div
           className={
-            'node ' +
-            (s.selected === id ? 'chosen ' : '') +
-            (dropId === id ? 'drop-target' : '')
+            'node ' + (s.selected === id ? 'chosen ' : '') + (dropId === id ? 'drop-target' : '')
           }
           style={{ paddingLeft: depth * 13 }}
           draggable={canEdit && !isRenaming}
@@ -379,9 +380,7 @@ export function Tree({
                 view.focus();
               }}
               title={
-                e.name +
-                (parentName ? ' (in ' + parentName + ')' : '') +
-                ' · Double-click to focus'
+                e.name + (parentName ? ' (in ' + parentName + ')' : '') + ' · Double-click to focus'
               }
             >
               {renderIcon(e, hasChildren)}
@@ -835,7 +834,10 @@ export function Inspector({
     }
   }, [s.zone, s.zone.rpg, s.zone.metadata.project, s.zone.libraryRefs, zoneLibs]);
   useEffect(() => {
-    storage.list().then(setZones).catch(() => {});
+    storage
+      .list()
+      .then(setZones)
+      .catch(() => {});
   }, [s.zone.id, s.saved]);
   const e = s.current;
   if (!e)
@@ -859,10 +861,10 @@ export function Inspector({
     tryEdit(() => s.edit({ transform: { ...t, [key]: value } }));
   const snapToGround = () => {
     const wp = s.scene.position(e.id);
-    const g = s.zone.terrain.sample(wp.x, wp.z);
-    if (!g) return;
+    const g = support(s.zone, s.scene, wp);
+    if (g === undefined) return;
     const m = s.scene.world.get(e.id)!.clone();
-    m.elements[13] = g.y;
+    m.elements[13] = g;
     if (e.parent) m.premultiply(s.scene.world.get(e.parent)!.clone().invert());
     tryEdit(() => s.edit({ transform: transform(m) }));
   };
@@ -982,12 +984,51 @@ export function Inspector({
         Snap to ground
       </button>
       <h3>Components</h3>
-      {e.solid ? <fieldset><legend>Structural box · top pivot</legend>
-      {(['width','height','depth'] as const).map(k=><Num key={k} label={k} min={0.02} max={1024} value={e.solid![k]} set={v=>tryEdit(()=>s.edit({solid:{...e.solid!,[k]:v}}))}/>)}
-      <label>Finish<input type="color" value={e.solid.color} onChange={ev=>tryEdit(()=>s.edit({solid:{...e.solid!,color:ev.target.value}}))}/></label>
-      <label><input type="checkbox" checked={!!e.solid.hidden} onChange={ev=>tryEdit(()=>s.edit({solid:{...e.solid!,hidden:ev.target.checked}}))}/>Collision only</label>
-      <button onClick={()=>tryEdit(()=>s.edit({solid:undefined}))}>Remove box</button></fieldset>:
-      <button onClick={()=>tryEdit(()=>s.edit({solid:{width:4,height:0.25,depth:4,color:'#998774'}}))}><Plus/>Walkable box</button>}
+      {e.solid ? (
+        <fieldset>
+          <legend>Structural box · top pivot</legend>
+          {(['width', 'height', 'depth'] as const).map((k) => (
+            <Num
+              key={k}
+              label={k}
+              min={0.02}
+              max={1024}
+              value={e.solid![k]}
+              set={(v) => tryEdit(() => s.edit({ solid: { ...e.solid!, [k]: v } }))}
+            />
+          ))}
+          <label>
+            Finish
+            <input
+              type="color"
+              value={e.solid.color}
+              onChange={(ev) =>
+                tryEdit(() => s.edit({ solid: { ...e.solid!, color: ev.target.value } }))
+              }
+            />
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={!!e.solid.hidden}
+              onChange={(ev) =>
+                tryEdit(() => s.edit({ solid: { ...e.solid!, hidden: ev.target.checked } }))
+              }
+            />
+            Collision only
+          </label>
+          <button onClick={() => tryEdit(() => s.edit({ solid: undefined }))}>Remove box</button>
+        </fieldset>
+      ) : (
+        <button
+          onClick={() =>
+            tryEdit(() => s.edit({ solid: { width: 4, height: 0.25, depth: 4, color: '#998774' } }))
+          }
+        >
+          <Plus />
+          Walkable box
+        </button>
+      )}
       <ResourcePicker
         compact
         label="Mesh"
@@ -1098,11 +1139,16 @@ export function Inspector({
           />
           <ResourcePicker
             compact
-            label="Destination zone"
+            label="Destination location"
             value={e.transfer.zone}
             clearable={false}
             items={[
-              { id: s.zone.id, name: `${s.zone.name} (this zone)`, subtitle: s.zone.id, group: 'Current' },
+              {
+                id: s.zone.id,
+                name: `${s.zone.name} (this zone)`,
+                subtitle: s.zone.id,
+                group: 'Current',
+              },
               ...zones
                 .filter((item) => item.id !== s.zone.id)
                 .map((item) => ({
@@ -1114,6 +1160,14 @@ export function Inspector({
             ]}
             onChange={(next) => {
               if (next) tryEdit(() => s.edit({ transfer: { ...e.transfer!, zone: next } }));
+            }}
+          />
+          <Field
+            label="Location ID"
+            value={e.transfer.zone}
+            set={(value) => {
+              if (/^[a-zA-Z0-9_-]{1,128}$/.test(value.trim()))
+                tryEdit(() => s.edit({ transfer: { ...e.transfer!, zone: value.trim() } }));
             }}
           />
           <Field
@@ -1144,7 +1198,7 @@ export function Inspector({
               ]
                 .filter(Boolean)
                 .join(' · '),
-              group: arch.ai?.enabled ? arch.ai.role ?? 'AI' : 'Static',
+              group: arch.ai?.enabled ? (arch.ai.role ?? 'AI') : 'Static',
               badge: arch.ai?.enabled ? 'AI' : undefined,
             }))}
           onChange={(npc) => tryEdit(() => s.edit({ npc }))}
@@ -1154,7 +1208,9 @@ export function Inspector({
             {npcArchetype && (
               <small style={{ color: 'var(--muted)', flex: '1 1 auto' }}>
                 {[
-                  npcArchetype.class ? rpgCatalog?.classes[npcArchetype.class]?.name ?? npcArchetype.class : null,
+                  npcArchetype.class
+                    ? (rpgCatalog?.classes[npcArchetype.class]?.name ?? npcArchetype.class)
+                    : null,
                   npcArchetype.ai?.enabled ? `AI: ${npcArchetype.ai.role ?? 'enabled'}` : null,
                 ]
                   .filter(Boolean)
@@ -1249,11 +1305,7 @@ export function Inspector({
               key={tag}
               type="button"
               title={'Remove tag ' + tag}
-              onClick={() =>
-                tryEdit(() =>
-                  s.edit({ tags: (e.tags ?? []).filter((t) => t !== tag) }),
-                )
-              }
+              onClick={() => tryEdit(() => s.edit({ tags: (e.tags ?? []).filter((t) => t !== tag) }))}
             >
               {tag} ×
             </button>
@@ -1301,21 +1353,28 @@ export function Inspector({
               <X />
             </button>
           </div>
-          {(['curiosity', 'novelty', 'reward', 'gathering', 'comfort', 'danger', 'interaction', 'social'] as const).map(
-            (key) => (
-              <Num
-                key={key}
-                label={key}
-                value={e.affordances?.[key] ?? 0}
-                min={0}
-                max={1}
-                step={0.05}
-                set={(v) =>
-                  tryEdit(() => s.edit({ affordances: { ...e.affordances, [key]: v } }))
-                }
-              />
-            ),
-          )}
+          {(
+            [
+              'curiosity',
+              'novelty',
+              'reward',
+              'gathering',
+              'comfort',
+              'danger',
+              'interaction',
+              'social',
+            ] as const
+          ).map((key) => (
+            <Num
+              key={key}
+              label={key}
+              value={e.affordances?.[key] ?? 0}
+              min={0}
+              max={1}
+              step={0.05}
+              set={(v) => tryEdit(() => s.edit({ affordances: { ...e.affordances, [key]: v } }))}
+            />
+          ))}
         </div>
       )}
 
@@ -1399,9 +1458,7 @@ export function Inspector({
             value={e.ai.decisionCooldown ?? 1.6}
             min={0.2}
             step={0.1}
-            set={(decisionCooldown) =>
-              tryEdit(() => s.edit({ ai: { ...e.ai!, decisionCooldown } }))
-            }
+            set={(decisionCooldown) => tryEdit(() => s.edit({ ai: { ...e.ai!, decisionCooldown } }))}
           />
           <label>
             Conspicuous
@@ -1419,9 +1476,7 @@ export function Inspector({
               type="checkbox"
               checked={e.ai.useBuiltInLocomotion ?? true}
               onChange={(ev) =>
-                tryEdit(() =>
-                  s.edit({ ai: { ...e.ai!, useBuiltInLocomotion: ev.target.checked } }),
-                )
+                tryEdit(() => s.edit({ ai: { ...e.ai!, useBuiltInLocomotion: ev.target.checked } }))
               }
             />
           </label>

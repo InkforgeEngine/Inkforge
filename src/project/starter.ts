@@ -16,10 +16,10 @@ materials:
   - {id: copper, name: Copper, role: base, tint: '#bd652b', feather: short, blend: false, canHostCover: false, canContainResource: false, textures: {all: 'field.svg#1,1@3x2'}}
   - {id: water, name: Lagoon, role: base, opacity: translucent, tint: '#259eae', feather: none, blend: false, canHostCover: false, canContainResource: false, textures: {all: 'field.svg#0,1@3x2'}}
   - {id: lava, name: Ember, role: base, tint: '#eb531e', feather: none, blend: false, canHostCover: false, canContainResource: false, textures: {all: 'field.svg#0,1@3x2'}}`);
-  return surfaces
+  return surfaces;
 }
 export function starter() {
-  const surfaces=starterMaterials()
+  const surfaces = starterMaterials();
   const z = makeZone(
     'Amberwind Vale',
     { surfaces, images: {} },
@@ -247,7 +247,8 @@ export function oldMill() {
   z.entities = z.entities.filter(
     (e) =>
       keepNames.has(e.name) ||
-      (e.parent && z.entities.some((p) => p.id === e.parent && (p.name === 'Woodland' || p.name === 'Meadow'))),
+      (e.parent &&
+        z.entities.some((p) => p.id === e.parent && (p.name === 'Woodland' || p.name === 'Meadow'))),
   );
   const startNode = z.entities.find((e) => e.spawn === 'start');
   if (startNode) {

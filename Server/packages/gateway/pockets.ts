@@ -1,81 +1,210 @@
-import type {Database} from 'bun:sqlite'
-import {join,resolve} from 'node:path'
-import {mkdirSync,writeFileSync} from 'node:fs'
-import {accountName} from './access'
-import {check} from '@inkforge/shared/protocol'
-import {can,pocketRights,type Access,type PocketAccess,type WorldSpaceConfig} from '@inkforge/shared/permissions'
-import type {Deployment,ZoneConfig} from '@inkforge/shared/deployment'
-import {validatePocket} from '@inkforge/shared/pocket'
-import {decode,encode,makeDimension} from '../../../src/engine/world'
-import {starterMaterials} from '../../../src/project/starter'
+import type { Database } from 'bun:sqlite';
+import { join, resolve } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { accountName } from './access';
+import { check } from '@inkforge/shared/protocol';
+import {
+  can,
+  pocketRights,
+  type Access,
+  type PocketAccess,
+  type WorldSpaceConfig,
+} from '@inkforge/shared/permissions';
+import type { Deployment, ZoneConfig } from '@inkforge/shared/deployment';
+import { checkPocketStart, validatePocket } from '@inkforge/shared/pocket';
+import { decode, encode, makeDimension } from '../../../src/engine/world';
+import { starterMaterials } from '../../../src/project/starter';
 
-type RecordRow={id:string,name:string,owner:string,template:string,grants:string}
-export type PocketRequest={op:'list'}|{op:'create',template:string,name:string,collective?:string}|{op:'grant',id:string,account:string,rights:PocketAccess[]}
-export class Pockets{
- readonly templates
- readonly entries=new Map<string,ZoneConfig>()
- constructor(private db:Database,private config:Deployment,private data:string,private worlds:string){
- this.templates=config.pocketDimensions?.templates??{}
- for(const [key,t] of Object.entries(this.templates)){
- check(/^[a-z0-9_-]{1,48}$/.test(key)&&['interior','exterior','dungeon'].includes(t.preset)&&Number.isInteger(t.extent)&&t.extent>=16&&t.extent<=512&&Number.isInteger(t.maxOwned)&&t.maxOwned>0&&t.limits.entities>0&&t.limits.entities<=5000&&t.limits.scale>0&&t.limits.scale<=32,'Invalid pocket template '+key)
- }
- db.exec('CREATE TABLE IF NOT EXISTS pockets(realm TEXT,id TEXT PRIMARY KEY,name TEXT,owner TEXT,template TEXT,grants TEXT);CREATE INDEX IF NOT EXISTS pocket_owner ON pockets(realm,owner,template)')
- for(const row of db.query<RecordRow,[string]>('SELECT * FROM pockets WHERE realm=?').all(config.realm)){
- if(Object.hasOwn(this.templates,row.template))this.entries.set(row.id,this.describe(row))
- }
- }
- private describe(row:RecordRow):ZoneConfig{
- const t=this.templates[row.template],n=t.extent
- const space:WorldSpaceConfig={owner:row.owner,allowTerrain:t.preset==='exterior'&&!!t.allowTerrain,allowScripts:false,limits:{...t.limits,scripts:0},bounds:{min:{x:0,y:t.minY??-64,z:0},max:{x:n,y:t.maxY??128,z:n}},pocket:{name:row.name,template:row.template,collective:row.owner.startsWith('@')?row.owner.slice(1):undefined,grants:JSON.parse(row.grants),extent:n,sections:t.limits.sections??48,allowGeometry:t.allowGeometry??t.preset==='dungeon'}}
- return {id:row.id,file:resolve(this.data,'pocket-dimensions',row.id,'world.inkforge'),publicExits:['return'],space}
- }
- list(account:string,access:Access){
- const spaces=[]
- for(const [id,z] of this.entries){
- const space=z.space!,p=space.pocket!,rights=pocketRights(space,account,access)
- if(rights.length)spaces.push({id,name:p.name,owner:space.owner,rights,template:p.template,limits:space.limits,extent:p.extent,geometry:p.allowGeometry,terrain:space.allowTerrain,grants:rights.includes('manage')?p.grants:undefined})
- }
- const collectives=Object.keys(this.config.pocketDimensions?.collectives??{}).filter(key=>can(access,'collective.'+key+'.manage'))
- const templates=Object.entries(this.templates).filter(([,t])=>can(access,t.createPermission)&&(!t.collective||collectives.length)).map(([id,t])=>({id,name:t.name,extent:t.extent,preset:t.preset,collective:t.collective,maxOwned:t.maxOwned}))
- return {templates,collectives,spaces}
- }
- grant(account:string,access:Access,req:Extract<PocketRequest,{op:'grant'}>){
- const space=this.entries.get(req.id)?.space
- check(space&&pocketRights(space,account,access).includes('manage'),'Access denied')
- const user=accountName(req.account)
- check(this.db.query('SELECT 1 FROM accounts WHERE name=?').get(user),'Unknown account')
- check(Array.isArray(req.rights)&&req.rights.length<=4&&req.rights.every(r=>['edit','visit','publish','manage'].includes(r)),'Invalid grants')
- const grants={...space.pocket!.grants,[user]:[...new Set(req.rights)]}
- if(!req.rights.length)delete grants[user]
- check(Object.keys(grants).length<=128,'Collaborator limit reached')
- this.db.run('UPDATE pockets SET grants=? WHERE realm=? AND id=?',[JSON.stringify(grants),this.config.realm,req.id])
- space.pocket!.grants=grants
- return user
- }
- async create(account:string,access:Access,req:Extract<PocketRequest,{op:'create'}>,refresh:()=>Access){
- const key=req.template,t=this.templates[key]
- check(Object.hasOwn(this.templates,key)&&can(access,t.createPermission),'Access denied')
- check(typeof req.name==='string'&&req.name.trim().length>0&&req.name.length<=64,'Invalid name')
- const collective=req.collective
- const eligible=(a:Access)=>can(a,t.createPermission)&&(!t.collective||!!collective&&Object.hasOwn(this.config.pocketDimensions?.collectives??{},collective)&&can(a,'collective.'+collective+'.manage'))
- check(eligible(access),'Access denied')
- const row={id:'pd_'+crypto.randomUUID(),name:req.name.trim(),owner:t.collective?'@'+collective:account,template:key,grants:'{}'}
- const available=()=>check((this.db.query('SELECT count(*) n FROM pockets WHERE realm=? AND owner=? AND template=?').get(this.config.realm,row.owner,key) as {n:number}).n<t.maxOwned,'Ownership limit reached')
- available()
- const zone=t.source?await decode(Bun.file(resolve(this.worlds,t.source))):makeDimension(row.name,{surfaces:starterMaterials(),images:{}},t.preset,t.extent)
- check(zone.dimension===t.preset,'Source preset mismatch')
- const config=this.describe(row)
- zone.id=row.id;zone.name=row.name;zone.metadata={};zone.transitions={return:{zone:this.config.start,spawn:'start'}}
- validatePocket(zone,config.space!)
- const bytes=new Uint8Array(await encode(zone).arrayBuffer())
- this.db.transaction(()=>{
- check(eligible(refresh()),'Access denied')
- available()
- mkdirSync(join(config.file,'..'),{recursive:true})
- writeFileSync(config.file,bytes,{flag:'wx'})
- this.db.run('INSERT INTO pockets VALUES (?,?,?,?,?,?)',[this.config.realm,row.id,row.name,row.owner,key,row.grants])
- }).immediate()
- this.entries.set(row.id,config)
- return config
- }
+type RecordRow = { id: string; name: string; owner: string; template: string; grants: string };
+export type PocketRequest =
+  | { op: 'list' }
+  | { op: 'create'; template: string; name: string; collective?: string }
+  | { op: 'grant'; id: string; account: string; rights: PocketAccess[] };
+export class Pockets {
+  readonly templates;
+  readonly entries = new Map<string, ZoneConfig>();
+  constructor(
+    private db: Database,
+    private config: Deployment,
+    private data: string,
+    private worlds: string,
+  ) {
+    this.templates = config.pocketDimensions?.templates ?? {};
+    for (const [key, t] of Object.entries(this.templates)) {
+      check(
+        /^[a-z0-9_-]{1,48}$/.test(key) &&
+          ['interior', 'exterior', 'dungeon'].includes(t.preset) &&
+          Number.isInteger(t.extent) &&
+          t.extent >= 16 &&
+          t.extent <= 512 &&
+          Number.isInteger(t.maxOwned) &&
+          t.maxOwned > 0 &&
+          t.limits.entities > 0 &&
+          t.limits.entities <= 5000 &&
+          t.limits.scale > 0 &&
+          t.limits.scale <= 32,
+        'Invalid pocket template ' + key,
+      );
+    }
+    db.exec(
+      'CREATE TABLE IF NOT EXISTS pockets(realm TEXT,id TEXT PRIMARY KEY,name TEXT,owner TEXT,template TEXT,grants TEXT);CREATE INDEX IF NOT EXISTS pocket_owner ON pockets(realm,owner,template)',
+    );
+    for (const row of db
+      .query<RecordRow, [string]>('SELECT * FROM pockets WHERE realm=?')
+      .all(config.realm)) {
+      if (Object.hasOwn(this.templates, row.template)) this.entries.set(row.id, this.describe(row));
+    }
+  }
+  private describe(row: RecordRow): ZoneConfig {
+    const t = this.templates[row.template],
+      n = t.extent;
+    const space: WorldSpaceConfig = {
+      owner: row.owner,
+      allowTerrain: t.preset === 'exterior' && !!t.allowTerrain,
+      allowScripts: false,
+      limits: { ...t.limits, scripts: 0 },
+      bounds: { min: { x: 0, y: t.minY ?? -64, z: 0 }, max: { x: n, y: t.maxY ?? 128, z: n } },
+      pocket: {
+        name: row.name,
+        template: row.template,
+        collective: row.owner.startsWith('@') ? row.owner.slice(1) : undefined,
+        grants: JSON.parse(row.grants),
+        extent: n,
+        sections: t.limits.sections ?? 48,
+        allowGeometry: t.allowGeometry ?? t.preset === 'dungeon',
+      },
+    };
+    return {
+      id: row.id,
+      file: resolve(this.data, 'pocket-dimensions', row.id, 'world.inkforge'),
+      publicExits: ['return'],
+      space,
+    };
+  }
+  list(account: string, access: Access) {
+    const spaces = [];
+    for (const [id, z] of this.entries) {
+      const space = z.space!,
+        p = space.pocket!,
+        rights = pocketRights(space, account, access);
+      if (rights.length)
+        spaces.push({
+          id,
+          name: p.name,
+          owner: space.owner,
+          rights,
+          template: p.template,
+          limits: space.limits,
+          extent: p.extent,
+          geometry: p.allowGeometry,
+          terrain: space.allowTerrain,
+          grants: rights.includes('manage') ? p.grants : undefined,
+        });
+    }
+    const collectives = Object.keys(this.config.pocketDimensions?.collectives ?? {}).filter((key) =>
+      can(access, 'collective.' + key + '.manage'),
+    );
+    const templates = Object.entries(this.templates)
+      .filter(([, t]) => can(access, t.createPermission) && (!t.collective || collectives.length))
+      .map(([id, t]) => ({
+        id,
+        name: t.name,
+        extent: t.extent,
+        preset: t.preset,
+        collective: t.collective,
+        maxOwned: t.maxOwned,
+      }));
+    return { templates, collectives, spaces };
+  }
+  grant(account: string, access: Access, req: Extract<PocketRequest, { op: 'grant' }>) {
+    const space = this.entries.get(req.id)?.space;
+    check(space && pocketRights(space, account, access).includes('manage'), 'Access denied');
+    const user = accountName(req.account);
+    check(this.db.query('SELECT 1 FROM accounts WHERE name=?').get(user), 'Unknown account');
+    check(
+      Array.isArray(req.rights) &&
+        req.rights.length <= 4 &&
+        req.rights.every((r) => ['edit', 'visit', 'publish', 'manage'].includes(r)),
+      'Invalid grants',
+    );
+    const grants = { ...space.pocket!.grants, [user]: [...new Set(req.rights)] };
+    if (!req.rights.length) delete grants[user];
+    check(Object.keys(grants).length <= 128, 'Collaborator limit reached');
+    this.db.run('UPDATE pockets SET grants=? WHERE realm=? AND id=?', [
+      JSON.stringify(grants),
+      this.config.realm,
+      req.id,
+    ]);
+    space.pocket!.grants = grants;
+    return user;
+  }
+  async create(
+    account: string,
+    access: Access,
+    req: Extract<PocketRequest, { op: 'create' }>,
+    refresh: () => Access,
+  ) {
+    const key = req.template,
+      t = this.templates[key];
+    check(Object.hasOwn(this.templates, key) && can(access, t.createPermission), 'Access denied');
+    check(
+      typeof req.name === 'string' && req.name.trim().length > 0 && req.name.length <= 64,
+      'Invalid name',
+    );
+    const collective = req.collective;
+    const eligible = (a: Access) =>
+      can(a, t.createPermission) &&
+      (!t.collective ||
+        (!!collective &&
+          Object.hasOwn(this.config.pocketDimensions?.collectives ?? {}, collective) &&
+          can(a, 'collective.' + collective + '.manage')));
+    check(eligible(access), 'Access denied');
+    const row = {
+      id: 'pd_' + crypto.randomUUID(),
+      name: req.name.trim(),
+      owner: t.collective ? '@' + collective : account,
+      template: key,
+      grants: '{}',
+    };
+    const available = () =>
+      check(
+        (
+          this.db
+            .query('SELECT count(*) n FROM pockets WHERE realm=? AND owner=? AND template=?')
+            .get(this.config.realm, row.owner, key) as { n: number }
+        ).n < t.maxOwned,
+        'Ownership limit reached',
+      );
+    available();
+    const zone = t.source
+      ? await decode(Bun.file(resolve(this.worlds, t.source)))
+      : makeDimension(row.name, { surfaces: starterMaterials(), images: {} }, t.preset, t.extent);
+    check(zone.dimension === t.preset, 'Source preset mismatch');
+    const config = this.describe(row);
+    zone.id = row.id;
+    zone.name = row.name;
+    zone.metadata = {};
+    zone.transitions = { return: { zone: this.config.start, spawn: 'start' } };
+    validatePocket(zone, config.space!);
+    checkPocketStart(zone);
+    const bytes = new Uint8Array(await encode(zone).arrayBuffer());
+    this.db
+      .transaction(() => {
+        check(eligible(refresh()), 'Access denied');
+        available();
+        mkdirSync(join(config.file, '..'), { recursive: true });
+        writeFileSync(config.file, bytes, { flag: 'wx' });
+        this.db.run('INSERT INTO pockets VALUES (?,?,?,?,?,?)', [
+          this.config.realm,
+          row.id,
+          row.name,
+          row.owner,
+          key,
+          row.grants,
+        ]);
+      })
+      .immediate();
+    this.entries.set(row.id, config);
+    return config;
+  }
 }

@@ -41,21 +41,20 @@ export class ControlLink {
         return;
       }
       if (Number.isSafeInteger(callId) && action) {
-        void Promise.resolve(onAction(action))
-          .then(
-            (res) => {
-              if (this.ws.readyState === 1) this.ws.send(JSON.stringify({ replyId: callId, result: res }));
-            },
-            (err) => {
-              if (this.ws.readyState === 1)
-                this.ws.send(
-                  JSON.stringify({
-                    replyId: callId,
-                    result: { ok: false, error: (err as Error).message, diagnostics: [] },
-                  }),
-                );
-            },
-          );
+        void Promise.resolve(onAction(action)).then(
+          (res) => {
+            if (this.ws.readyState === 1) this.ws.send(JSON.stringify({ replyId: callId, result: res }));
+          },
+          (err) => {
+            if (this.ws.readyState === 1)
+              this.ws.send(
+                JSON.stringify({
+                  replyId: callId,
+                  result: { ok: false, error: (err as Error).message, diagnostics: [] },
+                }),
+              );
+          },
+        );
         return;
       }
       const p = this.pending.get(id);
@@ -65,12 +64,12 @@ export class ControlLink {
       else p.resolve(result);
     };
   }
-  async ready(zones: string[],capacity?:number) {
+  async ready(zones: string[], capacity?: number) {
     await new Promise<void>((resolve, reject) => {
       this.ws.onopen = () => resolve();
       this.ws.onerror = () => reject(Error('Registration failed'));
     });
-    await this.call({ op: 'ready', version, zones,capacity });
+    await this.call({ op: 'ready', version, zones, capacity });
     this.last = performance.now();
     this.pulse = setInterval(() => {
       if (!this.live) {
@@ -99,11 +98,14 @@ export class ControlLink {
     return new Promise<Result>((resolve, reject) => {
       check(this.ws.readyState === 1 && this.pending.size < 4096);
       const id = ++this.serial;
-      const timeout = setTimeout(() => {
-        this.pending.delete(id);
-        reject(Error('Gateway timeout'));
-        this.ws.close();
-      }, command.op==='prepareTravel'?20000:5000);
+      const timeout = setTimeout(
+        () => {
+          this.pending.delete(id);
+          reject(Error('Gateway timeout'));
+          this.ws.close();
+        },
+        command.op === 'prepareTravel' ? 20000 : 5000,
+      );
       this.pending.set(id, {
         resolve: (v) => {
           clearTimeout(timeout);

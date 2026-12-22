@@ -1,11 +1,5 @@
 import type { Command } from './access';
-import {
-  canApplyEffect,
-  canHostCover,
-  canHostResource,
-  surfaceRole,
-  type Surface,
-} from './materials';
+import { canApplyEffect, canHostCover, canHostResource, surfaceRole, type Surface } from './materials';
 
 export type Point = { x: number; y: number; z: number };
 export type Grid = {

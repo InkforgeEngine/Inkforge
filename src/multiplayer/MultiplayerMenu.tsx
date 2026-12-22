@@ -1,3 +1,5 @@
+import { Dimensions } from './Dimensions';
+import { Box } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
@@ -22,7 +24,7 @@ import { RealmLogin } from './RealmLogin';
 import { ZonePanel, editZone } from './ZonePanel';
 import './menu.css';
 
-const tabs = { Travel: Compass, Zones: Map, Account: UserRound, Admin: Shield };
+const tabs = { Travel: Compass, Dimensions: Box, Zones: Map, Account: UserRound, Admin: Shield };
 type Tab = keyof typeof tabs;
 export function MultiplayerMenu({ s, view }: { s: Session; view: EngineViewport }) {
   const pause = useRef<HTMLDialogElement>(null);
@@ -245,6 +247,7 @@ export function MultiplayerMenu({ s, view }: { s: Session; view: EngineViewport 
                     )}
                   </>
                 )}
+                {current === 'Dimensions' && <Dimensions s={s} realm={realm} onDone={close} />}
                 {current === 'Zones' && <ZonePanel s={s} realm={realm} onDone={close} />}
                 {current === 'Account' && (
                   <>

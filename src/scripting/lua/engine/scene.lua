@@ -1052,6 +1052,7 @@ local function makeWorldApi(id, name, restricted)
         Find = function(key) return ref(host("find", id, key)) end,
         Create = function(label, x, y, z) return ref(host("create", id, label, x, y, z)) end,
         Nearby = function(x, z, r) return host("near", id, x, z, r) end,
+        Support = function(x,y,z) return host("support", id, x,y,z) end,
         Terrain = function(x, z) return host("terrain", id, x, z) end,
         Resource = function(key) return host("resource", id, key) end,
         Zone = function() return host("zone", id) end,

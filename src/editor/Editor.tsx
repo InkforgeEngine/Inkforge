@@ -1,7 +1,8 @@
 import { RpgEditor } from './RpgEditor';
 import { useEffect, useRef, useState } from 'react';
 import {
-  Boxes, Box,
+  Boxes,
+  Box,
   Swords,
   Cloud,
   Code2,
@@ -37,7 +38,8 @@ const tools: Record<Shelf, typeof Layers3> = {
   Library: Boxes,
   Lua: Code2,
   RPG: Swords,
-  Zone: Globe2, Dimensions:Box,
+  Zone: Globe2,
+  Dimensions: Box,
 };
 
 const clampVal = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
@@ -91,7 +93,12 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector('dialog[open]')) return;
       if ((e.target as HTMLElement).closest('input,textarea,select,[contenteditable=true]')) return;
-      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyD' && s.current && s.access.can('editor.entities')) {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.code === 'KeyD' &&
+        s.current &&
+        s.access.can('editor.entities')
+      ) {
         e.preventDefault();
         try {
           duplicateSelected(s);
@@ -244,7 +251,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
         <button
           className="zone-name"
           onClick={() => {
-            s.shelf = z.dimension?'Dimensions':'Zone';
+            s.shelf = z.dimension ? 'Dimensions' : 'Zone';
             s.notify();
           }}
         >
@@ -322,6 +329,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
 
       <nav aria-label="Workspace">
         {(Object.keys(tools) as Shelf[]).map((k) => {
+          if (ra?.space?.pocket && ['Zone', 'RPG', 'Lua'].includes(k)) return null;
           const Icon = tools[k];
           const hasDrafts = k === 'Lua' && s.drafts.size > 0;
           const isSelected =
@@ -339,7 +347,11 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
                     (!!ra &&
                       (!ra.permissions.edit || !ra.permissions['scripts.server'] || !!ra.space)))) ||
                 (k === 'Lua' && !s.access.can('editor.scripts')) ||
-                (k==='Zone'&&!!ra?.space)||(k === 'Terrain' && (z.terrain.grid.empty||!s.access.can('editor.terrain')))
+                (k === 'Zone' && !!ra?.space) ||
+                (k === 'Terrain' &&
+                  (z.terrain.grid.empty ||
+                    ra?.space?.allowTerrain === false ||
+                    !s.access.can('editor.terrain')))
               }
               onClick={() => {
                 if (k === 'Library') {

@@ -1,4 +1,4 @@
-import {validateDungeon,type Dungeon} from './dungeon'
+import { validateDungeon, type Dungeon } from './dungeon';
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import { key, type Point } from './terrain';
 import type { EntityAffordances, NpcAiSpec, NpcTraitBiases, NpcTraits } from './ai/types';
@@ -33,8 +33,8 @@ export interface Entity {
   /** Projected interaction target, even if only a private behaviour is attached. */
   interactive?: boolean;
   interactions?: InteractionAction[];
-  dungeon?:Dungeon;
-  solid?: {width:number; height:number; depth:number; color:string; hidden?:boolean};
+  dungeon?: Dungeon;
+  solid?: { width: number; height: number; depth: number; color: string; hidden?: boolean };
   collider?: number;
   trigger?: number;
   light?: string;
@@ -160,11 +160,18 @@ export class SceneData {
   }
   refresh(id: string) {
     const e = this.nodes.get(id)!;
-    if(e.dungeon){validateDungeon(e.dungeon);this.solidRevision++}
-    if(e.solid){
-      const {width,height,depth,color}=e.solid;
-      if(![width,height,depth].every(n=>Number.isFinite(n)&&n>=0.02&&n<=1024)||!/^#[0-9a-f]{6}$/i.test(color)) throw Error("Invalid structural solid")
-      this.solidRevision++
+    if (e.dungeon) {
+      validateDungeon(e.dungeon);
+      this.solidRevision++;
+    }
+    if (e.solid) {
+      const { width, height, depth, color } = e.solid;
+      if (
+        ![width, height, depth].every((n) => Number.isFinite(n) && n >= 0.02 && n <= 1024) ||
+        !/^#[0-9a-f]{6}$/i.test(color)
+      )
+        throw Error('Invalid structural solid');
+      this.solidRevision++;
     }
     const m = matrix(e.transform);
     if (e.parent) m.premultiply(this.world.get(e.parent)!);

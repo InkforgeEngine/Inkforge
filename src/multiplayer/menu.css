@@ -275,3 +275,41 @@
     display: none;
   }
 }
+
+.realm .pocket-list,
+.pocket-list > section,
+.pocket-list details[open] {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.realm .pocket-list .destination {
+  text-align: left;
+  text-transform: none;
+  width: 100%;
+}
+.realm .pocket-list small {
+  display: block;
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.realm .pocket-list > section + section {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.pocket-list details input[type='checkbox'] {
+  width: auto;
+  accent-color: var(--gold);
+}
+.pocket-list details summary {
+  cursor: pointer;
+  color: var(--gold);
+}
+.pocket-list details > * {
+  margin-top: 8px;
+}
+.realm .online-tabs button {
+  padding-inline: 9px;
+}

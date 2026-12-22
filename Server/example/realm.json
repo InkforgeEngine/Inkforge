@@ -5,9 +5,19 @@
   "database": "accounts.sqlite",
   "start": "amberwind",
   "registration": true,
+  "pocketDimensions": {
+    "templates": {
+      "cottage": {
+        "name": "Personal Cottage", "preset": "interior", "extent": 32,
+        "createPermission": "space.create.cottage", "maxOwned": 1,
+        "limits": { "entities": 250, "scale": 4, "scripts": 0, "maxAssetBytes": 2097152 }
+      }
+    }
+  },
   "nodes": [
     {
       "id": "west",
+      "pocketHost": { "capacity": 8, "idleSeconds": 90 },
       "host": "127.0.0.1",
       "port": 7311,
       "endpoint": "http://127.0.0.1:7311",

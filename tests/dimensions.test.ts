@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { entity, SceneData } from '../src/engine/scene';
+import { entity, instantiate, SceneData } from '../src/engine/scene';
 import { support, clearSight, settle } from '../src/engine/surfaces';
 import { advance, detour } from '../src/engine/movement';
 import { encode, decode, makeZone, makeDimension } from '../src/engine/world';
@@ -69,4 +69,18 @@ test('seeded dungeon joins and rising branches survive publication', async () =>
   expect(advance(z, s, turn, 0, 16).z).toBeCloseTo(48);
   expect(advance(z, s, a, -10, 0).x).toBeGreaterThan(26);
   expect(support(zone, new SceneData(zone.entities), a)).toBeCloseTo(0);
+});
+
+test('prefab stair kit leads to overlapping upper landing', async () => {
+  const zone = makeDimension('Guildhall', library, 'interior');
+  zone.entities.push(
+    ...instantiate(zone.prefabs.structure_stairs, { x: 32, z: 32 }, 'structure_stairs'),
+    ...instantiate(zone.prefabs.structure_floor, { x: 32, z: 42, y: 4 }, 'structure_floor'),
+  );
+  const restored = await decode(encode(zone)),
+    s = new SceneData(restored.entities);
+  const top = advance(restored, s, { x: 32, y: 0, z: 31 }, 0, 11);
+  expect(top.z).toBeCloseTo(42);
+  expect(top.y).toBeCloseTo(4);
+  expect(support(restored, s, { x: 32, y: 0, z: 42 })).toBeCloseTo(0);
 });

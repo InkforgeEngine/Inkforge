@@ -1,7 +1,7 @@
 .editor {
   --bar: 52px;
   --foot: 32px;
-  --rail: 64px;
+  --rail: 78px;
   --left-w: 260px;
   --right-w: 280px;
   --dock-h: 215px;
@@ -85,7 +85,9 @@
   border-radius: 6px;
   background: #101923ed;
   border: 1px solid currentColor;
-  transition: box-shadow 0.12s, background 0.12s;
+  transition:
+    box-shadow 0.12s,
+    background 0.12s;
 }
 .world-markers .landmark span:hover {
   background: #192838;
@@ -817,7 +819,9 @@
 }
 .editor .dock-diag {
   color: var(--gold);
-  font: 11px Consolas, monospace;
+  font:
+    11px Consolas,
+    monospace;
 }
 .editor .dock-console pre {
   flex: 1;
@@ -825,7 +829,9 @@
   padding: 8px 10px;
   overflow: auto;
   background: #111318;
-  font: 12px/1.55 Consolas, monospace;
+  font:
+    12px/1.55 Consolas,
+    monospace;
   white-space: pre-wrap;
 }
 

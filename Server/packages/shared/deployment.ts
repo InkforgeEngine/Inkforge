@@ -20,15 +20,24 @@ export type NodeConfig = {
   remoteKeyEnv?: string;
   zones: ZoneConfig[];
   spaces?: ZoneConfig[];
-  pocketHost?:{capacity:number;idleSeconds:number};
+  pocketHost?: { capacity: number; idleSeconds: number };
 };
-export type PocketTemplate={
- name:string;preset:import('../../../src/engine/world').Preset;extent:number;createPermission:string
- source?:string;collective?:boolean;maxOwned:number;allowTerrain?:boolean;allowGeometry?:boolean
- limits:WorldSpaceConfig['limits']&{sections?:number}; minY?:number;maxY?:number
-}
+export type PocketTemplate = {
+  name: string;
+  preset: import('../../../src/engine/world').Preset;
+  extent: number;
+  createPermission: string;
+  source?: string;
+  collective?: boolean;
+  maxOwned: number;
+  allowTerrain?: boolean;
+  allowGeometry?: boolean;
+  limits: WorldSpaceConfig['limits'] & { sections?: number };
+  minY?: number;
+  maxY?: number;
+};
 export type Deployment = {
-  pocketDimensions?:{collectives?:Record<string,string>;templates:Record<string,PocketTemplate>};
+  pocketDimensions?: { collectives?: Record<string, string>; templates: Record<string, PocketTemplate> };
   realm: string;
   host: string;
   port: number;
@@ -55,8 +64,8 @@ export type AuthorGrant = {
 export type AccessUpdate = { lease: string; access: Access | null };
 export type WorldStatEntry = { players: number; editors: number; dirty: boolean };
 export type Command =
-  | {op:'prepareTravel';lease:string;zone:string}
-  | { op: 'ready'; capacity?:number; version: number; zones: string[] }
+  | { op: 'prepareTravel'; lease: string; zone: string }
+  | { op: 'ready'; capacity?: number; version: number; zones: string[] }
   | { op: 'pulse' }
   | { op: 'claim'; ticket: string }
   | { op: 'claimAuthor'; ticket: string }
@@ -70,8 +79,15 @@ export type Command =
   | { op: 'worldSaved'; zone: string; revision: number; authoredHash: string }
   | { op: 'worldStats'; stats: Record<string, WorldStatEntry> };
 export type NodeAction =
- |{op:'mountPocket';config:ZoneConfig;state:WorldStatus;revision:number;endsAt?:number;reason?:string}
- |{op:'unmountPocket';zone:string}
+  | {
+      op: 'mountPocket';
+      config: ZoneConfig;
+      state: WorldStatus;
+      revision: number;
+      endsAt?: number;
+      reason?: string;
+    }
+  | { op: 'unmountPocket'; zone: string }
   | { op: 'announce'; zone: string; message: string; state?: WorldStatus; remainingSeconds?: number }
   | { op: 'enterMaintenance'; zone: string; reason: string }
   | { op: 'bringOnline'; zone: string }
@@ -122,7 +138,7 @@ export function origin(host: string, port: number) {
   return 'http://' + (host === '0.0.0.0' ? '127.0.0.1' : host) + ':' + port;
 }
 
-export function expandLocations(node:NodeConfig){
- node.zones=[...(node.zones??[]),...node.spaces??[]]
- delete node.spaces
+export function expandLocations(node: NodeConfig) {
+  node.zones = [...(node.zones ?? []), ...(node.spaces ?? [])];
+  delete node.spaces;
 }

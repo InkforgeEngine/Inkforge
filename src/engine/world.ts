@@ -1,4 +1,4 @@
-import {generateDungeon} from './dungeon'
+import { generateDungeon } from './dungeon';
 import { parseCatalog } from './gameplay/catalog';
 import { librariesFor, rememberLibraries } from './gameplay/library';
 import { Terrain, defaults, type Point, type Grid, HOLE } from './terrain';
@@ -17,27 +17,67 @@ export type Environment = {
   sun: number;
   water: number;
   waterColor: string;
+  lantern?: number;
 };
-export type Preset='interior'|'exterior'|'dungeon'
-export function makeDimension(name:string,library:Library,preset:Preset,extent=64){
- const grid={...defaults,width:extent,depth:extent,empty:preset!=='exterior'}
- const z=makeZone(name,library,grid,settings,grid.empty?new Terrain(grid):undefined)
- z.dimension=preset
- if(grid.empty){
- Object.assign(z.environment,{sky:'#1a1920',fog:'#292635',ambient:2.4,sun:1.1})
- z.camera={distance:5,pitch:16,yaw:0,min:1,max:24}
- if(preset==='dungeon'){
- const cave=entity('Passages');cave.dungeon=generateDungeon(extent);z.entities.push(cave)
- return z
- }
- const floor=entity('Foundation',z.spawns.start)
- floor.solid={width:extent,depth:extent,height:.25,color:'#857869'}
- z.entities.push(floor)
- }
- return z
+export type Preset = 'interior' | 'exterior' | 'dungeon';
+export function makeDimension(name: string, library: Library, preset: Preset, extent = 64) {
+  const grid = { ...defaults, width: extent, depth: extent, empty: preset !== 'exterior' };
+  const z = makeZone(name, library, grid, settings, grid.empty ? new Terrain(grid) : undefined);
+  z.dimension = preset;
+  // Kit roots use a floor-level pivot. Child solids retain their local orientation during placement.
+  function kit(key: string, name: string, pieces: Entity[]) {
+    const root = entity(name);
+    for (const piece of pieces) piece.parent = root.id;
+    z.prefabs['structure_' + key] = { name: 'Structure/' + name, nodes: [root, ...pieces] };
+  }
+  function slab(
+    name: string,
+    width: number,
+    height: number,
+    depth: number,
+    y: number,
+    z = 0,
+    pitch = 0,
+  ) {
+    return { ...entity(name, { y, z, pitch }), solid: { width, height, depth, color: '#84786e' } };
+  }
+  kit('floor', 'Floor 4 m', [slab('Floor', 4, 0.25, 4, 0)]);
+  kit('wall', 'Wall 4 m', [slab('Wall', 4, 4, 0.25, 4)]);
+  kit('ramp', 'Ramp 4 m rise', [
+    slab('Ramp', 3, 0.25, Math.sqrt(80), 2, 4, (-Math.atan(0.5) * 180) / Math.PI),
+  ]);
+  kit(
+    'stairs',
+    'Stairs 4 m rise',
+    Array.from({ length: 16 }, (_, i) =>
+      slab('Step ' + (i + 1), 3, 0.25, 0.5, (i + 1) * 0.25, i * 0.5 + 0.25),
+    ),
+  );
+  if (grid.empty) {
+    Object.assign(z.environment, { sky: '#1a1920', fog: '#292635', ambient: 2.4, sun: 1.1 });
+    z.camera = { distance: 5, pitch: 16, yaw: 0, min: 1, max: 24 };
+    if (preset === 'dungeon') {
+      Object.assign(z.environment, {
+        sky: '#080b11',
+        fog: '#080d15',
+        distance: 18,
+        ambient: 0.18,
+        sun: 0,
+        lantern: 13,
+      });
+      const cave = entity('Passages');
+      cave.dungeon = generateDungeon(extent);
+      z.entities.push(cave);
+      return z;
+    }
+    const floor = entity('Foundation', z.spawns.start);
+    floor.solid = { width: extent, depth: extent, height: 0.25, color: '#857869' };
+    z.entities.push(floor);
+  }
+  return z;
 }
 export interface Zone {
-  dimension?:Preset;
+  dimension?: Preset;
   /** Project YAML for items, powers, classes, NPCs and shared effects. */
   rpg?: string;
   /** Resource ids such as `project:vale`. Bodies are merged at simulation start, never copied back on save. */
@@ -110,7 +150,7 @@ export function makeZone(
 ): Zone {
   const x = terrain.width / 2,
     z = terrain.depth / 2,
-    y = terrain.sample(x, z)?.y??0;
+    y = terrain.sample(x, z)?.y ?? 0;
   const start = entity('start', { x, y, z });
   start.spawn = 'start';
   return {

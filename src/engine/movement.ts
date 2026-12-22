@@ -38,7 +38,7 @@ export function walk(
     const q = s.position(id),
       d = Math.hypot(x - q.x, z - q.z);
     if (
-      Math.abs(q.y - y) < 1.75 &&
+      (!s.solidRevision || Math.abs(q.y - y) < 1.75) &&
       d < radius * s.world.get(id)!.getMaxScaleOnAxis() + 0.28 &&
       d < Math.hypot(from.x - q.x, from.z - q.z)
     )

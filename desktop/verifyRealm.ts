@@ -17,16 +17,14 @@ export async function exerciseRealm(s: Session, realm: string, studio: boolean, 
   }
   async function click(text: string) {
     if (text === 'Online' || text === 'Multiplayer') {
-      document
-        .querySelector('canvas')!
-        .dispatchEvent(
-          new KeyboardEvent('keydown', {
-            key: 'Escape',
-            code: 'Escape',
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
+      document.querySelector('canvas')!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          code: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
       await wait('Game menu', () => document.querySelector('.game-menu[open]'));
     }
     const button = () =>
@@ -94,9 +92,33 @@ export async function exerciseRealm(s: Session, realm: string, studio: boolean, 
   await login('Sign in', 'harbor');
   s.remote!.character();
   await wait('Persistent power', () => s.remote?.sheet?.powers.lore?.includes('earned'));
+  await click('Online');
+  await click('Dimensions');
+  const template = () =>
+    document.querySelector<HTMLButtonElement>('.realm[open] .pocket-list button.destination');
+  await wait('Cavern template', template);
+  template()!.click();
+  const field = () =>
+    document.querySelector<HTMLInputElement>('.realm[open] .pocket-list input[maxlength="64"]');
+  await wait('Dimension name', field);
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field(), 'Grotto');
+  field()!.dispatchEvent(new Event('input', { bubbles: true }));
+  await click('Create dimension');
+  await click('Visit Grotto');
+  await wait(
+    'Dungeon transfer',
+    () => !s.loading && s.active.dimension === 'dungeon' && s.active.id.startsWith('pd_'),
+  );
+  const pocket = s.active.id;
+  await click('Online');
+  await click('return');
+  await wait('Return from dungeon', () => !s.loading && s.active.id === 'amberwind');
+  s.remote!.character();
+  await wait('Power after pocket', () => s.remote?.sheet?.powers.lore?.includes('earned'));
   await disconnect();
   return {
     name,
+    pocket,
     peer: true,
     signal: true,
     zones: ['amberwind', 'mill', 'harbor'],

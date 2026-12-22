@@ -1,4 +1,4 @@
-import {validatePocket} from './pocket'
+import { validatePocket } from './pocket';
 import { parseCatalog, validateBindings } from '../../../src/engine/gameplay/catalog';
 import type { Settings } from '../../../src/engine/generator';
 import { surfaceRole, type Library } from '../../../src/engine/materials';
@@ -38,7 +38,10 @@ export type WorldSummary = {
   editors: number;
   dirty: boolean;
   permissions: WorldPermissionSet;
-  space?: Pick<WorldSpaceConfig, 'owner' | 'collaborators' | 'allowTerrain' | 'allowScripts' | 'limits' | 'bounds'>;
+  space?: Pick<
+    WorldSpaceConfig,
+    'owner' | 'collaborators' | 'allowTerrain' | 'allowScripts' | 'limits' | 'bounds'
+  >;
 };
 
 export type MaintenanceRequest =
@@ -76,7 +79,8 @@ export type AuthorDelta =
   | {
       kind: 'field';
       field: 'rpg' | 'name' | 'environment' | 'generator' | 'camera' | 'libraryRefs';
-      value: Zone['name'] | Zone['environment'] | Zone['generator'] | Zone['camera'] | Zone['libraryRefs'];
+      value:
+        Zone['name'] | Zone['environment'] | Zone['generator'] | Zone['camera'] | Zone['libraryRefs'];
     }
   | {
       kind: 'prefabs';
@@ -221,7 +225,12 @@ export function applyTerrainPatch(terrain: Terrain, patch: TerrainCellPatch) {
     const buf = terrain.layerBuffer(layer);
     for (const [index, raw] of entries) {
       check(
-        Number.isInteger(index) && index >= 0 && index < buf.length && Number.isInteger(raw) && raw >= 0 && raw <= 65535,
+        Number.isInteger(index) &&
+          index >= 0 &&
+          index < buf.length &&
+          Number.isInteger(raw) &&
+          raw >= 0 &&
+          raw <= 65535,
         'Invalid terrain layer edit',
       );
       terrain.writeLayerRaw(layer, index, raw);
@@ -417,9 +426,15 @@ export async function applyAuthorDelta(
   options: ApplyDeltaOptions,
 ): Promise<{ zone: Zone; scene: SceneData }> {
   const { permissions: perms, space, resolveBlob } = options;
-  if(space?.pocket){
-    check(delta.kind==='entities'||delta.kind==='terrainStroke'||(delta.kind==='field'&&['camera','environment'].includes(delta.field)),'Operation disabled by pocket policy')
-    if(delta.kind==='entities'&&!space.pocket.allowGeometry)for(const e of delta.upsert??[])check(!e.dungeon,'Geometry disabled')
+  if (space?.pocket) {
+    check(
+      delta.kind === 'entities' ||
+        delta.kind === 'terrainStroke' ||
+        (delta.kind === 'field' && ['camera', 'environment'].includes(delta.field)),
+      'Operation disabled by pocket policy',
+    );
+    if (delta.kind === 'entities' && !space.pocket.allowGeometry)
+      for (const e of delta.upsert ?? []) check(!e.dungeon, 'Geometry disabled');
   }
   const unrestricted = perms['scripts.server'];
 
@@ -461,9 +476,13 @@ export async function applyAuthorDelta(
       for (const added of upsertMap.values()) next.push(added);
 
       // Validate through developer author mode for structure + SceneData integrity.
+      if (space?.pocket) check(next.length <= space.limits.entities, 'Pocket entity quota exceeded');
       const nextScene = new SceneData(next);
       validateLandmarks(zone, nextScene, prevEntities);
-      if (space) { enforceSpaceLimits(zone, nextScene, space); if(space.pocket)validatePocket({...zone,entities:next},space,nextScene) }
+      if (space) {
+        enforceSpaceLimits(zone, nextScene, space);
+        if (space.pocket) validatePocket({ ...zone, entities: next }, space, nextScene);
+      }
 
       const synced = { entities: next, spawns: zone.spawns, transitions: zone.transitions };
       syncLandmarks(synced, nextScene, prevEntities);
@@ -478,9 +497,16 @@ export async function applyAuthorDelta(
       check(!space || space.allowTerrain !== false, 'Terrain editing is disabled for this space');
       const terrain = zone.terrain.clone();
       applyTerrainPatch(terrain, delta.patch);
-      if(space?.pocket){
-        check(!terrain.grid.empty&&terrain.materials.every(i=>i<zone.library.surfaces.length||i===65535)&&[terrain.covers,terrain.resources,terrain.effects].every(b=>b.every(i=>i<=zone.library.surfaces.length)),'Invalid material')
-        validatePocket({...zone,terrain},space,scene)
+      if (space?.pocket) {
+        check(
+          !terrain.grid.empty &&
+            terrain.materials.every((i) => i < zone.library.surfaces.length || i === 65535) &&
+            [terrain.covers, terrain.resources, terrain.effects].every((b) =>
+              b.every((i) => i <= zone.library.surfaces.length),
+            ),
+          'Invalid material',
+        );
+        validatePocket({ ...zone, terrain }, space, scene);
       }
       return { zone: { ...zone, terrain }, scene };
     }
@@ -509,6 +535,7 @@ export async function applyAuthorDelta(
 
     case 'field': {
       check(perms.edit, 'Missing world edit permission');
+      if (space?.pocket) validatePocket({ ...zone, [delta.field]: delta.value }, space, scene);
       if (delta.field === 'rpg') {
         check(
           perms.scripts && unrestricted && !space,
@@ -519,7 +546,9 @@ export async function applyAuthorDelta(
         return { zone: { ...zone, rpg: delta.value as string }, scene };
       }
       if (delta.field === 'name') {
-        check(typeof delta.value === 'string' && delta.value.trim().length > 0 && delta.value.length <= 128);
+        check(
+          typeof delta.value === 'string' && delta.value.trim().length > 0 && delta.value.length <= 128,
+        );
         return { zone: { ...zone, name: delta.value.trim() }, scene };
       }
       if (delta.field === 'environment') {

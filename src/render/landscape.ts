@@ -105,8 +105,11 @@ export class Landscape {
     this.sun.intensity = e.sun;
     this.sun.target.position.copy(target);
     this.sun.position.copy(target).add(new T.Vector3(-36, 55, 23));
-    this.water.visible=this.sky.visible=!this.zone.terrain.grid.empty;
-    if(this.zone.terrain.grid.empty){this.scene.background=new T.Color(e.sky);return}
+    this.water.visible = this.sky.visible = !this.zone.terrain.grid.empty;
+    if (this.zone.terrain.grid.empty) {
+      this.scene.background = new T.Color(e.sky);
+      return;
+    }
     this.water.position.y = e.water;
     const u = this.water.material.uniforms;
     u.time.value = time;
@@ -137,7 +140,14 @@ export class Landscape {
         for (let i = Math.max(0, x - ring); i <= x + ring && i * chunk < width; i++) {
           if (Math.max(Math.abs(i - x), Math.abs(j - z)) !== ring || this.chunks.has(key(i, j)))
             continue;
-          const group = chunkMesh(t, i, j, this.zone.library, this.atlas.resolve, this.atlas.resolveBlend);
+          const group = chunkMesh(
+            t,
+            i,
+            j,
+            this.zone.library,
+            this.atlas.resolve,
+            this.atlas.resolveBlend,
+          );
           group.userData.coord = [i, j];
           this.scene.add(group);
           this.chunks.set(key(i, j), group);

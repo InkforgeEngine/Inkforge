@@ -37,7 +37,13 @@ import { SceneData, instantiate, type Entity, type Prefab } from './scene';
 import { authorEntities, type Operation } from './authoring';
 import { surfaceRole } from './materials';
 import { Stroke, type Brush, type Point } from './terrain';
-import { Simulation, type ActorVitalsEvent, type AudioEvent, type FeedbackEvent, type HudConfig } from './simulation';
+import {
+  Simulation,
+  type ActorVitalsEvent,
+  type AudioEvent,
+  type FeedbackEvent,
+  type HudConfig,
+} from './simulation';
 import type { EngineBridge } from '../scripting/runtime';
 import { getStdlibModules } from '../scripting/vfs';
 export type Shelf = 'Dimensions' | 'Scene' | 'Terrain' | 'Library' | 'Zone' | 'Lua' | 'RPG';
@@ -193,9 +199,21 @@ export class Session extends EventTarget {
   dialogue: DialogueView | null = null;
   journal: JournalView = [];
   journalOpen = false;
-  feedback: { id: number; text: string; kind?: string; x?: number; y?: number; z?: number; at: number }[] = [];
+  feedback: {
+    id: number;
+    text: string;
+    kind?: string;
+    x?: number;
+    y?: number;
+    z?: number;
+    at: number;
+  }[] = [];
   hudConfig: HudConfig = {};
-  projectWorld?: (x: number, y: number, z: number) => { x: number; y: number; visible: boolean } | undefined;
+  projectWorld?: (
+    x: number,
+    y: number,
+    z: number,
+  ) => { x: number; y: number; visible: boolean } | undefined;
   private feedbackSeq = 0;
   private feedbackTimers: ReturnType<typeof setTimeout>[] = [];
   get characterSheet(): Sheet | undefined {
@@ -216,18 +234,20 @@ export class Session extends EventTarget {
       [evt.poolId]: { current: evt.current, max: evt.max },
     });
     if (evt.kind === 'damage' && evt.amount > 0) {
-      const pos = evt.entityId && this.graph.nodes.has(evt.entityId)
-        ? this.graph.position(evt.entityId)
-        : undefined;
+      const pos =
+        evt.entityId && this.graph.nodes.has(evt.entityId)
+          ? this.graph.position(evt.entityId)
+          : undefined;
       this.handleFeedbackEvent({
         text: `-${Math.round(evt.amount)}`,
         kind: 'damage',
         ...(pos ? { x: pos.x, y: pos.y + 2.2, z: pos.z } : {}),
       });
     } else if (evt.kind === 'heal' && evt.amount > 0) {
-      const pos = evt.entityId && this.graph.nodes.has(evt.entityId)
-        ? this.graph.position(evt.entityId)
-        : undefined;
+      const pos =
+        evt.entityId && this.graph.nodes.has(evt.entityId)
+          ? this.graph.position(evt.entityId)
+          : undefined;
       this.handleFeedbackEvent({
         text: `+${Math.round(evt.amount)}`,
         kind: 'heal',
@@ -238,7 +258,15 @@ export class Session extends EventTarget {
   }
   handleFeedbackEvent(evt: FeedbackEvent) {
     const id = ++this.feedbackSeq;
-    const item = { id, text: evt.text, kind: evt.kind, x: evt.x, y: evt.y, z: evt.z, at: performance.now() };
+    const item = {
+      id,
+      text: evt.text,
+      kind: evt.kind,
+      x: evt.x,
+      y: evt.y,
+      z: evt.z,
+      at: performance.now(),
+    };
     this.feedback = [...this.feedback.slice(-24), item];
     const timer = setTimeout(() => {
       this.feedback = this.feedback.filter((f) => f.id !== id);
@@ -325,7 +353,9 @@ export class Session extends EventTarget {
         ? undefined
         : {
             ...(this.targetId ? { targetId: this.targetId } : {}),
-            ...(this.aimPoint ? { aim: { x: this.aimPoint.x, y: this.aimPoint.y, z: this.aimPoint.z } } : {}),
+            ...(this.aimPoint
+              ? { aim: { x: this.aimPoint.x, y: this.aimPoint.y, z: this.aimPoint.z } }
+              : {}),
             yaw: this.playerYaw,
           };
     try {
@@ -377,7 +407,12 @@ export class Session extends EventTarget {
   dispatchHotbarAction(actionId: string) {
     this.dispatchEvent(new CustomEvent('hotbarAction', { detail: actionId }));
     if (this.sim && this.sim.context.side !== 'client') {
-      this.sim.emit('__world__', 'hotbar_action', this.sim.context.localActorId ?? 'player:local', actionId);
+      this.sim.emit(
+        '__world__',
+        'hotbar_action',
+        this.sim.context.localActorId ?? 'player:local',
+        actionId,
+      );
     }
   }
   private localDoc: LocalPlayerDataDocument = loadCachedDocument();
@@ -502,6 +537,8 @@ export class Session extends EventTarget {
           if (this.remoteAuthor !== author) return;
           this.applyingRemote = true;
           try {
+            // A snapshot undo may not overwrite another editor's changes.
+            this.history = new History(this.access);
             this.zone = nextZone;
             this.scene = nextScene;
             this.notify();
@@ -679,8 +716,8 @@ export class Session extends EventTarget {
       hydrateLocalDocument(this.localDoc, zone.id, this.localData);
     }
     this.zone = zone;
-    if(zone.dimension)this.shelf='Dimensions'
-    else if(this.shelf==='Dimensions')this.shelf='Zone'
+    if (zone.dimension) this.shelf = 'Dimensions';
+    else if (this.shelf === 'Dimensions') this.shelf = 'Zone';
     this.scene = scene;
     this.selected = '';
     this.placement = undefined;
@@ -738,7 +775,11 @@ export class Session extends EventTarget {
       if (key === 'rpg') {
         this.emitRemoteDelta({ kind: 'field', field: 'rpg', value: sourceFor(this.zone) });
       } else if (key === 'libraryRefs') {
-        this.emitRemoteDelta({ kind: 'field', field: 'libraryRefs', value: cur as string[] | undefined });
+        this.emitRemoteDelta({
+          kind: 'field',
+          field: 'libraryRefs',
+          value: cur as string[] | undefined,
+        });
       } else if (key === 'name' || key === 'camera' || key === 'environment' || key === 'generator') {
         this.emitRemoteDelta({ kind: 'field', field: key, value: cur as Zone['name'] });
       } else if (key === 'transitions') {
@@ -865,7 +906,7 @@ export class Session extends EventTarget {
   at(p: Point) {
     const x = this.snap ? Math.round(p.x) : p.x,
       z = this.snap ? Math.round(p.z) : p.z;
-    return { x, z, y: this.zone.terrain.sample(x, z)?.y ?? p.y, yaw: this.rotation, scale: this.scale };
+    return { x, z, y: p.y, yaw: this.rotation, scale: this.scale };
   }
   place(p: Point) {
     if (!this.placement) return;
@@ -873,6 +914,7 @@ export class Session extends EventTarget {
     else this.add(instantiate(this.placement.prefab, this.at(p)));
   }
   paint(p: Point) {
+    if (this.zone.terrain.grid.empty || this.remoteAuthor?.space?.allowTerrain === false) return;
     this.access.edit('editor.terrain');
     this.stroke ??= new Stroke(this.zone.terrain, { ...this.brush }, this.zone.library.surfaces);
     this.stroke.move(p);
@@ -893,7 +935,14 @@ export class Session extends EventTarget {
   step(redo = false) {
     this.finish();
     const rpg = this.zone.rpg;
+    const prior = this.zone.entities;
     this.history.step(redo);
+    if (this.remoteAuthor && this.zone.entities !== prior) {
+      const before = new Map(prior.map((e) => [e.id, e]));
+      const upsert = this.zone.entities.filter((e) => before.get(e.id) !== e);
+      const remove = prior.filter((e) => !this.scene.nodes.has(e.id)).map((e) => e.id);
+      this.emitRemoteDelta({ kind: 'entities', upsert, remove });
+    }
     if (this.zone.rpg !== rpg)
       this.emitRemoteDelta({ kind: 'field', field: 'rpg', value: sourceFor(this.zone) });
     if (

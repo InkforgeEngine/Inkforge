@@ -1,19 +1,13 @@
-import {clearSight,settle} from '../surfaces'
+import { clearSight, settle } from '../surfaces';
 import { Vector3 } from 'three';
-import { advance,detour } from '../movement';
+import { advance, detour } from '../movement';
 import type { Entity, SceneData } from '../scene';
 import type { Zone } from '../world';
 import type { GameKeyStore } from '../gameplay/gameKeys';
 import type { PlayerDataStore } from '../gameplay/playerData';
 import { DialogueDirector, type DialogueAgentContext } from './dialogue';
 import { FactBag } from './factBag';
-import {
-  appraiseStimulus,
-  computeEmotionBaseline,
-  decayEmotion,
-  NpcMind,
-  rollNpcTraits,
-} from './mind';
+import { appraiseStimulus, computeEmotionBaseline, decayEmotion, NpcMind, rollNpcTraits } from './mind';
 import { SituationEvaluator } from './situations';
 import { StimulusBus, type EmitStimulusOptions } from './stimulusBus';
 import type {
@@ -262,7 +256,11 @@ export class AiSimulationManager {
       const entity = scene.nodes.get(entityId);
       const resolved = entity ? this.resolveEntityAi(entity) : undefined;
       if (!entity || !resolved) continue;
-      const agent = this.enableAgent(entity, { ...resolved, ...state.spec, enabled: true }, !!entity.ai?.enabled);
+      const agent = this.enableAgent(
+        entity,
+        { ...resolved, ...state.spec, enabled: true },
+        !!entity.ai?.enabled,
+      );
       if (state.traits) agent.traits = { ...state.traits };
       if (typeof state.hpRatio === 'number' && Number.isFinite(state.hpRatio)) {
         agent.hpRatio = Math.min(1, Math.max(0, state.hpRatio));
@@ -288,7 +286,7 @@ export class AiSimulationManager {
     const dx = to.x - from.x;
     const dz = to.z - from.z;
     const dist = Math.hypot(dx, dz);
-    if(!clearSight(this.host.getScene(),from,to,1.4))return false
+    if (!clearSight(this.host.getScene(), from, to, 1.4)) return false;
     const terrain = this.host.getZone().terrain;
     const steps = Math.min(16, Math.max(2, Math.ceil(dist / 2)));
     const eyeFromY = from.y + 1.4;
@@ -387,9 +385,10 @@ export class AiSimulationManager {
       bag.set('focus.actorId', focusActorId);
 
       const rels = pd.get(focusActorId, 'relationships', 'realm');
-      const relMap = rels && typeof rels === 'object' && !Array.isArray(rels)
-        ? (rels as Record<string, unknown>)
-        : {};
+      const relMap =
+        rels && typeof rels === 'object' && !Array.isArray(rels)
+          ? (rels as Record<string, unknown>)
+          : {};
       const relVal = typeof relMap[socialId] === 'number' ? (relMap[socialId] as number) : 0;
       const tier = classifyRelationshipTier(relVal);
       bag.set('social.relationship', relVal);
@@ -521,11 +520,15 @@ export class AiSimulationManager {
     agent.mind.prune();
   }
 
-  private routes=new WeakMap<NpcAgent,{until:number,path:Vec3[]}>()
+  private routes = new WeakMap<NpcAgent, { until: number; path: Vec3[] }>();
   private stepLocomotion(agent: NpcAgent, self: Entity, selfPos: Vec3, dt: number): void {
-    const graph=this.host.getScene()
-    const grounded=settle(this.host.getZone(),graph,selfPos,dt)
-    if(grounded!==selfPos&&!self.parent){Object.assign(self.transform,grounded);graph.refresh(self.id);selfPos=grounded}
+    const graph = this.host.getScene();
+    const grounded = settle(this.host.getZone(), graph, selfPos, dt);
+    if (grounded !== selfPos && !self.parent) {
+      Object.assign(self.transform, grounded);
+      graph.refresh(self.id);
+      selfPos = grounded;
+    }
     const action = agent.currentAction;
     if (!action || action.task === 'Idle') return;
     if ((agent.spec.useBuiltInLocomotion ?? true) === false) return;
@@ -538,19 +541,31 @@ export class AiSimulationManager {
     }
     if (!target) return;
 
-    const route = this.routes.get(agent)
-    if(scene.solidRevision && (!clearSight(scene,selfPos,target,1)||Math.abs(target.y-selfPos.y)>1.8)){
-      if(!route||route.until<this.simTime) this.routes.set(agent,{until:this.simTime+1.5,path:detour(zone,scene,selfPos,target)})
-      const path=this.routes.get(agent)!.path
-      while(path.length&&Math.hypot(path[0].x-selfPos.x,path[0].z-selfPos.z)<0.28)path.shift()
-      if(path.length)target=path[0]
-    }else this.routes.delete(agent)
+    const route = this.routes.get(agent);
+    if (
+      scene.solidRevision &&
+      (!clearSight(scene, selfPos, target, 1) || Math.abs(target.y - selfPos.y) > 1.8)
+    ) {
+      if (!route || route.until < this.simTime)
+        this.routes.set(agent, {
+          until: this.simTime + 1.5,
+          path: detour(zone, scene, selfPos, target),
+        });
+      const path = this.routes.get(agent)!.path;
+      while (path.length && Math.hypot(path[0].x - selfPos.x, path[0].z - selfPos.z) < 0.28)
+        path.shift();
+      if (path.length) target = path[0];
+    } else this.routes.delete(agent);
     const dx = target.x - selfPos.x;
     const dz = target.z - selfPos.z;
     const dist = Math.hypot(dx, dz);
     const stopDist = this.routes.get(agent)?.path.length ? 0 : action.targetEntityId ? 1.8 : 0.7;
 
-    if (dist <= stopDist && Math.abs(target.y-selfPos.y)<1.8 && clearSight(scene,selfPos,target,1)) {
+    if (
+      dist <= stopDist &&
+      Math.abs(target.y - selfPos.y) < 1.8 &&
+      clearSight(scene, selfPos, target, 1)
+    ) {
       if (action.task === 'ApproachEntity' || action.task === 'InteractEntity') {
         if (action.targetEntityId && scene.nodes.has(action.targetEntityId)) {
           this.host.onInteract(self.id, action.targetEntityId);
@@ -572,7 +587,7 @@ export class AiSimulationManager {
     }
 
     const speed = agent.spec.moveSpeed ?? DEFAULT_SPEC.moveSpeed;
-    if(!dist)return;
+    if (!dist) return;
     const stepLen = Math.min(dist, speed * dt);
     const next = advance(
       zone,
@@ -670,7 +685,15 @@ export class AiSimulationManager {
         traits: agent.traits,
         mind: agent.mind,
         buildFacts: (focusActorId, focusName, focusDistance, focusTags) =>
-          this.buildFactBag(agent, self, scene.position(self.id), focusActorId, focusName, focusDistance, focusTags),
+          this.buildFactBag(
+            agent,
+            self,
+            scene.position(self.id),
+            focusActorId,
+            focusName,
+            focusDistance,
+            focusTags,
+          ),
       });
     }
 
@@ -688,17 +711,19 @@ export class AiSimulationManager {
     );
   }
 
-  getAgentStateSnapshot(entityId: string): {
-    traits: NpcTraits;
-    emotion: NpcMind['emotion'];
-    hpRatio: number;
-    socialId: string;
-    task: NpcTaskKind | 'None';
-    actionLabel: string;
-    situations: string[];
-    nearbyThreats: number;
-    nearbyAllies: number;
-  } | undefined {
+  getAgentStateSnapshot(entityId: string):
+    | {
+        traits: NpcTraits;
+        emotion: NpcMind['emotion'];
+        hpRatio: number;
+        socialId: string;
+        task: NpcTaskKind | 'None';
+        actionLabel: string;
+        situations: string[];
+        nearbyThreats: number;
+        nearbyAllies: number;
+      }
+    | undefined {
     const agent = this.agents.get(entityId);
     const self = this.host.getScene().nodes.get(entityId);
     if (!agent || !self) return undefined;

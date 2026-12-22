@@ -1,3 +1,4 @@
+import { checkPocketStart } from '@inkforge/shared/pocket';
 import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ServerWebSocket } from 'bun';
@@ -129,7 +130,7 @@ export class AuthorRoom {
   }
 
   async putBlob(hash: string, bytes: Uint8Array<ArrayBuffer>, grant: AuthorGrant): Promise<void> {
-    if(grant.space?.pocket)throw Error('Pocket uploads disabled')
+    if (grant.space?.pocket) throw Error('Pocket uploads disabled');
     if (!grant.permissions.resources && !grant.permissions.edit) {
       throw Error('Access denied');
     }
@@ -234,9 +235,16 @@ export class AuthorRoom {
   }
 
   // Serialize writes and activation so an in-flight blob or save cannot race a reload.
+  private queued = 0;
+  get busy() {
+    return this.queued > 0;
+  }
   private operations = Promise.resolve();
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    const next = this.operations.then(fn);
+    this.queued++;
+    const next = this.operations.then(fn).finally(() => {
+      this.queued--;
+    });
     this.operations = next.then(
       () => {},
       () => {},
@@ -256,6 +264,7 @@ export class AuthorRoom {
     }
 
     await this.ensureLoaded();
+    if (!this.editors.has(ws) || ws.readyState !== 1) return;
     const grant = ws.data.grant;
 
     switch (msg.op) {
@@ -341,6 +350,7 @@ export class AuthorRoom {
           return;
         }
         try {
+          if (this.opts.config.space?.pocket) checkPocketStart(this.zone, this.scene);
           const blob = encode(this.zone);
           const bytes = new Uint8Array(await blob.arrayBuffer());
           const hash = await sha256(blob);

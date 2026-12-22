@@ -1,5 +1,5 @@
-import {Pockets,type PocketRequest} from './pockets'
-import {pocketRights} from '@inkforge/shared/permissions'
+import { Pockets, type PocketRequest } from './pockets';
+import { pocketRights } from '@inkforge/shared/permissions';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -13,11 +13,7 @@ import {
 } from '@inkforge/shared/permissions';
 import type { ServerWebSocket } from 'bun';
 import { check, version, type Route, type WorldStatus } from '@inkforge/shared/protocol';
-import type {
-  MaintenanceRequest,
-  WorldMaintenance,
-  WorldSummary,
-} from '@inkforge/shared/authoring';
+import type { MaintenanceRequest, WorldMaintenance, WorldSummary } from '@inkforge/shared/authoring';
 import {
   DEFAULT_SERVER_SETTINGS,
   createLogger,
@@ -43,7 +39,7 @@ export type NodeLink = ServerWebSocket<{ config: NodeConfig; ready: boolean; las
 export type NodeDispatch = (node: NodeLink, action: NodeAction) => Promise<NodeActionResult>;
 export type RealmOptions = {
   dataDir?: string;
-  worldsDir?:string;
+  worldsDir?: string;
   settings?: ServerSettings['gateway'];
   logger?: Logger;
   callNode?: NodeDispatch;
@@ -77,104 +73,167 @@ const COUNTDOWN_MILESTONES = [300, 180, 120, 60, 30, 15, 10, 5, 4, 3, 2, 1];
 export class Realm {
   private db: Database;
   readonly access: AccessStore;
-  readonly pockets:Pockets
-  async dimensions(session:string,req:PocketRequest){
-    const {account,access}=this.authenticated(session)
-    if(req.op==='create'){
-      const zone=await this.pockets.create(account,access,req,()=>this.authenticated(session).access)
-      this.zoneConfigs.set(zone.id,{nodeId:'',zone})
-      this.setLifecycle(zone.id,{state:'online',revision:1})
-    }else if(req.op==='grant'){
-      const user=this.pockets.grant(account,access,req)
-      this.syncPocketAccess(user,req.id)
-    }else check(req.op==='list')
-    const result=this.pockets.list(account,access)
-    return {...result,spaces:result.spaces.map(p=>({...p,state:this.getLifecycle(p.id).state,loaded:this.zones.has(p.id)}))}
+  readonly pockets: Pockets;
+  async dimensions(session: string, req: PocketRequest) {
+    const { account, access } = this.authenticated(session);
+    if (req.op === 'create') {
+      const zone = await this.pockets.create(
+        account,
+        access,
+        req,
+        () => this.authenticated(session).access,
+      );
+      this.zoneConfigs.set(zone.id, { nodeId: '', zone });
+      this.setLifecycle(zone.id, { state: 'online', revision: 1 });
+    } else if (req.op === 'grant') {
+      const user = this.pockets.grant(account, access, req);
+      this.syncPocketAccess(user, req.id);
+    } else check(req.op === 'list');
+    const result = this.pockets.list(account, access);
+    return {
+      ...result,
+      spaces: result.spaces.map((p) => ({
+        ...p,
+        state: this.getLifecycle(p.id).state,
+        loaded: this.zones.has(p.id),
+      })),
+    };
   }
-  private syncPocketAccess(user:string,id:string){
-    const z=this.pockets.entries.get(id)
-    if(!z)return
-    const access=this.access.resolve(user)
-    if(!pocketRights(z.space!,user,access).includes('visit')){
-      const key=this.occupied.get(user)
-      if(key&&this.owners.get(key)?.zone===id)this.revoke(user,false)
+  private syncPocketAccess(user: string, id: string) {
+    const z = this.pockets.entries.get(id);
+    if (!z) return;
+    const access = this.access.resolve(user);
+    if (!pocketRights(z.space!, user, access).includes('visit')) {
+      const key = this.occupied.get(user);
+      if (key && this.owners.get(key)?.zone === id) this.revoke(user, false);
     }
-    const node=this.zones.get(id)
-    if(node&&this.activeEditors.get(user)?.has(id)){
-      const permissions=worldPermissions(access,user,id,z.space)
-      void this.callNode(node,{op:'authorAccess',account:user,zone:id,permissions:permissions.read?permissions:null,access}).catch(()=>{})
+    const node = this.zones.get(id);
+    if (node && this.activeEditors.get(user)?.has(id)) {
+      const permissions = worldPermissions(access, user, id, z.space);
+      void this.callNode(node, {
+        op: 'authorAccess',
+        account: user,
+        zone: id,
+        permissions: permissions.read ? permissions : null,
+        access,
+      }).catch(() => {});
     }
   }
-  private mounted=new Map<string,NodeLink>()
-  private loading=new Map<string,Promise<void>>()
-  private touched=new Map<string,number>()
-  private async ensure(id:string):Promise<void>{
-    const config=this.pockets.entries.get(id)
-    if(!config)return
-    this.touched.set(id,Date.now())
-    const pending=this.loading.get(id)
-    if(pending){await pending;return this.ensure(id)}
-    if(this.zones.has(id))return
-    const node=[...this.nodes.values()].find(n=>n.data.ready&&!n.data.config.remoteKeyEnv&&
-      [...this.mounted.values()].filter(m=>m===n).length<(n.data.config.pocketHost?.capacity??0))
-    check(node,'No pocket hosting capacity available')
-    this.mounted.set(id,node)
-    const load=async()=>{
-      try{
-        const lc=this.getLifecycle(id)
-        const res=await this.callNode(node,{op:'mountPocket',config,state:lc.state,revision:lc.revision,endsAt:lc.endsAt,reason:lc.reason})
-        if(!res.ok&&res.error?.includes('timed out'))node.terminate()
-        check(res.ok&&node.data.ready,'Pocket unavailable: '+(res.error??'host offline'))
-        this.zones.set(id,node)
-        this.zoneConfigs.get(id)!.nodeId=node.data.config.id
-        this.pushLifecycle(id)
-      }catch(e){this.mounted.delete(id);throw e}
-      finally{this.loading.delete(id)}
+  private mounted = new Map<string, NodeLink>();
+  private loading = new Map<string, Promise<void>>();
+  private touched = new Map<string, number>();
+  private async ensure(id: string): Promise<void> {
+    const config = this.pockets.entries.get(id);
+    if (!config) return;
+    this.touched.set(id, Date.now());
+    const pending = this.loading.get(id);
+    if (pending) {
+      await pending;
+      return this.ensure(id);
     }
-    const work=load();this.loading.set(id,work)
-    await work
-  }
-  private unloadIdle(now:number){
-    for(const [id,node] of this.mounted){
-      if(this.loading.has(id)||this.activating.has(id))continue
-      const stats=this.worldStats.get(id)
-      if(stats?.players||stats?.editors||stats?.dirty||[...this.owners.values()].some(o=>o.zone===id)||
-        [...this.authorTickets.values()].some(t=>t.zone===id)||[...this.reservations.values()].some(r=>r.state.zone===id)){
-        this.touched.set(id,now);continue
+    if (this.zones.has(id)) return;
+    const node = [...this.nodes.values()].find(
+      (n) =>
+        n.data.ready &&
+        !n.data.config.remoteKeyEnv &&
+        [...this.mounted.values()].filter((m) => m === n).length <
+          (n.data.config.pocketHost?.capacity ?? 0),
+    );
+    check(node, 'No pocket hosting capacity available');
+    this.mounted.set(id, node);
+    const load = async () => {
+      try {
+        const lc = this.getLifecycle(id);
+        const res = await this.callNode(node, {
+          op: 'mountPocket',
+          config,
+          state: lc.state,
+          revision: lc.revision,
+          endsAt: lc.endsAt,
+          reason: lc.reason,
+        });
+        if (!res.ok && res.error?.includes('timed out')) node.terminate();
+        check(res.ok && node.data.ready, 'Pocket unavailable: ' + (res.error ?? 'host offline'));
+        this.zones.set(id, node);
+        this.zoneConfigs.get(id)!.nodeId = node.data.config.id;
+        this.pushLifecycle(id);
+      } catch (e) {
+        this.mounted.delete(id);
+        throw e;
+      } finally {
+        this.loading.delete(id);
       }
-      if(now-(this.touched.get(id)??now)<node.data.config.pocketHost!.idleSeconds*1000)continue
-      this.touched.set(id,now)
-      const work=this.callNode(node,{op:'unmountPocket',zone:id}).then(res=>{
-        if(res.ok&&this.mounted.get(id)===node){
-          this.mounted.delete(id);this.zones.delete(id);this.worldStats.delete(id);this.touched.delete(id)
-          this.zoneConfigs.get(id)!.nodeId=''
-        }else if(res.error?.includes('timed out'))node.terminate()
-      }).catch(()=>node.terminate()).finally(()=>this.loading.delete(id))
-      this.loading.set(id,work)
+    };
+    const work = load();
+    this.loading.set(id, work);
+    await work;
+  }
+  private unloadIdle(now: number) {
+    for (const [id, node] of this.mounted) {
+      if (this.loading.has(id) || this.activating.has(id)) continue;
+      const stats = this.worldStats.get(id);
+      if (
+        stats?.players ||
+        stats?.editors ||
+        stats?.dirty ||
+        [...this.owners.values()].some((o) => o.zone === id) ||
+        [...this.authorTickets.values()].some((t) => t.zone === id) ||
+        [...this.reservations.values()].some((r) => r.state.zone === id)
+      ) {
+        this.touched.set(id, now);
+        continue;
+      }
+      if (now - (this.touched.get(id) ?? now) < node.data.config.pocketHost!.idleSeconds * 1000)
+        continue;
+      this.touched.set(id, now);
+      const work = this.callNode(node, { op: 'unmountPocket', zone: id })
+        .then((res) => {
+          if (res.ok && this.mounted.get(id) === node) {
+            this.mounted.delete(id);
+            this.zones.delete(id);
+            this.worldStats.delete(id);
+            this.touched.delete(id);
+            this.zoneConfigs.get(id)!.nodeId = '';
+          } else if (res.error?.includes('timed out')) node.terminate();
+        })
+        .catch(() => node.terminate())
+        .finally(() => this.loading.delete(id));
+      this.loading.set(id, work);
     }
   }
-  async openAuthor(session:string,id:string){
-    const {account,access}=this.authenticated(session)
-    const space=this.pockets.entries.get(id)?.space
-    if(space){
-      check(canWorld(access,account,id,'read',space)&&this.getLifecycle(id).state==='maintenance','Access denied')
-      await this.ensure(id)
+  async openAuthor(session: string, id: string) {
+    const { account, access } = this.authenticated(session);
+    const space = this.pockets.entries.get(id)?.space;
+    if (space) {
+      check(
+        canWorld(access, account, id, 'read', space) && this.getLifecycle(id).state === 'maintenance',
+        'Access denied',
+      );
+      await this.ensure(id);
     }
-    return this.requestAuthor(session,id)
+    return this.requestAuthor(session, id);
   }
-  async dispatch(node:NodeLink,c:Command){
-    if(c.op!=='prepareTravel')return this.handle(node,c)
-    const owner=this.owners.get(c.lease)
-    check(owner&&owner.node===node&&!owner.revoked&&this.nodes.get(node.data.config.id)===node&&can(this.access.resolve(owner.account),'server.travel')&&this.visit(owner.account,c.zone),'Access denied')
-    check(this.getLifecycle(c.zone).state!=='maintenance','Destination in maintenance')
-    await this.ensure(c.zone)
-    check(this.zones.get(c.zone)?.data.ready,'Destination unavailable')
-    return true
+  async dispatch(node: NodeLink, c: Command) {
+    if (c.op !== 'prepareTravel') return this.handle(node, c);
+    const owner = this.owners.get(c.lease);
+    check(
+      owner &&
+        owner.node === node &&
+        !owner.revoked &&
+        this.nodes.get(node.data.config.id) === node &&
+        can(this.access.resolve(owner.account), 'server.travel') &&
+        this.visit(owner.account, c.zone),
+      'Access denied',
+    );
+    check(this.getLifecycle(c.zone).state !== 'maintenance', 'Destination in maintenance');
+    await this.ensure(c.zone);
+    check(this.zones.get(c.zone)?.data.ready, 'Destination unavailable');
+    return true;
   }
-  private visit(account:string,id:string){
-    if(!id.startsWith('pd_'))return true
-    const space=this.pockets.entries.get(id)?.space
-    return !!space&&pocketRights(space,account,this.access.resolve(account)).includes('visit')
+  private visit(account: string, id: string) {
+    if (!id.startsWith('pd_')) return true;
+    const space = this.pockets.entries.get(id)?.space;
+    return !!space && pocketRights(space, account, this.access.resolve(account)).includes('visit');
   }
   private revision: number;
   private settings: ServerSettings['gateway'];
@@ -231,13 +290,13 @@ export class Realm {
     );`);
     this.access = new AccessStore(this.db, config.realm);
     this.revision = this.access.revision;
-    this.pockets=new Pockets(this.db,config,options.dataDir??'.',options.worldsDir??'.')
-    for(const [id,zone] of this.pockets.entries)this.zoneConfigs.set(id,{nodeId:'',zone})
+    this.pockets = new Pockets(this.db, config, options.dataDir ?? '.', options.worldsDir ?? '.');
+    for (const [id, zone] of this.pockets.entries) this.zoneConfigs.set(id, { nodeId: '', zone });
 
     const now = Date.now();
     for (const node of config.nodes) {
       for (const z of node.zones) {
-        check(!z.id.startsWith('pd_'),'Reserved pocket ID prefix')
+        check(!z.id.startsWith('pd_'), 'Reserved pocket ID prefix');
         this.zoneConfigs.set(z.id, { nodeId: node.id, zone: z });
         this.db.run('INSERT OR IGNORE INTO world_lifecycle VALUES (?,?,?,?,?,?,?,?,?)', [
           config.realm,
@@ -362,7 +421,7 @@ export class Realm {
     const perms = worldPermissions(access, account, zoneId, meta.zone.space);
     return {
       id: zoneId,
-      name: meta.zone.space?.pocket?.name??zoneId,
+      name: meta.zone.space?.pocket?.name ?? zoneId,
       node: meta.nodeId,
       state: lc.state,
       revision: lc.revision,
@@ -450,11 +509,13 @@ export class Realm {
   }
 
   configuredZones(): { id: string; file: string; state: WorldStatus }[] {
-    return [...this.zoneConfigs.entries()].filter(([,m])=>!m.zone.space?.pocket).map(([id, meta]) => ({
-      id,
-      file: meta.zone.file,
-      state: this.getLifecycle(id).state,
-    }));
+    return [...this.zoneConfigs.entries()]
+      .filter(([, m]) => !m.zone.space?.pocket)
+      .map(([id, meta]) => ({
+        id,
+        file: meta.zone.file,
+        state: this.getLifecycle(id).state,
+      }));
   }
 
   listWorlds(session: string): WorldSummary[] {
@@ -530,10 +591,10 @@ export class Realm {
     const { account, access } = this.authenticated(session);
     const meta = this.zoneConfigs.get(zoneId);
     check(meta, 'Unknown world');
-    if(meta.zone.space?.pocket&&(req.op==='online'||req.op==='restart')){
-      check(canWorld(access,account,zoneId,'publish',meta.zone.space),'Access denied')
-      await this.ensure(zoneId)
-      this.authenticated(session)
+    if (meta.zone.space?.pocket && (req.op === 'online' || req.op === 'restart')) {
+      check(canWorld(access, account, zoneId, 'publish', meta.zone.space), 'Access denied');
+      await this.ensure(zoneId);
+      this.authenticated(session);
     }
     const lc = this.getLifecycle(zoneId);
 
@@ -707,8 +768,8 @@ export class Realm {
     }
     for (const account of accounts) {
       const access = this.access.resolve(account);
-      const current=this.owners.get(this.occupied.get(account)??'')
-      if(current&&!this.visit(account,current.zone))this.revoke(account,false)
+      const current = this.owners.get(this.occupied.get(account) ?? '');
+      if (current && !this.visit(account, current.zone)) this.revoke(account, false);
       const login = can(access, 'account.login');
       // Push live authoring permission changes to any active remote editors.
       const zones = this.activeEditors.get(account);
@@ -743,27 +804,36 @@ export class Realm {
     this.revision = revision;
   }
 
-  async connect(session:string){
-    const {account}=this.authenticated(session)
-    const state=this.savedLocation(account)
-    if(this.visit(account,state.zone)&&this.pockets.entries.has(state.zone)&&this.getLifecycle(state.zone).state!=='maintenance')await this.ensure(state.zone)
-    return this.enter(session)
+  async connect(session: string) {
+    const { account } = this.authenticated(session);
+    const state = this.savedLocation(account);
+    if (
+      this.visit(account, state.zone) &&
+      this.pockets.entries.has(state.zone) &&
+      this.getLifecycle(state.zone).state !== 'maintenance'
+    )
+      await this.ensure(state.zone);
+    return this.enter(session);
   }
-  private savedLocation(account:string):State{
-    const row=this.db.query<{state:string},[string,string]>('SELECT state FROM characters WHERE realm=? AND account=?').get(this.config.realm,account)
-    return row?JSON.parse(row.state):{zone:this.config.start}
+  private savedLocation(account: string): State {
+    const row = this.db
+      .query<{ state: string }, [string, string]>(
+        'SELECT state FROM characters WHERE realm=? AND account=?',
+      )
+      .get(this.config.realm, account);
+    return row ? JSON.parse(row.state) : { zone: this.config.start };
   }
   enter(session: string) {
     const { account, access } = this.authenticated(session);
     check(can(access, 'server.connect'), 'Access denied');
     check((this.orphaned.get(account) ?? 0) <= Date.now(), 'Previous connection expiring');
     check(!this.occupied.has(account), 'Character already connected');
-    const state=this.savedLocation(account)
-    return this.reserve(account,this.visit(account,state.zone)?state:{zone:this.config.start});
+    const state = this.savedLocation(account);
+    return this.reserve(account, this.visit(account, state.zone) ? state : { zone: this.config.start });
   }
 
   private reserve(account: string, state: State): Route {
-    check(this.visit(account,state.zone),'Access denied')
+    check(this.visit(account, state.zone), 'Access denied');
     const lc = this.getLifecycle(state.zone);
     check(lc.state !== 'maintenance', 'World is currently in maintenance');
     const node = this.zones.get(state.zone);
@@ -833,9 +903,9 @@ export class Realm {
   handle(node: NodeLink, c: Command): Result {
     const { config } = node.data;
     check(this.nodes.get(config.id) === node);
-    if(c.op==='prepareTravel')throw Error('Use asynchronous dispatch')
+    if (c.op === 'prepareTravel') throw Error('Use asynchronous dispatch');
     if (c.op === 'ready') {
-      check((c.capacity??0)===(config.pocketHost?.capacity??0),'Pocket capacity mismatch')
+      check((c.capacity ?? 0) === (config.pocketHost?.capacity ?? 0), 'Pocket capacity mismatch');
       check(
         !node.data.ready &&
           c.version === version &&
@@ -906,7 +976,7 @@ export class Realm {
       check(can(access, 'account.login') && can(access, 'server.connect'));
       const lc = this.getLifecycle(state.zone);
       check(lc.state !== 'maintenance', 'World is currently in maintenance');
-      check(this.visit(account,state.zone),'Access denied')
+      check(this.visit(account, state.zone), 'Access denied');
       this.commit(account, state);
       this.reservations.delete(c.ticket);
       this.occupied.set(account, lease);
@@ -945,9 +1015,13 @@ export class Realm {
     if (this.nodes.get(node.data.config.id) !== node) return;
     this.log.warn('Offline', node.data.config.id);
     node.data.ready = false;
-    for(const [id,n] of this.mounted)if(n===node){
-      this.mounted.delete(id);this.worldStats.delete(id);this.touched.delete(id);this.zoneConfigs.get(id)!.nodeId=''
-    }
+    for (const [id, n] of this.mounted)
+      if (n === node) {
+        this.mounted.delete(id);
+        this.worldStats.delete(id);
+        this.touched.delete(id);
+        this.zoneConfigs.get(id)!.nodeId = '';
+      }
     this.nodes.delete(node.data.config.id);
     const grace = Math.max(1000, this.settings.nodeHeartbeatTimeoutMs - 3000);
     for (const [id, n] of this.zones) if (n === node) this.zones.delete(id);
@@ -967,7 +1041,7 @@ export class Realm {
 
   sweep(now = Date.now()) {
     this.refreshAccess();
-    this.unloadIdle(now)
+    this.unloadIdle(now);
     for (const [account, deadline] of this.orphaned) if (now >= deadline) this.orphaned.delete(account);
     for (const [key, s] of this.sessions) if (now >= s.expires) this.sessions.delete(key);
     for (const [key, r] of this.reservations)

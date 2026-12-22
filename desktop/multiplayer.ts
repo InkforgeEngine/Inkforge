@@ -19,6 +19,20 @@ if (
 
 config.realm = 'test-' + crypto.randomUUID();
 config.database = 'accounts.sqlite';
+// Disposable realm only. Both clients exercise a private generated world.
+config.nodes[0].pocketHost = { capacity: 2, idleSeconds: 5 };
+config.pocketDimensions = {
+  templates: {
+    cavern: {
+      name: 'Cavern',
+      preset: 'dungeon',
+      extent: 64,
+      createPermission: 'server.travel',
+      maxOwned: 1,
+      limits: { scale: 4, entities: 128, scripts: 0 },
+    },
+  },
+};
 
 const prefix = join(tmpdir(), 'inkforge-native-');
 const temp = await mkdtemp(prefix);
@@ -73,6 +87,7 @@ async function client(studio: boolean) {
     !ready.settings ||
     !result?.peer ||
     !result.signal ||
+    !result.pocket ||
     result.resumed !== 'harbor' ||
     result.local !== 'amberwind'
   )

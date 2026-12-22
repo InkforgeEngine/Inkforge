@@ -1,4 +1,4 @@
-import {support,settle,clearSight} from './surfaces'
+import { support, settle, clearSight } from './surfaces';
 import {
   isCallbackModule,
   parseCatalog,
@@ -7,19 +7,22 @@ import {
   type Sheet,
   type Verb,
 } from './gameplay/catalog';
-import {
-  applyLibraries,
-  librariesFor,
-  type DialogueView,
-  type JournalView,
-} from './gameplay/library';
+import { applyLibraries, librariesFor, type DialogueView, type JournalView } from './gameplay/library';
 import { heightfieldLos } from './gameplay/los';
 import type { EngineBridge } from '../scripting/runtime';
 import { walk, advance } from './movement';
 import type { Network } from '../../Server/packages/shared/network';
 import { interactionRadius, type CharacterIntent } from '../../Server/packages/shared/protocol';
 import { localClock } from '../scripting/clock';
-import { SceneData, entity, uid, type Entity, type InteractionAction, type Script, type Value } from './scene';
+import {
+  SceneData,
+  entity,
+  uid,
+  type Entity,
+  type InteractionAction,
+  type Script,
+  type Value,
+} from './scene';
 import type { Zone, Destination } from './world';
 import type { Point } from './terrain';
 import { PlayerDataStore, type PlayerDataScope } from './gameplay/playerData';
@@ -130,7 +133,11 @@ export interface ExecutionContext {
   stdlibModules?: Record<string, string>;
   onNpcSpeak?: (evt: NpcDialogueSpokenEvent) => void;
   initialNpcState?: Record<string, SavedNpcState>;
-  projectWorld?: (x: number, y: number, z: number) => { x: number; y: number; visible: boolean } | undefined;
+  projectWorld?: (
+    x: number,
+    y: number,
+    z: number,
+  ) => { x: number; y: number; visible: boolean } | undefined;
   onActorVitals?: (evt: ActorVitalsEvent) => void;
   onFeedback?: (evt: FeedbackEvent) => void;
   onAudio?: (evt: AudioEvent) => void;
@@ -202,7 +209,7 @@ export class Simulation {
       this.zone = applyLibraries(zone, remembered);
       zone = this.zone;
     }
-    this.player = {...spawn};
+    this.player = { ...spawn };
     this.playerData = context.playerData ?? new PlayerDataStore();
     this.gameKeys = context.gameKeys ?? new GameKeyStore();
     for (const [fac, hostiles] of Object.entries(zone.factions ?? {})) {
@@ -216,7 +223,7 @@ export class Simulation {
       }
     }
     this.scene = new SceneData(zone.entities);
-    this.player.y=support(zone,this.scene,spawn)??spawn.y;
+    this.player.y = support(zone, this.scene, spawn) ?? spawn.y;
     if (context.side === 'server') this.scene.changed.clear();
 
     if (this.isAuthoritative) {
@@ -516,8 +523,13 @@ export class Simulation {
     const baseY = (() => {
       if (Number.isFinite(opts.y)) return opts.y!;
       if (hasCoords) {
-        const s = this.zone.terrain.sample(opts.x ?? 0, opts.z ?? 0);
-        return s ? Math.max(s.y, this.zone.environment.water - 0.65) : 0;
+        return (
+          support(this.zone, this.scene, {
+            x: opts.x ?? 0,
+            z: opts.z ?? 0,
+            y: this.zone.spawns.start.y,
+          }) ?? 0
+        );
       }
       return 0;
     })();
@@ -527,7 +539,8 @@ export class Simulation {
       const isRoot = rootOldIds.has(src.id);
       cloned.id = newId;
       cloned.prefab = prefabId;
-      cloned.parent = src.parent && idMap.has(src.parent) ? idMap.get(src.parent) : isRoot ? opts.parent : undefined;
+      cloned.parent =
+        src.parent && idMap.has(src.parent) ? idMap.get(src.parent) : isRoot ? opts.parent : undefined;
       if (isRoot) {
         if (opts.name) cloned.name = opts.name;
         if (opts.faction) cloned.faction = opts.faction;
@@ -592,7 +605,8 @@ export class Simulation {
         if ((s.kind ?? 'behaviour') !== 'behaviour') continue;
         if (!scriptRunsOnSide(s, this.context.side)) continue;
         const restricted = !!(s.profile === 'restricted' || e.build || this.zone.imports?.[a.script]);
-        if (!restricted && this.context.approveProject && !this.context.approveProject(a.script, s)) continue;
+        if (!restricted && this.context.approveProject && !this.context.approveProject(a.script, s))
+          continue;
         if (restricted && !this.context.allowRestricted?.(a.script, s, e)) continue;
         const props = { ...s.defaults, ...a.props };
         if (
@@ -629,7 +643,9 @@ export class Simulation {
       }
     }
     this.count = this.dispatch('count');
-    const rootNode = spawned.find((n) => rootOldIds.has([...idMap.entries()].find(([, v]) => v === n.id)?.[0] ?? '')) ?? spawned[0];
+    const rootNode =
+      spawned.find((n) => rootOldIds.has([...idMap.entries()].find(([, v]) => v === n.id)?.[0] ?? '')) ??
+      spawned[0];
     return rootNode?.id;
   }
 
@@ -709,8 +725,8 @@ export class Simulation {
       case 'teleport':
         if (this.context.teleport) return this.context.teleport(a, b, c);
         if (this.context.side === 'standalone' && Number.isFinite(b) && Number.isFinite(c)) {
-          const ground = support(this.zone,this.scene,{x:b,z:c,y:this.player.y});
-          if (ground!==undefined) {
+          const ground = support(this.zone, this.scene, { x: b, z: c, y: this.player.y });
+          if (ground !== undefined) {
             this.player = {
               x: b,
               z: c,
@@ -807,15 +823,19 @@ export class Simulation {
         }
         return false;
       case 'faction_is_hostile':
-        return this.isFactionHostile(typeof a === 'string' ? a : undefined, typeof b === 'string' ? b : undefined);
+        return this.isFactionHostile(
+          typeof a === 'string' ? a : undefined,
+          typeof b === 'string' ? b : undefined,
+        );
       case 'anim_play': {
         if (!e || typeof a !== 'string' || !a.trim()) return false;
         const clip = a.trim();
-        const opts = safeJsonParse<{
-          loop?: boolean;
-          duration?: number;
-          markers?: { time: number; name: string }[];
-        }>(b) ?? {};
+        const opts =
+          safeJsonParse<{
+            loop?: boolean;
+            duration?: number;
+            markers?: { time: number; name: string }[];
+          }>(b) ?? {};
         e.clip = clip;
         if (s.nodes.has(id)) s.changed.add(id);
         const duration = Number.isFinite(opts.duration) && opts.duration! > 0 ? opts.duration! : 0;
@@ -844,19 +864,20 @@ export class Simulation {
         if (s.nodes.has(id)) s.changed.add(id);
         return true;
       case 'world_query': {
-        const opts = safeJsonParse<{
-          x?: number;
-          y?: number;
-          z?: number;
-          radius?: number;
-          faction?: string;
-          hostileTo?: string;
-          tag?: string;
-          npc?: string;
-          kind?: 'entity' | 'player' | 'all';
-          excludeId?: string;
-          limit?: number;
-        }>(a) ?? {};
+        const opts =
+          safeJsonParse<{
+            x?: number;
+            y?: number;
+            z?: number;
+            radius?: number;
+            faction?: string;
+            hostileTo?: string;
+            tag?: string;
+            npc?: string;
+            kind?: 'entity' | 'player' | 'all';
+            excludeId?: string;
+            limit?: number;
+          }>(a) ?? {};
         const ox = Number.isFinite(opts.x) ? opts.x! : this.player.x;
         const oy = Number.isFinite(opts.y) ? opts.y! : this.player.y;
         const oz = Number.isFinite(opts.z) ? opts.z! : this.player.z;
@@ -922,7 +943,10 @@ export class Simulation {
         if (![fx, fy, fz, tx, ty, tz].every(Number.isFinite)) return false;
         const from = { x: fx, y: fy, z: fz };
         const to = { x: tx, y: ty, z: tz };
-        if (!clearSight(s,from,to)||!heightfieldLos(this.zone.terrain, from, to, Number.isFinite(clearance) ? clearance : 0.4)) {
+        if (
+          !clearSight(s, from, to) ||
+          !heightfieldLos(this.zone.terrain, from, to, Number.isFinite(clearance) ? clearance : 0.4)
+        ) {
           return false;
         }
         const dx = tx - fx;
@@ -941,7 +965,10 @@ export class Simulation {
             const dFrom = Math.hypot(pos.x - fx, pos.z - fz);
             const dTo = Math.hypot(pos.x - tx, pos.z - tz);
             if (dFrom <= r + 0.5 || dTo <= r + 0.5) continue;
-            const t = Math.max(0, Math.min(1, ((pos.x - fx) * dx + (pos.y - fy) * dy + (pos.z - fz) * dz) / lenSq));
+            const t = Math.max(
+              0,
+              Math.min(1, ((pos.x - fx) * dx + (pos.y - fy) * dy + (pos.z - fz) * dz) / lenSq),
+            );
             const px = fx + dx * t;
             const py = fy + dy * t;
             const pz = fz + dz * t;
@@ -1054,7 +1081,8 @@ export class Simulation {
       }
       case 'audio_at': {
         const [px, py, pz, freq, dur, rawOpts] = args;
-        const opts = safeJsonParse<{ type?: OscillatorType; volume?: number; maxDistance?: number }>(rawOpts) ?? {};
+        const opts =
+          safeJsonParse<{ type?: OscillatorType; volume?: number; maxDistance?: number }>(rawOpts) ?? {};
         this.context.onAudio?.({
           x: Number(px) || 0,
           y: Number(py) || 0,
@@ -1114,6 +1142,10 @@ export class Simulation {
         break;
       case 'near':
         return s.spatial.near(a, b, c);
+      case 'support':
+        if ([a, b, c].every(Number.isFinite))
+          return support(this.zone, this.scene, { x: a, y: b, z: c }, this.maxSlope);
+        return;
       case 'terrain': {
         const p = this.zone.terrain.sample(a, b);
         const surfaces = this.zone.library.surfaces;
@@ -1135,7 +1167,7 @@ export class Simulation {
           ? a
           : undefined;
       case 'zone':
-        return { id: this.zone.id, name: this.zone.name };
+        return { id: this.zone.id, name: this.zone.name, dimension: this.zone.dimension };
       case 'transition':
         if (this.context.network) break;
         if (Object.hasOwn(this.zone.transitions, a)) this.transfer = this.zone.transitions[a];
@@ -1369,7 +1401,13 @@ export class Simulation {
         if (!this.scene.enabled.has(k)) return false;
         const n = this.scene.nodes.get(k);
         if (!n) return false;
-        return n.scripts.length > 0 || !!n.interactive || (n.interactions?.length ?? 0) > 0 || !!n.npc;
+        return (
+          n.scripts.length > 0 ||
+          !!n.interactive ||
+          (n.interactions?.length ?? 0) > 0 ||
+          !!n.npc ||
+          !!n.transfer
+        );
       })
       .map((k) => {
         const n = this.scene.nodes.get(k)!;
@@ -1377,7 +1415,7 @@ export class Simulation {
         const dist = Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
         return { n, q, dist };
       })
-      .filter((item) => item.dist <= interactionRadius)
+      .filter((item) => item.dist <= interactionRadius && clearSight(this.scene, p, item.q, 1))
       .sort((a, b) => a.dist - b.dist);
 
     for (const { n, q, dist } of candidates) {
@@ -1412,14 +1450,32 @@ export class Simulation {
         .near(p.x, p.z, interactionRadius)
         .filter((k) => {
           const n = this.scene.nodes.get(k)!;
-          return n.scripts.length || n.interactive || (n.interactions?.length ?? 0) > 0 || !!n.npc;
+          return (
+            n.scripts.length ||
+            n.interactive ||
+            (n.interactions?.length ?? 0) > 0 ||
+            !!n.npc ||
+            !!n.transfer
+          );
         })
         .sort((a, b) => this.distance(a) - this.distance(b))[0];
-    if (target && this.context.interact) {
+    if (
+      target &&
+      (this.context.interact || this.scene.nodes.get(target)?.transfer || this.scene.solidRevision)
+    ) {
       if (!this.scene.enabled.has(target)) return;
       const q = this.scene.position(target);
-      if (Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) > interactionRadius||!clearSight(this.scene,p,q,1)) return;
-      this.context.interact(target, action);
+      if (
+        Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) > interactionRadius ||
+        !clearSight(this.scene, p, q, 1)
+      )
+        return;
+      const door = this.scene.nodes.get(target)?.transfer;
+      if (door && !this.context.network && (!action || action === 'travel')) {
+        this.transfer = this.zone.transitions[door.key];
+        return;
+      }
+      this.context.interact?.(target, action);
     }
     if (target) {
       const actor = this.context.localActorId ?? 'player:local';
@@ -1433,7 +1489,7 @@ export class Simulation {
 
   private distance(id: string) {
     const p = this.scene.position(id);
-    return Math.hypot(this.player.x - p.x,this.player.y-p.y, this.player.z - p.z);
+    return Math.hypot(this.player.x - p.x, this.player.y - p.y, this.player.z - p.z);
   }
 
   private flush() {
@@ -1485,7 +1541,7 @@ export class Simulation {
   }
 
   private step(dt: number) {
-    if(!this.context.network)this.player=settle(this.zone,this.scene,this.player,dt)
+    if (!this.context.network) this.player = settle(this.zone, this.scene, this.player, dt);
     if (!this.context.network && this.goal) {
       const p = this.player,
         dx = this.goal.x - p.x,
@@ -1542,7 +1598,10 @@ export class Simulation {
       const r = s.nodes.get(id)!.trigger;
       if (!r) continue;
       const q = s.position(id);
-      if (Math.hypot(p.x - q.x,p.y-q.y, p.z - q.z) <= r * s.world.get(id)!.getMaxScaleOnAxis()) {
+      if (
+        Math.hypot(p.x - q.x, s.solidRevision ? p.y - q.y : 0, p.z - q.z) <=
+        r * s.world.get(id)!.getMaxScaleOnAxis()
+      ) {
         next.add(id);
         if (!prior.has(id)) this.emit(id, 'entered', actor);
       }

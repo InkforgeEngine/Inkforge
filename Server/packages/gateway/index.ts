@@ -3,13 +3,15 @@ import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { MaintenanceValidationError, Realm, type NodeLink } from './realm';
 import { check, version } from '@inkforge/shared/protocol';
+import { can } from '@inkforge/shared/permissions';
 import type { AccessEdit, AccessRequest } from '@inkforge/shared/permissions';
 import type { MaintenanceRequest } from '@inkforge/shared/authoring';
 import { discoverAssetDirectory } from '../../../src/resources/directory';
 import { parseLibrary } from '../../../src/engine/gameplay/library';
 import { decode } from '../../../src/engine/world';
 import {
-  expandLocations,bearer,
+  expandLocations,
+  bearer,
   makeHeaders,
   makeReply,
   origin,
@@ -58,7 +60,7 @@ if (!existsSync(env.realmFile)) {
   throw Error(`Realm configuration not found: ${env.realmFile}`);
 }
 const config: Deployment = await Bun.file(env.realmFile).json();
-config.nodes.forEach(expandLocations)
+config.nodes.forEach(expandLocations);
 check(config.realm && config.database, 'Missing realm or database');
 
 // Local maintenance uses filesystem authority, including first-admin bootstrap.
@@ -115,8 +117,13 @@ for (const node of config.nodes) {
   check(
     /^[A-Za-z0-9_-]{1,64}$/.test(node.id) &&
       !ids.has(node.id) &&
-      (node.zones.length||node.pocketHost)&&
-      (!node.pocketHost||(!node.remoteKeyEnv&&Number.isInteger(node.pocketHost.capacity)&&node.pocketHost.capacity>0&&node.pocketHost.capacity<=128&&node.pocketHost.idleSeconds>=1))&&
+      (node.zones.length || node.pocketHost) &&
+      (!node.pocketHost ||
+        (!node.remoteKeyEnv &&
+          Number.isInteger(node.pocketHost.capacity) &&
+          node.pocketHost.capacity > 0 &&
+          node.pocketHost.capacity <= 128 &&
+          node.pocketHost.idleSeconds >= 1)) &&
       /^https?:$/.test(new URL(node.endpoint).protocol),
     'Invalid node ' + node.id,
   );
@@ -154,7 +161,8 @@ function callNode(node: NodeLink, action: NodeAction): Promise<NodeActionResult>
 }
 
 const realm = new Realm(config, {
-  dataDir: env.dataDir,worldsDir:env.worldsDir,
+  dataDir: env.dataDir,
+  worldsDir: env.worldsDir,
   settings: settings.gateway,
   logger: log,
   callNode,
@@ -182,8 +190,12 @@ const http = Bun.serve<NodeLink['data']>({
     if (req.method === 'OPTIONS') return new Response(null, { headers });
     if (path === '/health')
       return reply(
-        { realm: config.realm, zones: [...realm.zones.keys()].filter(id=>assigned.has(id)), version },
-        [...assigned].every(id=>realm.zones.has(id)) ? 200 : 503,
+        {
+          realm: config.realm,
+          zones: [...realm.zones.keys()].filter((id) => assigned.has(id)),
+          version,
+        },
+        [...assigned].every((id) => realm.zones.has(id)) ? 200 : 503,
       );
     if (!stopping && req.method === 'GET' && path === '/me') {
       try {
@@ -215,7 +227,9 @@ const http = Bun.serve<NodeLink['data']>({
       }
       return affected;
     };
-    const locateLibraryFile = async (libraryId: string): Promise<{ filePath: string; id: string } | undefined> => {
+    const locateLibraryFile = async (
+      libraryId: string,
+    ): Promise<{ filePath: string; id: string } | undefined> => {
       if (!existsSync(env.assetsDir)) return undefined;
       for (const entry of readdirSync(env.assetsDir, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
@@ -238,7 +252,12 @@ const http = Bun.serve<NodeLink['data']>({
       try {
         realm.requireLibraryAccess(bearer(req) ?? '', false);
         const cols = await discoverAssetDirectory(env.assetsDir, { allowServer: true });
-        const libraries: { id: string; pack: string; name?: string; affectedZones: { id: string; state: string }[] }[] = [];
+        const libraries: {
+          id: string;
+          pack: string;
+          name?: string;
+          affectedZones: { id: string; state: string }[];
+        }[] = [];
         for (const col of cols) {
           for (const entry of col.catalog.resources) {
             if (entry.kind !== 'library') continue;
@@ -267,7 +286,8 @@ const http = Bun.serve<NodeLink['data']>({
       const libraryId = decodeURIComponent(libMatch[1]);
       if (req.method === 'GET') {
         try {
-          realm.requireLibraryAccess(bearer(req) ?? '', false);
+          const reader = realm.requireLibraryAccess(bearer(req) ?? '', false);
+          check(can(reader.access, 'world.scripts.server'), 'Access denied');
           const cols = await discoverAssetDirectory(env.assetsDir, { allowServer: true });
           for (const col of cols) {
             const entry = col.catalog.resources.find((r) => r.kind === 'library' && r.id === libraryId);
@@ -287,7 +307,8 @@ const http = Bun.serve<NodeLink['data']>({
       }
       if (req.method === 'PUT') {
         try {
-          realm.requireLibraryAccess(bearer(req) ?? '', true);
+          const writer = realm.requireLibraryAccess(bearer(req) ?? '', true);
+          check(can(writer.access, 'world.scripts.server'), 'Access denied');
           const body = (await req.json()) as { raw?: string };
           if (typeof body?.raw !== 'string' || !body.raw.trim()) {
             return reply({ error: 'Missing library raw content' }, 400);
@@ -320,9 +341,12 @@ const http = Bun.serve<NodeLink['data']>({
       }
     }
     if (stopping || req.method !== 'POST') return reply({}, 404);
-    if(path==='/dimensions'){
-      try{return reply(await realm.dimensions(bearer(req)??'',await req.json()))}
-      catch(e){return reply({error:(e as Error).message},400)}
+    if (path === '/dimensions') {
+      try {
+        return reply(await realm.dimensions(bearer(req) ?? '', await req.json()));
+      } catch (e) {
+        return reply({ error: (e as Error).message }, 400);
+      }
     }
     const authorMatch = path.match(/^\/worlds\/([A-Za-z0-9_-]{1,64})\/author$/);
     if (authorMatch) {
@@ -404,7 +428,13 @@ const http = Bun.serve<NodeLink['data']>({
           if (pending && pending.node === ws) {
             clearTimeout(pending.timer);
             pendingCalls.delete(msg.replyId);
-            pending.resolve(msg.result ?? { ok: false, error: msg.error ?? 'Node error', diagnostics: msg.diagnostics ?? [] });
+            pending.resolve(
+              msg.result ?? {
+                ok: false,
+                error: msg.error ?? 'Node error',
+                diagnostics: msg.diagnostics ?? [],
+              },
+            );
           }
           return;
         }
@@ -465,7 +495,10 @@ function launch(node: NodeConfig, key: string, failures = 0) {
   });
   children.set(node.id, child);
   const watchdog = setInterval(() => {
-    if (!realm.nodes.get(node.id)?.data.ready && Date.now() - started > settings.gateway.nodeStartTimeoutMs)
+    if (
+      !realm.nodes.get(node.id)?.data.ready &&
+      Date.now() - started > settings.gateway.nodeStartTimeoutMs
+    )
       child.kill();
   }, 5000);
   void child.exited.then((code) => {

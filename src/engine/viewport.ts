@@ -1,4 +1,4 @@
-import {surfaces} from './surfaces'
+import { surfaces } from './surfaces';
 import { step as networkStep } from '../../Server/packages/shared/protocol';
 import * as T from 'three';
 import { Atlas } from '../render/atlas';
@@ -64,6 +64,7 @@ export class EngineViewport {
   });
   private ghostSource?: Session['placement'];
   private replicas = new Map<number, T.Group>();
+  private lantern = new T.PointLight(0xffbd78, 13, 6.8, 1.85);
   private avatar: T.Group;
   private lastStats = performance.now();
   private frames = 0;
@@ -87,6 +88,7 @@ export class EngineViewport {
   ) {
     if (initialSettings) this.settings = initialSettings;
     this.avatar = presentation.avatar;
+    this.scene.add(this.lantern);
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: false });
     this.renderer.setPixelRatio(
       Math.min(window.devicePixelRatio || 1, this.settings.graphics.pixelRatioCap),
@@ -330,8 +332,12 @@ export class EngineViewport {
     );
     const { origin, direction } = this.ray.ray;
     this.pointer = this.session.active.terrain.raycast(origin, direction);
-    const hit=surfaces(this.session.graph).hit(origin,direction,this.pointer?origin.distanceTo(this.pointer):Infinity)
-    if(hit)this.pointer={x:hit.x,y:hit.y,z:hit.z}
+    const hit = surfaces(this.session.graph).hit(
+      origin,
+      direction,
+      this.pointer ? origin.distanceTo(this.pointer) : Infinity,
+    );
+    if (hit) this.pointer = { x: hit.x, y: hit.y, z: hit.z };
     return this.pointer;
   }
   private down = (e: PointerEvent) => {
@@ -469,7 +475,10 @@ export class EngineViewport {
       if (s.remote && Math.hypot(this.avatar.position.x - p.x, this.avatar.position.z - p.z) < 2)
         this.avatar.position.lerp(p, 1 - Math.exp(-dt * 36));
       else this.avatar.position.copy(p);
-      c.focus.lerp(new T.Vector3(p.x, p.y + (s.active.terrain.grid.empty?1.4:2.45), p.z), 1 - Math.exp(-dt * 14));
+      c.focus.lerp(
+        new T.Vector3(p.x, p.y + (s.active.terrain.grid.empty ? 1.4 : 2.45), p.z),
+        1 - Math.exp(-dt * 14),
+      );
     }
     const players = s.remote?.others;
     for (const [id, avatar] of this.replicas)
@@ -498,11 +507,14 @@ export class EngineViewport {
       .add(c.focus);
     const ground = s.active.terrain.sample(this.camera.position.x, this.camera.position.z);
     if (ground) this.camera.position.y = Math.max(ground.y + 0.8, this.camera.position.y);
-    if(s.sim){
-    const delta=this.camera.position.clone().sub(c.focus)
-    const hit=surfaces(s.graph).hit(c.focus,delta,delta.length())
-    if(hit)this.camera.position.copy(hit).addScaledVector(delta.normalize(),-0.18)
+    if (s.sim) {
+      const delta = this.camera.position.clone().sub(c.focus);
+      const hit = surfaces(s.graph).hit(c.focus, delta, delta.length());
+      if (hit) this.camera.position.copy(hit).addScaledVector(delta.normalize(), -0.18);
     }
+    this.lantern.visible = !!s.sim && s.active.dimension === 'dungeon';
+    this.lantern.intensity = s.active.environment.lantern ?? 13;
+    this.lantern.position.copy(c.focus).add(new T.Vector3(0.85, 0.45, 0.45));
     this.camera.lookAt(c.focus);
     this.camera.updateMatrixWorld();
   }
@@ -550,7 +562,8 @@ export class EngineViewport {
       (this.targetRing.material as T.LineBasicMaterial).color.setHex(hex);
       const pos = s.graph.position(target.id);
       const pulse = 1 + 0.045 * Math.sin(this.time * 4.5);
-      const radius = Math.max(0.75, (target.collider ?? 0.65) * 1.35, target.transform.scale * 0.85) * pulse;
+      const radius =
+        Math.max(0.75, (target.collider ?? 0.65) * 1.35, target.transform.scale * 0.85) * pulse;
       const ringPts: T.Vector3[] = [];
       for (let i = 0; i <= 64; i++) {
         const a = (i * Math.PI) / 32;
@@ -660,7 +673,7 @@ export class EngineViewport {
         this.rig.yaw = T.MathUtils.degToRad(c.yaw);
         this.rig.pitch = T.MathUtils.degToRad(c.pitch);
         this.rig.distance = clamp(c.distance, c.min, c.max);
-        this.rig.focus.y += a.terrain.grid.empty?1.4:2.45;
+        this.rig.focus.y += a.terrain.grid.empty ? 1.4 : 2.45;
         this.lastPlayer.copy(s.sim.player);
         this.avatar.position.copy(s.sim.player);
       }
@@ -688,6 +701,8 @@ export class EngineViewport {
     if (s.sim) this.time += dt;
     this.cameraFrame(dt);
     this.landscape.frame(this.camera, this.rig.focus, this.time);
+    if (!s.sim && a.dimension === 'dungeon')
+      this.landscape.ambient.intensity = Math.max(a.environment.ambient, 1.65);
     this.visuals.sync(s.graph, this.time);
     this.overlays();
     if (!s.sim) this.drawMarkers?.();

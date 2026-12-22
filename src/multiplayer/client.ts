@@ -389,7 +389,12 @@ export class Multiplayer {
     }));
     this.sim = this.session.join(zone, w.spawn, net, (id, action) => {
       if (this.ready && net.ids.has(id)) {
-        this.send(new Writer(Op.Use).u32(net.ids.get(id)!).str(action ?? '', 64).finish());
+        this.send(
+          new Writer(Op.Use)
+            .u32(net.ids.get(id)!)
+            .str(action ?? '', 64)
+            .finish(),
+        );
       }
     });
     this.send(new Writer(Op.Ready).finish());
@@ -490,7 +495,11 @@ export class Multiplayer {
     }
   }
   travel(key: string) {
-    if (this.ready && this.can('server.travel') && (this.exits.includes(key)||/^pd_[a-f0-9-]{36}$/.test(key))) {
+    if (
+      this.ready &&
+      this.can('server.travel') &&
+      (this.exits.includes(key) || /^pd_[a-f0-9-]{36}$/.test(key))
+    ) {
       this.send(new Writer(Op.Travel).str(key, 64).finish());
     }
   }

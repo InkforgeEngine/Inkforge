@@ -10,9 +10,13 @@ export const generation = {
   chamber: 9,
   frequency: 0.45,
   rise: 0.18,
-  roughness: 0.25,
+  roughness: 0.55,
 };
-export type Dungeon = { settings: typeof generation; sections: Passage[] };
+export type Dungeon = {
+  finish?: { variation: number; scale: number; veins: number };
+  settings: typeof generation;
+  sections: Passage[];
+};
 const random = (seed: number) => () =>
   (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296;
 export function generateDungeon(extent: number, g = generation): Dungeon {
@@ -21,7 +25,7 @@ export function generateDungeon(extent: number, g = generation): Dungeon {
     points = [center];
   const sections: Passage[] = [];
   const add = (a: Point, b: Point, width: number) =>
-    sections.push({ a, b, width, height: g.height, color: '#857b70' });
+    sections.push({ a, b, width, height: g.height, color: '#59647a' });
   add(center, center, g.chamber);
   const margin = Math.max(g.chamber, g.width) * 0.55;
   const bound = (v: number) => Math.min(extent - margin, Math.max(margin, v));
@@ -41,6 +45,13 @@ export function generateDungeon(extent: number, g = generation): Dungeon {
   return { settings: { ...g }, sections };
 }
 export function validateDungeon(d: Dungeon, max = 128) {
+  if (
+    d.finish &&
+    ![d.finish.variation, d.finish.veins, d.finish.scale].every(
+      (v, i) => Number.isFinite(v) && v >= (i === 2 ? 0.1 : 0) && v <= (i === 2 ? 8 : 1),
+    )
+  )
+    throw Error('Invalid rock finish');
   if (
     !Array.isArray(d.sections) ||
     !d.sections.length ||
@@ -114,6 +125,7 @@ export function carve(d: Dungeon) {
       const t = Math.min(0.45, (span * 0.5) / length);
       return { x: p.x + (q.x - p.x) * t, y: p.y, z: p.z + (q.z - p.z) * t };
     };
+    if (Math.hypot(a.x - b.x, a.z - b.z) < 0.01 && a.y !== b.y) b = { ...b, x: a.x, z: a.z };
     const start = mouth(a, b),
       end = mouth(b, a),
       dx = end.x - start.x,
@@ -126,7 +138,15 @@ export function carve(d: Dungeon) {
           z = p.z + r * Math.sin(angle);
         const u = ((x - start.x) * dx + (z - start.z) * dz) / (dx * dx + dz * dz);
         const y = dx || dz ? Math.max(Math.min(a.y, b.y), start.y + u * (end.y - start.y)) : p.y;
-        pts.push(new V(x, y, z), new V(x, y + height * (1 + rand() * 0.25 * d.settings.roughness), z));
+        const rise = height * (1 + rand() * 0.25 * d.settings.roughness);
+        const taper = 1 - d.settings.roughness * (0.12 + rand() * 0.38);
+        pts.push(new V(x, y, z), new V(p.x + (x - p.x) * taper, y + rise, p.z + (z - p.z) * taper));
+        if (d.settings.roughness > 0) {
+          const rim = 1 + rand() * 0.16 * d.settings.roughness;
+          pts.push(
+            new V(p.x + (x - p.x) * rim, y + height * (0.28 + 0.24 * rand()), p.z + (z - p.z) * rim),
+          );
+        }
       }
       if (a.x === b.x && a.y === b.y && a.z === b.z) break;
     }
@@ -150,7 +170,7 @@ export function carve(d: Dungeon) {
       }
       const tint = brush.color
         .clone()
-        .multiplyScalar(0.9 + 0.1 * Math.cos(face.midpoint.x + face.midpoint.z));
+        .multiplyScalar(0.98 + 0.02 * Math.cos(face.midpoint.x + face.midpoint.z));
       for (const poly of pieces)
         for (let k = 2; k < poly.length; k++) {
           for (const p of [poly[0], poly[k], poly[k - 1]]) {

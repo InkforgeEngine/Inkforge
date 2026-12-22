@@ -1,3 +1,4 @@
+import { Dimensions } from '../multiplayer/Dimensions';
 import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
@@ -10,10 +11,13 @@ export { formatCountdown } from '../multiplayer/ZonePanel';
 export function RemoteDialog({ s, open, onClose }: { s: Session; open: boolean; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [login, setLogin] = useState<RealmSession>();
+  const [pockets, show] = useState(false);
   const realm = s.realm ?? login;
   useEffect(() => {
-    if (open) ref.current?.showModal();
-    else ref.current?.close();
+    if (open) {
+      show(s.shelf === 'Dimensions');
+      ref.current?.showModal();
+    } else ref.current?.close();
   }, [open]);
   return createPortal(
     <dialog
@@ -30,7 +34,23 @@ export function RemoteDialog({ s, open, onClose }: { s: Session; open: boolean; 
       </header>
       {open &&
         (realm ? (
-          <ZonePanel s={s} realm={realm} onDone={onClose} />
+          <>
+            <div className="online-tabs">
+              <button aria-selected={!pockets} onClick={() => show(false)}>
+                Authored worlds
+              </button>
+              <button aria-selected={pockets} onClick={() => show(true)}>
+                Dimensions
+              </button>
+            </div>
+            {pockets ? (
+              <section className="online-content">
+                <Dimensions s={s} realm={realm} onDone={onClose} />
+              </section>
+            ) : (
+              <ZonePanel s={s} realm={realm} onDone={onClose} />
+            )}
+          </>
         ) : (
           <RealmLogin manageOnly onLogin={async (l) => setLogin(l)} />
         ))}

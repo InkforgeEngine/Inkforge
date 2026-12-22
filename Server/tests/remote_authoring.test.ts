@@ -16,7 +16,7 @@ import {
 import { Session } from '../../src/engine/session';
 import { Modes, grants } from '../../src/engine/access';
 import { sha256 } from '../../src/resources/catalog';
-import { decode, encode } from '../../src/engine/world';
+import { decode, encode, makeDimension } from '../../src/engine/world';
 import { entity } from '../../src/engine/scene';
 import { DownloadCache } from '../../src/resources/cache';
 import type { EngineBridge } from '../../src/scripting/runtime';
@@ -118,8 +118,20 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     }
   }
   // Configure a player-owned space on `mill` owned by `owneruser` with collaborator `collabuser`.
-  config.nodes[1].pocketHost={capacity:1,idleSeconds:1}
-  config.pocketDimensions={templates:{home:{name:'House',maxOwned:2,extent:32,preset:'interior',createPermission:'space.create.home',limits:{entities:25,scale:4,scripts:0}}}}
+  delete config.nodes[0].pocketHost;
+  config.nodes[1].pocketHost = { capacity: 1, idleSeconds: 1 };
+  config.pocketDimensions = {
+    templates: {
+      home: {
+        name: 'House',
+        maxOwned: 2,
+        extent: 32,
+        preset: 'interior',
+        createPermission: 'space.create.home',
+        limits: { entities: 25, scale: 4, scripts: 0 },
+      },
+    },
+  };
   const millCfg = config.nodes[0].zones.find((z) => z.id === 'mill')!;
   millCfg.space = {
     owner: 'owneruser',
@@ -130,6 +142,31 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     allowScripts: true,
   };
 
+  const amberPath = join(worldsDir, config.nodes[0].zones[0].file);
+  const amber = await decode(Bun.file(amberPath));
+  const hall = makeDimension('Guildhall', amber.library, 'interior'),
+    cave = makeDimension('Caverns', amber.library, 'dungeon');
+  hall.id = 'guildhall';
+  cave.id = 'briar';
+  const portal = (src: typeof hall, to: string) => {
+    const door = entity('Door to ' + to, {
+      ...src.spawns.start,
+      x: src.spawns.start.x + (src === amber ? 5.5 : 1.8),
+    });
+    door.transfer = { key: to, zone: to, spawn: 'start' };
+    src.entities.push(door);
+    return door.id;
+  };
+  const hallDoor = portal(amber, hall.id),
+    caveDoor = portal(hall, cave.id),
+    backDoor = portal(cave, amber.id);
+  await Bun.write(amberPath, encode(amber));
+  config.nodes[1].spaces = [];
+  for (const zone of [hall, cave]) {
+    const file = 'amberwind/spaces/' + zone.id + '.inkforge';
+    await Bun.write(join(worldsDir, file), encode(zone));
+    config.nodes[1].spaces.push({ id: zone.id, file });
+  }
   const settings = structuredClone(DEFAULT_SERVER_SETTINGS);
   settings.paths.runtime = join(build, 'runtime');
   const settingsPath = join(realmDir, 'server.yaml');
@@ -242,6 +279,8 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     // Admin sees all worlds.
     expect((await listWorlds(url, adminAuth.session)).worlds.map((w) => w.id).sort()).toEqual([
       'amberwind',
+      'briar',
+      'guildhall',
       'harbor',
       'mill',
     ]);
@@ -483,7 +522,10 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     expect(p2.active.rpg).toContain('Guard: 42');
     expect(p2.active.rpg).toContain('wolf_pelt');
     p2.remote!.character();
-    await until(() => p2.remote?.sheet?.stats.Guard === 47, 'published class stats + shared gear bonuses');
+    await until(
+      () => p2.remote?.sheet?.stats.Guard === 47,
+      'published class stats + shared gear bonuses',
+    );
     expect(p2.active.entities.some((e) => e.name === 'Remote Lamp')).toBe(true);
     expect(p2.sim!.player.x).toBeCloseTo(preMaintX, 2);
     await until(
@@ -543,48 +585,77 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     const millOnline = await worldMaintenance(url, ownerAuth2.session, 'mill', { op: 'online' });
     expect(millOnline.state).toBe('online');
     expect(existsSync(join(dataDir, 'amberwind', 'blobs', sampleHash))).toBe(true);
-    await gatewayAccess(url,adminAuth2.session,{op:'override',account:'owneruser',permissions:{'space.create.home':true}})
-    async function pockets(body:object={op:'list'}){
-      const res=await fetch(url+'/dimensions',{method:'POST',headers:{Authorization:'Bearer '+ownerAuth2.session},body:JSON.stringify(body)})
-      const data=await res.json()
-      if(!res.ok)throw Error(data.error)
-      return data.spaces as {id:string,loaded:boolean}[]
+    for (const [door, location] of [
+      [hallDoor, 'guildhall'],
+      [caveDoor, 'briar'],
+      [backDoor, 'amberwind'],
+    ]) {
+      expect(p2.sim!.nearbyInteractions().some((i) => i.entityId === door)).toBe(true);
+      p2.sim!.interact(door, 'travel');
+      await until(() => p2.active.id === location && !p2.loading, 'door to ' + location);
     }
-    const [{id}]=await pockets({op:'create',template:'home',name:'Birch'})
-    const second=(await pockets({op:'create',template:'home',name:'Aspen'})).find(p=>p.id!==id)!
-    p2.remote!.travel(id)
-    await until(()=>p2.remote?.notice?.message.includes('denied'),'private entry rejected without detaching')
-    expect(p2.active.id).toBe('amberwind')
-    await worldMaintenance(url,ownerAuth2.session,id,{op:'enter'})
-    const routes=await Promise.all([1,2].map(()=>requestAuthorRoute(url,ownerAuth2.session,id)))
-    const editors=await Promise.all(routes.map(openRawEditor))
-    const editor=editors[0]
-    editor.send({op:'apply',clientSeq:1,baseRevision:editor.welcome.revision,delta:{kind:'entities',upsert:[entity('Birch table',{x:9,z:9})]}})
-    await editors[1].next(m=>m.op==='delta','shared pocket edit')
-    editor.send({op:'save'})
-    await editor.next(m=>m.op==='saved','saved pocket')
-    editors.forEach(e=>e.close())
-    await worldMaintenance(url,ownerAuth2.session,id,{op:'online'})
-    await pockets({op:'grant',id,account:'playeruser',rights:['visit']})
-    await pockets({op:'grant',id:second.id,account:'playeruser',rights:['visit']})
-    p2.remote!.travel(id)
-    await until(()=>p2.active.id===id&&!p2.loading,'enter pocket')
-    expect(p2.active.entities.some(e=>e.name==='Birch table')).toBe(true)
-    p2.remote!.travel(second.id)
-    await until(()=>p2.remote?.notice?.message.includes('capacity'),'capacity denial')
-    expect(p2.active.id).toBe(id)
-    p2.remote!.travel('return')
-    await until(()=>p2.active.id==='amberwind'&&!p2.loading,'return')
-    await until(async()=>!(await pockets()).find(p=>p.id===id)?.loaded,'idle unload')
-    p2.remote!.travel(id)
-    await until(()=>p2.active.id===id&&!p2.loading,'reload pocket')
-    expect(p2.active.entities.some(e=>e.name==='Birch table')).toBe(true)
-    p2.leave()
-    await stopGateway();proc=spawnGateway();await waitReady()
-    const restored=await account(url,'login','playeruser',pw)
-    const p3=await connectPlayer(await enter(url,restored.session))
-    expect(p3.active.id).toBe(id)
-    expect(p3.active.entities.some(e=>e.name==='Birch table')).toBe(true)
+    await gatewayAccess(url, adminAuth2.session, {
+      op: 'override',
+      account: 'owneruser',
+      permissions: { 'space.create.home': true },
+    });
+    async function pockets(body: object = { op: 'list' }) {
+      const res = await fetch(url + '/dimensions', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + ownerAuth2.session },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) throw Error(data.error);
+      return data.spaces as { id: string; loaded: boolean }[];
+    }
+    const [{ id }] = await pockets({ op: 'create', template: 'home', name: 'Birch' });
+    const second = (await pockets({ op: 'create', template: 'home', name: 'Aspen' })).find(
+      (p) => p.id !== id,
+    )!;
+    p2.remote!.travel(id);
+    await until(
+      () => p2.remote?.notice?.message.includes('denied'),
+      'private entry rejected without detaching',
+    );
+    expect(p2.active.id).toBe('amberwind');
+    await worldMaintenance(url, ownerAuth2.session, id, { op: 'enter' });
+    const routes = await Promise.all([1, 2].map(() => requestAuthorRoute(url, ownerAuth2.session, id)));
+    const editors = await Promise.all(routes.map(openRawEditor));
+    const editor = editors[0];
+    editor.send({
+      op: 'apply',
+      clientSeq: 1,
+      baseRevision: editor.welcome.revision,
+      delta: { kind: 'entities', upsert: [entity('Birch table', { x: 9, z: 9 })] },
+    });
+    await editors[1].next((m) => m.op === 'delta', 'shared pocket edit');
+    editor.send({ op: 'save' });
+    await editor.next((m) => m.op === 'saved', 'saved pocket');
+    editors.forEach((e) => e.close());
+    await worldMaintenance(url, ownerAuth2.session, id, { op: 'online' });
+    await pockets({ op: 'grant', id, account: 'playeruser', rights: ['visit'] });
+    await pockets({ op: 'grant', id: second.id, account: 'playeruser', rights: ['visit'] });
+    p2.remote!.travel(id);
+    await until(() => p2.active.id === id && !p2.loading, 'enter pocket');
+    expect(p2.active.entities.some((e) => e.name === 'Birch table')).toBe(true);
+    p2.remote!.travel(second.id);
+    await until(() => p2.remote?.notice?.message.includes('capacity'), 'capacity denial');
+    expect(p2.active.id).toBe(id);
+    p2.remote!.travel('return');
+    await until(() => p2.active.id === 'amberwind' && !p2.loading, 'return');
+    await until(async () => !(await pockets()).find((p) => p.id === id)?.loaded, 'idle unload');
+    p2.remote!.travel(id);
+    await until(() => p2.active.id === id && !p2.loading, 'reload pocket');
+    expect(p2.active.entities.some((e) => e.name === 'Birch table')).toBe(true);
+    p2.leave();
+    await stopGateway();
+    proc = spawnGateway();
+    await waitReady();
+    const restored = await account(url, 'login', 'playeruser', pw);
+    const p3 = await connectPlayer(await enter(url, restored.session));
+    expect(p3.active.id).toBe(id);
+    expect(p3.active.entities.some((e) => e.name === 'Birch table')).toBe(true);
   } finally {
     sessions.forEach((s) => s.dispose());
     bridges.forEach((b) => b.close());

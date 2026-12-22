@@ -85,6 +85,7 @@ export function DungeonTools({ s, view, node }: { view: EngineViewport; node: En
       s.error(e);
     }
   }
+  const finish = d.finish ?? { variation: 0.85, scale: 1, veins: 0.32 };
   function edit(patch: Partial<Passage>) {
     apply({ ...d, sections: list.map((p, j) => (i === j ? { ...p, ...patch } : p)) });
   }
@@ -114,9 +115,23 @@ export function DungeonTools({ s, view, node }: { view: EngineViewport; node: En
             set={(n) => set({ ...g, [k]: n })}
           />
         ))}
-        <button onClick={() => apply(generateDungeon(s.zone.terrain.width, g), 0)}>
+        <button onClick={() => apply({ ...generateDungeon(s.zone.terrain.width, g), finish }, 0)}>
           Regenerate passages
         </button>
+      </details>
+      <details>
+        <summary>Rock texture</summary>
+        {(['variation', 'scale', 'veins'] as const).map((k) => (
+          <Num
+            key={k}
+            label={k}
+            value={finish[k]}
+            step={0.05}
+            min={k === 'scale' ? 0.1 : 0}
+            max={k === 'scale' ? 8 : 1}
+            set={(v) => apply({ ...d, finish: { ...finish, [k]: v } })}
+          />
+        ))}
       </details>
       <label>
         Section
