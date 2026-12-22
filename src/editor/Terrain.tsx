@@ -347,6 +347,7 @@ export function ZonePanel({
     }
   };
   const [g, config] = useState<Settings>({ ...settings, ...z.generator });
+  const [autoSeed, setAutoSeed] = useState(true);
   const [grid, size] = useState<Grid>({ ...defaults, ...z.terrain.grid });
   const [zones, setZones] = useState<{ name: string; id: string }[]>([]);
   useEffect(() => {
@@ -381,19 +382,26 @@ export function ZonePanel({
   const [busy, setBusy] = useState(false);
   const create = async (newZone: boolean) => {
     const revision = s.history.revision;
-    const build = async () => {
+    const build = async (genSettings: Settings) => {
       setBusy(true);
-      const terrain = await buildTerrain({ ...grid, empty: false }, g, z.library.surfaces);
+      const terrain = await buildTerrain({ ...grid, empty: false }, genSettings, z.library.surfaces);
       if (s.zone !== z || s.mode !== 'editor' || s.history.revision !== revision)
         throw Error('Zone changed during generation. Try again.');
       return terrain;
+    };
+    const nextSettings = () => {
+      if (!autoSeed) return g;
+      const next = { ...g, seed: Math.floor(Math.random() * 999999) + 1 };
+      config(next);
+      return next;
     };
     try {
       s.access.edit('editor.terrain');
       if (newZone) {
         const name = prompt('New zone name', 'Highlands')?.trim();
         if (!name || !discard() || !s.applyDrafts()) return;
-        const next = makeZone(name, z.library, grid, g, await build());
+        const chosen = nextSettings();
+        const next = makeZone(name, z.library, grid, chosen, await build(chosen));
         Object.assign(
           next,
           structuredClone({
@@ -404,13 +412,15 @@ export function ZonePanel({
           }),
         );
         s.replace(next, false);
+        s.shelf = 'Terrain';
       } else {
         if (!confirm('Regenerate terrain and replace all current sculpting and paint?')) return;
-        const terrain = await build();
+        const chosen = nextSettings();
+        const terrain = await build(chosen);
         if (!terrain.inside(z.spawns.start.x, z.spawns.start.z))
           throw Error('Move the start spawn inside the new bounds first');
         const old = { terrain: z.terrain, generator: z.generator, environment: z.environment };
-        const next = { terrain, generator: g, environment: { ...z.environment, water: g.water } };
+        const next = { terrain, generator: chosen, environment: { ...z.environment, water: chosen.water } };
         s.history.commit({
           grant: 'editor.terrain',
           apply: () => Object.assign(z, next),
@@ -418,7 +428,6 @@ export function ZonePanel({
         });
         if (ra) await ra.sendTerrainReplace(z);
       }
-      s.shelf = 'Terrain';
       s.notify();
     } catch (err) {
       s.error(err);
@@ -618,7 +627,23 @@ export function ZonePanel({
                 />
               ))}
             </div>
-            <Num label="Seed" value={g.seed} step={1} set={(v) => config({ ...g, seed: v })} />
+            <Num
+              label="Seed"
+              value={g.seed}
+              step={1}
+              set={(v) => {
+                config({ ...g, seed: v });
+                setAutoSeed(false);
+              }}
+            />
+            <label>
+              <input
+                type="checkbox"
+                checked={autoSeed}
+                onChange={(e) => setAutoSeed(e.target.checked)}
+              />
+              Randomize seed
+            </label>
             <details>
               <summary>Noise &amp; materials</summary>
               <Num

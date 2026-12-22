@@ -1,4 +1,4 @@
-import { stone } from './stone';
+import { stone, type DungeonViewMode } from './stone';
 import { carve } from '../engine/dungeon';
 import * as T from 'three';
 import type { Entity, SceneData } from '../engine/scene';
@@ -15,6 +15,8 @@ export class Visuals {
   private objects = new Map<string, T.Group>();
   private animated = new Set<T.Group>();
   private instances = new Map<string, { batch: T.InstancedMesh; index: number }>();
+  private dungeonView: DungeonViewMode = 'interior';
+  private dungeonMaterials = new Map<string, { interior: T.Material; skinned: T.Material }>();
 
   providers = new Map<string, Provider>();
   private graph?: SceneData;
@@ -40,7 +42,16 @@ export class Visuals {
         this.log(e.name + ' · ' + error);
       }
       source ??= new T.Group();
-      if (e.dungeon) source.add(new T.Mesh(carve(e.dungeon), stone(e.dungeon)));
+      if (e.dungeon) {
+        const mats = {
+          interior: stone(e.dungeon, 'interior'),
+          skinned: stone(e.dungeon, 'skinned'),
+        };
+        this.dungeonMaterials.set(sig, mats);
+        const mesh = new T.Mesh(carve(e.dungeon), mats[this.dungeonView]);
+        mesh.userData.isDungeon = true;
+        source.add(mesh);
+      }
       if (e.solid && !e.solid.hidden) {
         const { width, height, depth, color } = e.solid;
         const box = new T.BoxGeometry(width, height, depth).translate(0, -height / 2, 0);
@@ -57,6 +68,22 @@ export class Visuals {
       this.prototypes.set(sig, source);
     }
     return source;
+  }
+  setDungeonView(mode: DungeonViewMode) {
+    if (mode === this.dungeonView) return;
+    this.dungeonView = mode;
+    for (const [sig, mats] of this.dungeonMaterials) {
+      this.prototypes.get(sig)?.traverse((o) => {
+        if (o instanceof T.Mesh && o.userData.isDungeon) o.material = mats[mode];
+      });
+    }
+    for (const obj of this.objects.values()) {
+      const mats = this.dungeonMaterials.get(obj.userData.signature);
+      if (!mats) continue;
+      obj.traverse((o) => {
+        if (o instanceof T.Mesh && o.userData.isDungeon) o.material = mats[mode];
+      });
+    }
   }
   objectFor(id: string): T.Group | undefined {
     return this.objects.get(id);
@@ -93,9 +120,15 @@ export class Visuals {
       }
       for (const [key, proto] of this.prototypes)
         if (!groups.has(key) && key.startsWith('[{')) {
+          const mats = this.dungeonMaterials.get(key);
           proto.traverse((o) => {
-            if (o instanceof T.Mesh) o.material.dispose();
+            if (o instanceof T.Mesh && !o.userData.isDungeon) o.material.dispose();
           });
+          if (mats) {
+            mats.interior.dispose();
+            mats.skinned.dispose();
+            this.dungeonMaterials.delete(key);
+          }
           disposeMeshes(proto);
           this.prototypes.delete(key);
         }
@@ -192,6 +225,11 @@ export class Visuals {
   }
   dispose() {
     this.reset();
+    for (const mats of this.dungeonMaterials.values()) {
+      mats.interior.dispose();
+      mats.skinned.dispose();
+    }
+    this.dungeonMaterials.clear();
     for (const proto of this.prototypes.values()) disposeMeshes(proto);
     this.root.removeFromParent();
   }

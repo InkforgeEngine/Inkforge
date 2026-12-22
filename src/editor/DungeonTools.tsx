@@ -10,6 +10,7 @@ export function DungeonTools({ s, view, node }: { view: EngineViewport; node: En
   const d = node.dungeon!,
     list = d.sections;
   const [g, set] = useState(d.settings),
+    [autoSeed, setAutoSeed] = useState(true),
     [index, choose] = useState(0),
     [anchor, pick] = useState<Point>();
   const [offset, move] = useState({ x: 8, y: 0, z: 0 }),
@@ -92,6 +93,30 @@ export function DungeonTools({ s, view, node }: { view: EngineViewport; node: En
   return (
     <fieldset disabled={!s.access.can('editor.entities')}>
       <legend>Passages · {list.length}</legend>
+      <div className="segmented" role="group" aria-label="Dungeon view mode">
+        <button
+          type="button"
+          className={s.dungeonView === 'interior' ? 'chosen' : ''}
+          title="Interior: cull near walls to see inside"
+          onClick={() => {
+            s.dungeonView = 'interior';
+            s.notify();
+          }}
+        >
+          Interior
+        </button>
+        <button
+          type="button"
+          className={s.dungeonView === 'skinned' ? 'chosen' : ''}
+          title="Skinned: show exterior rock shell"
+          onClick={() => {
+            s.dungeonView = 'skinned';
+            s.notify();
+          }}
+        >
+          Skinned
+        </button>
+      </div>
       <details>
         <summary>Generation</summary>
         {Object.entries(g).map(([k, v]) => (
@@ -112,10 +137,29 @@ export function DungeonTools({ s, view, node }: { view: EngineViewport; node: En
                       ? 0.5
                       : 32
             }
-            set={(n) => set({ ...g, [k]: n })}
+            set={(n) => {
+              set({ ...g, [k]: n });
+              if (k === 'seed') setAutoSeed(false);
+            }}
           />
         ))}
-        <button onClick={() => apply({ ...generateDungeon(s.zone.terrain.width, g), finish }, 0)}>
+        <label>
+          <input
+            type="checkbox"
+            checked={autoSeed}
+            onChange={(e) => setAutoSeed(e.target.checked)}
+          />
+          Randomize seed
+        </label>
+        <button
+          onClick={() => {
+            const nextG = autoSeed
+              ? { ...g, seed: Math.floor(Math.random() * 999999) + 1 }
+              : g;
+            if (autoSeed) set(nextG);
+            apply({ ...generateDungeon(s.zone.terrain.width, nextG), finish }, 0);
+          }}
+        >
           Regenerate passages
         </button>
       </details>

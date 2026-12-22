@@ -1,9 +1,11 @@
 import { test, expect } from 'bun:test';
+import { BackSide, FrontSide } from 'three';
 import { entity, instantiate, SceneData } from '../src/engine/scene';
-import { support, clearSight, settle } from '../src/engine/surfaces';
+import { surfaces, support, clearSight, settle } from '../src/engine/surfaces';
 import { advance, detour } from '../src/engine/movement';
 import { encode, decode, makeZone, makeDimension } from '../src/engine/world';
 import { Terrain, defaults } from '../src/engine/terrain';
+import { stone } from '../src/render/stone';
 const library = {
   surfaces: ['grass', 'sand', 'stone', 'snow'].map((id) => ({
     id,
@@ -83,4 +85,29 @@ test('prefab stair kit leads to overlapping upper landing', async () => {
   expect(top.z).toBeCloseTo(42);
   expect(top.y).toBeCloseTo(4);
   expect(support(restored, s, { x: 32, y: 0, z: 42 })).toBeCloseTo(0);
+});
+
+test('dungeon interior and skinned materials cull opposite faces and interior raycast passes near wall', () => {
+  const zone = makeDimension('Crypt', library, 'dungeon');
+  const d = zone.entities[1].dungeon!;
+  const interior = stone(d, 'interior');
+  const skinned = stone(d, 'skinned');
+  expect(interior.side).toBe(FrontSide);
+  expect(skinned.side).toBe(BackSide);
+  expect(interior.customProgramCacheKey()).not.toBe(skinned.customProgramCacheKey());
+  interior.dispose();
+  skinned.dispose();
+
+  // Single centered chamber so ray from outside clearly hits near wall first without culling,
+  // and passes through it to hit the far interior wall with backface culling enabled.
+  d.sections = [{ a: { x: 32, y: 0, z: 32 }, b: { x: 32, y: 0, z: 32 }, width: 10, height: 6, color: '#59647a' }];
+  const s = new SceneData(zone.entities);
+  const origin = { x: 32, y: 2, z: 0 };
+  const dir = { x: 0, y: 0, z: 1 };
+  const rawHit = surfaces(s).hit(origin, dir, Infinity, -2, false);
+  const culledHit = surfaces(s).hit(origin, dir, Infinity, -2, true);
+  expect(rawHit).toBeDefined();
+  expect(culledHit).toBeDefined();
+  expect(rawHit!.z).toBeLessThan(32);
+  expect(culledHit!.z).toBeGreaterThan(32);
 });

@@ -16,6 +16,7 @@ import {
   type LocalPlayerDataDocument,
 } from './gameplay/localPlayerData';
 import type { DialogueView, JournalView } from './gameplay/library';
+import type { DungeonViewMode } from '../render/stone';
 import { soundEngine } from './audio';
 import {
   Multiplayer,
@@ -106,6 +107,7 @@ export class Session extends EventTarget {
   placement?: { prefab: Prefab; ref?: string };
   gizmo: 'translate' | 'rotate' = 'translate';
   snap = false;
+  dungeonView: DungeonViewMode = 'interior';
   rotation = 0;
   scale = 1;
   consoleOpen = false;

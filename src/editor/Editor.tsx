@@ -429,6 +429,33 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
         </aside>
       )}
 
+      {showDock && (z.dimension === 'dungeon' || z.entities.some((e) => e.dungeon)) && (
+        <div className="dungeon-view-bar" role="group" aria-label="Dungeon viewport mode">
+          <button
+            type="button"
+            className={s.dungeonView === 'interior' ? 'chosen' : ''}
+            title="Interior: cull near walls to see inside"
+            onClick={() => {
+              s.dungeonView = 'interior';
+              s.notify();
+            }}
+          >
+            Interior
+          </button>
+          <button
+            type="button"
+            className={s.dungeonView === 'skinned' ? 'chosen' : ''}
+            title="Skinned: show exterior rock shell"
+            onClick={() => {
+              s.dungeonView = 'skinned';
+              s.notify();
+            }}
+          >
+            Skinned
+          </button>
+        </div>
+      )}
+
       {showDock && s.placement && (
         <div className="placement-bar" role="region" aria-label="Placement controls">
           <strong>Placing {baseName(s.placement.prefab.name)}</strong>

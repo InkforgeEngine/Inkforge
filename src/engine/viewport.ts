@@ -332,10 +332,13 @@ export class EngineViewport {
     );
     const { origin, direction } = this.ray.ray;
     this.pointer = this.session.active.terrain.raycast(origin, direction);
+    const cullBackfaces = !this.session.sim && this.session.dungeonView === 'interior';
     const hit = surfaces(this.session.graph).hit(
       origin,
       direction,
       this.pointer ? origin.distanceTo(this.pointer) : Infinity,
+      -2,
+      cullBackfaces,
     );
     if (hit) this.pointer = { x: hit.x, y: hit.y, z: hit.z };
     return this.pointer;
@@ -701,8 +704,28 @@ export class EngineViewport {
     if (s.sim) this.time += dt;
     this.cameraFrame(dt);
     this.landscape.frame(this.camera, this.rig.focus, this.time);
-    if (!s.sim && a.dimension === 'dungeon')
-      this.landscape.ambient.intensity = Math.max(a.environment.ambient, 1.65);
+    const hasDungeon = a.dimension === 'dungeon' || a.entities.some((e) => e.dungeon);
+    if (!s.sim && hasDungeon) {
+      const fog = this.scene.fog as T.Fog;
+      fog.color.set('#141922');
+      fog.near = Math.max(a.environment.distance * 0.24, 180);
+      fog.far = Math.max(a.environment.distance, 420);
+      if (a.terrain.grid.empty) this.scene.background = new T.Color('#141922');
+      this.landscape.ambient.intensity = Math.max(a.environment.ambient, 1.55);
+      this.landscape.sun.intensity = Math.max(a.environment.sun, 1.45);
+      const camDir = new T.Vector3().subVectors(this.camera.position, this.rig.focus);
+      if (camDir.lengthSq() > 1e-4) {
+        camDir.normalize();
+        const right = new T.Vector3().crossVectors(new T.Vector3(0, 1, 0), camDir).normalize();
+        this.landscape.sun.target.position.copy(this.rig.focus);
+        this.landscape.sun.position
+          .copy(this.rig.focus)
+          .addScaledVector(camDir, 45)
+          .addScaledVector(right, -22)
+          .add(new T.Vector3(0, 36, 0));
+      }
+    }
+    this.visuals.setDungeonView(s.sim ? 'interior' : s.dungeonView);
     this.visuals.sync(s.graph, this.time);
     this.overlays();
     if (!s.sim) this.drawMarkers?.();

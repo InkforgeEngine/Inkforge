@@ -576,6 +576,40 @@
   padding: 3px 5px;
 }
 
+/* Floating Dungeon View Toggle */
+.editor .dungeon-view-bar {
+  position: absolute;
+  top: calc(var(--bar) + 12px);
+  right: calc(var(--right-w) + 12px);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: #171a20e6;
+  border: 1px solid #3c4350;
+  border-radius: 8px;
+  box-shadow: 0 6px 20px #0007;
+  z-index: 19;
+  backdrop-filter: blur(8px);
+}
+.editor .dungeon-view-bar button {
+  border: 0;
+  border-radius: 5px;
+  padding: 4px 10px;
+  font-size: 12px;
+  background: transparent;
+  color: #c3cbd5;
+  cursor: pointer;
+}
+.editor .dungeon-view-bar button:hover {
+  background: #ffffff10;
+  color: #fff;
+}
+.editor .dungeon-view-bar button.chosen {
+  background: #ffc67626;
+  color: var(--gold);
+}
+
 /* Context Menu */
 .editor .context-menu {
   position: fixed;

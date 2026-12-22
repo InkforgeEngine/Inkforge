@@ -33,7 +33,7 @@ export class Surfaces {
       });
     }
   }
-  hit(o: Point, d: Point, limit = Infinity, minY = -2) {
+  hit(o: Point, d: Point, limit = Infinity, minY = -2, backfaceCulling = false) {
     if (!this.faces.length) return;
     const ray = new Ray(new V().copy(o), new V().copy(d).normalize()),
       tmp = new V();
@@ -48,7 +48,7 @@ export class Surfaces {
       }
       for (const { tri, normal, box } of branch.faces) {
         if (normal.y < minY || !ray.intersectsBox(box)) continue;
-        if (ray.intersectTriangle(tri.a, tri.b, tri.c, false, tmp)) {
+        if (ray.intersectTriangle(tri.a, tri.b, tri.c, backfaceCulling, tmp)) {
           const dist = tmp.distanceTo(ray.origin);
           if (dist <= limit) {
             limit = dist;
