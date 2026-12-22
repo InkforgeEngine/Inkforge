@@ -666,6 +666,7 @@ export class World {
       case Op.Travel: {
         const key = r.str(64);
         r.end();
+        if(/^pd_[a-f0-9-]{36}$/.test(key)&&p.can('server.travel')){p.travel({zone:key});break}
         check(p.can('server.travel') && this.content.publicExits.includes(key));
         this.transition(p, key);
         break;

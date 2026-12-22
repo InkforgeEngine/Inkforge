@@ -115,7 +115,8 @@ for (const node of config.nodes) {
   check(
     /^[A-Za-z0-9_-]{1,64}$/.test(node.id) &&
       !ids.has(node.id) &&
-      node.zones.length &&
+      (node.zones.length||node.pocketHost)&&
+      (!node.pocketHost||(!node.remoteKeyEnv&&Number.isInteger(node.pocketHost.capacity)&&node.pocketHost.capacity>0&&node.pocketHost.capacity<=128&&node.pocketHost.idleSeconds>=1))&&
       /^https?:$/.test(new URL(node.endpoint).protocol),
     'Invalid node ' + node.id,
   );
@@ -326,7 +327,7 @@ const http = Bun.serve<NodeLink['data']>({
     const authorMatch = path.match(/^\/worlds\/([A-Za-z0-9_-]{1,64})\/author$/);
     if (authorMatch) {
       try {
-        return reply(realm.requestAuthor(bearer(req) ?? '', authorMatch[1]));
+        return reply(await realm.openAuthor(bearer(req) ?? '', authorMatch[1]));
       } catch (e) {
         const msg = (e as Error).message;
         const denied = msg === 'Access denied' || msg === 'Session expired';
@@ -361,7 +362,7 @@ const http = Bun.serve<NodeLink['data']>({
     }
     if (path === '/enter') {
       try {
-        return reply(realm.enter(bearer(req) ?? ''));
+        return reply(await realm.connect(bearer(req) ?? ''));
       } catch (e) {
         return reply({ error: (e as Error).message }, 409);
       }
@@ -394,7 +395,7 @@ const http = Bun.serve<NodeLink['data']>({
       }
       realm.nodes.set(ws.data.config.id, ws);
     },
-    message(ws, raw) {
+    async message(ws, raw) {
       try {
         const msg = JSON.parse(String(raw));
         ws.data.last = Date.now();
@@ -410,7 +411,7 @@ const http = Bun.serve<NodeLink['data']>({
         const { id, command } = msg;
         check(Number.isSafeInteger(id));
         try {
-          ws.send(JSON.stringify({ id, result: realm.handle(ws, command) }));
+          ws.send(JSON.stringify({ id, result: await realm.dispatch(ws, command) }));
         } catch (err) {
           ws.send(JSON.stringify({ id, error: (err as Error).message || 'Request denied' }));
         }

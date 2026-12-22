@@ -65,12 +65,12 @@ export class ControlLink {
       else p.resolve(result);
     };
   }
-  async ready(zones: string[]) {
+  async ready(zones: string[],capacity?:number) {
     await new Promise<void>((resolve, reject) => {
       this.ws.onopen = () => resolve();
       this.ws.onerror = () => reject(Error('Registration failed'));
     });
-    await this.call({ op: 'ready', version, zones });
+    await this.call({ op: 'ready', version, zones,capacity });
     this.last = performance.now();
     this.pulse = setInterval(() => {
       if (!this.live) {
@@ -103,7 +103,7 @@ export class ControlLink {
         this.pending.delete(id);
         reject(Error('Gateway timeout'));
         this.ws.close();
-      }, 5000);
+      }, command.op==='prepareTravel'?20000:5000);
       this.pending.set(id, {
         resolve: (v) => {
           clearTimeout(timeout);

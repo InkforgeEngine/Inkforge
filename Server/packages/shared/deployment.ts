@@ -55,7 +55,8 @@ export type AuthorGrant = {
 export type AccessUpdate = { lease: string; access: Access | null };
 export type WorldStatEntry = { players: number; editors: number; dirty: boolean };
 export type Command =
-  | { op: 'ready'; version: number; zones: string[] }
+  | {op:'prepareTravel';lease:string;zone:string}
+  | { op: 'ready'; capacity?:number; version: number; zones: string[] }
   | { op: 'pulse' }
   | { op: 'claim'; ticket: string }
   | { op: 'claimAuthor'; ticket: string }
@@ -69,6 +70,8 @@ export type Command =
   | { op: 'worldSaved'; zone: string; revision: number; authoredHash: string }
   | { op: 'worldStats'; stats: Record<string, WorldStatEntry> };
 export type NodeAction =
+ |{op:'mountPocket';config:ZoneConfig;state:WorldStatus;revision:number;endsAt?:number;reason?:string}
+ |{op:'unmountPocket';zone:string}
   | { op: 'announce'; zone: string; message: string; state?: WorldStatus; remainingSeconds?: number }
   | { op: 'enterMaintenance'; zone: string; reason: string }
   | { op: 'bringOnline'; zone: string }

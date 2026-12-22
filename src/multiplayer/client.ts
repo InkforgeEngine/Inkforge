@@ -490,8 +490,7 @@ export class Multiplayer {
     }
   }
   travel(key: string) {
-    if (this.ready && this.can('server.travel') && this.exits.includes(key)) {
-      this.wait();
+    if (this.ready && this.can('server.travel') && (this.exits.includes(key)||/^pd_[a-f0-9-]{36}$/.test(key))) {
       this.send(new Writer(Op.Travel).str(key, 64).finish());
     }
   }

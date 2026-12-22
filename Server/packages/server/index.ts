@@ -1,3 +1,5 @@
+import {Database} from 'bun:sqlite'
+import type {ZoneConfig} from '@inkforge/shared/deployment'
 import {expandLocations} from '@inkforge/shared/deployment'
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -102,8 +104,10 @@ const worlds = new Map<string, World>();
 const rooms = new Map<string, AuthorRoom>();
 let gatewayRef: ControlLink | undefined;
 
-for (const zone of config.zones) {
-  const worldDataDir = resolveWorldDataDir(env.dataDir, zone.id);
+for (const zone of config.zones)await mount(zone)
+const locks=new Map<string,Database>()
+async function mount(zone:ZoneConfig) {
+  const worldDataDir = zone.space?.pocket?dirname(zone.file):resolveWorldDataDir(env.dataDir, zone.id);
   mkdirSync(worldDataDir, { recursive: true });
   const world = await World.load(zone, {
     runtimeDir: env.runtimeDir,
@@ -137,6 +141,7 @@ for (const zone of config.zones) {
 type PlayPeerData = {
   mode: 'play';
   rejoining?: boolean;
+  preparing?:boolean;
   access: string;
   player?: Participant;
   busy: boolean;
@@ -185,6 +190,25 @@ function evictZonePlayers(zoneId: string, reason: string) {
 const draining = new Map<string, Promise<unknown>>();
 async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
   switch (action.op) {
+    case 'mountPocket':{
+      const z=action.config
+      check(config.pocketHost&&locks.size<config.pocketHost.capacity&&!worlds.has(z.id)&&!locks.has(z.id)&&z.space?.pocket,'Host full')
+      const lock=new Database(join(dirname(z.file),'host.sqlite'),{create:true})
+      try{
+        lock.exec('BEGIN IMMEDIATE')
+        locks.set(z.id,lock)
+        await mount(z)
+        rooms.get(z.id)!.syncLifecycle(action.state,action.revision,action.endsAt,action.reason)
+        if(action.state==='maintenance')maintenanceZones.add(z.id)
+        return {ok:true}
+      }catch(e){locks.delete(z.id);lock.close();throw e}
+    }
+    case 'unmountPocket':{
+      const id=action.zone,w=worlds.get(id),room=rooms.get(id)
+      if(!locks.has(id)||!w||!room||w.playerCount||room.editorCount||room.isDirty||draining.has(id)||[...clients].some(ws=>ws.data.player?.world===w))return {ok:false}
+      w.close();rooms.delete(id);worlds.delete(id);locks.get(id)!.close();locks.delete(id)
+      return {ok:true}
+    }
     case 'maintenanceList':
       maintenanceZones.clear();
       for (const id of action.zones) maintenanceZones.add(id);
@@ -420,7 +444,7 @@ const http = Bun.serve<PlayPeerData | AuthorPeerData>({
     },
   },
 });
-await gateway.ready([...worlds.keys()]);
+await gateway.ready([...worlds.keys()],config.pocketHost?.capacity);
 registered = true;
 log.info('Serving', config.id, http.url.href);
 log.debug('Server paths', {
@@ -504,7 +528,15 @@ async function admit(ws: PlayPeer, ticket: string) {
 async function transfer(ws: PlayPeer, destination: State) {
   const d = ws.data,
     p = d.player;
-  if (!p || d.busy || d.closed || !p.ready) return;
+  if (!p || d.busy || d.closed || !p.ready||d.preparing) return;
+  d.preparing=true
+  try{
+    await gateway.call({op:'prepareTravel',zone:destination.zone,lease:p.grant.lease})
+  }catch(e){
+    if(!d.closed)ws.send(JSON.stringify({op:'notice',kind:'travel',message:(e as Error).message}))
+    return
+  }finally{d.preparing=false}
+  if(d.closed||d.player!==p||!p.ready)return
   d.busy = true;
   const playerData = p.world.detach(p);
   try {
@@ -588,6 +620,7 @@ async function shutdown(lost = false) {
   await Promise.all([...clients].map(disconnect));
   await http.stop(true);
   for (const w of worlds.values()) w.close();
+  for(const lock of locks.values())lock.close()
   gateway.close();
   process.exit(lost ? 1 : 0);
 }
