@@ -883,3 +883,114 @@ test('the same exemption does not open a genuine narrow gap', () => {
   expect(res.points).toEqual([]);
   nav.dispose();
 });
+
+test('a snapped start across an obstruction yields partial with no verified points', () => {
+  const walled = flatZone('SnapStartAcrossWall', 32, 32);
+  // 0.1-thick full-depth wall centred on the x=16.25 column line: the column
+  // centre sits inside the wall (same alignment as the thin-wall test above).
+  addSolid(walled, 'thin-wall', 16.25, 3, 16, 0.1, 3, 32);
+  const walledScene = sceneOf(walled);
+  const walledNav = navOf(walled, walledScene);
+  const from = { x: 16.25, y: 0, z: 8.25 };
+  const goal = { x: 24.25, y: 0, z: 8.25 };
+  // Confirm a standable column exists across the wall before asserting.
+  const across = walledNav.closestPoint({ x: 15.75, y: 0, z: 8.25 }, 'human');
+  expect(across).toBeDefined();
+  expect(across!.x).toBeCloseTo(15.75, 3);
+  expect(across!.y).toBeCloseTo(0, 3);
+  // Original start lies on the wall column line, so the nearest standable
+  // snapped column is 0.5 away across the wall (within the 2.0 strict window),
+  // but the physical walk from start to snapped column crosses the wall.
+  const blocked = walledNav.findPath(from, goal, 'human');
+  expect(blocked.status).toBe('partial');
+  expect(blocked.points).toEqual([]);
+  walledNav.dispose();
+
+  // Control: same geometry in a fresh zone without the wall.
+  const open = flatZone('SnapStartAcrossOpen', 32, 32);
+  const openScene = sceneOf(open);
+  const openNav = navOf(open, openScene);
+  const openRes = openNav.findPath(from, goal, 'human');
+  expect(openRes.status).toBe('complete');
+  expect(openRes.points.length).toBeGreaterThan(0);
+  expect(Math.hypot(openRes.points[0].x - from.x, openRes.points[0].z - from.z)).toBeLessThanOrEqual(
+    0.01,
+  );
+  openNav.dispose();
+});
+
+test('a goal blocked by an entity collider is partial, never complete', () => {
+  const blockedZone = flatZone('GoalColliderBlocked', 32, 32);
+  const start = { x: 8.25, y: 0, z: 16.25 };
+  const goal = { x: 24.25, y: 0, z: 16.25 };
+  // Collider-only entity 0.7 units before the goal along the approach line; the
+  // tile dataset sees only terrain + solids, so the goal stays standable.
+  const blocker = entity('collider-blocker', { x: 23.55, y: 0, z: 16.25 });
+  blocker.collider = 0.3;
+  blockedZone.entities.push(blocker);
+  const blockedScene = sceneOf(blockedZone);
+  const blockedNav = navOf(blockedZone, blockedScene);
+  expect(blockedNav.closestPoint(goal, 'human')).toBeDefined();
+  const blocked = blockedNav.findPath(start, goal, 'human');
+  expect(blocked.status).toBe('partial');
+  expect(blocked.points.length).toBeGreaterThanOrEqual(1);
+  const lastBlocked = blocked.points[blocked.points.length - 1];
+  expect(Math.hypot(lastBlocked.x - goal.x, lastBlocked.z - goal.z)).toBeGreaterThan(0.05);
+  blockedNav.dispose();
+
+  // Control: fresh zone/scene without the collider entity.
+  const openZone = flatZone('GoalColliderOpen', 32, 32);
+  const openScene = sceneOf(openZone);
+  const openNav = navOf(openZone, openScene);
+  const open = openNav.findPath(start, goal, 'human');
+  expect(open.status).toBe('complete');
+  expect(open.points.length).toBeGreaterThanOrEqual(1);
+  const lastOpen = open.points[open.points.length - 1];
+  expect(Math.hypot(lastOpen.x - goal.x, lastOpen.z - goal.z)).toBeLessThanOrEqual(0.75);
+  openNav.dispose();
+});
+
+test('exhausted random reachable sampling reports budget, not unreachable', () => {
+  const zone = flatZone('RandomReachableBudget', 32, 32);
+  // Full-height wall at x 16.0..16.4 spanning the entire depth seals the left
+  // side from the origin on the right.
+  addSolid(zone, 'full-wall', 16.2, 3, 16, 0.4, 3, 32);
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+  const origin = { x: 24.25, y: 0, z: 8.25 };
+  const radius = 16;
+  // With Math.random() = 0.5 every sample targets angle π and distance
+  // radius * sqrt(0.5): one fixed standable point beyond the wall.
+  const fixedAngle = 0.5 * Math.PI * 2;
+  const fixedDist = radius * Math.sqrt(0.5);
+  const candidate = {
+    x: origin.x + Math.cos(fixedAngle) * fixedDist,
+    y: origin.y,
+    z: origin.z + Math.sin(fixedAngle) * fixedDist,
+  };
+  const direct = nav.findPath(origin, candidate, 'human');
+  expect(direct.status).toBe('unreachable');
+
+  const originalRandom = Math.random;
+  try {
+    Math.random = () => 0.5;
+    const sampled = nav.randomReachablePointNear(origin, radius, 'human', { attempts: 3 });
+    expect(sampled.status).toBe('budget');
+    expect(sampled.point).toBeUndefined();
+  } finally {
+    Math.random = originalRandom;
+  }
+  nav.dispose();
+
+  // Control: fresh open zone without the wall and without the mock. Pinned to
+  // the strong form: a defined point is returned with status 'complete'.
+  const openZone = flatZone('RandomReachableOpen', 32, 32);
+  const openScene = sceneOf(openZone);
+  const openNav = navOf(openZone, openScene);
+  const openOrigin = { x: 16.25, y: 0, z: 16.25 };
+  const openSampled = openNav.randomReachablePointNear(openOrigin, 6, 'human');
+  expect(openSampled.status).toBe('complete');
+  expect(openSampled.point).toBeDefined();
+  expect(openNav.findPath(openOrigin, openSampled.point!, 'human').status).toBe('complete');
+  openNav.dispose();
+});

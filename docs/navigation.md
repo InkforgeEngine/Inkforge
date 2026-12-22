@@ -49,9 +49,12 @@ dimensions are used — no human minimums are inherited — and the probes scale
 head probes `0.21h / 0.52h / 0.96h`, headroom ray `0.21h → 0.99h`, structure-ray extension
 `+radius`, collider skin `radius`, collider vertical filter `height`. Two lateral probes of
 length `radius` are added at the destination so a body cannot clip a wall beside its
-direction of travel; these apply to explicit profiles only. The per-substep drop limit
-`from.y - 0.14` is unchanged — it limits downward displacement per substep, not the
-traversable drop; `stepDown` is the navigation-side equivalent.
+direction of travel; these apply to explicit profiles only. Like the band clearance above,
+the lateral probes are a **bounded sampling approximation** (two rays at one height), not a
+continuous swept-collider test; the walk verification as a whole is the guarantee that
+paths do not clip. The per-substep drop limit `from.y - 0.14` is unchanged — it limits
+downward displacement per substep, not the traversable drop; `stepDown` is the
+navigation-side equivalent.
 
 ## Shared multi-span dataset
 
@@ -73,14 +76,22 @@ span floor) so one shared dataset distinguishes short and tall actors:
 `spanClearanceAtHeight(tile, col, i, height)` returns the conservative minimum over the
 bands an actor of that height actually meets. A 1.4 m lintel therefore leaves a critter
 (0.8) unaffected while reducing a human's (1.75) clearance — no per-profile duplication.
+This is a **sampling approximation, not a swept-collider guarantee**: obstacles are probed
+at three discrete heights and eight directions per band, quantized to 0.1 units; geometry
+that falls between probe heights or directions can be missed by the dataset. The physical
+`walk()` verification is the authority — a path that would actually clip is reported
+`partial`, never `complete`.
 
 Generation per column: terrain boundary from `Terrain.sample` (material `65535` holes
 excluded), then a downward `Surfaces.hit` sweep when the scene has structural geometry
 (`solidRevision > 0`). The sweep starts above the highest real surface — terrain **and**
 structure — so tall buildings and elevated platforms are never invisible; the previous
-terrain-relative bound dropped anything more than 32 units above the ground. A span is kept
-only if `support()` confirms it is standable. Clearance is quantized **down** (never up),
-and structural slope comes from four offset probe rays.
+terrain-relative bound dropped anything more than 32 units above the ground. **Sweep
+limits:** the start height is `min(512, max(8, max(terrain, structural) + 4))` and the sweep
+descends up to 512 units, recording at most 32 boundaries per column and 16 spans per
+column — anything above the 512 cap, or beyond 32 stacked surfaces in one column, is not
+indexed. A span is kept only if `support()` confirms it is standable. Clearance is quantized
+**down** (never up), and structural slope comes from four offset probe rays.
 
 Tiles are generated lazily and independently; nothing eagerly builds a 4096² world.
 Measured on Windows (Bun 1.4.4): terrain-only tile 0.65 ms, plain structural tile ~11 ms,
@@ -103,12 +114,18 @@ nav.stats();                                 // { tiles, spans, buildMs, bytes }
 nav.dispose();
 ```
 
-`findPath` snaps both ends to the nearest profile-valid span, runs a bounded A* across spans
-and neighbouring tiles (tiles generated on demand within `tileRadius` and the per-query tile
-budget), then greedily shortcuts the raw span path. Every shortcut candidate and every final
-waypoint pair is validated by stepping the segment through `walk()` with the query profile —
-including vertical agreement on arrival and threading the simulated walker state across
-segments — so shortcuts cannot cut underneath floating geometry such as open-riser stairs.
+`findPath` first snaps both ends to the nearest profile-valid span and verifies the
+physical connection from the ORIGINAL start position to the snapped start — a snap that
+would silently move the actor across an obstruction yields `partial` with no verified
+points, and a successful path's first point is always the original start. It then runs a
+bounded A* across spans and neighbouring tiles (tiles generated on demand within
+`tileRadius` and the per-query tile budget) and greedily shortcuts the raw span path.
+Every shortcut candidate and every final waypoint pair is validated by stepping the
+segment through `walk()` with the query profile — the verification carries the ACTUAL
+simulated walker position across segments (never a waypoint overwrite) and closes any
+residual displacement with extra substeps, so completion is never claimed through an
+unverified positional correction, and shortcuts cannot cut underneath floating geometry
+such as open-riser stairs.
 
 **Endpoint snapping treats the requested Y as a level hint.** The destination floor may sit
 up to 1.75 units _below_ the requested point (a request given at head height resolves to the
@@ -126,9 +143,12 @@ Outcome semantics — only `complete` confirms arrival:
 | `unavailable` | No valid navigation data at the start or goal                                         |
 
 A search that is constrained — by the expansion cap, the tile budget, or the search radius —
-always reports `budget`, never `unreachable`. Callers that need to distinguish "proven
-unreachable" from "not yet known" must use `checkReachability`, whose `status` preserves
-that distinction; `isReachable` is only a convenience wrapper.
+always reports `budget`, never `unreachable`. The same applies to
+`randomReachablePointNear`: exhausting its finite sample attempts proves nothing, so the
+aggregate outcome is `budget` (individual candidates may still be proven `unreachable`).
+Callers that need to distinguish "proven unreachable" from "not yet known" must use
+`checkReachability`, whose `status` preserves that distinction; `isReachable` is only a
+convenience wrapper.
 
 ## Known approximations
 
@@ -172,15 +192,16 @@ bun run typecheck
 bun test tests/navigation.test.ts
 ```
 
-33 navigation tests cover: tile/dataset representation, multi-span columns, profile
+36 navigation tests cover: tile/dataset representation, multi-span columns, profile
 filtering (a 1.4 m ceiling admits a critter but not a human; a 1.2-unit opening admits a
 human but not a large agent), automatic stairs and bridge connectivity, slope limits, terrain
 holes, interior dimensions, query outcome semantics (partial/budget never claim arrival),
 radius-constrained searches reporting `budget` rather than `unreachable`, endpoint snapping
-refusing to substitute another storey, physically verified budget-limited paths, sampling
-radius enforced after snapping, elevated structures beyond the old sweep height,
-diagonal corner obstructions, the step-approach clearance exemption, and profile-less
-movement regression.
+refusing to substitute another storey or move the start across an obstruction, physically
+verified budget-limited paths, goals blocked by entity colliders reporting `partial`,
+sampling radius enforced after snapping, sampling exhaustion reported as `budget`, elevated
+structures beyond the old sweep height, diagonal corner obstructions, the step-approach
+clearance exemption, and profile-less movement regression.
 
 ## Phase 1 limitations
 

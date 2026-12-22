@@ -370,9 +370,10 @@ export class Nav {
   }
 
   /**
-   * Walk a straight segment with the real movement primitive. Arrival requires
-   * both horizontal proximity and vertical agreement with the target waypoint
-   * (Y follows whatever `walk()` actually returns along the way).
+   * Walk a straight segment with the real movement primitive. Every segment
+   * must end essentially on the target point (horizontal residual <= 1e-6,
+   * closed with a few extra substeps if needed) and with vertical agreement
+   * with the target waypoint; Y follows whatever `walk()` actually returns.
    */
   private segmentWalkable(a: Point, b: Point, p: MovementProfile, budget: WalkBudget): SegmentOutcome {
     const dx = b.x - a.x;
@@ -380,41 +381,64 @@ export class Nav {
     const dist = Math.hypot(dx, dz);
     const verticalTolerance = Math.max(0.3, p.stepUp);
     const cur = { x: a.x, y: a.y, z: a.z };
-    const arrived = () => {
-      const ax = cur.x - b.x;
-      const az = cur.z - b.z;
-      if (ax * ax + az * az > ARRIVAL_TOLERANCE_SQ) return false;
-      return Math.abs(cur.y - b.y) <= verticalTolerance;
-    };
-    if (dist <= ARRIVAL_TOLERANCE) {
-      return { status: arrived() ? 'ok' : 'fail', end: cur };
-    }
-    const steps = Math.max(1, Math.ceil(dist / SUBSTEP));
     const zone = this.source.zone;
     const scene = this.source.scene;
-    for (let k = 1; k <= steps; k++) {
-      if (budget.used >= budget.cap) return { status: 'cap', end: cur };
-      const t = k / steps;
-      const nx = a.x + dx * t;
-      const nz = a.z + dz * t;
-      const prevX = cur.x;
-      const prevZ = cur.z;
-      const next = walk(zone, scene, cur, nx, nz, p.maxSlope, p);
-      budget.used++;
-      if (!next) return { status: 'fail', end: cur };
-      if (Math.abs(next.x - prevX) < EPS && Math.abs(next.z - prevZ) < EPS) {
-        return { status: 'fail', end: cur };
-      }
-      cur.x = next.x;
-      cur.y = next.y;
-      cur.z = next.z;
-      const ax = cur.x - b.x;
-      const az = cur.z - b.z;
-      if (ax * ax + az * az <= ARRIVAL_TOLERANCE_SQ) {
-        return { status: Math.abs(cur.y - b.y) <= verticalTolerance ? 'ok' : 'fail', end: cur };
+
+    if (dist > 1e-6) {
+      const steps = Math.max(1, Math.ceil(dist / SUBSTEP));
+      for (let k = 1; k <= steps; k++) {
+        if (budget.used >= budget.cap) return { status: 'cap', end: cur };
+        const t = k / steps;
+        const nx = a.x + dx * t;
+        const nz = a.z + dz * t;
+        const prevX = cur.x;
+        const prevZ = cur.z;
+        const next = walk(zone, scene, cur, nx, nz, p.maxSlope, p);
+        budget.used++;
+        if (!next) return { status: 'fail', end: cur };
+        if (Math.abs(next.x - prevX) < EPS && Math.abs(next.z - prevZ) < EPS) {
+          return { status: 'fail', end: cur };
+        }
+        cur.x = next.x;
+        cur.y = next.y;
+        cur.z = next.z;
       }
     }
-    return { status: arrived() ? 'ok' : 'fail', end: cur };
+
+    // Close any remaining horizontal residual honestly instead of accepting a
+    // loose arrival tolerance; a collider the tile grid cannot see must fail.
+    let residual = Math.hypot(b.x - cur.x, b.z - cur.z);
+    if (residual > 1e-6) {
+      if (residual > ARRIVAL_TOLERANCE + EPS) return { status: 'fail', end: cur };
+      const sx = cur.x;
+      const sz = cur.z;
+      const rdx = b.x - sx;
+      const rdz = b.z - sz;
+      const extra = Math.min(4, Math.max(1, Math.ceil(residual / SUBSTEP)));
+      for (let k = 1; k <= extra; k++) {
+        if (budget.used >= budget.cap) return { status: 'cap', end: cur };
+        const t = k / extra;
+        const nx = sx + rdx * t;
+        const nz = sz + rdz * t;
+        const prevX = cur.x;
+        const prevZ = cur.z;
+        const next = walk(zone, scene, cur, nx, nz, p.maxSlope, p);
+        budget.used++;
+        if (!next) return { status: 'fail', end: cur };
+        if (Math.abs(next.x - prevX) < EPS && Math.abs(next.z - prevZ) < EPS) {
+          return { status: 'fail', end: cur };
+        }
+        cur.x = next.x;
+        cur.y = next.y;
+        cur.z = next.z;
+      }
+      residual = Math.hypot(b.x - cur.x, b.z - cur.z);
+    }
+    if (residual > 1e-6) return { status: 'fail', end: cur };
+    return {
+      status: Math.abs(cur.y - b.y) <= verticalTolerance ? 'ok' : 'fail',
+      end: cur,
+    };
   }
 
   private smoothAndVerify(
@@ -473,8 +497,9 @@ export class Nav {
     let status: PathStatus = 'complete';
     let points = deduped;
     const verifyBudget: WalkBudget = { used: 0, cap: WALK_STEP_CAP };
-    // Thread the actual simulated state across segments instead of restarting
-    // each segment at the declared waypoint Y.
+    // Thread the actual simulated position across segments (including observed
+    // height); segmentWalkable closes residuals so the walker really lands on
+    // the declared waypoint rather than having it overwritten.
     let simulated: Point = { ...points[0] };
     for (let i = 0; i + 1 < points.length; i++) {
       const r = this.segmentWalkable(simulated, points[i + 1], p, verifyBudget);
@@ -484,10 +509,7 @@ export class Nav {
         if (!points.length) points = [startPt];
         break;
       }
-      // Thread the observed height into the next segment, but restart its
-      // horizontal position at the declared waypoint so early-arrival tolerance
-      // drift does not leak into the next segment's path.
-      simulated = { x: points[i + 1].x, y: r.end.y, z: points[i + 1].z };
+      simulated = r.end;
     }
     return { status, points };
   }
@@ -520,6 +542,24 @@ export class Nav {
       }
       return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
     }
+    // The snapped start must be physically connected to the ORIGINAL `from`;
+    // never teleport across an obstruction between them.
+    const startBudget: WalkBudget = { used: 0, cap: WALK_STEP_CAP };
+    let startConnection = this.segmentWalkable(from, startPt, p, startBudget);
+    if (startConnection.status !== 'ok' && Math.abs(from.y - startPt.y) > 1e-6) {
+      // `from.y` may be a level hint (eye height); verify the horizontal
+      // connection on the resolved start floor.
+      const levelBudget: WalkBudget = { used: 0, cap: WALK_STEP_CAP };
+      startConnection = this.segmentWalkable(
+        { x: from.x, y: startPt.y, z: from.z },
+        startPt,
+        p,
+        levelBudget,
+      );
+    }
+    if (startConnection.status !== 'ok') {
+      return { status: 'partial', points: [], expansions: 0, tiles: tilesUsed() };
+    }
     const usedByStart = this.buildCount - buildsStart;
     const goalPt = this.snap(
       to,
@@ -529,7 +569,7 @@ export class Nav {
     );
     if (!goalPt) {
       if (this.buildCount - buildsStart >= maxTiles) {
-        return { status: 'budget', points: [startPt], expansions: 0, tiles: tilesUsed() };
+        return { status: 'budget', points: [from], expansions: 0, tiles: tilesUsed() };
       }
       return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
     }
@@ -541,9 +581,15 @@ export class Nav {
         const directBudget: WalkBudget = { used: 0, cap: WALK_STEP_CAP };
         const direct = this.segmentWalkable(startPt, goalPt, p, directBudget);
         if (direct.status === 'ok') {
+          const coincide =
+            Math.abs(startPt.x - goalPt.x) < EPS &&
+            Math.abs(startPt.y - goalPt.y) < EPS &&
+            Math.abs(startPt.z - goalPt.z) < EPS;
+          const points = coincide ? [from, startPt] : [from, startPt, goalPt];
+          const lastPt = coincide ? startPt : goalPt;
           return {
-            status: arrivedAtOriginal(startPt) ? 'complete' : 'partial',
-            points: [startPt],
+            status: arrivedAtOriginal(lastPt) ? 'complete' : 'partial',
+            points,
             expansions: 0,
             tiles: tilesUsed(),
           };
@@ -786,6 +832,7 @@ export class Nav {
       const keys = this.chainTo(goalKey, prev, startKey);
       const gridPts = this.chainPoints(keys);
       if (!gridPts.length) gridPts.push(startPt);
+      gridPts.unshift(from);
       gridPts.push(goalPt);
       const verified = this.smoothAndVerify(gridPts, p, startPt);
       let status: PathStatus = verified.status;
@@ -799,9 +846,9 @@ export class Nav {
       const keys = this.chainTo(frontierKey, prev, startKey);
       let pts = this.chainPoints(keys);
       if (!pts.length) pts = [startPt];
+      pts.unshift(from);
       const verified = this.smoothAndVerify(pts, p, startPt);
-      const outPts = verified.points.length ? verified.points : [startPt];
-      if (outPts.length === 1) outPts[0] = startPt;
+      const outPts = verified.points.length ? verified.points : [from];
       return { status: 'budget', points: outPts, expansions, tiles: tilesUsed() };
     }
 
@@ -847,6 +894,14 @@ export class Nav {
     return undefined;
   }
 
+  /**
+   * Sample a point near `origin` whose connectivity from `origin` is verified
+   * with `findPath` (`complete` only). Exhausting the finite sampling attempt
+   * budget does NOT prove the area is unreachable: when no candidate verifies
+   * complete, this returns an inconclusive non-complete status (an individual
+   * 'budget'/'unavailable' path status when seen, otherwise 'budget'), never
+   * 'unreachable'.
+   */
   randomReachablePointNear(
     origin: Point,
     radius: number,
@@ -864,13 +919,16 @@ export class Nav {
       sawCandidate = true;
       const path = this.findPath(origin, point, profileName);
       if (path.status === 'complete') return { point, status: 'complete' };
-      if (path.status !== 'unreachable' && inconclusive === undefined) {
-        inconclusive = path.status;
+      if (path.status === 'budget' || path.status === 'partial') {
+        inconclusive = 'budget';
+      } else if (path.status === 'unavailable' && inconclusive === undefined) {
+        inconclusive = 'unavailable';
       }
     }
     if (inconclusive !== undefined) return { status: inconclusive };
     if (!sawCandidate) return { status: 'unavailable' };
-    return { status: 'unreachable' };
+    // Finite sampling cannot prove there is no reachable point in the disc.
+    return { status: 'budget' };
   }
 
   stats(): NavStats {
