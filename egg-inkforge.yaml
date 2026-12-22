@@ -1,0 +1,162 @@
+_comment: Inkforge Pelican egg
+meta:
+  version: PLCN_v3
+  update_url: null
+name: Inkforge
+author: InkforgeEngine
+uuid: 12a1d9d4-1e89-4bb3-a122-91d928f8b001
+description: Inkforge is an open-source multiplayer game engine for creating and hosting
+  persistent 3D worlds and RPGs. Supports main and develop rolling releases. The gateway
+  uses the primary panel allocation. Additional game servers require separate TCP
+  allocations configured in Inkforge. The bundled sample realm includes West (TCP
+  7311) and East (TCP 7312). Assign these allocations, change their ports, or remove
+  the sample nodes as required. Enable AUTO_UPDATE to update engine files on startup.
+  Do not reinstall to update an existing realm.
+tags: {}
+features: {}
+docker_images:
+  Debian: ghcr.io/pelican-eggs/yolks:debian
+file_denylist: {}
+startup_commands:
+  Default: bash ./inkforge-start.sh
+config:
+  files:
+    realm.json:
+      parser: json
+      find:
+        host: 0.0.0.0
+        port: '{{server.allocations.default.port}}'
+  startup:
+    done: 'Gateway '
+  logs: {}
+  stop: ^C
+scripts:
+  installation:
+    script: |
+      #!/bin/bash
+      set -euo pipefail
+      apt-get update
+      apt-get install -y ca-certificates curl unzip rsync
+      case "${RELEASE_CHANNEL:-main}" in
+        main) tag=rolling-release ;;
+        develop) tag=rolling-test ;;
+        *) echo 'Invalid release channel'; exit 1 ;;
+      esac
+      [ "$(uname -m)" = x86_64 ] || { echo 'Inkforge requires x86_64'; exit 1; }
+      mkdir -p /mnt/server
+      work=$(mktemp -d /mnt/server/.inkforge-install.XXXXXX)
+      trap 'rm -rf "$work"' EXIT
+      curl --fail --location --retry 3 "https://github.com/InkforgeEngine/Inkforge/releases/download/${tag}/Inkforge-Server-x64.zip" -o "$work/server.zip"
+      unzip -q "$work/server.zip" -d "$work/extracted"
+      mapfile -t candidates < <(find "$work/extracted" -type f -name gateway)
+      [ "${#candidates[@]}" -eq 1 ] || { echo 'Unexpected archive layout'; exit 1; }
+      src=$(dirname "${candidates[0]}")
+      for f in gateway server server.yaml realm.json; do test -f "$src/$f"; done
+      test -d "$src/runtime"
+      # Seed sample content only on first installation.
+      if [ ! -f /mnt/server/realm.json ]; then
+        rsync -a --ignore-existing --exclude=gateway.exe --exclude=server.exe "$src/" /mnt/server/
+      fi
+      install -m 755 "$src/gateway" /mnt/server/gateway
+      install -m 755 "$src/server" /mnt/server/server
+      mkdir -p /mnt/server/runtime /mnt/server/data
+      rsync -a "$src/runtime/" /mnt/server/runtime/
+      echo "Inkforge ${tag} installation complete."
+      cat > /mnt/server/inkforge-start.sh <<'INKFORGE_START_EOF'
+      #!/bin/bash
+      set -u
+      cd "$(dirname "$0")" || exit 1
+      if [ "${1:-}" = --update ]; then
+          (
+          set -eu
+          case "${RELEASE_CHANNEL:-main}" in
+              main) tag=rolling-release ;;
+              develop) tag=rolling-test ;;
+              *) echo 'Invalid release channel'; exit 1 ;;
+          esac
+          for cmd in curl unzip awk find mktemp cp mv chmod; do
+              command -v "$cmd" >/dev/null || { echo "Missing updater dependency: $cmd"; exit 1; }
+          done
+          url="https://github.com/InkforgeEngine/Inkforge/releases/download/$tag/Inkforge-Server-x64.zip"
+          work=$(mktemp -d "$PWD/.inkforge-update.XXXXXX")
+          committed=0
+          replacing=0
+          cleanup() {
+              if [ "$replacing" = 1 ] && [ "$committed" = 0 ]; then
+                  echo 'Restoring previous engine files.'
+                  for f in gateway server runtime; do
+                      if [ -e "$work/old/$f" ]; then
+                          rm -rf -- "$f"
+                          mv "$work/old/$f" "$f" || { echo "Rollback failed; backup retained at $work"; return; }
+                      fi
+                  done
+              fi
+              rm -rf -- "$work"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          # The final asset response ETag identifies the archive, not the rolling tag.
+          headers=$(curl -fsSLI --connect-timeout 15 --max-time 60 "$url")
+          etag=$(printf '%s\n' "$headers" | awk 'tolower($1) ~ /^http\// {e=""} tolower($1)=="etag:" {$1=""; sub(/^ /, ""); sub(/\r$/, ""); e=$0} END {print e}')
+          key="$tag:$etag"
+          if [ -n "$etag" ] && [ -f .inkforge-release ] && [ "$(cat .inkforge-release)" = "$key" ]; then
+              echo 'Inkforge release unchanged.'; exit 0
+          fi
+          curl -fL --retry 3 --connect-timeout 15 --max-time 600 -D "$work/headers" "$url" -o "$work/server.zip"
+          unzip -q "$work/server.zip" -d "$work/extracted"
+          mapfile -t candidates < <(find "$work/extracted" -type f -name gateway)
+          [ "${#candidates[@]}" -eq 1 ] || { echo 'Unexpected archive layout'; exit 1; }
+          src=$(dirname "${candidates[0]}")
+          test -f "$src/server"; test -d "$src/runtime"
+          chmod +x "$src/gateway" "$src/server"
+          mkdir "$work/old"
+          # Keep a complete backup before replacing any engine files.
+          for f in gateway server runtime; do cp -a "$f" "$work/old/$f"; done
+          replacing=1
+          for f in gateway server runtime; do
+              rm -rf -- "$f"
+              mv "$src/$f" "$f"
+          done
+          etag=$(awk 'tolower($1) ~ /^http\// {e=""} tolower($1)=="etag:" {$1=""; sub(/^ /, ""); sub(/\r$/, ""); e=$0} END {print e}' "$work/headers")
+          printf '%s:%s\n' "$tag" "$etag" > "$work/release"
+          mv "$work/release" .inkforge-release
+          committed=1
+          echo "Inkforge $tag updated."
+          )
+          exit $?
+      fi
+      case "${AUTO_UPDATE:-0}" in
+          1|true|TRUE) bash "$0" --update || echo 'Update failed; checking existing installation.' ;;
+      esac
+      if [ ! -x ./gateway ] || [ ! -x ./server ] || [ ! -d runtime ]; then
+          echo 'Engine installation incomplete; refusing to start.' >&2; exit 1
+      fi
+      exec ./gateway
+      INKFORGE_START_EOF
+    container: ghcr.io/pelican-eggs/installers:debian
+    entrypoint: bash
+variables:
+- name: Release channel
+  description: main = rolling-release; develop = rolling-test. Used for installation
+    and startup updates.
+  env_variable: RELEASE_CHANNEL
+  default_value: main
+  user_viewable: true
+  user_editable: true
+  rules:
+  - required
+  - string
+  - in:main,develop
+  sort: 1
+- name: Update on startup
+  description: Check the selected rolling release on startup and update engine files
+    only.
+  env_variable: AUTO_UPDATE
+  default_value: '0'
+  user_viewable: true
+  user_editable: true
+  rules:
+  - required
+  - boolean
+  sort: 2
