@@ -48,14 +48,15 @@
 
 .ph-vitals {
   position: fixed;
-  left: 14px;
-  bottom: 72px;
+  left: 18px;
+  bottom: 22px;
   width: 176px;
   padding: 6px 9px;
   border-radius: 8px;
-  background: rgba(16, 19, 24, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(10px);
+  background: #13212bd9;
+  border: 1px solid #ffffff2c;
+  backdrop-filter: blur(14px);
+  box-shadow: 0 8px 24px #00000044;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -104,9 +105,10 @@
   max-width: 280px;
   padding: 6px 10px;
   border-radius: 8px;
-  background: rgba(16, 19, 24, 0.82);
-  border: 1px solid rgba(234, 196, 120, 0.34);
-  backdrop-filter: blur(10px);
+  background: #13212bd9;
+  border: 1px solid rgba(234, 196, 120, 0.4);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 8px 24px #00000044;
   pointer-events: auto;
 }
 .ph-target-head {
@@ -153,9 +155,10 @@
   gap: 4px;
   padding: 5px 9px;
   border-radius: 8px;
-  background: rgba(16, 19, 24, 0.84);
+  background: #13212bd9;
   border: 1px solid rgba(245, 200, 107, 0.5);
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 8px 24px #00000044;
   pointer-events: none;
   will-change: transform;
   white-space: nowrap;
@@ -192,7 +195,7 @@
   width: 8px;
   height: 8px;
   transform: translateX(-50%) rotate(45deg);
-  background: rgba(16, 19, 24, 0.9);
+  background: #13212be8;
   border-right: 1px solid rgba(245, 200, 107, 0.5);
   border-bottom: 1px solid rgba(245, 200, 107, 0.5);
 }
@@ -248,7 +251,7 @@
   width: min(460px, calc(100vw - 28px));
   padding: 10px 13px;
   border-radius: 9px;
-  background: rgba(15, 18, 24, 0.9);
+  background: #13212be8;
   border: 1px solid rgba(234, 196, 120, 0.42);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(14px);
@@ -320,10 +323,10 @@
   display: flex;
   flex-direction: column;
   border-radius: 9px;
-  background: rgba(15, 18, 24, 0.88);
+  background: #13212be8;
   border: 1px solid rgba(234, 196, 120, 0.3);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px #00000044;
+  backdrop-filter: blur(14px);
   pointer-events: auto;
   overflow: hidden;
 }

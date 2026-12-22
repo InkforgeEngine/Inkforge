@@ -322,13 +322,13 @@
 /* ---------- Contextual World Interaction Prompt ---------- */
 .interact-popup {
   position: fixed;
-  left: min(calc(50% + 130px), calc(100vw - 256px));
-  bottom: 132px;
+  left: min(calc(50% + 105px), calc(100vw - 256px));
+  bottom: clamp(148px, 20vh, 240px);
   top: auto;
   z-index: 15;
   pointer-events: auto;
   max-width: 236px;
-  max-height: calc(100vh - 180px);
+  max-height: calc(100vh - 200px);
   display: flex;
   flex-direction: column;
 }
