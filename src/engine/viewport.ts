@@ -22,6 +22,7 @@ import { clamp, type Point } from './terrain';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { entity, matrix, transform } from './scene';
 import { DEFAULT_CLIENT_SETTINGS, type ClientSettings } from '../settingManager';
+import { effectiveZone } from './gameplay/library';
 import type { Session } from './session';
 import type { Zone } from './world';
 
@@ -1307,21 +1308,22 @@ export class EngineViewport {
       this.avatar.visible = !!s.sim;
       this.time = 0;
     }
+    const renderZone = s.sim ? a : effectiveZone(a);
     if (
       this.zone !== a ||
       this.terrain !== a.terrain ||
-      this.library !== a.library ||
-      this.assets !== a.assets
+      this.library !== renderZone.library ||
+      this.assets !== renderZone.assets
     ) {
       this.release();
       this.zone = a;
       this.terrain = a.terrain;
-      this.library = a.library;
-      this.assets = a.assets;
-      this.atlas = new Atlas(a.library, this.report);
-      this.landscape = new Landscape(this.scene, a, this.atlas);
+      this.library = renderZone.library;
+      this.assets = renderZone.assets;
+      this.atlas = new Atlas(renderZone.library, this.report);
+      this.landscape = new Landscape(this.scene, renderZone, this.atlas);
       this.landscape.applySettings(this.settings.graphics);
-      this.visuals = new Visuals(a, this.atlas, this.report, this.presentation.providers);
+      this.visuals = new Visuals(renderZone, this.atlas, this.report, this.presentation.providers);
       this.scene.add(this.visuals.root);
     }
     if (s.sim) this.time += dt;

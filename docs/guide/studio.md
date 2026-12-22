@@ -7,10 +7,12 @@ Press <kbd>F2</kbd> inside Studio to open the full world editor around the live 
 ## Workspace tour
 
 - **Scene hierarchy** — organise entities, folders, spawns and transfer markers in one unified tree. Single-click selects, double-click or <kbd>F</kbd> focuses, drag rows to reparent while preserving world transforms, and right-click for rename, duplicate (<kbd>Ctrl</kbd>+<kbd>D</kbd>), child creation, prefab creation and delete (<kbd>Del</kbd>).
-- **Inspector** — edit transforms, components, meshes, animations, colliders, triggers, lights, interactions, NPC archetypes, AI overrides and attached Lua scripts with declarative property defaults.
-- **Project browser (bottom dock)** — browse models, textures, prefabs and scripts using virtual folders and search. Drag models straight into the viewport or drag scripts straight onto entities.
-- **Zone panel** — dimensions, generation controls, lighting, fog, water, drifting sky clouds, camera defaults, shared libraries (`libraryRefs`), landmarks and saved zones.
-- **Terrain panel** — sculpt and paint composite layers (`Base | Resource | Cover | Effect`).
+- **Inspector** — edit transforms, components, meshes, animations, colliders, triggers, lights, Walkable Box materials (from the registered Palette or raw base surfaces), interactions, NPC archetypes, AI overrides and attached Lua scripts with declarative property defaults.
+- **Project browser (bottom dock)** — browse models, textures, prefabs, scripts and `Materials/Palette` using virtual folders and search. Shared library items show a `shared` badge; right-click local items to **Copy to Shared**. Drag models straight into the viewport or drag scripts straight onto entities.
+- **Zone panel** — dimensions, generation controls, lighting, fog, water, drifting sky clouds, camera defaults, shared libraries (`libraryRefs` with **Manage / Create Shared Libraries…**), landmarks and saved zones.
+- **Terrain panel** — sculpt and paint registered **Palette** materials (all layers in one stroke) or individual composite layers (`Base | Resource | Cover | Effect`).
+- **Materials & Palette workspace** — create plain and composite registered materials using clickable Layer Slot Cards, slice atlases visually, configure PBR channel maps (`_nrm`, `_em`, `_height`, parallax), browse loaded textures, and export/import self-contained `palette.yaml` files for YamAssetStudio. See [Terrain & materials](/guide/terrain).
+- **Shared Libraries (top bar)** — click **Shared (N)** in the header from any workspace to attach, detach, or create `GameLibrary` packs shared across zones (models, prefabs, scripts, materials/palette, textures and RPG definitions). See [Assets & packs](/guide/assets#sharing-content-across-zones).
 - **Dimensions panel** — create exterior, interior or dungeon locations and manipulate dungeon sections/tunnels directly in 3D.
 - **RPG workspace** — database-first catalog editor for items, skills, effects, rarities, classes, NPC archetypes, starting loadout, dialogue, narrative and encounters.
 - **Lua IDE** — full-workspace multi-tab script editor with virtual folders, client/server toggle and property default hints.

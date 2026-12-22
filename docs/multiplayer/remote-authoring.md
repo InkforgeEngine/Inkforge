@@ -38,6 +38,14 @@ Each world manages its operational state independently (other zones on the same 
 
 Default `admin` includes `world.*`. Editing shared RPG definitions requires `edit`, `scripts` and `scripts.server` on the world.
 
+## Editing shared libraries on a live realm
+
+Authorized Studio users (`world.scripts.server`) can create, inspect and update shared **`GameLibrary`** packs across zones using the **Shared** button in Studio's header (or the scope bar inside **Materials**, **Lua**, and **RPG**):
+
+- `GET /libraries` lists available libraries along with `affectedZones`.
+- `GET /libraries/:id` loads the library source.
+- `PUT /libraries/:id` validates and saves changes (accepting namespaced `namespace:path` IDs and automatically creating a loose pack folder containing `pack.yaml` and `library.json` under `assets/` if the library is new). When affected zones are currently `online`, the response returns a warning noting that running zones keep their active snapshot until reloaded.
+
 ## Player-owned spaces in `realm.json`
 
 Add an optional `space` block to any zone to reuse the exact same maintenance, editing, saving and publishing workflow with bounded quotas and owner/collaborator access:

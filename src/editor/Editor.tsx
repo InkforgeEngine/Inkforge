@@ -1,5 +1,7 @@
 import { RpgEditor } from './RpgEditor';
 import { PaletteEditor } from './PaletteEditor';
+import { SharedLibraryModal } from './SharedLibraryModal';
+import { effectiveZone } from '../engine/gameplay/library';
 import { useEffect, useRef, useState } from 'react';
 import {
   Boxes,
@@ -7,6 +9,7 @@ import {
   Swords,
   Cloud,
   Code2,
+  Globe,
   Globe2,
   Layers3,
   LogOut,
@@ -67,6 +70,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
   const [rightW, setRightW] = useState(256);
   const [dockH, setDockH] = useState(185);
   const [remoteOpen, setRemoteOpen] = useState(false);
+  const [sharedOpen, setSharedOpen] = useState(false);
   const [now, setNow] = useState(Date.now());
   const dragRef = useRef<{ kind: 'left' | 'right' | 'dock'; start: number; origin: number } | null>(
     null,
@@ -177,7 +181,8 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
         const p = view.pickTerrain(e.clientX, e.clientY);
         if (!p) return;
         if (drag.kind === 'prefab') {
-          const prefab = s.zone.prefabs[drag.id];
+          const eff = effectiveZone(s.zone);
+          const prefab = eff.prefabs[drag.id];
           if (!prefab) return;
           s.placement = { prefab, ref: drag.id };
           s.scale = prefab.nodes[0].transform.scale;
@@ -279,6 +284,17 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
           {z.name}
           {s.dirty ? ' *' : ''}
         </button>
+        {!ra?.space?.pocket && (
+          <button
+            type="button"
+            className="shared-header-btn"
+            title="Manage shared libraries (models, prefabs, scripts, materials & RPG)"
+            onClick={() => setSharedOpen(true)}
+          >
+            <Globe size={13} />
+            Shared{(z.libraryRefs?.length ?? 0) > 0 ? ` (${z.libraryRefs!.length})` : ''}
+          </button>
+        )}
         {ra ? (
           <div className="remote-header-pill" title={`Connected to ${ra.realmName} · ${ra.zoneId}`}>
             <Cloud />
@@ -398,7 +414,12 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
 
       {pane === 'Materials' ? (
         <section className="lua-ide-shell" aria-label="Materials and palette workspace">
-          <PaletteEditor key={z.id} s={s} initialMaterialId={activeMaterialId} />
+          <PaletteEditor
+            key={z.id}
+            s={s}
+            initialMaterialId={activeMaterialId}
+            onOpenSharedLibs={() => setSharedOpen(true)}
+          />
         </section>
       ) : pane === 'RPG' ? (
         <section className="lua-ide-shell" aria-label="RPG workspace">
@@ -412,7 +433,12 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
         </section>
       ) : pane === 'Lua' ? (
         <section className="lua-ide-shell" aria-label="Lua script workspace">
-          <Scripts s={s} activeScript={activeScript} onSelectScript={setActiveScript} />
+          <Scripts
+            s={s}
+            activeScript={activeScript}
+            onSelectScript={setActiveScript}
+            onOpenSharedLibs={() => setSharedOpen(true)}
+          />
         </section>
       ) : (
         <aside key={z.id} className="left">
@@ -421,7 +447,12 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
           ) : pane === 'Terrain' ? (
             <Sculpt s={s} />
           ) : (
-            <ZonePanel s={s} view={view} onOpenRemote={() => setRemoteOpen(true)} />
+            <ZonePanel
+              s={s}
+              view={view}
+              onOpenRemote={() => setRemoteOpen(true)}
+              onOpenSharedLibs={() => setSharedOpen(true)}
+            />
           )}
           <div
             className="splitter-v right-edge"
@@ -568,6 +599,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
           }}
           onOpenScript={openScriptInIDE}
           onOpenMaterial={openMaterialEditor}
+          onOpenSharedLibs={() => setSharedOpen(true)}
         />
       )}
 
@@ -580,6 +612,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
         </div>
       )}
       <RemoteDialog s={s} open={remoteOpen} onClose={() => setRemoteOpen(false)} />
+      <SharedLibraryModal s={s} open={sharedOpen} onClose={() => setSharedOpen(false)} />
       <footer>
         <span>{hint}</span>
         {showDock && <span>WASD pan · Right drag orbit · Wheel zoom</span>}

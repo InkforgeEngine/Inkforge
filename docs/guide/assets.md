@@ -74,7 +74,7 @@ Imported models and materials never execute embedded code automatically. Attach 
 
 ## Sharing content across zones
 
-Put shared RPG definitions, scripts, prefabs, factions, dialogue, narrative entries and encounters inside a **`GameLibrary`** pack (like the bundled `public/packs/vale/`):
+Put shared **models**, **prefabs**, **Lua scripts**, **materials/palette/textures**, **RPG definitions**, factions, dialogue, narrative entries and encounters inside a **`GameLibrary`** pack (like the bundled `public/packs/vale/`):
 
 ```yaml
 format: 1
@@ -88,7 +88,17 @@ resources:
     file: library.yaml
 ```
 
-Attach it to any zone via **F2 → Zone → Shared libraries** (`libraryRefs`). Multiple regions then share one source of truth without duplicating catalogs — and local zone definitions override shared entries by ID whenever a region needs something unique.
+### Managing shared libraries in Studio
+
+1. Click **Shared** in Studio's top header (or **`+ Shared Libraries…`** in **Materials**, **Lua**, **RPG**, or **Zone → Shared libraries**).
+2. Under **Create New Shared Library**, enter a namespaced ID (e.g. `mygame:shared/core`) and display name, then click **Create & Attach**.
+   - Offline: saved to Studio storage so any zone on your machine can attach it.
+   - Connected to a live realm: automatically creates a loose pack directory under `assets/` on the gateway (`pack.yaml` + `library.json`) via `PUT /libraries/:id`.
+3. Switch the **Scope** bar inside **Materials**, **Lua**, or **RPG** between **This Zone (Local)** and any attached shared library to edit shared content directly.
+4. To promote existing local content, right-click any local model (such as `Tree.yaml`), prefab or script in the **Project** dock and choose **Copy to Shared** — or click **Copy to Shared** on any local material in **Materials → Palette** (copies referenced surfaces and textures automatically).
+5. Open any other zone, click **Shared**, and click **Attach**. Shared models, prefabs, scripts and palette materials appear immediately in the Project browser (tagged `shared`) and render live in the viewport.
+
+Multiple regions share one source of truth without duplicating catalogs — local zone definitions override shared entries by ID, and local terrain surface indices (`0..N-1`) stay intact while shared surfaces append after them.
 
 ## Using packs on a server
 

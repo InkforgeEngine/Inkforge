@@ -502,8 +502,34 @@ export function parseCompositeSpec(
 }
 
 export function imageKey(path: string) {
-  if (/^[a-z][a-z0-9.-]*:/.test(path)) return path;
-  return path.replaceAll('\\', '/').split('/').pop()!.toLowerCase();
+  const norm = path.trim().replaceAll('\\', '/');
+  const uriMatch = /^([a-z][a-z0-9.-]*):\/\/(.+)$/i.exec(norm);
+  if (uriMatch) {
+    const ns = uriMatch[1].toLowerCase();
+    const rest = uriMatch[2].replace(/^\/+/, '');
+    if (ns === 'content' || ns === 'project') {
+      return rest.split('/').pop()!.toLowerCase();
+    }
+    return `${ns}:${rest}`;
+  }
+  if (/^[a-z][a-z0-9.-]+:/.test(norm)) return norm;
+  return norm.split('/').pop()!.toLowerCase();
+}
+
+export function toContentPath(path: string): string {
+  const norm = path.trim().replaceAll('\\', '/');
+  if (/^[a-z][a-z0-9.-]*:\/\//i.test(norm)) {
+    const idx = norm.indexOf('://');
+    const ns = norm.slice(0, idx).toLowerCase();
+    const rest = norm.slice(idx + 3).replace(/^\/+/, '');
+    return `${ns}://${rest}`;
+  }
+  const nsMatch = /^([a-z][a-z0-9.-]+):(.+)$/i.exec(norm);
+  if (nsMatch) {
+    return `${nsMatch[1].toLowerCase()}://${nsMatch[2].replace(/^\/+/, '')}`;
+  }
+  const base = norm.split('/').pop()!.toLowerCase();
+  return `content://textures/${base}`;
 }
 
 export function maps(r: Region, images: Library['images']) {

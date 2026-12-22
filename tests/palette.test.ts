@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { parse } from 'yaml';
 import {
+  imageKey,
   maps,
   paletteHasActiveVariant,
   parseCompositeSpec,
+  toContentPath,
   type Library,
   type PaletteMaterial,
   type Surface,
@@ -11,7 +13,7 @@ import {
 import { Stroke, Terrain, defaults } from '../src/engine/terrain';
 import { decode, encode, makeZone } from '../src/engine/world';
 import { SceneData } from '../src/engine/scene';
-import { encodeRgbaToPngBase64, exportPaletteYaml } from '../src/render/paletteExport';
+import { encodeRgbaToPngBase64, exportPaletteYaml, importPaletteYaml } from '../src/render/paletteExport';
 import type { RgbaImage } from '../src/render/composite';
 import { applyAuthorDelta } from '../Server/packages/shared/authoring';
 
@@ -365,5 +367,116 @@ describe('Material Palette & palette.yaml export', () => {
     expect(maps(face, decoded.library.images).emissive).toBe('data:sibling_em');
     expect(maps(face, decoded.library.images).height).toBe('data:sibling_height');
     expect(decoded.library.palette).toEqual(library.palette);
+  });
+
+  test('content path normalization handles content://, project://, engine://, and legacy paths', () => {
+    expect(toContentPath('bark.png')).toBe('content://textures/bark.png');
+    expect(toContentPath('C:\\Users\\Me\\Textures\\Bark.PNG')).toBe('content://textures/bark.png');
+    expect(toContentPath('engine:textures/field.svg')).toBe('engine://textures/field.svg');
+    expect(toContentPath('vale://textures/stone.png')).toBe('vale://textures/stone.png');
+
+    expect(imageKey('content://textures/bark.png')).toBe('bark.png');
+    expect(imageKey('project://textures/Moss.PNG')).toBe('moss.png');
+    expect(imageKey('engine://textures/field.svg')).toBe('engine:textures/field.svg');
+    expect(imageKey('vale://textures/stone.png')).toBe('vale:textures/stone.png');
+  });
+
+  test('palette.yaml export emits content paths + additive metadata and imports losslessly without breaking YamAssetStudio', async () => {
+    const { library, decodeImage } = makeFixture();
+    // Add PBR channel maps + atlas coordinates onto switch_surf and a namespaced engine: texture on stone
+    library.surfaces[2].faces.all!.normalTexture = 'switch_nrm.png';
+    library.surfaces[2].faces.all!.emissiveTexture = 'switch_em.png';
+    library.surfaces[2].faces.all!.heightTexture = 'switch_height.png';
+    library.surfaces[2].faces.all!.parallax = 0.025;
+    library.images['switch_nrm.png'] = 'data:switch_nrm';
+    library.images['switch_em.png'] = 'data:switch_em';
+    library.images['switch_height.png'] = 'data:switch_height';
+
+    library.surfaces[0].faces.all!.texture = 'engine:textures/stone.png';
+    library.images['engine:textures/stone.png'] = 'data:stone';
+
+    const yamlText = await exportPaletteYaml(library, {
+      zoneName: 'Roundtrip Vale',
+      includeSurfaces: false,
+      size: 16,
+      decodeImage,
+    });
+    const doc = parse(yamlText) as any;
+
+    // YamAssetStudio fields remain intact
+    expect(doc.version).toBe(1);
+    expect(doc.materials.mossy_iron_stone.inactive.image.startsWith('data:image/png;base64,iVBORw0KGgo')).toBe(true);
+    expect(doc.materials.basalt_block.inactive.faces.top).toBeDefined();
+    expect(doc.materials.power_switch.hasActiveVariant).toBe(true);
+
+    // Additive Inkforge metadata uses content paths (not raw file paths)
+    expect(doc.materials.mossy_iron_stone.definition).toEqual({
+      base: 'stone',
+      resource: 'iron_ore',
+      cover: 'moss',
+      effect: 'damp',
+      roughness: 0.7,
+    });
+    expect(Array.isArray(doc.surfaces)).toBe(true);
+    const expStone = doc.surfaces.find((s: Surface) => s.id === 'stone');
+    const expSwitch = doc.surfaces.find((s: Surface) => s.id === 'switch_surf');
+    expect(expStone.faces.all.texture).toBe('engine://textures/stone.png');
+    expect(expSwitch.faces.all.texture).toBe('content://textures/switch.png');
+    expect(expSwitch.faces.all.normalTexture).toBe('content://textures/switch_nrm.png');
+    expect(expSwitch.faces.all.emissiveTexture).toBe('content://textures/switch_em.png');
+    expect(expSwitch.faces.all.heightTexture).toBe('content://textures/switch_height.png');
+
+    // Import into a brand new empty library WITHOUT textures -> reports missingTextures as content paths
+    const missingRes = importPaletteYaml(yamlText, { surfaces: [], images: {} });
+    expect(missingRes.addedMaterials).toBe(5);
+    expect(missingRes.updatedMaterials).toBe(0);
+    expect(missingRes.addedSurfaces).toBe(doc.surfaces.length);
+    expect(missingRes.missingTextures).toContain('engine://textures/stone.png');
+    expect(missingRes.missingTextures).toContain('content://textures/switch_nrm.png');
+    expect(missingRes.missingTextures).toContain('content://textures/switch_em.png');
+    expect(missingRes.missingTextures).toContain('content://textures/switch_height.png');
+
+    // Import into a library WITH textures loaded -> 0 missingTextures and maps() resolves content paths
+    const fullRes = importPaletteYaml(yamlText, { surfaces: [], images: { ...library.images } });
+    expect(fullRes.missingTextures).toEqual([]);
+    const importedComp = fullRes.library.palette!.find((m) => m.id === 'mossy_iron_stone')!;
+    expect(importedComp).toEqual(library.palette![0]);
+    const importedStone = fullRes.library.surfaces.find((s) => s.id === 'stone')!;
+    expect(maps(importedStone.faces.all!, fullRes.library.images).color).toBe('data:stone');
+    const importedSwitch = fullRes.library.surfaces.find((s) => s.id === 'switch_surf')!;
+    expect(importedSwitch.faces.all!.atlasCols).toBe(2);
+    expect(importedSwitch.faces.all!.activeTile).toEqual([1, 0]);
+    expect(importedSwitch.faces.all!.parallax).toBe(0.025);
+    const switchMaps = maps(importedSwitch.faces.all!, fullRes.library.images);
+    expect(switchMaps.normal).toBe('data:switch_nrm');
+    expect(switchMaps.emissive).toBe('data:switch_em');
+    expect(switchMaps.height).toBe('data:switch_height');
+  });
+
+  test('importPaletteYaml handles legacy palette.yaml without definition or surfaces', () => {
+    const legacyPng = 'data:image/png;base64,' + encodeRgbaToPngBase64(solidImage(2, 2, 120, 80, 40));
+    const legacyActive = 'data:image/png;base64,' + encodeRgbaToPngBase64(solidImage(2, 2, 240, 200, 60));
+    const legacyYaml = `
+version: 1
+zone: Legacy
+materials:
+  crate:
+    name: Crate
+    kind: plain
+    roughness: 0.8
+    opacity: opaque
+    hasActiveVariant: true
+    inactive:
+      image: ${legacyPng}
+    active:
+      image: ${legacyActive}
+`;
+    const res = importPaletteYaml(legacyYaml, { surfaces: [], images: {} });
+    expect(res.addedMaterials).toBe(1);
+    expect(res.missingTextures).toEqual([]);
+    expect(res.library.palette![0].base).toBe('crate');
+    expect(res.library.palette![0].activeSurface).toBe('crate_active');
+    expect(res.library.images['palette_crate.png']).toBe(legacyPng);
+    expect(res.library.images['palette_crate_active.png']).toBe(legacyActive);
   });
 });

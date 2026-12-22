@@ -57,7 +57,7 @@ const envLabels: Record<
   waterColor: 'Water color',
 };
 
-function SharedLibrariesSection({ s }: { s: Props['s'] }) {
+function SharedLibrariesSection({ s, onOpenSharedLibs }: { s: Props['s']; onOpenSharedLibs?: () => void }) {
   const z = s.zone;
   const refs = z.libraryRefs ?? [];
   const [available, setAvailable] = useState<{ id: string; label: string; zones?: number }[]>([]);
@@ -154,6 +154,11 @@ function SharedLibrariesSection({ s }: { s: Props['s'] }) {
           <Plus />
         </button>
       </div>
+      {onOpenSharedLibs && (
+        <button type="button" className="wide" onClick={onOpenSharedLibs}>
+          Manage / Create Shared Libraries…
+        </button>
+      )}
     </>
   );
 }
@@ -390,7 +395,8 @@ export function ZonePanel({
   s,
   view,
   onOpenRemote,
-}: Props & { view: EngineViewport; onOpenRemote?: () => void }) {
+  onOpenSharedLibs,
+}: Props & { view: EngineViewport; onOpenRemote?: () => void; onOpenSharedLibs?: () => void }) {
   const z = s.zone;
   const ra = s.remoteAuthor;
   const dimensions = s.shelf === 'Dimensions';
@@ -819,7 +825,7 @@ export function ZonePanel({
               Attach reusable RPG, script, prefab, dialogue, narrative, and encounter libraries shared
               across regions.
             </p>
-            <SharedLibrariesSection s={s} />
+            <SharedLibrariesSection s={s} onOpenSharedLibs={onOpenSharedLibs} />
           </details>
         )}
         <details>

@@ -1159,3 +1159,82 @@
   flex-direction: column;
   gap: 8px;
 }
+
+/* Shared library scope bar & header button */
+.shared-header-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  font-size: 11px;
+  border-radius: 5px;
+  border: 1px solid #353d49;
+  background: #222730;
+  color: #ffc676;
+}
+
+.shared-header-btn:hover {
+  border-color: #ffc67688;
+  background: #2a303b;
+}
+
+.shared-scope-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-bottom: 1px solid #2b3038;
+  background: #14171c;
+  flex-wrap: wrap;
+}
+
+.shared-scope-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: #1f242c;
+  border: 1px solid #303743;
+  color: #b4bcc8;
+}
+
+.shared-scope-pill.chosen {
+  background: #ffc67622;
+  border-color: #ffc676;
+  color: #ffc676;
+}
+
+.shared-scope-pill.shared.chosen {
+  background: #2dd4bf20;
+  border-color: #2dd4bf;
+  color: #5eead4;
+}
+
+.shared-scope-manage {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 5px;
+  font-size: 11px;
+  background: transparent;
+  border: 1px dashed #3d4552;
+  color: #c5ccd6;
+}
+
+.shared-scope-manage:hover {
+  border-color: #ffc676;
+  color: #ffc676;
+}
+
+.pal-shared-warn {
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 11px;
+  background: #f59e0b1a;
+  border: 1px solid #f59e0b55;
+  color: #fcd34d;
+}

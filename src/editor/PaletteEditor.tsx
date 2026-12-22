@@ -29,12 +29,15 @@ import {
   type Region,
   type Surface,
 } from '../engine/materials';
-import { exportPaletteYaml, renderPaletteSwatch } from '../render/paletteExport';
+import { exportPaletteYaml, importPaletteYaml, renderPaletteSwatch } from '../render/paletteExport';
+import { type GameLibrary } from '../engine/gameplay/library';
 import { downloadTextFile, imageData } from '../host';
 import { importAtlasAssets } from './Resources';
 import { Num, UploadFiles, type Props } from './fields';
 import { usePaletteSwatch } from './MaterialSelect';
 import { AtlasTileGrid, ChannelMapsEditor, LayerSlotPickerModal } from './AtlasPickerModal';
+import { ScopeBar } from './SharedLibraryModal';
+import { copyToSharedLibrary, loadSharedLibrary, saveSharedLibrary } from './sharedLibraryClient';
 import './palette.css';
 
 function uniqueId(prefix: string, existing: Iterable<string>): string {
@@ -249,13 +252,49 @@ type SlotTarget = 'base' | 'resource' | 'cover' | 'effect' | 'activeSurface';
 export function PaletteEditor({
   s,
   initialMaterialId,
-}: Props & { initialMaterialId?: string }) {
+  onOpenSharedLibs,
+}: Props & { initialMaterialId?: string; onOpenSharedLibs?: () => void }) {
   const z = s.zone;
-  const lib = z.library;
+  const attachedRefs = z.libraryRefs ?? [];
+  const [scope, setScope] = useState<'local' | string>('local');
+  const [sharedLib, setSharedLib] = useState<GameLibrary | null>(null);
+  const [sharedWarning, setSharedWarning] = useState('');
+  const [sharedError, setSharedError] = useState('');
+  const activeScope = scope === 'local' || attachedRefs.includes(scope) ? scope : 'local';
+  const isShared = activeScope !== 'local';
+
+  useEffect(() => {
+    if (!isShared) {
+      setSharedLib(null);
+      setSharedWarning('');
+      setSharedError('');
+      return;
+    }
+    let alive = true;
+    setSharedError('');
+    void loadSharedLibrary(s, activeScope)
+      .then((loaded) => {
+        if (alive) setSharedLib(loaded);
+      })
+      .catch((err) => {
+        if (alive) setSharedError((err as Error).message);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [s, activeScope, isShared]);
+
+  const lib: Library = isShared
+    ? {
+        surfaces: sharedLib?.materials?.surfaces ?? [],
+        palette: sharedLib?.materials?.palette ?? [],
+        images: sharedLib?.materials?.images ?? {},
+      }
+    : z.library;
   const palette = lib.palette ?? [];
   const surfaces = lib.surfaces;
   const imageKeys = useMemo(() => Object.keys(lib.images).sort(), [lib.images]);
-  const canEdit = s.access.can('editor.entities');
+  const canEdit = isShared ? s.access.can('editor.scripts') && !!sharedLib : s.access.can('editor.entities');
 
   const [tab, setTab] = useState<'palette' | 'surfaces' | 'textures'>('palette');
   const [filter, setFilter] = useState('');
@@ -297,6 +336,24 @@ export function PaletteEditor({
   }, [imageKeys, lib.images, selectedTexKey]);
 
   const commitLibrary = (next: Library) => {
+    if (isShared && sharedLib) {
+      const updatedLib: GameLibrary = {
+        ...sharedLib,
+        materials: {
+          surfaces: next.surfaces,
+          palette: next.palette ?? [],
+          images: next.images,
+        },
+      };
+      setSharedLib(updatedLib);
+      setSharedError('');
+      void saveSharedLibrary(s, activeScope, updatedLib)
+        .then((outcome) => {
+          setSharedWarning(outcome.warning ?? '');
+        })
+        .catch((err) => setSharedError((err as Error).message));
+      return;
+    }
     s.change('library', next, 'editor.entities');
   };
 
@@ -380,6 +437,28 @@ export function PaletteEditor({
       s.error(err);
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleImportPalette = async (files: File[]) => {
+    const yamlFile = files.find((f) => /\.ya?ml$/i.test(f.name));
+    if (!yamlFile) throw Error('Select a palette.yaml file (optionally together with its textures)');
+    const nextImages = { ...lib.images };
+    for (const f of files) {
+      if (f.type.startsWith('image/') || /\.svg$/i.test(f.name)) {
+        nextImages[imageKey(f.name)] = await imageData(f);
+      }
+    }
+    const res = importPaletteYaml(await yamlFile.text(), { ...lib, images: nextImages });
+    commitLibrary(res.library);
+    if (res.firstMaterialId) setSelectedId(res.firstMaterialId);
+    setTab('palette');
+    const total = res.addedMaterials + res.updatedMaterials;
+    const baseMsg = `Imported ${total} palette material${total === 1 ? '' : 's'} (${res.addedMaterials} new, ${res.updatedMaterials} updated)`;
+    if (res.missingTextures.length > 0) {
+      s.toast(`${baseMsg} · Missing textures: ${res.missingTextures.join(', ')} — upload them in Textures tab`);
+    } else {
+      s.toast(baseMsg);
     }
   };
 
@@ -613,6 +692,13 @@ export function PaletteEditor({
                 />
                 Include bases
               </label>
+              <UploadFiles
+                label="Import palette.yaml"
+                s={s}
+                multiple
+                accept=".yml,.yaml,image/png,image/webp,image/jpeg,image/svg+xml"
+                read={handleImportPalette}
+              />
               <button
                 type="button"
                 className="primary"
@@ -657,6 +743,20 @@ export function PaletteEditor({
           )}
         </div>
       </div>
+
+      {onOpenSharedLibs && (
+        <ScopeBar s={s} scope={activeScope} onChange={setScope} onManage={onOpenSharedLibs} />
+      )}
+      {sharedError && (
+        <div className="remote-error" style={{ margin: '6px 14px 0' }}>
+          <strong>{sharedError}</strong>
+        </div>
+      )}
+      {sharedWarning && (
+        <div className="pal-shared-warn" style={{ margin: '6px 14px 0' }}>
+          {sharedWarning}
+        </div>
+      )}
 
       <div className="pal-body">
         <div className="pal-sidebar">
@@ -746,6 +846,27 @@ export function PaletteEditor({
                   <div className="pal-form-head">
                     <h3>Material Definition</h3>
                     <div className="row">
+                      {!isShared && attachedRefs.length > 0 && (
+                        <button
+                          type="button"
+                          title={`Copy "${activeMat.name}" (plus its surfaces & textures) into ${attachedRefs[0]}`}
+                          onClick={() =>
+                            void copyToSharedLibrary(s, attachedRefs[0], {
+                              kind: 'palette',
+                              id: activeMat.id,
+                            })
+                              .then((out) =>
+                                s.toast(
+                                  `Copied "${activeMat.name}" to ${attachedRefs[0]}` +
+                                    (out.warning ? ` · ${out.warning}` : ''),
+                                ),
+                              )
+                              .catch(s.error)
+                          }
+                        >
+                          <Plus size={12} /> Copy to Shared
+                        </button>
+                      )}
                       <button type="button" onClick={() => duplicateMat(activeMat)} title="Duplicate">
                         <Copy size={13} /> Duplicate
                       </button>

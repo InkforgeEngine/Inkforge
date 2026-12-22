@@ -9,6 +9,7 @@ import {
   FilePlus2,
   Folder,
   FolderPlus,
+  Globe,
   LayoutGrid,
   List,
   PackageOpen,
@@ -18,7 +19,9 @@ import {
 } from 'lucide-react';
 import { entity } from '../engine/scene';
 import { surfaceRole } from '../engine/materials';
+import { effectiveZone, librariesFor } from '../engine/gameplay/library';
 import type { Session } from '../engine/session';
+import { copyToSharedLibrary } from './sharedLibraryClient';
 import type { TerrainLayer } from '../engine/terrain';
 import { UploadFiles, nameFor } from './fields';
 import { endDrag, getDrag, readDrag, startDrag } from './dnd';
@@ -48,11 +51,11 @@ export type DockTab = 'Project' | 'Catalog' | 'Console';
 
 type TileItem =
   | { kind: 'folder'; id: string; label: string; badge: string }
-  | { kind: 'prefab'; id: string; label: string; fullPath: string; badge: string }
-  | { kind: 'model'; id: string; label: string; fullPath: string; badge: string }
-  | { kind: 'script'; id: string; label: string; fullPath: string; badge: string; dirty: boolean }
+  | { kind: 'prefab'; id: string; label: string; fullPath: string; badge: string; shared?: boolean }
+  | { kind: 'model'; id: string; label: string; fullPath: string; badge: string; shared?: boolean }
+  | { kind: 'script'; id: string; label: string; fullPath: string; badge: string; dirty: boolean; shared?: boolean }
   | { kind: 'material'; id: string; index: number; layer: TerrainLayer; label: string; tint: string; badge: string }
-  | { kind: 'palette'; id: string; label: string; tint: string; badge: string };
+  | { kind: 'palette'; id: string; label: string; tint: string; badge: string; shared?: boolean };
 
 type TileMenu = { x: number; y: number; item: Exclude<TileItem, { kind: 'folder' | 'material' | 'palette' }> };
 
@@ -66,6 +69,7 @@ export function ProjectDock({
   onResizeStart,
   onOpenScript,
   onOpenMaterial,
+  onOpenSharedLibs,
 }: {
   s: Session;
   tab: DockTab;
@@ -76,8 +80,11 @@ export function ProjectDock({
   onResizeStart: (e: React.PointerEvent) => void;
   onOpenScript: (key: string) => void;
   onOpenMaterial?: (id?: string) => void;
+  onOpenSharedLibs?: () => void;
 }) {
   const z = s.zone;
+  const eff = effectiveZone(z);
+  const sharedLibs = librariesFor(z) ?? [];
   const [projectFolder, setProjectFolder] = useState('');
   const [catalogFolder, setCatalogFolder] = useState('');
   const [extraFolders, setExtraFolders] = useState<string[]>([]);
@@ -121,19 +128,19 @@ export function ProjectDock({
 
   const projectPaths = useMemo(() => {
     const out: string[] = [];
-    for (const p of Object.values(z.prefabs)) out.push(joinVirtualPath('Prefabs', p.name));
-    for (const id of Object.keys(z.assets)) out.push(joinVirtualPath('Models', id));
-    for (const id of Object.keys(z.scripts)) out.push(joinVirtualPath('Scripts', id));
-    for (const m of z.library.palette ?? []) {
+    for (const p of Object.values(eff.prefabs)) out.push(joinVirtualPath('Prefabs', p.name));
+    for (const id of Object.keys(eff.assets)) out.push(joinVirtualPath('Models', id));
+    for (const id of Object.keys(eff.scripts)) out.push(joinVirtualPath('Scripts', id));
+    for (const m of eff.library.palette ?? []) {
       out.push(`Materials/Palette/${m.name}`);
     }
-    for (const m of z.library.surfaces) {
+    for (const m of eff.library.surfaces) {
       const role = surfaceRole(m);
       const label = role[0].toUpperCase() + role.slice(1);
       out.push(`Materials/${label}/${m.name}`);
     }
     return out;
-  }, [z.prefabs, z.assets, z.scripts, z.library.palette, z.library.surfaces]);
+  }, [eff.prefabs, eff.assets, eff.scripts, eff.library.palette, eff.library.surfaces]);
 
   const projectTree = useMemo(
     () =>
@@ -223,55 +230,64 @@ export function ProjectDock({
 
     const matchFolder = (itemFolder: string) => !projectFolder || itemFolder === projectFolder;
 
-    for (const [id, p] of Object.entries(z.prefabs)) {
+    for (const [id, p] of Object.entries(eff.prefabs)) {
       const folder = prefabFolderPath(p.name);
+      const isShared = !Object.hasOwn(z.prefabs, id);
       if (q ? p.name.toLowerCase().includes(q) : matchFolder(folder)) {
         out.push({
           kind: 'prefab',
           id,
           label: projectFolder ? baseName(p.name) : p.name,
           fullPath: p.name,
-          badge: 'prefab',
+          badge: isShared ? 'shared' : 'prefab',
+          shared: isShared,
         });
       }
     }
 
-    for (const [id, a] of Object.entries(z.assets)) {
+    for (const [id, a] of Object.entries(eff.assets)) {
       const folder = modelFolderPath(id);
+      const isShared = !Object.hasOwn(z.assets, id);
       if (q ? id.toLowerCase().includes(q) || a.kind.toLowerCase().includes(q) : matchFolder(folder)) {
         out.push({
           kind: 'model',
           id,
           label: projectFolder ? baseName(id) : id,
           fullPath: id,
-          badge: a.kind,
+          badge: isShared ? 'shared' : a.kind,
+          shared: isShared,
         });
       }
     }
 
-    for (const [id, sc] of Object.entries(z.scripts)) {
+    for (const [id, sc] of Object.entries(eff.scripts)) {
       const folder = scriptFolderPath(id);
+      const isShared = !Object.hasOwn(z.scripts, id);
       if (q ? id.toLowerCase().includes(q) : matchFolder(folder)) {
         out.push({
           kind: 'script',
           id,
           label: projectFolder ? baseName(id) : id,
           fullPath: id,
-          badge: sc.audience === 'server' ? 'server' : 'lua',
-          dirty: s.drafts.has(id),
+          badge: isShared ? 'shared' : sc.audience === 'server' ? 'server' : 'lua',
+          dirty: !isShared && s.drafts.has(id),
+          shared: isShared,
         });
       }
     }
 
     if (q || projectFolder === 'Materials/Palette') {
-      for (const m of z.library.palette ?? []) {
+      const localPalIds = new Set((z.library.palette ?? []).map((m) => m.id));
+      for (const m of eff.library.palette ?? []) {
+        const isShared = !localPalIds.has(m.id);
         if (q ? m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) : true) {
           out.push({
             kind: 'palette',
             id: m.id,
             label: m.name,
             tint: m.tint ?? '#888',
-            badge: m.kind,
+            badge: isShared ? 'shared' : m.kind,
+            shared: isShared,
           });
         }
       }
@@ -517,6 +533,15 @@ export function ProjectDock({
               >
                 {viewMode === 'grid' ? <List /> : <LayoutGrid />}
               </button>
+              {onOpenSharedLibs && (
+                <button
+                  type="button"
+                  title="Attach or create shared libraries across zones"
+                  onClick={onOpenSharedLibs}
+                >
+                  <Globe size={13} />
+                </button>
+              )}
               {canEditEntities && (
                 <button type="button" title="New folder" onClick={createFolder}>
                   <FolderPlus />
@@ -668,14 +693,14 @@ export function ProjectDock({
                         onDragStart={(e) => startDrag(e, { kind: item.kind, id: item.id })}
                         onDragEnd={endDrag}
                         onClick={() => {
-                          if (item.kind === 'prefab') beginPlacement(s, z.prefabs[item.id], item.id);
+                          if (item.kind === 'prefab') beginPlacement(s, eff.prefabs[item.id], item.id);
                           else if (item.kind === 'model')
                             beginPlacement(s, { name: item.id, nodes: [entity(item.id, {}, item.id)] });
                         }}
                         onDoubleClick={() => {
                           if (item.kind === 'script') onOpenScript(item.id);
                           else if (item.kind === 'prefab')
-                            beginPlacement(s, z.prefabs[item.id], item.id);
+                            beginPlacement(s, eff.prefabs[item.id], item.id);
                           else if (item.kind === 'model')
                             beginPlacement(s, { name: item.id, nodes: [entity(item.id, {}, item.id)] });
                         }}
@@ -797,45 +822,70 @@ export function ProjectDock({
               const it = menu.item;
               setMenu(null);
               if (it.kind === 'script') onOpenScript(it.id);
-              else if (it.kind === 'prefab') beginPlacement(s, z.prefabs[it.id], it.id);
+              else if (it.kind === 'prefab') beginPlacement(s, eff.prefabs[it.id], it.id);
               else beginPlacement(s, { name: it.id, nodes: [entity(it.id, {}, it.id)] });
             }}
           >
             {menu.item.kind === 'script' ? 'Open in Lua IDE' : 'Place in scene'}
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              const it = menu.item;
-              setMenu(null);
-              setRenaming({
-                kind: it.kind,
-                id: it.id,
-                value: it.kind === 'prefab' ? z.prefabs[it.id].name : it.id,
-              });
-            }}
-          >
-            Rename / Move
-          </button>
-          <hr />
-          <button
-            type="button"
-            className="danger"
-            onClick={() => {
-              const it = menu.item;
-              setMenu(null);
-              try {
-                if (it.kind === 'script' && confirm(`Delete script "${it.id}"?`)) deleteScript(s, it.id);
-                else if (it.kind === 'model' && confirm(`Delete model "${it.id}"?`)) deleteModel(s, it.id);
-                else if (it.kind === 'prefab' && confirm(`Delete prefab "${it.fullPath}"?`))
-                  deletePrefab(s, it.id);
-              } catch (err) {
-                s.error(err);
-              }
-            }}
-          >
-            <Trash2 /> Delete
-          </button>
+          {!menu.item.shared && sharedLibs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const it = menu.item;
+                const target = z.libraryRefs?.[0] ?? sharedLibs[0]?.id;
+                setMenu(null);
+                if (!target) return;
+                void copyToSharedLibrary(s, target, { kind: it.kind, id: it.id })
+                  .then((out) =>
+                    s.toast(
+                      `Copied "${it.label}" to ${target}` +
+                        (out.warning ? ` · ${out.warning}` : ''),
+                    ),
+                  )
+                  .catch(s.error);
+              }}
+            >
+              <Globe size={12} /> Copy to Shared ({z.libraryRefs?.[0] ?? sharedLibs[0]?.id})
+            </button>
+          )}
+          {!menu.item.shared && (
+            <button
+              type="button"
+              onClick={() => {
+                const it = menu.item;
+                setMenu(null);
+                setRenaming({
+                  kind: it.kind,
+                  id: it.id,
+                  value: it.kind === 'prefab' ? z.prefabs[it.id].name : it.id,
+                });
+              }}
+            >
+              Rename / Move
+            </button>
+          )}
+          {!menu.item.shared && <hr />}
+          {!menu.item.shared && (
+            <button
+              type="button"
+              className="danger"
+              onClick={() => {
+                const it = menu.item;
+                setMenu(null);
+                try {
+                  if (it.kind === 'script' && confirm(`Delete script "${it.id}"?`)) deleteScript(s, it.id);
+                  else if (it.kind === 'model' && confirm(`Delete model "${it.id}"?`)) deleteModel(s, it.id);
+                  else if (it.kind === 'prefab' && confirm(`Delete prefab "${it.fullPath}"?`))
+                    deletePrefab(s, it.id);
+                } catch (err) {
+                  s.error(err);
+                }
+              }}
+            >
+              <Trash2 /> Delete
+            </button>
+          )}
         </div>
       )}
     </section>

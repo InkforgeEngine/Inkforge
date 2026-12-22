@@ -441,13 +441,29 @@ const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
           const parsed = parseLibrary(body.raw);
           const affectedZones = await findAffectedZones(libraryId);
           let target = await locateLibraryFile(libraryId);
-          if (!target && /^[a-z0-9_:-]{1,96}$/i.test(libraryId)) {
+          if (!target) {
+            if (!/^[a-z][a-z0-9.-]*:[A-Za-z0-9_./-]{1,96}$/.test(libraryId) || libraryId.includes('..')) {
+              return reply({ error: 'Invalid library id (expected namespace:path)' }, 400);
+            }
             const safeName = libraryId.replace(/[^a-z0-9_-]/gi, '_');
-            const dir = join(env.assetsDir, 'libraries');
+            const dir = join(env.assetsDir, safeName);
             mkdirSync(dir, { recursive: true });
-            target = { filePath: join(dir, `${safeName}.json`), id: libraryId };
+            const packId = libraryId.includes('/') ? libraryId.slice(0, libraryId.lastIndexOf('/')) : libraryId;
+            const packYaml = [
+              'format: 1',
+              `id: ${packId}`,
+              'revision: "1"',
+              'resources:',
+              `  - id: ${libraryId}`,
+              '    kind: library',
+              '    audience: client',
+              '    revision: "1"',
+              '    file: library.json',
+              '',
+            ].join('\n');
+            writeFileSync(join(dir, 'pack.yaml'), packYaml, 'utf8');
+            target = { filePath: join(dir, 'library.json'), id: libraryId };
           }
-          if (!target) return reply({ error: 'Invalid library id' }, 400);
           writeFileSync(target.filePath, JSON.stringify(parsed, null, 2), 'utf8');
           const onlineAffected = affectedZones.filter((z) => z.state === 'online').map((z) => z.id);
           return reply({

@@ -1,16 +1,20 @@
-import { stringify } from 'yaml';
+import { parse, stringify } from 'yaml';
 import {
   faceRegion,
+  imageKey,
   maps,
   paletteHasActiveVariant,
   rectangle,
   resolvePaletteMaterial,
   surfaceRole,
+  toContentPath,
   type CompositeSpec,
   type Face,
   type Library,
   type OpacityMode,
   type PaletteMaterial,
+  type Region,
+  type Surface,
 } from '../engine/materials';
 import { composeRgba, type CompositeLayerInput, type RgbaImage } from './composite';
 
@@ -268,6 +272,18 @@ interface ExportVariantBlock {
   };
 }
 
+interface ExportMaterialDefinition {
+  base?: string;
+  resource?: string;
+  cover?: string;
+  effect?: string;
+  tint?: string;
+  activeSurface?: string;
+  activeTint?: string;
+  roughness?: number;
+  opacity?: OpacityMode;
+}
+
 interface ExportMaterialBlock {
   name: string;
   kind: 'plain' | 'composite';
@@ -276,6 +292,22 @@ interface ExportMaterialBlock {
   hasActiveVariant: boolean;
   inactive: ExportVariantBlock;
   active: ExportVariantBlock;
+  definition?: ExportMaterialDefinition;
+}
+
+function buildDefinition(mat: PaletteMaterial): ExportMaterialDefinition | undefined {
+  const def: ExportMaterialDefinition = {
+    ...(mat.base !== undefined ? { base: mat.base } : {}),
+    ...(mat.resource !== undefined ? { resource: mat.resource } : {}),
+    ...(mat.cover !== undefined ? { cover: mat.cover } : {}),
+    ...(mat.effect !== undefined ? { effect: mat.effect } : {}),
+    ...(mat.tint !== undefined ? { tint: mat.tint } : {}),
+    ...(mat.activeSurface !== undefined ? { activeSurface: mat.activeSurface } : {}),
+    ...(mat.activeTint !== undefined ? { activeTint: mat.activeTint } : {}),
+    ...(mat.roughness !== undefined ? { roughness: mat.roughness } : {}),
+    ...(mat.opacity !== undefined ? { opacity: mat.opacity } : {}),
+  };
+  return Object.keys(def).length > 0 ? def : undefined;
 }
 
 export async function exportPaletteYaml(
@@ -312,8 +344,46 @@ export async function exportPaletteYaml(
     }
   }
 
+  const normalizeRegionPaths = (r: Region): Region => ({
+    ...r,
+    texture: toContentPath(r.texture),
+    ...(r.normalTexture ? { normalTexture: toContentPath(r.normalTexture) } : {}),
+    ...(r.emissiveTexture ? { emissiveTexture: toContentPath(r.emissiveTexture) } : {}),
+    ...(r.heightTexture ? { heightTexture: toContentPath(r.heightTexture) } : {}),
+  });
+
+  const normalizeSurfacePaths = (raw: Surface): Surface => {
+    const sf = structuredClone(raw);
+    const faces: Surface['faces'] = {};
+    for (const [k, r] of Object.entries(sf.faces)) {
+      if (r) faces[k as Face] = normalizeRegionPaths(r);
+    }
+    sf.faces = faces;
+    if (sf.variants) {
+      sf.variants = sf.variants.map(normalizeRegionPaths);
+    }
+    return sf;
+  };
+
+  const referencedSurfaces = new Map<string, Surface>();
+  const trackSurface = (ref: string | undefined) => {
+    if (!ref) return;
+    const found = library.surfaces.find((sf) => sf.id === ref);
+    if (found && !referencedSurfaces.has(found.id)) {
+      referencedSurfaces.set(found.id, normalizeSurfacePaths(found));
+    }
+  };
+
   const materials: Record<string, ExportMaterialBlock> = {};
   for (const mat of paletteEntries) {
+    trackSurface(mat.base);
+    trackSurface(mat.activeSurface);
+    if (mat.kind === 'composite') {
+      trackSurface(mat.resource);
+      trackSurface(mat.cover);
+      trackSurface(mat.effect);
+    }
+
     const inactiveSpec = resolvePaletteMaterial(mat, library.surfaces, false);
     const activeSpec = resolvePaletteMaterial(mat, library.surfaces, true);
     const hasActiveVariant = paletteHasActiveVariant(mat, library.surfaces);
@@ -339,6 +409,7 @@ export async function exportPaletteYaml(
 
     const roughness = mat.roughness ?? inactiveSpec.base.roughness ?? 0.9;
     const opacity: OpacityMode = mat.opacity ?? inactiveSpec.base.opacity ?? 'opaque';
+    const definition = buildDefinition(mat);
 
     materials[mat.id] = {
       name: mat.name,
@@ -348,12 +419,203 @@ export async function exportPaletteYaml(
       hasActiveVariant,
       inactive: bakeVariant(inactiveSpec, false),
       active: bakeVariant(activeSpec, true),
+      ...(definition ? { definition } : {}),
     };
   }
+
+  const exportedSurfaces = [...referencedSurfaces.values()];
 
   return stringify({
     version: 1,
     ...(options.zoneName ? { zone: options.zoneName } : {}),
     materials,
+    ...(exportedSurfaces.length > 0 ? { surfaces: exportedSurfaces } : {}),
   });
+}
+
+export interface PaletteImportResult {
+  library: Library;
+  addedMaterials: number;
+  updatedMaterials: number;
+  addedSurfaces: number;
+  missingTextures: string[];
+  firstMaterialId?: string;
+}
+
+export function importPaletteYaml(yamlText: string, library: Library): PaletteImportResult {
+  const doc = parse(yamlText, { maxAliasCount: 50 });
+  if (!doc || typeof doc !== 'object' || !doc.materials || typeof doc.materials !== 'object') {
+    throw Error('Invalid palette YAML: missing "materials" map');
+  }
+
+  const nextSurfaces: Surface[] = structuredClone(library.surfaces);
+  const nextImages: Record<string, string> = { ...library.images };
+  const nextPalette: PaletteMaterial[] = structuredClone(library.palette ?? []);
+  let addedSurfaces = 0;
+  let addedMaterials = 0;
+  let updatedMaterials = 0;
+  let firstMaterialId: string | undefined;
+
+  // Merge additive top-level surfaces array (updating existing IDs in-place to preserve terrain indices).
+  if (Array.isArray(doc.surfaces)) {
+    for (const raw of doc.surfaces) {
+      if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id.trim()) continue;
+      const incoming = structuredClone(raw) as Surface;
+      incoming.id = incoming.id.trim();
+      incoming.name = typeof incoming.name === 'string' && incoming.name.trim() ? incoming.name : incoming.id;
+      incoming.role = surfaceRole(incoming);
+      incoming.faces = incoming.faces && typeof incoming.faces === 'object' ? incoming.faces : {};
+      const existingIdx = nextSurfaces.findIndex((sf) => sf.id === incoming.id);
+      if (existingIdx >= 0) {
+        nextSurfaces[existingIdx] = incoming;
+      } else {
+        nextSurfaces.push(incoming);
+        addedSurfaces++;
+      }
+    }
+  }
+
+  const upsertSurface = (sf: Surface) => {
+    const idx = nextSurfaces.findIndex((v) => v.id === sf.id);
+    if (idx >= 0) nextSurfaces[idx] = sf;
+    else {
+      nextSurfaces.push(sf);
+      addedSurfaces++;
+    }
+  };
+
+  for (const [rawId, entry] of Object.entries(doc.materials as Record<string, any>)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const id = rawId.trim();
+    if (!id) continue;
+    if (!firstMaterialId) firstMaterialId = id;
+
+    const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name : id;
+    const kind: 'plain' | 'composite' = entry.kind === 'composite' ? 'composite' : 'plain';
+    const roughness = typeof entry.roughness === 'number' && Number.isFinite(entry.roughness) ? entry.roughness : undefined;
+    const opacity: OpacityMode | undefined =
+      entry.opacity === 'opaque' || entry.opacity === 'cutout' || entry.opacity === 'translucent'
+        ? entry.opacity
+        : undefined;
+
+    let mat: PaletteMaterial;
+    if (entry.definition && typeof entry.definition === 'object') {
+      const def = entry.definition as ExportMaterialDefinition;
+      const defRoughness =
+        typeof def.roughness === 'number' && Number.isFinite(def.roughness)
+          ? def.roughness
+          : undefined;
+      const defOpacity: OpacityMode | undefined =
+        def.opacity === 'opaque' || def.opacity === 'cutout' || def.opacity === 'translucent'
+          ? def.opacity
+          : undefined;
+      mat = {
+        id,
+        name,
+        kind,
+        ...(typeof def.base === 'string' && def.base ? { base: def.base } : {}),
+        ...(typeof def.resource === 'string' && def.resource ? { resource: def.resource } : {}),
+        ...(typeof def.cover === 'string' && def.cover ? { cover: def.cover } : {}),
+        ...(typeof def.effect === 'string' && def.effect ? { effect: def.effect } : {}),
+        ...(typeof def.tint === 'string' && def.tint ? { tint: def.tint } : {}),
+        ...(typeof def.activeSurface === 'string' && def.activeSurface
+          ? { activeSurface: def.activeSurface }
+          : {}),
+        ...(typeof def.activeTint === 'string' && def.activeTint ? { activeTint: def.activeTint } : {}),
+        ...(defRoughness !== undefined ? { roughness: defRoughness } : {}),
+        ...(defOpacity !== undefined ? { opacity: defOpacity } : {}),
+      };
+    } else {
+      // Fallback for minimal / legacy palette.yaml files lacking authoring metadata.
+      const existingBase = nextSurfaces.find((sf) => sf.id === id && surfaceRole(sf) === 'base');
+      let baseId = existingBase?.id;
+      let activeSurfaceId: string | undefined;
+
+      if (!baseId && typeof entry.inactive?.image === 'string' && entry.inactive.image.startsWith('data:image/')) {
+        const key = imageKey(`palette_${id}.png`);
+        nextImages[key] = entry.inactive.image;
+        baseId = id;
+        upsertSurface({
+          id: baseId,
+          name,
+          role: 'base',
+          faces: { all: { texture: key } },
+          ...(roughness !== undefined ? { roughness } : {}),
+          ...(opacity !== undefined ? { opacity } : {}),
+        });
+      }
+
+      if (
+        entry.hasActiveVariant === true &&
+        typeof entry.active?.image === 'string' &&
+        entry.active.image.startsWith('data:image/')
+      ) {
+        const actKey = imageKey(`palette_${id}_active.png`);
+        nextImages[actKey] = entry.active.image;
+        activeSurfaceId = `${id}_active`;
+        upsertSurface({
+          id: activeSurfaceId,
+          name: `${name} (Active)`,
+          role: 'base',
+          faces: { all: { texture: actKey } },
+          ...(roughness !== undefined ? { roughness } : {}),
+          ...(opacity !== undefined ? { opacity } : {}),
+        });
+      }
+
+      mat = {
+        id,
+        name,
+        kind: 'plain',
+        ...(baseId ? { base: baseId } : {}),
+        ...(activeSurfaceId ? { activeSurface: activeSurfaceId } : {}),
+        ...(roughness !== undefined ? { roughness } : {}),
+        ...(opacity !== undefined ? { opacity } : {}),
+      };
+    }
+
+    const palIdx = nextPalette.findIndex((m) => m.id === id);
+    if (palIdx >= 0) {
+      nextPalette[palIdx] = mat;
+      updatedMaterials++;
+    } else {
+      nextPalette.push(mat);
+      addedMaterials++;
+    }
+  }
+
+  // Detect any referenced texture files that are not yet present in library.images.
+  const referencedKeys = new Set<string>();
+  const checkTex = (path: string | undefined) => {
+    if (!path) return;
+    const k = imageKey(path);
+    if (!Object.hasOwn(nextImages, k)) referencedKeys.add(path);
+  };
+  for (const mat of nextPalette) {
+    for (const ref of [mat.base, mat.resource, mat.cover, mat.effect, mat.activeSurface]) {
+      if (!ref) continue;
+      const sf = nextSurfaces.find((s) => s.id === ref);
+      if (!sf) continue;
+      for (const r of [...Object.values(sf.faces), ...(sf.variants ?? [])]) {
+        if (!r) continue;
+        checkTex(r.texture);
+        checkTex(r.normalTexture);
+        checkTex(r.emissiveTexture);
+        checkTex(r.heightTexture);
+      }
+    }
+  }
+
+  return {
+    library: {
+      surfaces: nextSurfaces,
+      images: nextImages,
+      palette: nextPalette,
+    },
+    addedMaterials,
+    updatedMaterials,
+    addedSurfaces,
+    missingTextures: [...referencedKeys].sort(),
+    firstMaterialId,
+  };
 }

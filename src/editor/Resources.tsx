@@ -14,12 +14,15 @@ import {
   X,
 } from 'lucide-react';
 import { LuaCodeEditor } from '../components/declarative/LuaCodeEditor';
-import { entity, type Prefab, type Properties, type Value } from '../engine/scene';
+import { entity, type Prefab, type Properties, type Script, type Value } from '../engine/scene';
+import { type GameLibrary } from '../engine/gameplay/library';
 import type { Session } from '../engine/session';
 import { imageData } from '../host';
 import { imageKey, readMaterials, rectangle, maps } from '../engine/materials';
 import { Yam } from '../render/mesh';
 import { UploadFiles, nameFor, type Props } from './fields';
+import { ScopeBar } from './SharedLibraryModal';
+import { loadSharedLibrary, saveSharedLibrary } from './sharedLibraryClient';
 import { endDrag, getDrag, readDrag, startDrag } from './dnd';
 import {
   attachScriptToEntity,
@@ -341,11 +344,48 @@ export function Scripts({
   s,
   activeScript,
   onSelectScript,
+  onOpenSharedLibs,
 }: Props & {
   activeScript?: string;
   onSelectScript?: (key: string) => void;
+  onOpenSharedLibs?: () => void;
 }) {
-  const scripts = s.zone.scripts;
+  const attachedRefs = s.zone.libraryRefs ?? [];
+  const [scope, setScope] = useState<'local' | string>('local');
+  const [sharedLib, setSharedLib] = useState<GameLibrary | null>(null);
+  const activeScope = scope === 'local' || attachedRefs.includes(scope) ? scope : 'local';
+  const isShared = activeScope !== 'local';
+
+  useEffect(() => {
+    if (!isShared) {
+      setSharedLib(null);
+      return;
+    }
+    let alive = true;
+    void loadSharedLibrary(s, activeScope)
+      .then((loaded) => {
+        if (alive) setSharedLib(loaded);
+      })
+      .catch((err) => s.error(err));
+    return () => {
+      alive = false;
+    };
+  }, [s, activeScope, isShared]);
+
+  const scripts = isShared ? (sharedLib?.scripts ?? {}) : s.zone.scripts;
+  const commitScripts = (nextScripts: Record<string, Script>) => {
+    if (isShared && sharedLib) {
+      const updated: GameLibrary = { ...sharedLib, scripts: nextScripts };
+      setSharedLib(updated);
+      void saveSharedLibrary(s, activeScope, updated)
+        .then((out) => {
+          s.toast(`Saved shared scripts (${activeScope})` + (out.warning ? ` · ${out.warning}` : ''));
+        })
+        .catch((err) => s.error(err));
+      return;
+    }
+    s.change('scripts', nextScripts, 'editor.scripts');
+  };
   const scriptKeys = Object.keys(scripts);
   const [filter, setFilter] = useState('');
   const [extraFolders, setExtraFolders] = useState<string[]>([]);
@@ -424,16 +464,25 @@ export function Scripts({
 
   const script = activeId ? scripts[activeId] : undefined;
   const { source, defaults } = activeId
-    ? (s.drafts.get(activeId) ?? {
+    ? (!isShared && s.drafts.get(activeId)) || {
         source: script?.source ?? '',
         defaults: JSON.stringify(script?.defaults ?? {}, null, 2),
-      })
+      }
     : { source: '', defaults: '{}' };
-  const dirty = !!activeId && s.drafts.has(activeId);
+  const dirty = !isShared && !!activeId && s.drafts.has(activeId);
 
   const draft = (nextSource: string, nextDefaults: string) => {
     if (!activeId || !script) return;
     s.access.edit('editor.scripts');
+    if (isShared) {
+      try {
+        const parsed = JSON.parse(nextDefaults || '{}') as Properties;
+        commitScripts({ ...scripts, [activeId]: { ...script, source: nextSource, defaults: parsed } });
+      } catch {
+        // Defer saving shared defaults until JSON is valid.
+      }
+      return;
+    }
     if (nextSource === script.source && nextDefaults === JSON.stringify(script.defaults, null, 2))
       s.drafts.delete(activeId);
     else s.drafts.set(activeId, { source: nextSource, defaults: nextDefaults });
@@ -441,6 +490,10 @@ export function Scripts({
   };
 
   const save = () => {
+    if (isShared) {
+      commitScripts({ ...scripts });
+      return;
+    }
     if (s.applyDrafts()) s.toast('Applied scripts to the zone');
   };
 
@@ -454,19 +507,15 @@ export function Scripts({
     if (!base) return;
     const key = base.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '');
     if (!key) return;
-    s.change(
-      'scripts',
-      {
-        ...scripts,
-        [key]: {
-          source: src,
-          defaults: src === DEFAULT_LUA_TEMPLATE ? { message: 'Hello' } : {},
-          kind: opts.kind ?? 'behaviour',
-          audience: opts.audience ?? 'client',
-        },
+    commitScripts({
+      ...scripts,
+      [key]: {
+        source: src,
+        defaults: src === DEFAULT_LUA_TEMPLATE ? { message: 'Hello' } : {},
+        kind: opts.kind ?? 'behaviour',
+        audience: opts.audience ?? 'client',
       },
-      'editor.scripts',
-    );
+    });
     choose(key);
   };
 
@@ -508,7 +557,13 @@ export function Scripts({
   const removeScript = (key: string) => {
     if (!confirm(`Delete script "${key}" and detach it from all entities?`)) return;
     try {
-      deleteScript(s, key);
+      if (isShared) {
+        const next = { ...scripts };
+        delete next[key];
+        commitScripts(next);
+      } else {
+        deleteScript(s, key);
+      }
       closeTab(key);
       s.toast('Deleted ' + key);
     } catch (err) {
@@ -764,6 +819,9 @@ export function Scripts({
       </div>
 
       <div className="lua-main">
+        {onOpenSharedLibs && (
+          <ScopeBar s={s} scope={activeScope} onChange={setScope} onManage={onOpenSharedLibs} />
+        )}
         <div className="lua-tabs" role="tablist" aria-label="Open scripts">
           {openTabs
             .filter((t) => Object.hasOwn(scripts, t))
@@ -818,17 +876,13 @@ export function Scripts({
                     aria-label="Script kind"
                     value={script.kind ?? 'behaviour'}
                     onChange={(e) =>
-                      s.change(
-                        'scripts',
-                        {
-                          ...scripts,
-                          [activeId]: {
-                            ...script,
-                            kind: e.target.value as 'behaviour' | 'init' | 'main' | 'module',
-                          },
+                      commitScripts({
+                        ...scripts,
+                        [activeId]: {
+                          ...script,
+                          kind: e.target.value as 'behaviour' | 'init' | 'main' | 'module',
                         },
-                        'editor.scripts',
-                      )
+                      })
                     }
                   >
                     <option value="behaviour">Behaviour</option>
@@ -843,11 +897,7 @@ export function Scripts({
                         key={side}
                         className={(script.audience ?? 'client') === side ? 'chosen' : ''}
                         onClick={() =>
-                          s.change(
-                            'scripts',
-                            { ...scripts, [activeId]: { ...script, audience: side } },
-                            'editor.scripts',
-                          )
+                          commitScripts({ ...scripts, [activeId]: { ...script, audience: side } })
                         }
                       >
                         {side === 'client' ? 'Client' : side === 'shared' ? 'Shared' : 'Server'}

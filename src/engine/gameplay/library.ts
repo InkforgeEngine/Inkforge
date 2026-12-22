@@ -1,6 +1,7 @@
 import { parse, stringify } from 'yaml';
 import type { Asset, Zone } from '../world';
 import type { Prefab, Properties, Script } from '../scene';
+import type { PaletteMaterial, Surface } from '../materials';
 import { groups, parseCatalog, type Catalog } from './catalog';
 
 export type DialogueRequirement = {
@@ -101,6 +102,12 @@ export type PackScriptRef = {
   defaults?: Properties;
 };
 
+export type SharedMaterials = {
+  surfaces?: Surface[];
+  palette?: PaletteMaterial[];
+  images?: Record<string, string>;
+};
+
 export type GameLibrary = {
   version: 1;
   id?: string;
@@ -111,6 +118,7 @@ export type GameLibrary = {
   prefabs?: Record<string, Prefab>;
   prefabFiles?: Record<string, string>;
   assets?: Record<string, Asset>;
+  materials?: SharedMaterials;
   dialogue?: { conversations: Record<string, ConversationDef> };
   narrative?: { entries: Record<string, NarrativeDef> };
   encounters?: Record<string, EncounterDef>;
@@ -185,6 +193,22 @@ export function parseLibrary(raw: string): GameLibrary {
     lib.prefabFiles = optionalRecord(doc.prefabFiles, 'prefabFiles') as GameLibrary['prefabFiles'];
   if (doc.assets !== undefined)
     lib.assets = optionalRecord(doc.assets, 'assets') as GameLibrary['assets'];
+  if (doc.materials !== undefined) {
+    const rawMat = plain(doc.materials, 'materials');
+    const materials: SharedMaterials = {};
+    if (rawMat.surfaces !== undefined) {
+      if (!Array.isArray(rawMat.surfaces)) throw Error('Invalid materials.surfaces');
+      materials.surfaces = structuredClone(rawMat.surfaces) as Surface[];
+    }
+    if (rawMat.palette !== undefined) {
+      if (!Array.isArray(rawMat.palette)) throw Error('Invalid materials.palette');
+      materials.palette = structuredClone(rawMat.palette) as PaletteMaterial[];
+    }
+    if (rawMat.images !== undefined) {
+      materials.images = optionalRecord(rawMat.images, 'materials.images') as Record<string, string>;
+    }
+    lib.materials = materials;
+  }
   if (doc.dialogue !== undefined) {
     const dialogue = plain(doc.dialogue, 'dialogue');
     lib.dialogue = {
@@ -234,6 +258,7 @@ export async function resolvePackLibrary(
     scripts: copyRecord(lib.scripts),
     prefabs: copyRecord(lib.prefabs),
     assets: copyRecord(lib.assets),
+    ...(lib.materials ? { materials: structuredClone(lib.materials) } : {}),
     ...(lib.dialogue ? { dialogue: { conversations: copyRecord(lib.dialogue.conversations) } } : {}),
     ...(lib.narrative ? { narrative: { entries: copyRecord(lib.narrative.entries) } } : {}),
     ...(lib.encounters ? { encounters: copyRecord(lib.encounters) } : {}),
@@ -298,11 +323,29 @@ export function applyLibraries(zone: Zone, libraries: GameLibrary[]): Zone {
   const entries: Record<string, NarrativeDef> = {};
   const encounters: Record<string, EncounterDef> = {};
   const factions: Record<string, string[]> = {};
+  const sharedSurfaces: Surface[] = [];
+  const sharedImages: Record<string, string> = {};
+  const sharedPalette: PaletteMaterial[] = [];
+  let hasSharedMaterials = false;
   let rpg: string | undefined;
   for (const lib of list) {
     Object.assign(scripts, copyRecord(lib.scripts));
     Object.assign(prefabs, copyRecord(lib.prefabs));
     Object.assign(assets, copyRecord(lib.assets));
+    if (lib.materials) {
+      hasSharedMaterials = true;
+      for (const sf of lib.materials.surfaces ?? []) {
+        const idx = sharedSurfaces.findIndex((x) => x.id === sf.id);
+        if (idx >= 0) sharedSurfaces[idx] = structuredClone(sf);
+        else sharedSurfaces.push(structuredClone(sf));
+      }
+      if (lib.materials.images) Object.assign(sharedImages, lib.materials.images);
+      for (const pm of lib.materials.palette ?? []) {
+        const idx = sharedPalette.findIndex((x) => x.id === pm.id);
+        if (idx >= 0) sharedPalette[idx] = structuredClone(pm);
+        else sharedPalette.push(structuredClone(pm));
+      }
+    }
     Object.assign(conversations, copyRecord(lib.dialogue?.conversations));
     Object.assign(entries, copyRecord(lib.narrative?.entries));
     Object.assign(encounters, copyRecord(lib.encounters));
@@ -318,6 +361,25 @@ export function applyLibraries(zone: Zone, libraries: GameLibrary[]): Zone {
     factions[k] = [...new Set([...(factions[k] ?? []), ...v])];
   }
   rpg = mergeRpg(rpg, zone.rpg);
+  let mergedLibrary = zone.library;
+  if (hasSharedMaterials) {
+    // Keep zone-local surfaces first at indices 0..N-1 so terrain cell buffers never shift.
+    const localIds = new Set(zone.library.surfaces.map((s) => s.id));
+    const surfaces = [
+      ...zone.library.surfaces,
+      ...sharedSurfaces.filter((s) => !localIds.has(s.id)),
+    ];
+    const images = { ...sharedImages, ...zone.library.images };
+    const paletteMap = new Map<string, PaletteMaterial>();
+    for (const pm of sharedPalette) paletteMap.set(pm.id, pm);
+    for (const pm of zone.library.palette ?? []) paletteMap.set(pm.id, pm);
+    const palette = paletteMap.size > 0 ? [...paletteMap.values()] : undefined;
+    mergedLibrary = {
+      surfaces,
+      images,
+      ...(palette ? { palette } : {}),
+    };
+  }
   const next: Zone = {
     ...zone,
     libraryRefs: zone.libraryRefs ? [...zone.libraryRefs] : zone.libraryRefs,
@@ -325,6 +387,7 @@ export function applyLibraries(zone: Zone, libraries: GameLibrary[]): Zone {
     scripts: { ...scripts, ...localScripts },
     prefabs: { ...prefabs, ...localPrefabs },
     assets: { ...assets, ...localAssets },
+    library: mergedLibrary,
     rpg,
   };
   if (Object.keys(conversations).length || zone.dialogue) {
@@ -369,6 +432,7 @@ export function clientLibrary(lib: GameLibrary): GameLibrary {
     scripts,
     prefabs,
     assets: copyRecord(lib.assets),
+    ...(lib.materials ? { materials: structuredClone(lib.materials) } : {}),
   };
   if (lib.dialogue) out.dialogue = { conversations: copyRecord(lib.dialogue.conversations) };
   if (lib.narrative) out.narrative = { entries: copyRecord(lib.narrative.entries) };
@@ -428,8 +492,20 @@ export async function loadLibraryRefs(
 }
 
 const prepared = new WeakMap<Zone, GameLibrary[]>();
+const effectiveCache = new WeakMap<
+  Zone,
+  {
+    libs: GameLibrary[];
+    library: Zone['library'];
+    assets: Zone['assets'];
+    scripts: Zone['scripts'];
+    prefabs: Zone['prefabs'];
+    result: Zone;
+  }
+>();
 
 export function rememberLibraries(zone: Zone, libraries: GameLibrary[]) {
+  effectiveCache.delete(zone);
   if (libraries.length) prepared.set(zone, libraries);
   else prepared.delete(zone);
 }
@@ -440,7 +516,28 @@ export function librariesFor(zone: Zone) {
 
 export function effectiveZone(zone: Zone): Zone {
   const libs = librariesFor(zone);
-  return libs?.length ? applyLibraries(zone, libs) : zone;
+  if (!libs?.length) return zone;
+  const cached = effectiveCache.get(zone);
+  if (
+    cached &&
+    cached.libs === libs &&
+    cached.library === zone.library &&
+    cached.assets === zone.assets &&
+    cached.scripts === zone.scripts &&
+    cached.prefabs === zone.prefabs
+  ) {
+    return cached.result;
+  }
+  const result = applyLibraries(zone, libs);
+  effectiveCache.set(zone, {
+    libs,
+    library: zone.library,
+    assets: zone.assets,
+    scripts: zone.scripts,
+    prefabs: zone.prefabs,
+    result,
+  });
+  return result;
 }
 
 /** Definitions referenced by saved data that are no longer in the merged catalog. */
