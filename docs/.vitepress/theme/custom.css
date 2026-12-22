@@ -1,0 +1,221 @@
+/* ─────────────────────────────────────────────────────────────
+   Inkforge docs — amber-forge theme
+   Mirrors the wide-rail, roomy layout of the LunarRay template
+   with Inkforge's warm amber/gold and highland slate palette.
+   ───────────────────────────────────────────────────────────── */
+
+:root {
+  --vp-c-brand-1: #b45309;
+  --vp-c-brand-2: #d97706;
+  --vp-c-brand-3: #92400e;
+  --vp-c-brand-soft: rgba(217, 119, 6, 0.14);
+
+  --vp-c-tip-1: #b45309;
+  --vp-c-tip-2: rgba(217, 119, 6, 0.16);
+  --vp-c-tip-3: rgba(217, 119, 6, 0.08);
+
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(
+    130deg,
+    #78350f 0%,
+    #b45309 36%,
+    #d97706 72%,
+    #f59e0b 100%
+  );
+  --vp-home-hero-image-background-image: radial-gradient(
+    circle,
+    rgba(245, 158, 11, 0.28) 0%,
+    rgba(245, 158, 11, 0) 68%
+  );
+  --vp-home-hero-image-filter: blur(48px);
+}
+
+.dark {
+  --vp-c-brand-1: #ffc676;
+  --vp-c-brand-2: #ffd9a0;
+  --vp-c-brand-3: #f59e0b;
+  --vp-c-brand-soft: rgba(255, 198, 118, 0.16);
+
+  --vp-c-tip-1: #ffc676;
+  --vp-c-tip-2: rgba(255, 198, 118, 0.18);
+  --vp-c-tip-3: rgba(255, 198, 118, 0.08);
+
+  --vp-home-hero-name-background: linear-gradient(
+    130deg,
+    #fff7e6 0%,
+    #ffe2b3 32%,
+    #ffc676 66%,
+    #f59e0b 100%
+  );
+  --vp-home-hero-image-background-image: radial-gradient(
+    circle,
+    rgba(255, 198, 118, 0.24) 0%,
+    rgba(255, 198, 118, 0) 68%
+  );
+  --vp-home-hero-image-filter: blur(52px);
+}
+
+/* Subtle sunlit horizon atmosphere behind the whole site. */
+.Layout {
+  background-image:
+    radial-gradient(70rem 42rem at 8% -12%, rgba(245, 158, 11, 0.1), transparent 60%),
+    radial-gradient(52rem 34rem at 100% 2%, rgba(56, 189, 248, 0.08), transparent 65%);
+  background-attachment: fixed;
+}
+
+.dark .Layout {
+  background-image:
+    radial-gradient(70rem 42rem at 8% -12%, rgba(217, 119, 6, 0.16), transparent 62%),
+    radial-gradient(52rem 34rem at 100% 2%, rgba(45, 212, 191, 0.06), transparent 65%);
+}
+
+/* Hero */
+.VPHero .name {
+  letter-spacing: -0.02em;
+}
+
+.VPHero .text {
+  letter-spacing: -0.01em;
+}
+
+.VPHero .tagline {
+  max-width: 34rem;
+}
+
+.VPHero .image-src {
+  max-width: 310px;
+}
+
+/* Feature cards with a subtle amber-glow edge. */
+.VPFeature {
+  border-radius: 16px !important;
+  border: 1px solid var(--vp-c-divider) !important;
+  transition:
+    border-color 0.25s ease,
+    box-shadow 0.25s ease,
+    transform 0.25s ease;
+}
+
+.VPFeature:hover {
+  border-color: var(--vp-c-brand-2) !important;
+  box-shadow: 0 10px 34px -18px rgba(180, 83, 9, 0.5);
+  transform: translateY(-2px);
+}
+
+.dark .VPFeature:hover {
+  box-shadow: 0 10px 34px -16px rgba(255, 198, 118, 0.3);
+}
+
+.VPFeature .icon {
+  font-size: 26px;
+  filter: drop-shadow(0 0 10px rgba(245, 158, 11, 0.32));
+}
+
+/* Inline badge used in tables and callouts. */
+.ink-badge {
+  display: inline-block;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--vp-c-brand-1);
+  background: var(--vp-c-brand-soft);
+  border: 1px solid var(--vp-c-brand-soft);
+  white-space: nowrap;
+}
+
+.ink-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin: 16px 0 24px;
+}
+
+.ink-card {
+  padding: 14px 16px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+  background: var(--vp-c-bg-soft);
+}
+
+.ink-card strong {
+  color: var(--vp-c-brand-1);
+}
+
+/* ── Wide layout ────────────────────────────────────────────── */
+
+@media (min-width: 1440px) {
+  .VPSidebar {
+    padding-left: 24px !important;
+    width: calc(var(--vp-sidebar-width) + 24px) !important;
+  }
+
+  .VPNavBar.has-sidebar .title {
+    padding-left: 24px !important;
+    width: calc(var(--vp-sidebar-width) + 24px) !important;
+  }
+
+  .VPNavBar.has-sidebar .content {
+    padding-right: 24px !important;
+    padding-left: calc(var(--vp-sidebar-width) + 24px) !important;
+  }
+
+  .VPNavBar.has-sidebar .divider {
+    padding-left: calc(var(--vp-sidebar-width) + 24px) !important;
+  }
+
+  .VPContent.has-sidebar {
+    padding-right: 0 !important;
+    padding-left: calc(var(--vp-sidebar-width) + 24px) !important;
+  }
+}
+
+@media (min-width: 1280px) {
+  .VPDoc.has-sidebar .container {
+    justify-content: space-between;
+  }
+
+  .VPDoc.has-sidebar .content-container {
+    max-width: 896px;
+  }
+}
+
+.VPDoc:not(.has-sidebar) .container {
+  max-width: 1280px;
+}
+
+.vp-doc table {
+  width: 100%;
+}
+
+.vp-doc img {
+  border-radius: 12px;
+  border: 1px solid var(--vp-c-divider);
+}
+
+/* Custom-container tinting. */
+:root {
+  --vp-custom-block-tip-border: rgba(217, 119, 6, 0.45);
+  --vp-custom-block-tip-text: var(--vp-c-text-1);
+  --vp-custom-block-tip-bg: rgba(217, 119, 6, 0.08);
+  --vp-custom-block-tip-code-bg: rgba(217, 119, 6, 0.1);
+}
+
+.dark {
+  --vp-custom-block-tip-border: rgba(255, 198, 118, 0.4);
+  --vp-custom-block-tip-bg: rgba(245, 158, 11, 0.12);
+  --vp-custom-block-tip-code-bg: rgba(245, 158, 11, 0.16);
+}
+
+/* Inline keycaps. */
+.vp-doc kbd {
+  display: inline-block;
+  padding: 0.1rem 0.36rem;
+  border: 1px solid var(--vp-c-divider);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--vp-c-bg-soft);
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.82em;
+  line-height: 1.4;
+}

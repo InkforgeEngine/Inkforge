@@ -1,0 +1,60 @@
+# Inkforge Studio
+
+Press <kbd>F2</kbd> inside Studio to open the full world editor around the live 3D viewport. You never need to close the editor to test your work — click **Playtest** to run a clean copy of your zone and press <kbd>Esc</kbd> to return to editing.
+
+![Inkforge Studio with a selected signal and move gizmo](/studio.png)
+
+## Workspace tour
+
+- **Scene hierarchy** — organise entities, folders, spawns and transfer markers in one unified tree. Single-click selects, double-click or <kbd>F</kbd> focuses, drag rows to reparent while preserving world transforms, and right-click for rename, duplicate (<kbd>Ctrl</kbd>+<kbd>D</kbd>), child creation, prefab creation and delete (<kbd>Del</kbd>).
+- **Inspector** — edit transforms, components, meshes, animations, colliders, triggers, lights, interactions, NPC archetypes, AI overrides and attached Lua scripts with declarative property defaults.
+- **Project browser (bottom dock)** — browse models, textures, prefabs and scripts using virtual folders and search. Drag models straight into the viewport or drag scripts straight onto entities.
+- **Zone panel** — dimensions, generation controls, lighting, fog, water, drifting sky clouds, camera defaults, shared libraries (`libraryRefs`), landmarks and saved zones.
+- **Terrain panel** — sculpt and paint composite layers (`Base | Resource | Cover | Effect`).
+- **Dimensions panel** — create exterior, interior or dungeon locations and manipulate dungeon sections/tunnels directly in 3D.
+- **RPG workspace** — database-first catalog editor for items, skills, effects, rarities, classes, NPC archetypes, starting loadout, dialogue, narrative and encounters.
+- **Lua IDE** — full-workspace multi-tab script editor with virtual folders, client/server toggle and property default hints.
+
+## From blank terrain to a playable zone
+
+1. Press <kbd>F2</kbd> and open **Zone**. Set width/depth (for example `128` cells, cell size `1`), tweak **Noise & materials**, and click **New zone**. Assets, prefabs, scripts and materials carry over into the new zone.
+2. Open **Terrain** and drag to raise, lower, flatten, terrace, smooth or paint. Undo and redo (<kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd>) apply per whole stroke.
+3. Open **Project** (or **Library**) and drag a model into the viewport. Press <kbd>R</kbd> to rotate before placing, or toggle grid snapping in the placement bar.
+4. Select the entity in **Scene**, attach a Lua script from the **Project** browser, and edit its exposed properties in the Inspector.
+5. Select an entity (with any children and wires) and choose **Create prefab** to make a reusable template you can place or spawn from Lua at runtime.
+6. Click **Save** (<kbd>Ctrl</kbd>+<kbd>S</kbd>) to store the zone locally, or **Playtest** to try it immediately.
+
+::: tip Safe regeneration
+Adjusting generator controls does not erase your work. Clicking **Regenerate** asks for confirmation before replacing the heightfield, keeps entity transforms intact, and leaves **Randomize seed** enabled by default so you can explore fresh layouts quickly without leaving the current panel.
+:::
+
+## Spawns & zone transfers
+
+Spawns and transfers are ordinary first-class entities you can group inside folders (like `Spawns` in Amberwind Vale):
+
+- Use the Hierarchy header buttons (`+ Entity`, `+ Folder`, `+ Spawn`, `+ Transfer`) to create them anywhere.
+- Teal pins mark **spawns**; gold arrows mark **transfers**. These guides only appear while editing.
+- Select a transfer entity, choose the destination zone and target spawn name, and move it into place with the gizmo.
+
+When a player approaches a transfer in gameplay, they can travel directly — no Lua script is required. You can also trigger travel from Lua via `World.Transition("ridge")` locally or `Net.Travel(sender, "ridge")` on a server.
+
+## Editor camera & shortcuts
+
+| Input | Editor action |
+| --- | --- |
+| Right-drag / Wheel | Orbit / zoom |
+| <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> | Fly / pan along the camera's look direction (including elevation) |
+| Middle-drag or <kbd>Shift</kbd> + drag | Pan camera |
+| <kbd>F</kbd> | Focus the selected entity |
+| <kbd>R</kbd> | Rotate placement preview |
+| <kbd>Ctrl</kbd> + <kbd>D</kbd> | Duplicate selection |
+| <kbd>Ctrl</kbd> + <kbd>S</kbd> | Save zone including open Lua drafts |
+| <kbd>Ctrl</kbd> + <kbd>Z</kbd> / <kbd>Ctrl</kbd> + <kbd>Y</kbd> | Undo / redo |
+| <kbd>Esc</kbd> | Cancel active brush/placement or exit Playtest |
+
+## Saving & exporting
+
+- **Studio saves** live in `~/InkforgeEngine/Zones` by default (configurable via `paths.zones` in `settings.yaml`).
+- **Back up author file** exports a complete `.inkforge` file including private server-side scripts. Keep author files private.
+- **Export client file** produces a stripped client-safe `.inkforge` file with server-only scripts removed.
+- **Remote authoring** lets you edit live server-hosted worlds directly in Studio — see [Remote authoring & maintenance](/multiplayer/remote-authoring).
