@@ -225,7 +225,38 @@ export class AdminClient {
     return adminFetch<{
       items: AdminWorldEntry[];
       capacity: { total: number; loaded: number; capacity: number };
+      pocketHosts: { id: string; ready: boolean; loaded: number; capacity: number }[];
     }>(this.realm, '/admin/worlds');
+  }
+
+  createPocket(body: {
+    template: string;
+    name: string;
+    owner?: string;
+    nodeId?: string;
+    startNow?: boolean;
+  }) {
+    return adminFetch<{ ok: boolean; id: string; started: boolean; node: string }>(
+      this.realm,
+      '/admin/pockets',
+      { method: 'POST', body: JSON.stringify(body) },
+    );
+  }
+
+  startPocket(id: string, nodeId?: string) {
+    return adminFetch<{ ok: boolean; node: string }>(
+      this.realm,
+      `/admin/pockets/${encodeURIComponent(id)}/start`,
+      { method: 'POST', body: JSON.stringify(nodeId ? { nodeId } : {}) },
+    );
+  }
+
+  resetPocket(id: string) {
+    return adminFetch<{ ok: boolean }>(
+      this.realm,
+      `/admin/pockets/${encodeURIComponent(id)}/reset`,
+      { method: 'POST' },
+    );
   }
 
   unloadPocket(id: string) {

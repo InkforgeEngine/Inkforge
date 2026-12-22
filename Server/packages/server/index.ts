@@ -85,7 +85,7 @@ const logFlusher = setInterval(() => {
 const baseHeaders = makeHeaders(settings.gateway.corsOrigin);
 const headers: Record<string, string> = {
   ...baseHeaders,
-  'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS',
 };
 const reply = makeReply(settings.gateway.corsOrigin);
 
@@ -260,7 +260,7 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
       w.close();
       rooms.delete(id);
       worlds.delete(id);
-      locks.get(id)!.close();
+      locks.get(id)!.close(true);
       locks.delete(id);
       return { ok: true };
     }

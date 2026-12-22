@@ -16,9 +16,44 @@ Accounts with any `admin.*` or `gm.*` permission can open the maximised **Realm 
 | **Console & Logs** | Gateway or node target selector, live log stream, severity/search filter, pause/resume, copy/export `.log`, command history and built-in + Lua `Admin.RegisterCommand` execution |
 | **Audit** | Searchable, filterable history of administrative actions (no passwords, hashes or session secrets stored) |
 
-## CLI access commands
+## Live gateway stdio console
 
-Run `gateway` with `access` from anywhere beside your realm (pass `--settings` or `--realm` to target a different installation):
+When running the gateway interactively or inside a hosted panel (Pelican, Pterodactyl, PufferPanel, Docker, or a local terminal), type administrative commands directly into the gateway's standard input — no separate shell command needed:
+
+```text
+help
+status
+nodes
+worlds
+players
+accounts [search]
+create-account <account> <password> [role]
+passwd <account> <newPassword>
+op <account>
+deop <account>
+access roles
+access inspect <account>
+access add <account> <role>
+access remove <account> <role>
+access create-role <role>
+access delete-role <role>
+broadcast <message>
+kick <account> [reason]
+ban <account> [seconds] [reason]
+unban <account>
+tp <account> <zone> [x] [y] [z]
+registration <on|off>
+loglevel <debug|info|warn|error>
+node <nodeId> <command...>
+audit [limit]
+stop
+```
+
+Commands executed via stdio run with full `@console` operator authority, push permission changes live to connected servers and clients immediately, and are recorded in the audit log (passwords for `create-account` and `passwd` are automatically redacted as `***`). EOF on stdin does **not** stop the gateway unless `INK_PARENT_PIPE=1` is set, so daemonized/systemd deployments are unaffected.
+
+## Offline CLI access commands
+
+If you have shell access beside your realm, you can also run `gateway` with `access` (pass `--settings` or `--realm` to target a different installation):
 
 ```powershell
 .\Server\build\gateway.exe access roles

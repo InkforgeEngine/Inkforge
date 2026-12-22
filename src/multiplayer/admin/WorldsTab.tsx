@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Boxes, PencilRuler, Plus, RefreshCw, RotateCw, Trash2, Unplug, X } from 'lucide-react';
+import { Boxes, PencilRuler, Play, Plus, RefreshCw, RotateCw, Trash2, Unplug, X } from 'lucide-react';
 import type { AdminPocketTemplate, AdminWorldEntry } from '../../../Server/packages/shared/admin';
 import type { Session } from '../../engine/session';
 import type { WorldSummary } from '../../../Server/packages/shared/authoring';
@@ -19,6 +19,9 @@ export function WorldsTab({
 }) {
   const [worlds, setWorlds] = useState<AdminWorldEntry[]>([]);
   const [capacity, setCapacity] = useState({ total: 0, loaded: 0, capacity: 0 });
+  const [pocketHosts, setPocketHosts] = useState<
+    { id: string; ready: boolean; loaded: number; capacity: number }[]
+  >([]);
   const [search, setSearch] = useState('');
   const [kindFilter, setKindFilter] = useState('all');
   const [stateFilter, setStateFilter] = useState('all');
@@ -26,6 +29,13 @@ export function WorldsTab({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const [showNewSpace, setShowNewSpace] = useState(false);
+  const [spaceTemplate, setSpaceTemplate] = useState('');
+  const [spaceName, setSpaceName] = useState('');
+  const [spaceOwner, setSpaceOwner] = useState(api.realm.account);
+  const [spaceNode, setSpaceNode] = useState('');
+  const [spaceStartNow, setSpaceStartNow] = useState(true);
 
   const [showTemplates, setShowTemplates] = useState(false);
   const [templates, setTemplates] = useState<AdminPocketTemplate[]>([]);
@@ -47,6 +57,7 @@ export function WorldsTab({
       const res = await api.listWorlds();
       setWorlds(res.items);
       setCapacity(res.capacity);
+      setPocketHosts(res.pocketHosts ?? []);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -236,19 +247,56 @@ export function WorldsTab({
               <PencilRuler size={11} /> Studio
             </button>
           )}
+          {w.kind === 'pocket' && !w.loaded && canPocketsManage && (
+            <button
+              type="button"
+              className="adm-btn xs primary"
+              disabled={busy}
+              title="Start / mount pocket dimension"
+              onClick={() =>
+                void run(async () => {
+                  const res = await api.startPocket(w.id);
+                  setNotice(`Started ${w.id} on ${res.node}.`);
+                })
+              }
+            >
+              <Play size={11} /> Start
+            </button>
+          )}
           {w.kind === 'pocket' && w.loaded && canPocketsManage && (
             <button
               type="button"
               className="adm-btn xs"
               disabled={busy}
-              title="Unload idle pocket dimension"
+              title="Stop / unload pocket dimension"
               onClick={() =>
                 void run(async () => {
                   await api.unloadPocket(w.id);
-                }, `Unloaded ${w.id}.`)
+                }, `Stopped ${w.id}.`)
               }
             >
-              <Unplug size={11} />
+              <Unplug size={11} /> Stop
+            </button>
+          )}
+          {w.kind === 'pocket' && canPocketsManage && (
+            <button
+              type="button"
+              className="adm-btn xs danger"
+              disabled={busy}
+              title="Reset space (permanently delete saved data)"
+              onClick={() => {
+                if (
+                  !confirm(
+                    `WARNING: Reset "${w.name}" (${w.id})?\n\nThis will permanently DELETE all saved world edits, entities, and persisted properties and regenerate it fresh from template "${w.template ?? 'default'}". Owner and collaborator grants will be kept.\n\nContinue?`,
+                  )
+                )
+                  return;
+                void run(async () => {
+                  await api.resetPocket(w.id);
+                }, `Reset ${w.id} to fresh template state.`);
+              }}
+            >
+              <Trash2 size={11} /> Reset
             </button>
           )}
         </div>
@@ -275,6 +323,19 @@ export function WorldsTab({
           <option value="closing">Closing</option>
           <option value="maintenance">Maintenance</option>
         </select>
+        {canPocketsManage && (
+          <button
+            type="button"
+            className="adm-btn primary"
+            onClick={() => {
+              setShowNewSpace(true);
+              setSpaceOwner(api.realm.account);
+              void loadTemplates();
+            }}
+          >
+            <Plus size={13} /> New Space
+          </button>
+        )}
         {canPocketsRead && (
           <button
             type="button"
@@ -294,6 +355,113 @@ export function WorldsTab({
       {error && <div className="adm-banner error" style={{ whiteSpace: 'pre-wrap' }}>{error}</div>}
       {notice && <div className="adm-banner ok">{notice}</div>}
       <DataTable rows={filtered} rowKey={(w) => w.id} columns={columns} />
+
+      {showNewSpace && (
+        <div className="adm-subdialog-backdrop" onClick={() => setShowNewSpace(false)}>
+          <div className="adm-subdialog" onClick={(e) => e.stopPropagation()}>
+            <header>
+              <h4>Create Space</h4>
+              <button type="button" className="adm-btn xs" onClick={() => setShowNewSpace(false)}>
+                <X size={12} />
+              </button>
+            </header>
+            <div className="adm-form">
+              <div className="adm-form-grid">
+                <div className="adm-field">
+                  <label>Template</label>
+                  <select
+                    value={spaceTemplate || templates[0]?.id || ''}
+                    onChange={(e) => setSpaceTemplate(e.target.value)}
+                  >
+                    {templates.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.id} · {t.preset} {t.extent}m)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="adm-field">
+                  <label>Space Name</label>
+                  <input
+                    value={spaceName}
+                    onChange={(e) => setSpaceName(e.target.value)}
+                    placeholder="My Guild Hall"
+                  />
+                </div>
+                <div className="adm-field">
+                  <label>Owner Account</label>
+                  <input
+                    value={spaceOwner}
+                    onChange={(e) => setSpaceOwner(e.target.value)}
+                    placeholder={api.realm.account}
+                  />
+                </div>
+                <div className="adm-field">
+                  <label>Host Server (space-capable)</label>
+                  <select value={spaceNode} onChange={(e) => setSpaceNode(e.target.value)}>
+                    <option value="">Auto (any available host)</option>
+                    {pocketHosts.map((h) => (
+                      <option key={h.id} value={h.id} disabled={!h.ready || h.loaded >= h.capacity}>
+                        {h.id} ({h.loaded}/{h.capacity} · {h.ready ? 'online' : 'offline'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={spaceStartNow}
+                  onChange={(e) => setSpaceStartNow(e.target.checked)}
+                />
+                Start immediately after creation
+              </label>
+              {!templates.length && (
+                <div className="adm-banner error">
+                  No pocket templates exist yet. Open <strong>Templates</strong> to create one first.
+                </div>
+              )}
+              {!pocketHosts.length && (
+                <div className="adm-banner error">
+                  No servers are configured to accept spaces (set <code>pocketHost</code> capacity on a managed server in the <strong>Servers</strong> tab).
+                </div>
+              )}
+              <div className="adm-actions">
+                <button type="button" className="adm-btn" onClick={() => setShowNewSpace(false)}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="adm-btn primary"
+                  disabled={busy || !(spaceTemplate || templates[0]?.id) || !spaceName.trim()}
+                  onClick={() => {
+                    const tpl = spaceTemplate || templates[0]?.id;
+                    if (!tpl) return;
+                    void run(async () => {
+                      const res = await api.createPocket({
+                        template: tpl,
+                        name: spaceName.trim(),
+                        owner: spaceOwner.trim() || api.realm.account,
+                        nodeId: spaceNode || undefined,
+                        startNow: spaceStartNow,
+                      });
+                      setShowNewSpace(false);
+                      setSpaceName('');
+                      setNotice(
+                        res.started
+                          ? `Created & started space ${res.id} on ${res.node}.`
+                          : `Created space ${res.id} (stopped).`,
+                      );
+                    });
+                  }}
+                >
+                  <Plus size={13} /> Create Space
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showTemplates && (
         <div className="adm-subdialog-backdrop" onClick={() => setShowTemplates(false)}>

@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { join, resolve } from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { accountName } from './access';
 import { check } from '@inkforge/shared/protocol';
 import {
@@ -238,6 +238,79 @@ export class Pockets {
       })
       .immediate();
     this.entries.set(row.id, config);
+    return config;
+  }
+
+  async createAdmin(ownerRaw: string, templateKey: string, nameRaw: string): Promise<ZoneConfig> {
+    const key = String(templateKey ?? '').trim();
+    const t = this.templates[key];
+    check(Object.hasOwn(this.templates, key), 'Unknown pocket template: ' + key);
+    const name = String(nameRaw ?? '').trim();
+    check(name.length > 0 && name.length <= 64, 'Invalid space name');
+    const owner = String(ownerRaw ?? '').trim();
+    check(owner.length > 0 && owner.length <= 64, 'Invalid owner account');
+    const normalizedOwner = owner.startsWith('@') ? owner : accountName(owner);
+    const row = {
+      id: 'pd_' + crypto.randomUUID(),
+      name,
+      owner: normalizedOwner,
+      template: key,
+      grants: '{}',
+    };
+    const zone = t.source
+      ? await decode(Bun.file(resolve(this.worlds, t.source)))
+      : makeDimension(row.name, { surfaces: starterMaterials(), images: {} }, t.preset, t.extent);
+    check(zone.dimension === t.preset, 'Source preset mismatch');
+    const config = this.describe(row);
+    zone.id = row.id;
+    zone.name = row.name;
+    zone.metadata = {};
+    zone.transitions = { return: { zone: this.config.start, spawn: 'start' } };
+    validatePocket(zone, config.space!);
+    checkPocketStart(zone);
+    const bytes = new Uint8Array(await encode(zone).arrayBuffer());
+    this.db
+      .transaction(() => {
+        mkdirSync(join(config.file, '..'), { recursive: true });
+        writeFileSync(config.file, bytes, { flag: 'wx' });
+        this.db.run('INSERT INTO pockets VALUES (?,?,?,?,?,?)', [
+          this.config.realm,
+          row.id,
+          row.name,
+          row.owner,
+          key,
+          row.grants,
+        ]);
+      })
+      .immediate();
+    this.entries.set(row.id, config);
+    return config;
+  }
+
+  async reset(id: string): Promise<ZoneConfig> {
+    const config = this.entries.get(id);
+    check(config?.space?.pocket, 'Not a pocket dimension');
+    const key = config.space.pocket.template;
+    const t = this.templates[key];
+    check(Object.hasOwn(this.templates, key), 'Template missing for space: ' + key);
+    const zone = t.source
+      ? await decode(Bun.file(resolve(this.worlds, t.source)))
+      : makeDimension(config.space.pocket.name, { surfaces: starterMaterials(), images: {} }, t.preset, t.extent);
+    check(zone.dimension === t.preset, 'Source preset mismatch');
+    zone.id = config.id;
+    zone.name = config.space.pocket.name;
+    zone.metadata = {};
+    zone.transitions = { return: { zone: this.config.start, spawn: 'start' } };
+    validatePocket(zone, config.space);
+    checkPocketStart(zone);
+    const bytes = new Uint8Array(await encode(zone).arrayBuffer());
+    const dir = join(config.file, '..');
+    mkdirSync(dir, { recursive: true });
+    for (const name of ['properties.sqlite', 'properties.sqlite-wal', 'properties.sqlite-shm', 'blobs']) {
+      const target = join(dir, name);
+      if (existsSync(target)) rmSync(target, { recursive: true, force: true });
+    }
+    writeFileSync(config.file, bytes);
     return config;
   }
 }

@@ -145,15 +145,29 @@ export function buildServerEntries(ctx: AdminContext): AdminServerEntry[] {
   });
 }
 
-async function runGatewayConsole(
+function tokenizeConsole(line: string): string[] {
+  return line.match(/"([^"]*)"|'([^']*)'|(\S+)/g)?.map((t) => t.replace(/^["']|["']$/g, '')) ?? [];
+}
+
+export function redactConsoleCommand(line: string): string {
+  const tokens = tokenizeConsole(line.trim());
+  if (!tokens.length) return '';
+  const cmd = tokens[0].toLowerCase();
+  if ((cmd === 'passwd' || cmd === 'create-account') && tokens.length >= 3) {
+    tokens[2] = '***';
+    return tokens.map((t) => (/\s/.test(t) ? JSON.stringify(t) : t)).join(' ');
+  }
+  return line.trim();
+}
+
+export async function runGatewayConsole(
   ctx: AdminContext,
   actor: string,
   access: Access,
   command: string,
 ): Promise<AdminConsoleResult> {
   const line = command.trim();
-  const tokens =
-    line.match(/"([^"]*)"|'([^']*)'|(\S+)/g)?.map((t) => t.replace(/^["']|["']$/g, '')) ?? [];
+  const tokens = tokenizeConsole(line);
   const cmd = (tokens.shift() ?? '').toLowerCase();
   const require = (perm: string) => check(can(access, perm), `Missing permission: ${perm}`);
 
@@ -168,6 +182,16 @@ async function runGatewayConsole(
           '  worlds — list all worlds and dimensions',
           '  players — list connected players across the realm',
           '  accounts [search] — search accounts',
+          '  create-account <account> <password> [role] — create an account',
+          '  passwd <account> <newPassword> — reset an account password',
+          '  op <account> — grant the admin role to an account',
+          '  deop <account> — remove the admin role from an account',
+          '  access roles — list roles and permission counts',
+          '  access inspect <account> — inspect roles and effective permissions',
+          '  access add <account> <role> — assign a role to an account',
+          '  access remove <account> <role> — remove a role from an account',
+          '  access create-role <role> — create a new role',
+          '  access delete-role <role> — delete an existing role',
           '  broadcast <message> — send realm-wide system announcement',
           '  kick <account> [reason] — kick a player',
           '  ban <account> [seconds] [reason] — ban an account (0 = permanent)',
@@ -177,7 +201,9 @@ async function runGatewayConsole(
           '  registration <on|off> — toggle new account registration',
           '  maintenance <zone> <enter|online|cancel> [reason] — control world maintenance',
           '  loglevel <debug|info|warn|error> — change gateway log level',
+          '  node <nodeId> <command...> — forward a console command to a game server node',
           '  audit [limit] — show recent audit entries',
+          '  stop | shutdown | exit | quit — gracefully stop the gateway',
         ];
         return { ok: true, target: 'gateway', output: lines.join('\n'), lines };
       }
@@ -299,6 +325,132 @@ async function runGatewayConsole(
           (a) => `[${new Date(a.timestamp).toISOString()}] ${a.actor} ${a.category}.${a.action} -> ${a.target} (${a.outcome})${a.reason ? ' ' + a.reason : ''}`,
         );
         return { ok: true, target: 'gateway', output: lines.join('\n') || 'No audit entries.', lines };
+      }
+      case 'access': {
+        const [op, subject, role] = tokens;
+        switch (op?.toLowerCase()) {
+          case 'roles': {
+            require('admin.roles.read');
+            const roles = ctx.realm.access.roles();
+            const lines = Object.entries(roles).map(
+              ([name, rules]) => `${name} (${Object.keys(rules).length} rule${Object.keys(rules).length === 1 ? '' : 's'})`,
+            );
+            return { ok: true, target: 'gateway', output: lines.join('\n') || 'No roles.', lines };
+          }
+          case 'inspect': {
+            require('admin.roles.read');
+            check(subject, 'Usage: access inspect <account>');
+            const resolved = ctx.realm.access.resolve(subject);
+            const effEntries = Object.entries(resolved.effective.permissions)
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([k, v]) => `  ${k}: ${v}`);
+            const lines = [
+              `Account: ${accountName(subject)}`,
+              `Roles: ${resolved.roles.length ? resolved.roles.join(', ') : '(none)'}`,
+              'Effective permissions:',
+              ...(effEntries.length ? effEntries : ['  (none)']),
+            ];
+            return { ok: true, target: 'gateway', output: lines.join('\n'), lines };
+          }
+          case 'add':
+          case 'remove': {
+            require('admin.access.manage');
+            check(subject && role, `Usage: access ${op.toLowerCase()} <account> <role>`);
+            const editOp = op.toLowerCase() as 'add' | 'remove';
+            const edited = ctx.realm.access.edit(actor, { op: editOp, account: subject, role });
+            ctx.realm.refreshAccess();
+            ctx.realm.audit(actor, 'access', editOp, accountName(subject), undefined, 'ok', edited.change as Record<string, unknown>);
+            return {
+              ok: true,
+              target: 'gateway',
+              output: `${editOp === 'add' ? 'Added' : 'Removed'} role "${role.toLowerCase()}" ${editOp === 'add' ? 'to' : 'from'} ${accountName(subject)} (rev ${edited.revision}).`,
+            };
+          }
+          case 'create-role': {
+            require('admin.access.manage');
+            check(subject, 'Usage: access create-role <role>');
+            const edited = ctx.realm.access.edit(actor, { op: 'createRole', role: subject });
+            ctx.realm.refreshAccess();
+            ctx.realm.audit(actor, 'access', 'createRole', subject.toLowerCase(), undefined, 'ok', edited.change as Record<string, unknown>);
+            return { ok: true, target: 'gateway', output: `Created role "${subject.toLowerCase()}" (rev ${edited.revision}).` };
+          }
+          case 'delete-role': {
+            require('admin.access.manage');
+            check(subject, 'Usage: access delete-role <role>');
+            const edited = ctx.realm.access.edit(actor, { op: 'deleteRole', role: subject });
+            ctx.realm.refreshAccess();
+            ctx.realm.audit(actor, 'access', 'deleteRole', subject.toLowerCase(), undefined, 'ok', edited.change as Record<string, unknown>);
+            return { ok: true, target: 'gateway', output: `Deleted role "${subject.toLowerCase()}" (rev ${edited.revision}).` };
+          }
+          default:
+            return {
+              ok: false,
+              target: 'gateway',
+              output: '',
+              error: 'Usage: access <roles|inspect|add|remove|create-role|delete-role> ...',
+            };
+        }
+      }
+      case 'op': {
+        require('admin.access.manage');
+        check(tokens[0], 'Usage: op <account>');
+        const target = accountName(tokens[0]);
+        const edited = ctx.realm.access.edit(actor, { op: 'add', account: target, role: 'admin' });
+        ctx.realm.refreshAccess();
+        ctx.realm.audit(actor, 'access', 'add', target, undefined, 'ok', edited.change as Record<string, unknown>);
+        return { ok: true, target: 'gateway', output: `Granted admin role to ${target} (rev ${edited.revision}).` };
+      }
+      case 'deop': {
+        require('admin.access.manage');
+        check(tokens[0], 'Usage: deop <account>');
+        const target = accountName(tokens[0]);
+        const edited = ctx.realm.access.edit(actor, { op: 'remove', account: target, role: 'admin' });
+        ctx.realm.refreshAccess();
+        ctx.realm.audit(actor, 'access', 'remove', target, undefined, 'ok', edited.change as Record<string, unknown>);
+        return { ok: true, target: 'gateway', output: `Removed admin role from ${target} (rev ${edited.revision}).` };
+      }
+      case 'create-account': {
+        require('admin.accounts.create');
+        check(tokens[0] && tokens[1], 'Usage: create-account <account> <password> [role]');
+        const created = await ctx.realm.createAccountAdmin(actor, {
+          name: tokens[0],
+          password: tokens[1],
+          roles: tokens[2] ? [tokens[2]] : undefined,
+        });
+        return {
+          ok: true,
+          target: 'gateway',
+          output: `Created account "${created.name}"${tokens[2] ? ` with role "${tokens[2].toLowerCase()}"` : ''}.`,
+        };
+      }
+      case 'passwd': {
+        require('admin.accounts.password');
+        check(tokens[0] && tokens[1], 'Usage: passwd <account> <newPassword>');
+        const res = await ctx.realm.resetPasswordAdmin(actor, tokens[0], tokens[1], true);
+        return { ok: true, target: 'gateway', output: `Reset password for ${res.account} and revoked active sessions.` };
+      }
+      case 'node': {
+        require('admin.console.exec');
+        const nodeId = tokens[0];
+        const forwarded = tokens.slice(1).join(' ').trim();
+        check(nodeId && forwarded, 'Usage: node <nodeId> <command...>');
+        const res = await ctx.callNode(nodeId, { op: 'adminConsole', actor, command: forwarded, access });
+        const payload = (res.data ?? {}) as { output?: string; lines?: string[] };
+        return {
+          ok: Boolean(res.ok),
+          target: nodeId,
+          output: payload.output ?? (res.ok ? 'OK' : ''),
+          ...(payload.lines ? { lines: payload.lines } : {}),
+          ...(res.error ? { error: res.error } : {}),
+        };
+      }
+      case 'stop':
+      case 'shutdown':
+      case 'exit':
+      case 'quit': {
+        require('admin.gateway.lifecycle');
+        setTimeout(() => ctx.shutdownGateway(), 50);
+        return { ok: true, target: 'gateway', output: 'Shutting down gateway...' };
       }
       default:
         return { ok: false, target: 'gateway', output: '', error: `Unknown gateway command "${cmd}". Try "help".` };
@@ -667,7 +819,30 @@ export async function handleAdminRequest(req: Request, url: URL, ctx: AdminConte
       return ctx.reply({
         items: ctx.realm.listAllWorldsAdmin(account, access),
         capacity: ctx.realm.getPocketCapacitySummary(),
+        pocketHosts: ctx.realm.listPocketHosts(),
       });
+    }
+    if (req.method === 'POST' && path === '/admin/pockets') {
+      need('admin.pockets.manage');
+      const body = (await req.json()) as {
+        template: string;
+        name: string;
+        owner?: string;
+        nodeId?: string;
+        startNow?: boolean;
+      };
+      return ctx.reply(await ctx.realm.createPocketAdmin(account, body), 201);
+    }
+    const startPocketMatch = path.match(/^\/admin\/pockets\/([A-Za-z0-9_-]{1,64})\/start$/);
+    if (startPocketMatch && req.method === 'POST') {
+      need('admin.pockets.manage');
+      const body = (await req.json().catch(() => ({}))) as { nodeId?: string };
+      return ctx.reply(await ctx.realm.startPocketAdmin(account, startPocketMatch[1], body.nodeId));
+    }
+    const resetPocketMatch = path.match(/^\/admin\/pockets\/([A-Za-z0-9_-]{1,64})\/reset$/);
+    if (resetPocketMatch && req.method === 'POST') {
+      need('admin.pockets.manage');
+      return ctx.reply(await ctx.realm.resetPocketAdmin(account, resetPocketMatch[1]));
     }
     const unloadMatch = path.match(/^\/admin\/pockets\/([A-Za-z0-9_-]{1,64})\/unload$/);
     if (unloadMatch && req.method === 'POST') {
@@ -740,7 +915,7 @@ export async function handleAdminRequest(req: Request, url: URL, ctx: AdminConte
         command.split(/\s+/)[0] ?? command,
         undefined,
         result.ok ? 'ok' : 'error',
-        { command: command.slice(0, 200) },
+        { command: redactConsoleCommand(command).slice(0, 200) },
       );
       return ctx.reply(result);
     }

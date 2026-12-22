@@ -264,9 +264,13 @@ export class World {
     const upsert = this.db.prepare(
       'INSERT OR REPLACE INTO npc_state(zone, entity, state, updated_at) VALUES (?,?,?,?)',
     );
-    const now = Date.now();
-    for (const [entityId, entry] of Object.entries(state)) {
-      upsert.run(zoneId, entityId, JSON.stringify(entry), now);
+    try {
+      const now = Date.now();
+      for (const [entityId, entry] of Object.entries(state)) {
+        upsert.run(zoneId, entityId, JSON.stringify(entry), now);
+      }
+    } finally {
+      upsert.finalize();
     }
   }
 
@@ -856,6 +860,6 @@ export class World {
     this.saveNpcState();
     this.sim.dispose();
     this.bridge.close();
-    this.db.close();
+    this.db.close(true);
   }
 }

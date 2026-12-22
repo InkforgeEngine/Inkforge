@@ -37,13 +37,21 @@ chmod +x ./Server/build/gateway ./Server/build/server
 
 ## Make yourself an administrator
 
-Register your account first, then run from the repository root (or inside `Server/build`):
+Register your account first, then type into the running gateway console (works directly in hosted panels like Pelican, Pterodactyl, PufferPanel, Docker, or your local terminal):
+
+```text
+access add YourName admin
+```
+
+(Or simply `op YourName`.) Type `help` in the gateway console to see all live commands (`status`, `nodes`, `worlds`, `players`, `create-account`, `passwd`, `op`, `deop`, `access`, `node`, `stop`, and more).
+
+Permissions push live to connected clients and servers immediately. Open **Esc → Realm Administration** (or **Online → Admin**) to open the 9-tab management console.
+
+If you prefer an offline CLI command from the repository root (or inside `Server/build`):
 
 ```powershell
 .\Server\build\gateway.exe access add YourName admin
 ```
-
-Permissions push live to connected clients and servers within a second. Open **Esc → Realm Administration** (or **Online → Admin**) to open the 9-tab management console.
 
 ## LAN & public hosting checklist
 

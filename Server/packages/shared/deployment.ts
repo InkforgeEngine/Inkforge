@@ -140,7 +140,7 @@ export const token = () => crypto.randomUUID() + crypto.randomUUID();
 export function makeHeaders(corsOrigin = '*'): Record<string, string> {
   const result: Record<string, string> = {
     'Access-Control-Allow-Headers': 'authorization, content-type',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS',
     'Cache-Control': 'no-store',
   };
   if (corsOrigin) result['Access-Control-Allow-Origin'] = corsOrigin;

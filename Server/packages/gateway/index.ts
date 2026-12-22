@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { MaintenanceValidationError, Realm, type NodeLink } from './realm';
 import { check, version } from '@inkforge/shared/protocol';
-import { can } from '@inkforge/shared/permissions';
+import { can, type Access } from '@inkforge/shared/permissions';
 import type { AccessEdit, AccessRequest } from '@inkforge/shared/permissions';
 import type { MaintenanceRequest } from '@inkforge/shared/authoring';
 import { discoverAssetDirectory } from '../../../src/resources/directory';
@@ -25,6 +25,8 @@ import {
 import { createLogger, resolveServerEnvironment, type LogLevel, type LogRecord } from '@inkforge/shared/settings';
 import {
   handleAdminRequest,
+  redactConsoleCommand,
+  runGatewayConsole,
   saveRealmFile,
   saveSettingsFile,
   type AdminContext,
@@ -730,7 +732,40 @@ async function shutdown() {
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
+const CONSOLE_ACCESS: Access = {
+  roles: ['admin'],
+  permissions: { '*': true },
+  effective: { permissions: { '*': true } },
+};
+let stdinBuffer = '';
+let stdinQueue: Promise<void> = Promise.resolve();
+process.stdin.setEncoding('utf8');
+process.stdin.on('error', () => {});
+process.stdin.on('data', (chunk: string | Buffer) => {
+  stdinBuffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+  const lines = stdinBuffer.split(/\r?\n/);
+  stdinBuffer = lines.pop() ?? '';
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    stdinQueue = stdinQueue.then(async () => {
+      if (stopping) return;
+      const res = await runGatewayConsole(adminCtx, '@console', CONSOLE_ACCESS, line);
+      if (res.ok) {
+        if (res.output) console.log(res.output);
+      } else {
+        console.error(`[console] ${res.error || 'Command failed'}`);
+      }
+      const cmdName = line.split(/\s+/)[0]?.toLowerCase() ?? line;
+      realm.audit('@console', 'console', 'gateway', cmdName, undefined, res.ok ? 'ok' : 'error', {
+        command: redactConsoleCommand(line).slice(0, 200),
+      });
+    });
+  }
+});
 if (process.env.INK_PARENT_PIPE === '1') {
-  process.stdin.resume();
   process.stdin.once('end', shutdown);
 }
+process.stdin.resume();
+log.info('Console ready — type "help" for commands (e.g. "op <account>", "access add <account> admin", "stop")');

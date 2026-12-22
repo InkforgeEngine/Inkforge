@@ -277,6 +277,21 @@ return M
       });
       expect(await promote.exited).toBe(0);
 
+      // Live stdio console commands (Pelican / Pterodactyl / PufferPanel workflow)
+      const gwStdin = gatewayProc.stdin as Bun.FileSink;
+      gwStdin.write('op bobplayer\naccess inspect bobplayer\nstatus\n');
+      gwStdin.flush();
+      await until(async () => {
+        const r = await reqJson(gwUrl, '/admin/overview', bobAuth.session);
+        return r.status === 200;
+      }, 'bobplayer promoted live via stdin op');
+      gwStdin.write('deop bobplayer\n');
+      gwStdin.flush();
+      await until(async () => {
+        const r = await reqJson(gwUrl, '/admin/overview', bobAuth.session);
+        return r.status === 403;
+      }, 'bobplayer demoted live via stdin deop');
+
       // Overview & no secret leakage
       const overview = await reqJson<{ gateway: Record<string, unknown>; servers: { id: string }[] }>(
         gwUrl,
@@ -429,7 +444,59 @@ return M
         return logs.data.items.some((l) => l.message.includes('ADMIN_DEATH:bobplayer:adminuser'));
       }, 'ADMIN_DEATH event recorded via Vitals lifecycle');
 
-      // Pocket template CRUD & worlds listing
+      // Pocket template CRUD & worlds listing + admin space create/stop/start/reset
+      const worldsRes = await reqJson<{
+        pocketHosts: { id: string; ready: boolean; loaded: number; capacity: number }[];
+      }>(gwUrl, '/admin/worlds', adminAuth.session);
+      expect(worldsRes.status).toBe(200);
+      expect(worldsRes.data.pocketHosts.some((h) => h.id === 'west' && h.capacity === 2)).toBe(true);
+      expect(worldsRes.data.pocketHosts.some((h) => h.id === 'east')).toBe(false);
+
+      const createdSpace = await reqJson<{ ok: boolean; id: string; started: boolean; node: string }>(
+        gwUrl,
+        '/admin/pockets',
+        adminAuth.session,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            template: 'cottage',
+            name: 'Admin Test Space',
+            owner: 'bobplayer',
+            nodeId: 'west',
+            startNow: true,
+          }),
+        },
+      );
+      expect(createdSpace.status).toBe(201);
+      expect(createdSpace.data.started).toBe(true);
+      expect(createdSpace.data.node).toBe('west');
+      const spaceId = createdSpace.data.id;
+
+      const stopSpace = await reqJson<{ ok: boolean }>(
+        gwUrl,
+        `/admin/pockets/${spaceId}/unload`,
+        adminAuth.session,
+        { method: 'POST' },
+      );
+      expect(stopSpace.status).toBe(200);
+
+      const startSpace = await reqJson<{ ok: boolean; node: string }>(
+        gwUrl,
+        `/admin/pockets/${spaceId}/start`,
+        adminAuth.session,
+        { method: 'POST', body: JSON.stringify({ nodeId: 'west' }) },
+      );
+      expect(startSpace.status).toBe(200);
+      expect(startSpace.data.node).toBe('west');
+
+      const resetSpace = await reqJson<{ ok: boolean; error?: string }>(
+        gwUrl,
+        `/admin/pockets/${spaceId}/reset`,
+        adminAuth.session,
+        { method: 'POST' },
+      );
+      expect(resetSpace.status).toBe(200);
+
       const tplSave = await reqJson(gwUrl, '/admin/pocket-templates/arena', adminAuth.session, {
         method: 'PUT',
         body: JSON.stringify({
@@ -464,6 +531,12 @@ return M
       expect(refuseStart.status).toBe(400);
       const delRemote = await reqJson(gwUrl, '/admin/servers/remote1', adminAuth.session, { method: 'DELETE' });
       expect(delRemote.status).toBe(200);
+
+      // CORS preflight must permit PATCH and DELETE for remote admin clients
+      const preflight = await fetch(`${gwUrl}/admin/gateway`, { method: 'OPTIONS' });
+      const allowMethods = preflight.headers.get('access-control-allow-methods') ?? '';
+      expect(allowMethods).toContain('PATCH');
+      expect(allowMethods).toContain('DELETE');
 
       // Gateway live settings update (toggle registration off)
       const patchGw = await reqJson<{ registration: boolean }>(gwUrl, '/admin/gateway', adminAuth.session, {

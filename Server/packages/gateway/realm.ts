@@ -830,7 +830,7 @@ export class Realm {
     if (owner) this.notify(key, owner, null);
   }
 
-  private refreshAccess() {
+  refreshAccess() {
     const revision = this.access.revision;
     if (revision === this.revision) return;
     let accounts = this.access.affected(this.revision, revision);
@@ -1769,6 +1769,113 @@ export class Realm {
       });
     }
     return out.sort((a, b) => a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
+  }
+
+  listPocketHosts(): { id: string; ready: boolean; loaded: number; capacity: number }[] {
+    const out: { id: string; ready: boolean; loaded: number; capacity: number }[] = [];
+    for (const cfg of this.config.nodes) {
+      const capacity = cfg.pocketHost?.capacity ?? 0;
+      if (cfg.remoteKeyEnv || capacity <= 0) continue;
+      const live = this.nodes.get(cfg.id);
+      const loaded = live
+        ? [...this.mounted.values()].filter((m) => m === live).length
+        : 0;
+      out.push({ id: cfg.id, ready: !!live?.data.ready, loaded, capacity });
+    }
+    return out;
+  }
+
+  async createPocketAdmin(
+    actor: string,
+    body: { template: string; name: string; owner?: string; nodeId?: string; startNow?: boolean },
+  ) {
+    const owner = body.owner?.trim() || actor;
+    const config = await this.pockets.createAdmin(owner, body.template, body.name);
+    this.zoneConfigs.set(config.id, { nodeId: '', zone: config });
+    this.setLifecycle(config.id, { state: 'online', revision: 1 });
+    this.audit(actor, 'pockets', 'create', config.id, undefined, 'ok', {
+      template: body.template,
+      owner,
+      nodeId: body.nodeId || 'auto',
+    });
+    let started = false;
+    let nodeId = '';
+    if (body.startNow !== false) {
+      const hosts = this.listPocketHosts();
+      const canStart = body.nodeId
+        ? hosts.some((h) => h.id === body.nodeId && h.ready && h.loaded < h.capacity)
+        : hosts.some((h) => h.ready && h.loaded < h.capacity);
+      if (canStart) {
+        const res = await this.startPocketAdmin(actor, config.id, body.nodeId);
+        started = true;
+        nodeId = res.node;
+      }
+    }
+    return { ok: true, id: config.id, started, node: nodeId };
+  }
+
+  async startPocketAdmin(actor: string, zoneId: string, preferredNodeId?: string) {
+    const config = this.pockets.entries.get(zoneId);
+    check(config, 'Not a pocket dimension');
+    check(!this.mounted.has(zoneId), 'Pocket is already loaded');
+    let node = preferredNodeId ? this.nodes.get(preferredNodeId) : undefined;
+    if (preferredNodeId) {
+      check(node?.data.ready && !node.data.config.remoteKeyEnv, 'Selected server is offline or remote');
+      const cap = node.data.config.pocketHost?.capacity ?? 0;
+      check(cap > 0, 'Selected server is not configured to host spaces');
+      const loaded = [...this.mounted.values()].filter((m) => m === node).length;
+      check(loaded < cap, 'Selected server is at space capacity');
+    } else {
+      node = [...this.nodes.values()].find(
+        (n) =>
+          n.data.ready &&
+          !n.data.config.remoteKeyEnv &&
+          [...this.mounted.values()].filter((m) => m === n).length <
+            (n.data.config.pocketHost?.capacity ?? 0),
+      );
+    }
+    check(node, 'No pocket hosting capacity available');
+    this.mounted.set(zoneId, node);
+    try {
+      const lc = this.getLifecycle(zoneId);
+      const res = await this.callNode(node, {
+        op: 'mountPocket',
+        config,
+        state: lc.state,
+        revision: lc.revision,
+        endsAt: lc.endsAt,
+        reason: lc.reason,
+      });
+      if (!res.ok && res.error?.includes('timed out')) node.terminate();
+      check(res.ok && node.data.ready, 'Pocket unavailable: ' + (res.error ?? 'host offline'));
+      this.zones.set(zoneId, node);
+      this.zoneConfigs.get(zoneId)!.nodeId = node.data.config.id;
+      this.touched.set(zoneId, Date.now());
+      this.pushLifecycle(zoneId);
+      this.audit(actor, 'pockets', 'start', zoneId, undefined, 'ok', { node: node.data.config.id });
+      return { ok: true, node: node.data.config.id };
+    } catch (e) {
+      if (this.mounted.get(zoneId) === node) this.mounted.delete(zoneId);
+      throw e;
+    }
+  }
+
+  async resetPocketAdmin(actor: string, zoneId: string) {
+    check(this.pockets.entries.has(zoneId), 'Not a pocket dimension');
+    const node = this.mounted.get(zoneId);
+    if (node?.data.ready) {
+      const res = await this.callNode(node, { op: 'unmountPocket', zone: zoneId });
+      check(res.ok, res.error ?? 'Pocket is busy (disconnect players/editors before resetting)');
+      this.mounted.delete(zoneId);
+      this.zones.delete(zoneId);
+      this.worldStats.delete(zoneId);
+      this.touched.delete(zoneId);
+      this.zoneConfigs.get(zoneId)!.nodeId = '';
+    }
+    await this.pockets.reset(zoneId);
+    this.setLifecycle(zoneId, { state: 'online', revision: 1 });
+    this.audit(actor, 'pockets', 'reset', zoneId, undefined, 'ok');
+    return { ok: true };
   }
 
   async unloadPocketAdmin(actor: string, zoneId: string) {
