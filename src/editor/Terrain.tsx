@@ -14,7 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import { brushes, defaults, terrainLayers, type Grid } from '../engine/terrain';
-import { surfaceRole } from '../engine/materials';
+import { surfaceRole, type PaletteMaterial } from '../engine/materials';
+import { usePaletteSwatch } from './MaterialSelect';
 import { buildTerrain } from './generate';
 import { settings, type Settings } from '../engine/generator';
 import { decode, makeZone, makeDimension, type Preset } from '../engine/world';
@@ -157,9 +158,36 @@ function SharedLibrariesSection({ s }: { s: Props['s'] }) {
   );
 }
 
+function PalettePaintButton({
+  s,
+  mat,
+  selected,
+  onSelect,
+}: {
+  s: Props['s'];
+  mat: PaletteMaterial;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const url = usePaletteSwatch(s.zone.library, mat, false, 'top', 24);
+  return (
+    <button type="button" className={'item ' + (selected ? 'chosen' : '')} onClick={onSelect}>
+      {url ? (
+        <img className="swatch" src={url} alt="" style={{ objectFit: 'cover', imageRendering: 'pixelated' }} />
+      ) : (
+        <i className="swatch" style={{ background: mat.tint ?? '#999' }} />
+      )}
+      <span>{mat.name}</span>
+      <small>{mat.kind}</small>
+    </button>
+  );
+}
+
 const icons = [ArrowUp, ArrowDown, AlignVerticalJustifyEnd, Blend, Layers, Paintbrush];
 export function Sculpt({ s }: Props) {
   const b = s.brush;
+  const isPaletteMode = !!b.paletteId;
+  const paletteList = s.zone.library.palette ?? [];
   return (
     <fieldset disabled={!s.access.can('editor.terrain')}>
       <h2>Terrain</h2>
@@ -227,13 +255,24 @@ export function Sculpt({ s }: Props) {
         <>
           <h3>Layer</h3>
           <div className="tools">
+            <button
+              className={isPaletteMode ? 'chosen' : ''}
+              onClick={() => {
+                const first = paletteList[0];
+                b.paletteId = first?.id ?? '__empty__';
+                s.notify();
+              }}
+            >
+              Palette
+            </button>
             {terrainLayers.map((layer) => {
-              const activeLayer = b.layer ?? 'base';
+              const activeLayer = !isPaletteMode && (b.layer ?? 'base') === layer;
               return (
                 <button
                   key={layer}
-                  className={activeLayer === layer ? 'chosen' : ''}
+                  className={activeLayer ? 'chosen' : ''}
                   onClick={() => {
+                    b.paletteId = undefined;
                     b.layer = layer;
                     if (layer === 'base') {
                       const first = s.zone.library.surfaces.findIndex((m) => surfaceRole(m) === 'base');
@@ -250,41 +289,82 @@ export function Sculpt({ s }: Props) {
               );
             })}
           </div>
-          <h3>
-            {(b.layer ?? 'base') === 'base'
-              ? 'Base material'
-              : (b.layer ?? 'base')[0].toUpperCase() + (b.layer ?? 'base').slice(1) + ' overlay'}
-          </h3>
-          {(b.layer ?? 'base') !== 'base' && (
-            <button
-              className={'item ' + (b.material < 0 ? 'chosen' : '')}
-              onClick={() => {
-                b.material = -1;
-                s.notify();
-              }}
-            >
-              Clear {b.layer}
-            </button>
-          )}
-          {s.zone.library.surfaces.map((m, i) => {
-            if (surfaceRole(m) !== (b.layer ?? 'base')) return null;
-            return (
+          {isPaletteMode ? (
+            <>
+              <h3>Registered Palette</h3>
+              {paletteList.map((mat) => (
+                <PalettePaintButton
+                  key={mat.id}
+                  s={s}
+                  mat={mat}
+                  selected={b.paletteId === mat.id}
+                  onSelect={() => {
+                    b.paletteId = mat.id;
+                    s.notify();
+                  }}
+                />
+              ))}
+              {!paletteList.length && <p>No palette materials registered yet.</p>}
               <button
-                key={m.id}
-                className={'item ' + (i === b.material ? 'chosen' : '')}
+                type="button"
+                className="wide"
                 onClick={() => {
-                  b.material = i;
+                  s.shelf = 'Materials';
                   s.notify();
                 }}
               >
-                <i className="swatch" style={{ background: m.tint ?? '#fff' }} />
-                <span>{m.name}</span>
-                {m.allowedBlocks?.length ? <small>{m.allowedBlocks.join(', ')}</small> : null}
+                Manage Palette…
               </button>
-            );
-          })}
-          {!s.zone.library.surfaces.some((m) => surfaceRole(m) === (b.layer ?? 'base')) && (
-            <p>No {b.layer} definitions imported in this zone.</p>
+            </>
+          ) : (
+            <>
+              <h3>
+                {(b.layer ?? 'base') === 'base'
+                  ? 'Base material'
+                  : (b.layer ?? 'base')[0].toUpperCase() + (b.layer ?? 'base').slice(1) + ' overlay'}
+              </h3>
+              {(b.layer ?? 'base') !== 'base' && (
+                <button
+                  className={'item ' + (b.material < 0 ? 'chosen' : '')}
+                  onClick={() => {
+                    b.material = -1;
+                    s.notify();
+                  }}
+                >
+                  Clear {b.layer}
+                </button>
+              )}
+              {s.zone.library.surfaces.map((m, i) => {
+                if (surfaceRole(m) !== (b.layer ?? 'base')) return null;
+                return (
+                  <button
+                    key={m.id}
+                    className={'item ' + (i === b.material ? 'chosen' : '')}
+                    onClick={() => {
+                      b.material = i;
+                      s.notify();
+                    }}
+                  >
+                    <i className="swatch" style={{ background: m.tint ?? '#fff' }} />
+                    <span>{m.name}</span>
+                    {m.allowedBlocks?.length ? <small>{m.allowedBlocks.join(', ')}</small> : null}
+                  </button>
+                );
+              })}
+              {!s.zone.library.surfaces.some((m) => surfaceRole(m) === (b.layer ?? 'base')) && (
+                <p>No {b.layer} definitions imported in this zone.</p>
+              )}
+              <button
+                type="button"
+                className="wide"
+                onClick={() => {
+                  s.shelf = 'Materials';
+                  s.notify();
+                }}
+              >
+                Manage Palette…
+              </button>
+            </>
           )}
         </>
       )}

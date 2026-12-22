@@ -48,7 +48,7 @@ import {
 } from './simulation';
 import type { EngineBridge } from '../scripting/runtime';
 import { getStdlibModules } from '../scripting/vfs';
-export type Shelf = 'Dimensions' | 'Scene' | 'Terrain' | 'Library' | 'Zone' | 'Lua' | 'RPG';
+export type Shelf = 'Dimensions' | 'Scene' | 'Terrain' | 'Library' | 'Materials' | 'Zone' | 'Lua' | 'RPG';
 type Store = { load(id: string): Promise<Zone>; save(zone: Zone): Promise<void> };
 export type DungeonTool = 'select' | 'move' | 'resize' | 'rotate' | 'drawTunnel' | 'cutTunnel';
 export type DungeonSelection = { entityId: string; kind: 'section' | 'tunnel'; id: string };
@@ -997,7 +997,12 @@ export class Session extends EventTarget {
   paint(p: Point) {
     if (this.zone.terrain.grid.empty || this.remoteAuthor?.space?.allowTerrain === false) return;
     this.access.edit('editor.terrain');
-    this.stroke ??= new Stroke(this.zone.terrain, { ...this.brush }, this.zone.library.surfaces);
+    this.stroke ??= new Stroke(
+      this.zone.terrain,
+      { ...this.brush },
+      this.zone.library.surfaces,
+      this.zone.library.palette,
+    );
     this.stroke.move(p);
   }
   finish() {

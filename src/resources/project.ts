@@ -343,7 +343,11 @@ export async function importContent(zone: Content, resources: Resources, root: R
     scripts: { ...zone.scripts },
     prefabs: { ...zone.prefabs },
     imports: { ...zone.imports },
-    library: { images: { ...zone.library.images }, surfaces: zone.library.surfaces.slice() },
+    library: {
+      images: { ...zone.library.images },
+      surfaces: zone.library.surfaces.slice(),
+      ...(zone.library.palette ? { palette: structuredClone(zone.library.palette) } : {}),
+    },
   };
   const dimensions = new Map<string, HTMLImageElement>();
   for (const d of resources.plan(root)) {

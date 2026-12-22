@@ -232,7 +232,7 @@ export class Yam extends VoxelAsset<T.Group> {
           if (!brush) return;
           const corners = worldCorners(data, y, x, z, spans[y][0]);
           const spec = data.brushes.get(brush) ?? '';
-          const parsed = parseCompositeSpec(spec, this.library.surfaces);
+          const parsed = parseCompositeSpec(spec, this.library.surfaces, this.library.palette, this.active);
           for (const face of FACE_DEFS) {
             const side: Face = face.axis === 1 ? (face.sign === 1 ? 'top' : 'bottom') : 'sides';
             const faceSpec: CompositeSpec =

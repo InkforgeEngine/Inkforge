@@ -51,9 +51,10 @@ type TileItem =
   | { kind: 'prefab'; id: string; label: string; fullPath: string; badge: string }
   | { kind: 'model'; id: string; label: string; fullPath: string; badge: string }
   | { kind: 'script'; id: string; label: string; fullPath: string; badge: string; dirty: boolean }
-  | { kind: 'material'; id: string; index: number; layer: TerrainLayer; label: string; tint: string; badge: string };
+  | { kind: 'material'; id: string; index: number; layer: TerrainLayer; label: string; tint: string; badge: string }
+  | { kind: 'palette'; id: string; label: string; tint: string; badge: string };
 
-type TileMenu = { x: number; y: number; item: Exclude<TileItem, { kind: 'folder' | 'material' }> };
+type TileMenu = { x: number; y: number; item: Exclude<TileItem, { kind: 'folder' | 'material' | 'palette' }> };
 
 export function ProjectDock({
   s,
@@ -64,6 +65,7 @@ export function ProjectDock({
   height,
   onResizeStart,
   onOpenScript,
+  onOpenMaterial,
 }: {
   s: Session;
   tab: DockTab;
@@ -73,6 +75,7 @@ export function ProjectDock({
   height: number;
   onResizeStart: (e: React.PointerEvent) => void;
   onOpenScript: (key: string) => void;
+  onOpenMaterial?: (id?: string) => void;
 }) {
   const z = s.zone;
   const [projectFolder, setProjectFolder] = useState('');
@@ -121,13 +124,16 @@ export function ProjectDock({
     for (const p of Object.values(z.prefabs)) out.push(joinVirtualPath('Prefabs', p.name));
     for (const id of Object.keys(z.assets)) out.push(joinVirtualPath('Models', id));
     for (const id of Object.keys(z.scripts)) out.push(joinVirtualPath('Scripts', id));
+    for (const m of z.library.palette ?? []) {
+      out.push(`Materials/Palette/${m.name}`);
+    }
     for (const m of z.library.surfaces) {
       const role = surfaceRole(m);
       const label = role[0].toUpperCase() + role.slice(1);
       out.push(`Materials/${label}/${m.name}`);
     }
     return out;
-  }, [z.prefabs, z.assets, z.scripts, z.library.surfaces]);
+  }, [z.prefabs, z.assets, z.scripts, z.library.palette, z.library.surfaces]);
 
   const projectTree = useMemo(
     () =>
@@ -135,6 +141,7 @@ export function ProjectDock({
         'Prefabs',
         'Models',
         'Scripts',
+        'Materials/Palette',
         'Materials/Base',
         'Materials/Resource',
         'Materials/Cover',
@@ -256,6 +263,19 @@ export function ProjectDock({
       }
     }
 
+    if (q || projectFolder === 'Materials/Palette') {
+      for (const m of z.library.palette ?? []) {
+        if (q ? m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) : true) {
+          out.push({
+            kind: 'palette',
+            id: m.id,
+            label: m.name,
+            tint: m.tint ?? '#888',
+            badge: m.kind,
+          });
+        }
+      }
+    }
     if (q || projectFolder.startsWith('Materials/')) {
       for (const [index, m] of z.library.surfaces.entries()) {
         const layer = surfaceRole(m);
@@ -275,7 +295,7 @@ export function ProjectDock({
       }
     }
     return out;
-  }, [projectTree, projectFolder, query, z.prefabs, z.assets, z.scripts, z.library.surfaces, s.drafts]);
+  }, [projectTree, projectFolder, query, z.prefabs, z.assets, z.scripts, z.library.palette, z.library.surfaces, s.drafts]);
 
   const catalogItems = useMemo(() => {
     const q = catalogQuery.trim().toLowerCase();
@@ -553,6 +573,28 @@ export function ProjectDock({
                   );
                 }
 
+                if (item.kind === 'palette') {
+                  return (
+                    <button
+                      type="button"
+                      key={'pal:' + item.id}
+                      className="dock-tile"
+                      title={`${item.label} (${item.badge}) · Click to paint · Double-click to edit`}
+                      onClick={() => {
+                        s.brush.tool = 'Paint';
+                        s.brush.paletteId = item.id;
+                        s.shelf = 'Terrain';
+                        s.notify();
+                      }}
+                      onDoubleClick={() => onOpenMaterial?.(item.id)}
+                    >
+                      <i className="swatch" style={{ background: item.tint }} />
+                      <span>{item.label}</span>
+                      <small>{item.badge}</small>
+                    </button>
+                  );
+                }
+
                 if (item.kind === 'material') {
                   return (
                     <button
@@ -567,6 +609,7 @@ export function ProjectDock({
                       onDragEnd={endDrag}
                       onClick={() => {
                         s.brush.tool = 'Paint';
+                        s.brush.paletteId = undefined;
                         s.brush.layer = item.layer;
                         s.brush.material = item.index;
                         s.shelf = 'Terrain';

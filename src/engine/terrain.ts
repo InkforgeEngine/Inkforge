@@ -1,5 +1,13 @@
 import type { Command } from './access';
-import { canApplyEffect, canHostCover, canHostResource, surfaceRole, type Surface } from './materials';
+import {
+  canApplyEffect,
+  canHostCover,
+  canHostResource,
+  findPaletteMaterial,
+  surfaceRole,
+  type PaletteMaterial,
+  type Surface,
+} from './materials';
 
 export type Point = { x: number; y: number; z: number };
 export type Grid = {
@@ -244,6 +252,7 @@ export type Brush = {
   target: number;
   material: number;
   layer?: TerrainLayer;
+  paletteId?: string;
 };
 
 export class Stroke implements Command {
@@ -257,6 +266,7 @@ export class Stroke implements Command {
     private t: Terrain,
     readonly brush: Brush,
     private surfaces?: readonly Surface[],
+    private palette?: readonly PaletteMaterial[],
   ) {}
   get paint() {
     return this.brush.tool === 'Paint';
@@ -350,6 +360,38 @@ export class Stroke implements Command {
     if (tool === 'Paint') {
       const layer = this.layer;
       const surfaces = this.surfaces;
+      const palMat = this.brush.paletteId
+        ? findPaletteMaterial(this.palette, this.brush.paletteId)
+        : undefined;
+      if (palMat && surfaces) {
+        const baseIdx = palMat.base
+          ? surfaces.findIndex((s) => s.id === palMat.base && surfaceRole(s) === 'base')
+          : -1;
+        if (baseIdx < 0) return;
+        const nextBase = surfaces[baseIdx];
+        const resIdx =
+          palMat.kind === 'composite' && palMat.resource
+            ? surfaces.findIndex((s) => s.id === palMat.resource && surfaceRole(s) === 'resource')
+            : -1;
+        const covIdx =
+          palMat.kind === 'composite' && palMat.cover
+            ? surfaces.findIndex((s) => s.id === palMat.cover && surfaceRole(s) === 'cover')
+            : -1;
+        const effIdx =
+          palMat.kind === 'composite' && palMat.effect
+            ? surfaces.findIndex((s) => s.id === palMat.effect && surfaceRole(s) === 'effect')
+            : -1;
+        const resRaw = resIdx >= 0 && canHostResource(nextBase, surfaces[resIdx]) ? resIdx + 1 : 0;
+        const covRaw = covIdx >= 0 && canHostCover(nextBase, surfaces[covIdx]) ? covIdx + 1 : 0;
+        const effRaw = effIdx >= 0 && canApplyEffect(nextBase, surfaces[effIdx]) ? effIdx + 1 : 0;
+        for (const k of paintCells) {
+          this.recordLayer('base', k, baseIdx);
+          this.recordLayer('resource', k, resRaw);
+          this.recordLayer('cover', k, covRaw);
+          this.recordLayer('effect', k, effRaw);
+        }
+        return;
+      }
       for (const k of paintCells) {
         if (layer === 'base') {
           if (material !== HOLE && surfaces) {

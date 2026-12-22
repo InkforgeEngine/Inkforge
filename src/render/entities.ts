@@ -4,6 +4,7 @@ import * as T from 'three';
 import type { Entity, SceneData } from '../engine/scene';
 import type { Zone, Asset } from '../engine/world';
 
+import { parseCompositeSpec } from '../engine/materials';
 import { Yam, disposeMeshes } from './mesh';
 import type { Atlas } from './atlas';
 
@@ -22,7 +23,7 @@ export class Visuals {
   private graph?: SceneData;
   constructor(
     private zone: Zone,
-    atlas: Atlas,
+    private atlas: Atlas,
     private log: (s: string) => void,
     custom: Map<string, Provider>,
   ) {
@@ -53,9 +54,16 @@ export class Visuals {
         source.add(mesh);
       }
       if (e.solid && !e.solid.hidden) {
-        const { width, height, depth, color } = e.solid;
+        const { width, height, depth, color, material } = e.solid;
         const box = new T.BoxGeometry(width, height, depth).translate(0, -height / 2, 0);
-        source.add(new T.Mesh(box, new T.MeshStandardMaterial({ color })));
+        const mat = material
+          ? this.atlas.resolve(
+              parseCompositeSpec(material, this.zone.library.surfaces, this.zone.library.palette, !!e.active),
+              'top',
+              !!e.active,
+            )
+          : new T.MeshStandardMaterial({ color });
+        source.add(new T.Mesh(box, mat));
       }
       if (e.light) {
         const light = new T.PointLight(e.light, 12, 9);

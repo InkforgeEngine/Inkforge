@@ -48,9 +48,25 @@ export interface CompositeSpec {
   effect?: Surface;
 }
 
+export interface PaletteMaterial {
+  id: string;
+  name: string;
+  kind: 'plain' | 'composite';
+  base?: string;
+  resource?: string;
+  cover?: string;
+  effect?: string;
+  tint?: string;
+  activeSurface?: string;
+  activeTint?: string;
+  roughness?: number;
+  opacity?: OpacityMode;
+}
+
 export interface Library {
   surfaces: Surface[];
   images: Record<string, string>;
+  palette?: PaletteMaterial[];
 }
 
 const DEFAULT_ATLAS_GRID = 16;
@@ -350,7 +366,110 @@ export function compositeKey(spec: CompositeSpec, face: Face, active = false, va
   return `layer:b=${spec.base.id};r=${spec.resource?.id ?? ''};c=${spec.cover?.id ?? ''};e=${spec.effect?.id ?? ''};f=${fTag};a=${active ? 1 : 0};v=${variant}`;
 }
 
-export function parseCompositeSpec(raw: string, surfaces: readonly Surface[]): CompositeSpec {
+function findSurface(surfaces: readonly Surface[], ref: string | undefined): Surface | undefined {
+  if (!ref || !ref.trim()) return undefined;
+  const trimmed = ref.trim();
+  return (
+    surfaces.find((s) => s.id === trimmed) ??
+    surfaces.find((s) => matchesBlockId(trimmed, s.id))
+  );
+}
+
+export function findPaletteMaterial(
+  palette: readonly PaletteMaterial[] | undefined,
+  raw: string | undefined,
+): PaletteMaterial | undefined {
+  if (!palette?.length || !raw || !raw.trim()) return undefined;
+  const trimmed = raw.trim();
+  const exact = palette.find((m) => m.id === trimmed);
+  if (exact) return exact;
+  const lower = trimmed.toLowerCase();
+  return (
+    palette.find((m) => m.id.toLowerCase() === lower) ??
+    palette.find((m) => m.name.toLowerCase() === lower)
+  );
+}
+
+export function resolvePaletteMaterial(
+  mat: PaletteMaterial,
+  surfaces: readonly Surface[],
+  active = false,
+): CompositeSpec {
+  const baseRef = active && mat.activeSurface ? mat.activeSurface : mat.base;
+  const resolvedBase = findSurface(surfaces, baseRef);
+  const tintOverride = active ? (mat.activeTint ?? mat.tint) : mat.tint;
+  const hasOverride =
+    tintOverride !== undefined ||
+    mat.roughness !== undefined ||
+    mat.opacity !== undefined ||
+    (active && !!mat.activeSurface);
+
+  let base: Surface;
+  if (resolvedBase) {
+    if (hasOverride) {
+      base = {
+        ...resolvedBase,
+        id: active ? `pal:${mat.id}#active` : `pal:${mat.id}`,
+        name: mat.name,
+        ...(tintOverride !== undefined ? { tint: tintOverride } : {}),
+        ...(mat.roughness !== undefined ? { roughness: mat.roughness } : {}),
+        ...(mat.opacity !== undefined ? { opacity: mat.opacity } : {}),
+      };
+    } else {
+      base = resolvedBase;
+    }
+  } else {
+    base = {
+      id: active ? `pal:${mat.id}#active` : `pal:${mat.id}`,
+      name: mat.name,
+      role: 'base',
+      faces: {},
+      tint: tintOverride ?? '#cccccc',
+      ...(mat.roughness !== undefined ? { roughness: mat.roughness } : {}),
+      ...(mat.opacity !== undefined ? { opacity: mat.opacity } : {}),
+    };
+  }
+
+  if (mat.kind !== 'composite') {
+    return { base };
+  }
+  const resource = findSurface(surfaces, mat.resource);
+  const cover = findSurface(surfaces, mat.cover);
+  const effect = findSurface(surfaces, mat.effect);
+  return {
+    base,
+    ...(resource && resource.role === 'resource' ? { resource } : {}),
+    ...(cover && cover.role === 'cover' ? { cover } : {}),
+    ...(effect && effect.role === 'effect' ? { effect } : {}),
+  };
+}
+
+export function paletteHasActiveVariant(
+  mat: PaletteMaterial,
+  surfaces: readonly Surface[],
+): boolean {
+  if (mat.activeSurface || (mat.activeTint && mat.activeTint !== mat.tint)) return true;
+  const refs = [mat.base, ...(mat.kind === 'composite' ? [mat.resource, mat.cover, mat.effect] : [])];
+  for (const ref of refs) {
+    const s = findSurface(surfaces, ref);
+    if (!s) continue;
+    for (const r of Object.values(s.faces)) {
+      if (r?.activeTile) return true;
+    }
+    if (s.variants?.some((v) => !!v.activeTile)) return true;
+  }
+  return false;
+}
+
+export function parseCompositeSpec(
+  raw: string,
+  surfaces: readonly Surface[],
+  palette?: readonly PaletteMaterial[],
+  active = false,
+): CompositeSpec {
+  const palMatch = findPaletteMaterial(palette, raw);
+  if (palMatch) return resolvePaletteMaterial(palMatch, surfaces, active);
+
   const fallback = surfaces.find((s) => s.role === 'base') ?? surfaces[0];
   if (!raw || !raw.trim()) return { base: fallback };
   const exact = surfaces.find((s) => s.id === raw.trim());

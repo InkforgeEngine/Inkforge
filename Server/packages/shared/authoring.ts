@@ -102,6 +102,7 @@ export type AuthorDelta =
       surfaces: Library['surfaces'];
       /** Map of image key -> sha256 blob hash (resolved from content-addressed store). */
       imageHashes: Record<string, string>;
+      palette?: Library['palette'];
       imports?: Record<string, Ref>;
     }
   | {
@@ -619,7 +620,15 @@ export async function applyAuthorDelta(
       return {
         zone: {
           ...zone,
-          library: { surfaces: structuredClone(delta.surfaces), images },
+          library: {
+            surfaces: structuredClone(delta.surfaces),
+            images,
+            ...(delta.palette !== undefined
+              ? { palette: structuredClone(delta.palette) }
+              : zone.library.palette !== undefined
+                ? { palette: structuredClone(zone.library.palette) }
+                : {}),
+          },
           ...(delta.imports ? { imports: structuredClone(delta.imports) } : {}),
         },
         scene,

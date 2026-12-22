@@ -1,4 +1,5 @@
 import { support } from '../engine/surfaces';
+import { MaterialSelect } from './MaterialSelect';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
@@ -997,16 +998,30 @@ export function Inspector({
               set={(v) => tryEdit(() => s.edit({ solid: { ...e.solid!, [k]: v } }))}
             />
           ))}
-          <label>
-            Finish
-            <input
-              type="color"
-              value={e.solid.color}
-              onChange={(ev) =>
-                tryEdit(() => s.edit({ solid: { ...e.solid!, color: ev.target.value } }))
-              }
-            />
-          </label>
+          <MaterialSelect
+            library={s.zone.library}
+            label="Material"
+            value={e.solid.material}
+            onChange={(material) =>
+              tryEdit(() => s.edit({ solid: { ...e.solid!, material } }))
+            }
+            onEditPalette={() => {
+              s.shelf = 'Materials';
+              s.notify();
+            }}
+          />
+          {!e.solid.material && (
+            <label>
+              Finish
+              <input
+                type="color"
+                value={e.solid.color}
+                onChange={(ev) =>
+                  tryEdit(() => s.edit({ solid: { ...e.solid!, color: ev.target.value } }))
+                }
+              />
+            </label>
+          )}
           <label>
             <input
               type="checkbox"

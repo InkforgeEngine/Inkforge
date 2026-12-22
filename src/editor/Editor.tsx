@@ -1,4 +1,5 @@
 import { RpgEditor } from './RpgEditor';
+import { PaletteEditor } from './PaletteEditor';
 import { useEffect, useRef, useState } from 'react';
 import {
   Boxes,
@@ -14,6 +15,7 @@ import {
   Mountain,
   MousePointer2,
   Move,
+  Palette,
   Play,
   Redo2,
   RotateCw,
@@ -42,6 +44,7 @@ const tools: Record<Shelf, typeof Layers3> = {
   Scene: Layers3,
   Terrain: Mountain,
   Library: Boxes,
+  Materials: Palette,
   Lua: Code2,
   RPG: Swords,
   Zone: Globe2,
@@ -58,6 +61,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
   const [dockTab, setDockTab] = useState<DockTab>('Project');
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [activeScript, setActiveScript] = useState<string>('');
+  const [activeMaterialId, setActiveMaterialId] = useState<string | undefined>();
   const [rpgTarget, setRpgTarget] = useState<{ page: string; id: string } | undefined>();
   const [leftW, setLeftW] = useState(240);
   const [rightW, setRightW] = useState(256);
@@ -84,7 +88,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
   // Sync `` ` `` console toggle in Editor mode with the docked Console tab.
   useEffect(() => {
     if (s.consoleOpen) {
-      if (pane === 'Lua' || pane === 'RPG') {
+      if (pane === 'Lua' || pane === 'RPG' || pane === 'Materials') {
         s.shelf = 'Scene';
         s.notify();
       }
@@ -225,17 +229,27 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
     s.notify();
   };
 
+  const openMaterialEditor = (materialId?: string) => {
+    setActiveMaterialId(materialId);
+    s.finish();
+    s.placement = undefined;
+    s.shelf = 'Materials';
+    s.notify();
+  };
+
   const showInspector = pane === 'Scene' || pane === 'Lua';
-  const showDock = pane !== 'Lua' && pane !== 'RPG';
+  const showDock = pane !== 'Lua' && pane !== 'RPG' && pane !== 'Materials';
   const hint = s.placement
     ? 'Click viewport to place   ·   R rotate   ·   Esc finish'
     : pane === 'Terrain'
       ? 'Drag to ' + s.brush.tool.toLowerCase()
-      : pane === 'RPG'
-        ? 'RPG definitions   ·   Ctrl+S save   ·   Playtest to try the starting loadout'
-        : pane === 'Lua'
-          ? 'Ctrl+S apply & save   ·   Drag scripts onto entities or folders'
-          : 'Click select   ·   Double-click or F focus   ·   Drag assets into viewport';
+      : pane === 'Materials'
+        ? 'Palette materials   ·   Export palette.yaml for YamAssetStudio   ·   Ctrl+S save'
+        : pane === 'RPG'
+          ? 'RPG definitions   ·   Ctrl+S save   ·   Playtest to try the starting loadout'
+          : pane === 'Lua'
+            ? 'Ctrl+S apply & save   ·   Drag scripts onto entities or folders'
+            : 'Click select   ·   Double-click or F focus   ·   Drag assets into viewport';
 
   return (
     <div
@@ -382,7 +396,11 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
         })}
       </nav>
 
-      {pane === 'RPG' ? (
+      {pane === 'Materials' ? (
+        <section className="lua-ide-shell" aria-label="Materials and palette workspace">
+          <PaletteEditor key={z.id} s={s} initialMaterialId={activeMaterialId} />
+        </section>
+      ) : pane === 'RPG' ? (
         <section className="lua-ide-shell" aria-label="RPG workspace">
           <RpgEditor
             key={z.id}
@@ -549,6 +567,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
             dragRef.current = { kind: 'dock', start: e.clientY, origin: dockH };
           }}
           onOpenScript={openScriptInIDE}
+          onOpenMaterial={openMaterialEditor}
         />
       )}
 
@@ -568,7 +587,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
           <button
             className="end"
             onClick={() => {
-              if (pane === 'Lua' || pane === 'RPG') {
+              if (pane === 'Lua' || pane === 'RPG' || pane === 'Materials') {
                 s.shelf = 'Scene';
                 setDockTab('Console');
                 setDockCollapsed(false);

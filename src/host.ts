@@ -323,6 +323,13 @@ export const storage = {
     await storeRecords('libraries', 'readwrite', (s) => s.put({ id, name: lib.name, text }));
   },
 };
+export function downloadTextFile(filename: string, text: string, mime = 'text/yaml') {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([text], { type: mime }));
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+}
 export function imageData(file: Blob) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();

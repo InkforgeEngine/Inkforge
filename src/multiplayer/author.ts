@@ -389,6 +389,7 @@ export class RemoteAuthorSession {
       kind: 'library',
       surfaces: zone.library.surfaces,
       imageHashes,
+      ...(zone.library.palette ? { palette: zone.library.palette } : {}),
       imports: zone.imports,
     });
   }

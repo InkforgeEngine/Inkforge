@@ -34,7 +34,7 @@ export interface Entity {
   interactive?: boolean;
   interactions?: InteractionAction[];
   dungeon?: Dungeon;
-  solid?: { width: number; height: number; depth: number; color: string; hidden?: boolean };
+  solid?: { width: number; height: number; depth: number; color: string; hidden?: boolean; material?: string };
   collider?: number;
   trigger?: number;
   light?: string;
