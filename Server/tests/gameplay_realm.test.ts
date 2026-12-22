@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Realm, type NodeLink } from '../packages/gateway/realm';
@@ -20,7 +20,15 @@ import { sha256 } from '../../src/resources/catalog';
 import type { Deployment, Grant } from '../packages/shared/deployment';
 import { version, type Route } from '../packages/shared/protocol';
 
-const runtimeDir = resolve(import.meta.dir, '../build/runtime');
+const repoRoot = resolve(import.meta.dir, '../..');
+
+function stageRuntime(targetDir: string) {
+  mkdirSync(targetDir, { recursive: true });
+  copyFileSync(join(repoRoot, 'src/scripting/lua/engine/scene.lua'), join(targetDir, 'scene.lua'));
+  cpSync(join(repoRoot, 'src/scripting/lua'), join(targetDir, 'lua'), { recursive: true });
+  copyFileSync(join(repoRoot, 'node_modules/wasmoon/dist/glue.wasm'), join(targetDir, 'glue.wasm'));
+  return targetDir;
+}
 
 function fakeNode(id: string, zones: string[], endpoint: string): NodeLink {
   return {
@@ -44,6 +52,7 @@ describe('Dual-scope PlayerData across Gateway travel + World persistence', () =
   test('realm PlayerData follows players across zones and reconnects while world data stays local', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'inkforge-pd-'));
     try {
+      const runtimeDir = stageRuntime(join(dir, 'runtime'));
       const luaMain = `
         local M = {}
         function M:OnWorldReady(zoneId)
