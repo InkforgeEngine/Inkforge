@@ -1,12 +1,26 @@
+import { carve } from './dungeon';
 import { Box3, BoxGeometry, Ray, Triangle, Vector3 as V, type BufferGeometry } from 'three';
 import type { SceneData } from './scene';
 import type { Point } from './terrain';
 import type { Zone } from './world';
 
 type Face = { tri: Triangle; normal: V; box: Box3 };
+type Branch = { box: Box3; left?: Branch; right?: Branch; faces?: Face[] };
+function tree(faces: Face[]): Branch {
+  const box = new Box3();
+  for (const f of faces) box.union(f.box);
+  if (faces.length < 12) return { box, faces };
+  const size = box.getSize(new V()),
+    axis = size.x > size.z ? 'x' : 'z';
+  faces.sort((a, b) => a.box.min[axis] + a.box.max[axis] - b.box.min[axis] - b.box.max[axis]);
+  const half = faces.length >> 1;
+  return { box, left: tree(faces.slice(0, half)), right: tree(faces.slice(half)) };
+}
 export class Surfaces {
+  private root?: Branch;
   faces: Face[] = [];
   add(geometry: BufferGeometry) {
+    this.root = undefined;
     const p = geometry.getAttribute('position'),
       idx = geometry.index;
     const vertex = (i: number) => new V().fromBufferAttribute(p, idx ? idx.getX(i) : i);
@@ -24,16 +38,26 @@ export class Surfaces {
     const ray = new Ray(new V().copy(o), new V().copy(d).normalize()),
       tmp = new V();
     let best: V | undefined;
-    for (const { tri, normal, box } of this.faces) {
-      if (normal.y < minY || !ray.intersectsBox(box)) continue;
-      if (ray.intersectTriangle(tri.a, tri.b, tri.c, false, tmp)) {
-        const dist = tmp.distanceTo(ray.origin);
-        if (dist <= limit) {
-          limit = dist;
-          best = tmp.clone();
+    this.root ??= tree(this.faces);
+    const visit = (branch: Branch) => {
+      if (!ray.intersectsBox(branch.box) || branch.box.distanceToPoint(ray.origin) > limit) return;
+      if (!branch.faces) {
+        visit(branch.left!);
+        visit(branch.right!);
+        return;
+      }
+      for (const { tri, normal, box } of branch.faces) {
+        if (normal.y < minY || !ray.intersectsBox(box)) continue;
+        if (ray.intersectTriangle(tri.a, tri.b, tri.c, false, tmp)) {
+          const dist = tmp.distanceTo(ray.origin);
+          if (dist <= limit) {
+            limit = dist;
+            best = tmp.clone();
+          }
         }
       }
-    }
+    };
+    visit(this.root);
     return best;
   }
 }
@@ -43,6 +67,12 @@ export function surfaces(s: SceneData) {
   if (old?.revision === s.solidRevision) return old.value;
   const value = new Surfaces();
   for (const id of s.enabled) {
+    const d = s.nodes.get(id)?.dungeon;
+    if (d) {
+      const mesh = carve(d).applyMatrix4(s.world.get(id)!);
+      value.add(mesh);
+      mesh.dispose();
+    }
     const shape = s.nodes.get(id)?.solid;
     if (!shape) continue;
     const { width, height, depth } = shape;

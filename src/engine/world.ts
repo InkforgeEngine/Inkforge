@@ -1,3 +1,4 @@
+import {generateDungeon} from './dungeon'
 import { parseCatalog } from './gameplay/catalog';
 import { librariesFor, rememberLibraries } from './gameplay/library';
 import { Terrain, defaults, type Point, type Grid, HOLE } from './terrain';
@@ -17,7 +18,7 @@ export type Environment = {
   water: number;
   waterColor: string;
 };
-export type Preset='interior'|'exterior'
+export type Preset='interior'|'exterior'|'dungeon'
 export function makeDimension(name:string,library:Library,preset:Preset,extent=64){
  const grid={...defaults,width:extent,depth:extent,empty:preset!=='exterior'}
  const z=makeZone(name,library,grid,settings,grid.empty?new Terrain(grid):undefined)
@@ -25,6 +26,10 @@ export function makeDimension(name:string,library:Library,preset:Preset,extent=6
  if(grid.empty){
  Object.assign(z.environment,{sky:'#1a1920',fog:'#292635',ambient:2.4,sun:1.1})
  z.camera={distance:5,pitch:16,yaw:0,min:1,max:24}
+ if(preset==='dungeon'){
+ const cave=entity('Passages');cave.dungeon=generateDungeon(extent);z.entities.push(cave)
+ return z
+ }
  const floor=entity('Foundation',z.spawns.start)
  floor.solid={width:extent,depth:extent,height:.25,color:'#857869'}
  z.entities.push(floor)

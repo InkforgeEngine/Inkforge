@@ -1,3 +1,4 @@
+import {DungeonTools} from './DungeonTools'
 import { useEffect, useState } from 'react';
 import {
   ArrowDown,
@@ -547,7 +548,7 @@ export function ZonePanel({
       <legend>Create dimension</legend>
       <Field label="Name" value={title} set={setTitle}/>
       <label>Preset<select value={preset} onChange={e=>setPreset(e.target.value as Preset)}>
-      <option value="interior">Interior</option><option value="exterior">Exterior</option></select></label>
+      <option value="interior">Interior</option><option value="exterior">Exterior</option><option value="dungeon">Dungeon</option></select></label>
       <Num label="Extent" min={16} max={512} step={1} value={extent} set={setExtent}/>
       <button className="primary wide" disabled={!title.trim()} onClick={()=>{
       if(!discard()||!s.applyDrafts())return
@@ -559,6 +560,7 @@ export function ZonePanel({
       }catch(err){s.error(err)}
       }}><Plus/>New dimension</button>
       </fieldset>}
+      {dimensions&&z.entities.filter(e=>e.dungeon).map(node=><DungeonTools key={node.id} s={s} view={view} node={node}/>)}
       <h3>Current {z.dimension??'zone'}</h3>
       <fieldset disabled={busy || !s.access.can('editor.terrain')}>
         {busy && <p role="status">Generating terrain…</p>}

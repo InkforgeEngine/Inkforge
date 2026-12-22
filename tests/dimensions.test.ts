@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test';
 import { entity, SceneData } from '../src/engine/scene';
 import { support, clearSight, settle } from '../src/engine/surfaces';
 import { advance, detour } from '../src/engine/movement';
-import { encode, decode, makeZone,makeDimension } from '../src/engine/world';
+import { encode, decode, makeZone, makeDimension } from '../src/engine/world';
 import { Terrain, defaults } from '../src/engine/terrain';
 const library = {
   surfaces: ['grass', 'sand', 'stone', 'snow'].map((id) => ({
@@ -39,14 +39,34 @@ test('multi-storey kit, walls, ceiling, ramp, sight, detour and fall', async () 
   expect(detour(z, s, p, { ...p, x: 68 }).at(-1)?.x).toBeGreaterThan(66);
 });
 
-test('authored presets preserve markers and optional terrain',async()=>{
- for(const kind of ['interior','exterior'] as const){
- const z=makeDimension('Annex',library,kind)
- z.transitions.return={zone:'mill',spawn:'gate'}
- const saved=await decode(encode(z))
- expect(saved.dimension).toBe(kind)
- expect(saved.transitions.return.spawn).toBe('gate')
- expect(!!saved.terrain.sample(32,32)).toBe(kind==='exterior')
- expect(support(saved,new SceneData(saved.entities),saved.spawns.start)).toBeDefined()
- }
-})
+test('authored presets preserve markers and optional terrain', async () => {
+  for (const kind of ['interior', 'exterior'] as const) {
+    const z = makeDimension('Annex', library, kind);
+    z.transitions.return = { zone: 'mill', spawn: 'gate' };
+    const saved = await decode(encode(z));
+    expect(saved.dimension).toBe(kind);
+    expect(saved.transitions.return.spawn).toBe('gate');
+    expect(!!saved.terrain.sample(32, 32)).toBe(kind === 'exterior');
+    expect(support(saved, new SceneData(saved.entities), saved.spawns.start)).toBeDefined();
+  }
+});
+test('seeded dungeon joins and rising branches survive publication', async () => {
+  const zone = makeDimension('Briar', library, 'dungeon');
+  const d = zone.entities[1].dungeon!;
+  const a = zone.spawns.start,
+    b = { x: 48, y: 4, z: 32 };
+  d.sections = [
+    d.sections[0],
+    { ...d.sections[0], width: 5, a, b },
+    { ...d.sections[0], width: 5, a: b, b: { ...b, z: 48 } },
+  ];
+  const z = await decode(encode(zone)),
+    s = new SceneData(z.entities);
+  expect(z.entities[1].dungeon).toEqual(d);
+  const turn = advance(z, s, a, 16, 0);
+  expect(turn.x).toBeCloseTo(48);
+  expect(turn.y).toBeCloseTo(4);
+  expect(advance(z, s, turn, 0, 16).z).toBeCloseTo(48);
+  expect(advance(z, s, a, -10, 0).x).toBeGreaterThan(26);
+  expect(support(zone, new SceneData(zone.entities), a)).toBeCloseTo(0);
+});
