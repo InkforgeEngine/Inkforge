@@ -59,9 +59,9 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [activeScript, setActiveScript] = useState<string>('');
   const [rpgTarget, setRpgTarget] = useState<{ page: string; id: string } | undefined>();
-  const [leftW, setLeftW] = useState(260);
-  const [rightW, setRightW] = useState(280);
-  const [dockH, setDockH] = useState(215);
+  const [leftW, setLeftW] = useState(240);
+  const [rightW, setRightW] = useState(256);
+  const [dockH, setDockH] = useState(185);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [now, setNow] = useState(Date.now());
   const dragRef = useRef<{ kind: 'left' | 'right' | 'dock'; start: number; origin: number } | null>(

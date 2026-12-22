@@ -2,13 +2,13 @@
 .hb-anchor {
   position: fixed;
   left: 50%;
-  bottom: 16px;
+  bottom: 10px;
   transform: translateX(-50%);
   z-index: 18;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
   pointer-events: none;
 }
 
@@ -25,14 +25,14 @@
 .hb-weapon-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 4px 10px;
+  gap: 5px;
+  padding: 2px 8px;
   border-radius: 99px;
   background: #13212bd9;
   backdrop-filter: blur(14px);
   border: 1px solid #ffffff28;
   color: #edf1f6;
-  font-size: 11.5px;
+  font-size: 10.5px;
   box-shadow: 0 4px 14px #00000038;
 }
 
@@ -76,9 +76,9 @@
 .hb-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border-radius: 10px;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 8px;
   background: #13212bd9;
   backdrop-filter: blur(14px);
   border: 1px solid #ffffff2c;
@@ -89,12 +89,12 @@
 .hb-slots {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
 }
 
 .hb-divider {
   width: 1px;
-  height: 36px;
+  height: 28px;
   background: #ffffff24;
   margin: 0 2px;
   flex: none;
@@ -102,10 +102,10 @@
 
 .hb-slot {
   position: relative;
-  width: 46px;
-  height: 46px;
+  width: 38px;
+  height: 38px;
   padding: 0;
-  border-radius: 7px;
+  border-radius: 6px;
   background: #0d141bc8;
   border: 1px solid #ffffff1c;
   color: #e9edf3;
@@ -283,11 +283,11 @@
 }
 
 .hb-tool {
-  width: 28px;
-  height: 36px;
+  width: 24px;
+  height: 30px;
   min-height: 0;
   padding: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   color: #c7d1dc;
 }
 
@@ -300,8 +300,8 @@
 .hb-hints {
   display: flex;
   align-items: center;
-  gap: 12px;
-  font-size: 11px;
+  gap: 9px;
+  font-size: 10px;
   color: #eef3f8c2;
   text-shadow: 0 1px 4px #000c;
   white-space: nowrap;
@@ -324,20 +324,21 @@
   position: fixed;
   z-index: 15;
   pointer-events: auto;
-  max-width: 280px;
+  max-width: 230px;
 }
 
 .interact-pill {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 12px;
-  border-radius: 8px;
+  gap: 6px;
+  padding: 4px 9px;
+  min-height: 24px;
+  border-radius: 6px;
   background: #13212be0;
   backdrop-filter: blur(14px);
   border: 1px solid #ffffff36;
   color: #fff;
-  font-size: 12.5px;
+  font-size: 11.5px;
   box-shadow: 0 6px 20px #0000004d;
   white-space: nowrap;
 }
@@ -355,12 +356,12 @@
 .interact-target {
   color: #a9b8c8;
   font-weight: 450;
-  font-size: 11.5px;
+  font-size: 10.5px;
 }
 
 .interact-popup.menu {
-  min-width: 190px;
-  border-radius: 9px;
+  min-width: 158px;
+  border-radius: 7px;
   background: #13212be8;
   backdrop-filter: blur(14px);
   border: 1px solid #ffffff36;
@@ -371,8 +372,8 @@
 }
 
 .interact-head {
-  padding: 6px 10px;
-  font-size: 10.5px;
+  padding: 4px 8px;
+  font-size: 9.5px;
   font-weight: 650;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -384,12 +385,13 @@
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 8px;
-  padding: 7px 10px;
+  gap: 6px;
+  padding: 5px 8px;
+  min-height: 24px;
   border-radius: 0;
   border: 0;
   text-align: left;
-  font-size: 12.5px;
+  font-size: 11.5px;
   width: 100%;
 }
 

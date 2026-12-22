@@ -1,16 +1,16 @@
 .editor {
-  --bar: 52px;
-  --foot: 32px;
-  --rail: 78px;
-  --left-w: 260px;
-  --right-w: 280px;
-  --dock-h: 215px;
+  --bar: 40px;
+  --foot: 26px;
+  --rail: 60px;
+  --left-w: 240px;
+  --right-w: 256px;
+  --dock-h: 185px;
   position: absolute;
   inset: 0;
   pointer-events: none;
   color: #e9ebef;
-  line-height: 1.45;
-  font-size: 13px;
+  line-height: 1.35;
+  font-size: 12px;
 }
 .editor > *,
 .editor button {
@@ -124,15 +124,15 @@
   border-bottom: 1px solid var(--line);
 }
 .editor .brand {
-  font-size: 17px;
+  font-size: 14.5px;
   font-weight: 650;
-  letter-spacing: -0.6px;
-  gap: 8px;
-  padding-right: 19px;
+  letter-spacing: -0.5px;
+  gap: 6px;
+  padding-right: 12px;
   border-right: 1px solid var(--line);
 }
 .brand img {
-  width: 31px;
+  width: 23px;
 }
 .editor .zone-name {
   color: #c1c7d1;
@@ -145,8 +145,8 @@
   bottom: 0;
   height: var(--foot);
   border-top: 1px solid var(--line);
-  font-size: 11.5px;
-  gap: 28px;
+  font-size: 11px;
+  gap: 20px;
   color: #b9c0ce;
 }
 .editor svg {
@@ -168,8 +168,8 @@
   width: var(--rail);
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 9px 5px;
+  gap: 3px;
+  padding: 6px 4px;
   background: #171a20;
   border-right: 1px solid var(--line);
 }
@@ -177,14 +177,14 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  font-size: 11px;
-  height: 54px;
+  font-size: 10px;
+  height: 44px;
   color: var(--muted);
-  gap: 4px;
+  gap: 2px;
 }
 .editor > nav svg {
-  width: 18px;
-  height: 18px;
+  width: 15px;
+  height: 15px;
 }
 .editor > nav .dot {
   position: absolute;
@@ -201,7 +201,7 @@
   color: var(--gold);
 }
 .editor > aside {
-  padding: 13px;
+  padding: 9px 10px;
   background: var(--panel);
   box-shadow: 1px 0 7px #1112;
   overflow-wrap: anywhere;
@@ -244,10 +244,10 @@
   z-index: 12;
 }
 .editor h2 {
-  font-size: 14px;
+  font-size: 12.5px;
   font-weight: 600;
   letter-spacing: 0.05px;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }
 .editor .title h2 {
   margin: 0;
@@ -265,17 +265,17 @@
   color: #abb5c3;
   font-weight: 650;
   text-transform: uppercase;
-  letter-spacing: 1.15px;
-  font-size: 10px;
+  letter-spacing: 1px;
+  font-size: 9.5px;
   border-top: 1px solid var(--line);
-  padding-top: 14px;
-  margin: 14px 0 8px;
+  padding-top: 9px;
+  margin: 9px 0 5px;
 }
 .editor p {
-  font-size: 12px;
+  font-size: 11px;
   color: var(--muted);
-  margin: 8px 0 12px;
-  line-height: 1.55;
+  margin: 5px 0 7px;
+  line-height: 1.4;
 }
 .editor .end {
   margin-left: auto;
@@ -286,26 +286,27 @@
   transform: translateX(-50%);
   padding: 5px 16px;
 }
-.editor .primary {
-  background: var(--gold);
-  color: #2d2118;
-  font-weight: 650;
-}
-.editor .primary:hover {
-  background: #ffdaa5;
-}
 .editor .wide,
 .upload,
 .editor details button {
   width: 100%;
   border-color: #444953;
   background: #2c3039;
-  margin-top: 6px;
+  margin-top: 5px;
 }
 .editor .wide:hover,
 .upload:hover,
 .editor details button:hover {
   background: #363d49;
+}
+.editor .primary {
+  background: var(--gold);
+  border-color: #e6ad5e;
+  color: #2d2118;
+  font-weight: 650;
+}
+.editor .primary:hover {
+  background: #ffdaa5;
 }
 .editor .row {
   flex-wrap: wrap;
@@ -352,12 +353,12 @@
 .editor select {
   background: #171a1f;
   border: 1px solid #383d47;
-  border-radius: 5px;
-  padding: 5px 8px;
+  border-radius: 4px;
+  padding: 3px 6px;
   color: #ecedf1;
   outline: none;
   font:
-    12px/1.5 'Segoe UI',
+    11.5px/1.35 'Segoe UI',
     system-ui,
     sans-serif;
   width: 100%;
@@ -378,13 +379,13 @@
 }
 .editor label:not(.upload) {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   justify-content: space-between;
   align-items: center;
-  min-height: 30px;
+  min-height: 24px;
   color: #bcc3cf;
-  font-size: 12px;
-  margin: 3px 0;
+  font-size: 11.5px;
+  margin: 2px 0;
 }
 .editor label::first-letter,
 .editor .axes label {
@@ -395,13 +396,13 @@
   width: 58%;
 }
 .editor label input[type='checkbox'] {
-  height: 15px;
-  max-width: 15px;
+  height: 14px;
+  max-width: 14px;
 }
 .editor label input[type='color'] {
-  max-width: 55px;
+  max-width: 44px;
   padding: 2px;
-  height: 28px;
+  height: 22px;
 }
 .upload {
   position: relative;
@@ -579,24 +580,25 @@
 /* Floating Dungeon View Toggle */
 .editor .dungeon-view-bar {
   position: absolute;
-  top: calc(var(--bar) + 12px);
-  right: calc(var(--right-w) + 12px);
+  top: calc(var(--bar) + 8px);
+  right: calc(var(--right-w) + 8px);
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 3px;
+  padding: 2px;
   background: #171a20e6;
   border: 1px solid #3c4350;
-  border-radius: 8px;
+  border-radius: 7px;
   box-shadow: 0 6px 20px #0007;
   z-index: 19;
   backdrop-filter: blur(8px);
 }
 .editor .dungeon-view-bar button {
   border: 0;
-  border-radius: 5px;
-  padding: 4px 10px;
-  font-size: 12px;
+  border-radius: 4px;
+  min-height: 22px;
+  padding: 2px 7px;
+  font-size: 11px;
   background: transparent;
   color: #c3cbd5;
   cursor: pointer;
@@ -611,23 +613,24 @@
 }
 .editor .dungeon-bar-sep {
   width: 1px;
-  height: 16px;
-  margin: 0 3px;
+  height: 14px;
+  margin: 0 2px;
   background: #3c4350;
 }
 .editor .dungeon-tool-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-  margin-bottom: 6px;
+  gap: 3px;
+  margin-bottom: 5px;
 }
 .editor .dungeon-tool-grid button {
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 6px;
-  padding: 5px 8px;
-  font-size: 11.5px;
+  gap: 5px;
+  min-height: 24px;
+  padding: 3px 6px;
+  font-size: 11px;
 }
 .editor .dungeon-tool-grid button.chosen {
   background: #ffc67626;
@@ -637,9 +640,9 @@
 .editor .dungeon-subpanel {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin: 6px 0;
-  padding: 8px;
+  gap: 5px;
+  margin: 5px 0;
+  padding: 7px;
   border: 1px solid #303744;
   border-radius: 6px;
   background: #141820;
@@ -647,14 +650,22 @@
 .editor .dungeon-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   max-height: 180px;
   overflow: auto;
 }
 .editor .dungeon-list-row {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+}
+.editor .dungeon-list-row button {
+  width: auto;
+  margin-top: 0;
+  min-height: 22px;
+  padding: 2px 6px;
+  border-color: transparent;
+  background: transparent;
 }
 .editor .dungeon-list-row.chosen .item {
   border-color: #ffc67680;
@@ -662,8 +673,32 @@
   color: var(--gold);
 }
 .editor .dungeon-list-row .item {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  text-align: left;
+  gap: 6px;
+  overflow: hidden;
+  font-size: 11px;
+}
+.editor .dungeon-list-row .item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor .dungeon-list-row .item small {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--muted);
+}
+.editor .dungeon-list-row > button:not(.item) {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
 }
 
 /* Context Menu */
