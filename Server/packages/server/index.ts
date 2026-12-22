@@ -423,7 +423,7 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
           const luaCmds: string[] = [];
           for (const [id, w] of worlds) {
             const res = w.execAdminCommand(action.actor, 'help');
-            if (res.ok && res.commands) {
+            if (res.ok && Array.isArray(res.commands)) {
               for (const c of res.commands) luaCmds.push(`${c.name} (${id})${c.description ? ' — ' + c.description : ''}`);
             }
           }
@@ -515,7 +515,7 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
             const res = w.execAdminCommand(action.actor, subLine);
             if (!res.notFound) {
               if (!res.ok) return { ok: false, error: res.error ?? 'Command failed' };
-              const lines = res.lines ?? [];
+              const lines = Array.isArray(res.lines) ? res.lines : [];
               return { ok: true, data: { output: lines.join('\n') || 'OK', lines } };
             }
           }

@@ -154,20 +154,20 @@ function M:OnPlayerJoined(actorId)
 end
 return M
 `;
-      const makeTestZone = async (id: string) => {
+      const makeTestZone = async (id: string, withLuaAdmin = true) => {
         const z = makeZone(id, testLib(), { ...defaults, width: 32, depth: 32 });
         z.id = id;
         z.name = id;
         z.terrain.heights.fill(0);
         z.environment.water = -5;
         z.spawns.start = { x: 12, y: 0, z: 12 };
-        z.scripts = {
-          'init.lua': { kind: 'init', audience: 'server', source: initLua, defaults: {} },
-        };
+        z.scripts = withLuaAdmin
+          ? { 'init.lua': { kind: 'init', audience: 'server', source: initLua, defaults: {} } }
+          : {};
         await Bun.write(join(worldsDir, `${id}.inkforge`), encode(z));
       };
-      await makeTestZone('alpha');
-      await makeTestZone('beta');
+      await makeTestZone('alpha', true);
+      await makeTestZone('beta', false);
 
       const gwPort = 27400 + Math.floor(Math.random() * 500);
       const wPort = gwPort + 1;
@@ -415,6 +415,13 @@ return M
       });
       expect(luaConsole.data.ok).toBe(true);
       expect(luaConsole.data.output).toBe('PONG:hello');
+
+      const nodeHelp = await reqJson<{ ok: boolean; output: string }>(gwUrl, '/admin/console', adminAuth.session, {
+        method: 'POST',
+        body: JSON.stringify({ target: 'east', command: 'help' }),
+      });
+      expect(nodeHelp.data.ok).toBe(true);
+      expect(nodeHelp.data.output).toContain('Built-in node commands:');
 
       // Check west node logs contain the authoritative death log
       await until(async () => {
