@@ -40,7 +40,7 @@ export type NetworkTimeouts = {
   downloadTimeoutMs?: number;
 };
 
-export type Gateway = { name: string; url: string; approvedScripts?: string[] };
+export type Gateway = { name: string; url: string };
 export async function account(
   url: string,
   path: 'login' | 'register',
@@ -148,7 +148,6 @@ export async function downloadZone(
   endpoint: string,
   w: Welcome,
   cache?: DownloadCache,
-  approvedScripts: string[] = [],
   bundled?: Resources,
   timeoutMs = DEFAULT_CLIENT_SETTINGS.online.downloadTimeoutMs,
 ) {
@@ -188,9 +187,7 @@ export async function downloadZone(
     checkExternalNamespaces(collection.catalog);
     registry.mount(collection);
   }
-  const zone = await loadPublishedZone(registry, w.root, async (script) =>
-    approvedScripts.includes(await sha256(new Blob([script.source]))),
-  );
+  const zone = await loadPublishedZone(registry, w.root);
   check(zone.id === w.zone, 'Unexpected zone');
   return zone;
 }
@@ -372,7 +369,6 @@ export class Multiplayer {
       endpoint,
       w,
       this.cache,
-      this.gateway.approvedScripts,
       this.session.resources,
       this.timeouts.downloadTimeoutMs,
     );

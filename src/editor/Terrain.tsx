@@ -517,21 +517,6 @@ export function ZonePanel({
               )}
             </div>
           )}
-          {ra.unapprovedScripts.length > 0 && (
-            <div className="remote-error">
-              <strong>Unapproved server scripts</strong>
-              {ra.unapprovedScripts.map((sc) => (
-                <div className="row" key={sc.sha256}>
-                  <span>{sc.id}</span>
-                  {ra.permissions['scripts.server'] && (
-                    <button className="end" onClick={() => ra.approveScript(sc.id, sc.sha256)}>
-                      Approve
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
           {ra.diagnostics.length > 0 && (
             <div className="remote-error">
               <strong>{ra.lastError || 'Validation failed'}</strong>

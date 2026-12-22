@@ -18,12 +18,6 @@ export function parseGateways(data: unknown): Gateway[] {
     )
       throw Error('Invalid or duplicate gateway origin');
     urls.add(origin);
-    const approvedScripts = entry.approvedScripts ?? [];
-    if (
-      !Array.isArray(approvedScripts) ||
-      approvedScripts.some((id) => typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id))
-    )
-      throw Error('Invalid script digest');
-    return { name: entry.name.trim(), url: origin, approvedScripts };
+    return { name: entry.name.trim(), url: origin };
   });
 }

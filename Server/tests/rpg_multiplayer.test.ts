@@ -130,7 +130,7 @@ test('multiplayer RPG foundation: shared library, per-actor dialogue/journal, re
       () => {},
     );
     s.connect(
-      { name: 'test', url, approvedScripts: [] },
+      { name: 'test', url },
       route,
       cache,
     );

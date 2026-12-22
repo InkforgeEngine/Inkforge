@@ -138,7 +138,6 @@ resources:
     local marker = World.Create("Transient",p.x,p.y,p.z)
     Clock.after(0.6,function() marker:Destroy() end)`,
   );
-  mill.approve = [...(mill.approve ?? []), await sha256(new Blob([script.source]))];
   await Bun.write(join(worldsDir, mill.file), encode(zone));
 
   const settings = structuredClone(DEFAULT_SERVER_SETTINGS);

@@ -4,6 +4,7 @@ import { readMaterials, rectangle, type Surface } from '../engine/materials';
 import { SceneData, type Prefab, type Script } from '../engine/scene';
 import { decode, encode, type Zone, type Asset } from '../engine/world';
 import {
+  librariesFor,
   loadLibraryRefs,
   parseLibrary,
   rememberLibraries,
@@ -156,19 +157,39 @@ function required(d: Descriptor, id: string, kind: Kind, resources: Resources) {
   if (!dep || resources.describe(dep).kind !== kind)
     throw Error(d.id + ' needs declared ' + kind + ' ' + id);
 }
-/** Published worlds are untrusted data. Execution approval belongs to the simulation host. */
-export async function loadPublishedZone(
-  resources: Resources,
-  ref: Ref | ResourceId,
-  approved?: (script: Script) => Promise<boolean>,
-) {
+const zoneScriptDigests = new WeakMap<Zone, Readonly<Record<string, string>>>();
+
+/** Compute and cache SHA-256 digests for all scripts in a zone and its attached libraries. */
+export async function hashZoneScripts(zone: Zone): Promise<Readonly<Record<string, string>>> {
+  const digests: Record<string, string> = {};
+  for (const [id, script] of Object.entries(zone.scripts)) {
+    digests[id] = await sha256(new Blob([script.source]));
+  }
+  for (const lib of librariesFor(zone) ?? []) {
+    for (const [id, script] of Object.entries(lib.scripts ?? {})) {
+      if (!(id in digests)) {
+        digests[id] = await sha256(new Blob([script.source]));
+      }
+    }
+  }
+  const frozen = Object.freeze(digests);
+  zoneScriptDigests.set(zone, frozen);
+  return frozen;
+}
+
+/** Retrieve the in-memory SHA-256 script digests computed when a zone was loaded. */
+export function getScriptDigests(zone: Zone): Readonly<Record<string, string>> {
+  return zoneScriptDigests.get(zone) ?? {};
+}
+
+/** Published worlds strip private server scripts; client scripts run in the sandbox and are hashed on load. */
+export async function loadPublishedZone(resources: Resources, ref: Ref | ResourceId) {
   const root = resources.describe(ref);
   if (root.kind !== 'zone' || !root.sha256 || root.audience !== 'client')
     throw Error('Expected a published client zone');
   const zone = await decode(await resources.read(root));
   for (const script of Object.values(zone.scripts)) {
     if (script.audience === 'server') throw Error('Private script in client zone');
-    if (!approved || !(await approved(script))) script.profile = 'restricted';
   }
   const libraries: GameLibrary[] = [];
   for (const dep of root.dependencies) {
@@ -178,7 +199,6 @@ export async function loadPublishedZone(
       const lib = parseLibrary(await (await resources.read(dep)).text());
       for (const script of Object.values(lib.scripts ?? {})) {
         if (script.audience === 'server') throw Error('Private script in client library');
-        if (!approved || !(await approved(script))) script.profile = 'restricted';
       }
       libraries.push(lib);
       continue;
@@ -186,6 +206,7 @@ export async function loadPublishedZone(
     Object.assign(zone, await importContent(zone, resources, dep));
   }
   if (libraries.length) rememberLibraries(zone, libraries);
+  await hashZoneScripts(zone);
   return zone;
 }
 function validatePrefab(prefab: Prefab) {

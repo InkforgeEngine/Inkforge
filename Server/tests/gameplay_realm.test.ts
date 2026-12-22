@@ -100,14 +100,14 @@ describe('Dual-scope PlayerData across Gateway travel + World persistence', () =
             host: '127.0.0.1',
             port: 0,
             endpoint: 'http://127.0.0.1:1',
-            zones: [{ id: 'zone_a', file: 'zone_a.inkforge', approve: [hash] }],
+            zones: [{ id: 'zone_a', file: 'zone_a.inkforge' }],
           },
           {
             id: 'east',
             host: '127.0.0.1',
             port: 0,
             endpoint: 'http://127.0.0.1:2',
-            zones: [{ id: 'zone_b', file: 'zone_b.inkforge', approve: [hash] }],
+            zones: [{ id: 'zone_b', file: 'zone_b.inkforge' }],
           },
         ],
       };

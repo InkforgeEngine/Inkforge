@@ -40,7 +40,6 @@ export type PrepareOptions = {
   worldsDir?: string;
   assetsDir?: string;
   sharedAssets?: readonly Collection[];
-  extraApprovals?: readonly string[];
 };
 
 export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) {
@@ -227,28 +226,16 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       diagnostics.push('RPG catalog: ' + (e as Error).message);
     }
   }
-  const allowedDigests = new Set([...(config.approve ?? []), ...(options.extraApprovals ?? [])]);
-  const approved = new Set<string>();
+  const scriptDigests = new Map<string, string>();
   for (const [id, script] of Object.entries(mergedZone.scripts)) {
-    if (
-      (script.audience === 'server' || script.audience === 'shared') &&
-      script.profile !== 'restricted' &&
-      !mergedZone.imports?.[id]
-    ) {
-      const digest = await sha256(new Blob([script.source]));
-      if (!allowedDigests.has(digest)) {
-        diagnostics.push(`Unapproved server script "${id}" (${digest})`);
-      } else {
-        approved.add(id);
-      }
-    }
+    scriptDigests.set(id, await sha256(new Blob([script.source])));
   }
   if (diagnostics.length) {
     throw new ValidationError(`Validation failed for world "${config.id}"`, diagnostics);
   }
   return {
     zone: mergedZone,
-    approved,
+    scriptDigests,
     publicExits,
     revision: await sha256(file),
     catalogs,

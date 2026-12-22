@@ -1,7 +1,6 @@
 [
   {
     "name": "Local Vale",
-    "url": "http://127.0.0.1:7310",
-    "approvedScripts": ["d7b500a24f9331d36a6bd1fe925a671a7c216f1b20716febd47b41c91b47886e"]
+    "url": "http://127.0.0.1:7310"
   }
 ]

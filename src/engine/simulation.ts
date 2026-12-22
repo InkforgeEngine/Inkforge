@@ -154,7 +154,6 @@ export interface ExecutionContext {
   getPlayers?: () => { actorId: string; position: Vec3; yaw?: number }[];
   teleport?: (account: string, x: number, z: number) => void;
   travel?: (account: string, key: string) => void;
-  approveProject?: (id: string, s: Script) => boolean;
   interact?: (id: string, action?: string) => void;
   allowRestricted?: (id: string, script: Script, entity: Entity) => boolean;
   playerData?: PlayerDataStore;
@@ -370,7 +369,6 @@ export class Simulation {
       if ((s.kind ?? 'behaviour') !== 'module') continue;
       if (!scriptRunsOnSide(s, context.side)) continue;
       const restricted = !!(s.profile === 'restricted' || zone.imports?.[id]);
-      if (!restricted && context.approveProject && !context.approveProject(id, s)) continue;
       if (restricted && !context.allowRestricted?.(id, s, entity(id))) continue;
       this.dispatch('register_module', id, s.source, restricted);
     }
@@ -379,11 +377,7 @@ export class Simulation {
       const catalog = this.rpgCatalog;
       for (const group of [catalog.items, catalog.effects, catalog.powers, catalog.npcs]) {
         for (const d of Object.values(group)) {
-          if (
-            d.script &&
-            (!isCallbackModule(zone, d.script) ||
-              (context.approveProject && !context.approveProject(d.script, zone.scripts[d.script])))
-          )
+          if (d.script && !isCallbackModule(zone, d.script))
             throw Error('Invalid RPG callback module ' + d.script);
         }
       }
@@ -400,7 +394,6 @@ export class Simulation {
       .sort(([a], [b]) => (a === 'init.lua' ? -1 : b === 'init.lua' ? 1 : a.localeCompare(b)));
     for (const [id, s] of initScripts) {
       const restricted = !!(s.profile === 'restricted' || zone.imports?.[id]);
-      if (!restricted && context.approveProject && !context.approveProject(id, s)) continue;
       if (restricted && !context.allowRestricted?.(id, s, entity(id))) continue;
       this.dispatch('run_world_script', id, s.source, 'init', restricted);
     }
@@ -418,7 +411,6 @@ export class Simulation {
         if ((s.kind ?? 'behaviour') !== 'behaviour') continue;
         if (!scriptRunsOnSide(s, context.side)) continue;
         const restricted = !!(s.profile === 'restricted' || e.build || zone.imports?.[a.script]);
-        if (!restricted && context.approveProject && !context.approveProject(a.script, s)) continue;
         if (restricted && !context.allowRestricted?.(a.script, s, e)) {
           log(e.name + ' · Restricted script disabled · ' + a.script);
           continue;
@@ -458,7 +450,6 @@ export class Simulation {
       .sort(([a], [b]) => (a === 'main.lua' ? -1 : b === 'main.lua' ? 1 : a.localeCompare(b)));
     for (const [id, s] of mainScripts) {
       const restricted = !!(s.profile === 'restricted' || zone.imports?.[id]);
-      if (!restricted && context.approveProject && !context.approveProject(id, s)) continue;
       if (restricted && !context.allowRestricted?.(id, s, entity(id))) continue;
       this.dispatch('run_world_script', id, s.source, 'main', restricted);
     }
@@ -689,8 +680,6 @@ export class Simulation {
         if ((s.kind ?? 'behaviour') !== 'behaviour') continue;
         if (!scriptRunsOnSide(s, this.context.side)) continue;
         const restricted = !!(s.profile === 'restricted' || e.build || this.zone.imports?.[a.script]);
-        if (!restricted && this.context.approveProject && !this.context.approveProject(a.script, s))
-          continue;
         if (restricted && !this.context.allowRestricted?.(a.script, s, e)) continue;
         const props = { ...s.defaults, ...a.props };
         if (

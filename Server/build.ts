@@ -2,9 +2,6 @@ import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, copyFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { decode, encode } from '../src/engine/world';
-import { sha256 } from '../src/resources/catalog';
-import { openDirectoryPack } from '../src/resources/directory';
-import { parseLibrary } from '../src/engine/gameplay/library';
 import type { Deployment } from './packages/shared/deployment';
 import { DEFAULT_SERVER_SETTINGS, stringifyServerSettings } from './packages/shared/settings';
 
@@ -70,21 +67,6 @@ if (resetSample || !existsSync(realmPath)) {
     (await Bun.file('example/signal.' + side + '.lua').text()).replaceAll('\r\n', '\n');
   const client = await script('client'),
     server = await script('server');
-  const sharedHashes: string[] = [await sha256(new Blob([server]))];
-  if (existsSync(join(valeAssetDir, 'pack.yaml'))) {
-    const valePack = await openDirectoryPack(valeAssetDir, { allowServer: true });
-    const libEntry = valePack.catalog.resources.find((r) => r.kind === 'library');
-    if (libEntry) {
-      const lib = parseLibrary(await (await valePack.read(libEntry)).text());
-      for (const s of Object.values(lib.scripts ?? {})) {
-        if (s.audience !== 'client') {
-          sharedHashes.push(await sha256(new Blob([s.source])));
-        }
-      }
-    }
-  }
-  const uniqueApprovals = [...new Set(sharedHashes)];
-  console.log('Client approval', await sha256(new Blob([client])));
   for (const node of realm.nodes)
     for (const config of node.zones) {
       const srcFile = config.id === 'mill' ? '../public/mill.inkforge' : '../public/starter.inkforge';
@@ -115,7 +97,6 @@ if (resetSample || !existsSync(realmPath)) {
       }
       config.publicExits = Object.keys(z.transitions);
       config.channels = { 'world.events': ['inspect'] };
-      config.approve = uniqueApprovals;
       const worldOut = join(worldsDir, config.file);
       if (resetSample || !existsSync(worldOut)) {
         await Bun.write(worldOut, encode(z));

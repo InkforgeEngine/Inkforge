@@ -112,7 +112,6 @@ export type AuthorDelta =
 export type AuthorClientMessage =
   | { op: 'apply'; clientSeq: number; baseRevision: number; delta: AuthorDelta }
   | { op: 'save' }
-  | { op: 'approveScript'; script: string; sha256: string }
   | { op: 'revert' }
   | { op: 'ping' };
 
@@ -137,8 +136,6 @@ export type AuthorServerMessage =
       permissions: WorldPermissionSet;
       space?: WorldSpaceConfig;
       editors: AuthorEditorInfo[];
-      unapprovedScripts: { id: string; sha256: string }[];
-      approvedHashes: string[];
     }
   | {
       op: 'delta';
@@ -147,7 +144,6 @@ export type AuthorServerMessage =
       clientSeq?: number;
       dirty: boolean;
       delta: AuthorDelta;
-      unapprovedScripts?: { id: string; sha256: string }[];
     }
   | {
       op: 'conflict';
@@ -181,13 +177,6 @@ export type AuthorServerMessage =
   | {
       op: 'editors';
       editors: AuthorEditorInfo[];
-    }
-  | {
-      op: 'approved';
-      script: string;
-      sha256: string;
-      actor: string;
-      unapprovedScripts: { id: string; sha256: string }[];
     }
   | {
       op: 'reverted';
@@ -343,24 +332,6 @@ export function deltasConflict(a: AuthorDelta, b: AuthorDelta): boolean {
     case 'transitions':
       return true;
   }
-}
-
-export async function collectUnapprovedServerScripts(
-  zone: Zone,
-  approvedDigests: ReadonlySet<string>,
-): Promise<{ id: string; sha256: string }[]> {
-  const missing: { id: string; sha256: string }[] = [];
-  for (const [id, script] of Object.entries(zone.scripts)) {
-    if (
-      (script.audience === 'server' || script.audience === 'shared') &&
-      script.profile !== 'restricted' &&
-      !zone.imports?.[id]
-    ) {
-      const digest = await sha256(new Blob([script.source]));
-      if (!approvedDigests.has(digest)) missing.push({ id, sha256: digest });
-    }
-  }
-  return missing;
 }
 
 export type ApplyDeltaOptions = {

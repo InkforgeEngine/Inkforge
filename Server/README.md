@@ -212,8 +212,7 @@ logging:
           "publicExits": ["mill", "harbor"],
           "packs": [],
           "dependencies": [],
-          "channels": { "world.events": ["inspect"] },
-          "approve": ["<sha256-of-server-lua>"]
+          "channels": { "world.events": ["inspect"] }
         }
       ]
     }
@@ -254,7 +253,6 @@ logging:
 | `packs` | Optional explicit asset packs (`.zip` or folder paths relative to `paths.assets`) always exposed for this zone |
 | `dependencies` | Optional namespaced root resource IDs (`namespace:path`) resolved and imported into the zone |
 | `channels` | Map of channel name → allowed event names clients may send to the server |
-| `approve` | Array of lowercase SHA-256 hex digests for every non-restricted `audience: "server"` Lua script in the zone (additional approvals granted in Studio persist in `data/<world-id>/properties.sqlite`) |
 | `space` | Optional player-owned space config (`owner`, `collaborators`, `bounds`, `limits`, `prefabs`, `allowTerrain`, `allowScripts`) using the same remote authoring & maintenance lifecycle with restricted Lua |
 
 ## Remote world authoring & maintenance lifecycle
@@ -284,7 +282,7 @@ Each world has its own independent lifecycle state persisted in the gateway's `w
 | `/worlds` | `GET` | List worlds visible to the authenticated account with state, revision, counts, permissions, and space info |
 | `/worlds/:id/author` | `POST` | Issue a single-use authoring ticket for the hosting game server |
 | `/worlds/:id/maintenance` | `POST` | `{ op: "schedule", delaySeconds, reason }` / `{ op: "cancel" }` / `{ op: "enter", reason }` / `{ op: "online" }` / `{ op: "restart" }` (returns HTTP `422` with `diagnostics` on failed activation) |
-| `/author` | `WS` | Delta-based collaborative authoring (`apply`, `save`, `approveScript`, `revert`) |
+| `/author` | `WS` | Delta-based collaborative authoring (`apply`, `save`, `revert`) |
 | `/author/zone` | `GET` | Download authoritative `.inkforge` bytes (verified with `X-Inkforge-Hash`, cached in Studio's `DownloadCache`) |
 | `/author/resource?sha256=...` | `HEAD`/`GET`/`PUT` | Content-addressed binary asset and terrain blob storage (`data/<world-id>/blobs/`) |
 
@@ -300,7 +298,7 @@ The `admin` role includes `world.*`. Grant narrower access per world (`world.<zo
 | `world.<id>.edit` | Edit entities, hierarchy, terrain, prefabs, and zone fields |
 | `world.<id>.resources` | Upload models, materials, textures, and blobs |
 | `world.<id>.scripts` | Edit client/restricted Lua scripts |
-| `world.<id>.scripts.server` | Author and approve trusted `audience: "server"` Lua scripts |
+| `world.<id>.scripts.server` | Author trusted `audience: "server"` Lua scripts |
 | `world.<id>.save` | Persist authored changes to `worlds/<file>` without ending maintenance |
 | `world.<id>.publish` | Validate and bring a saved world back online |
 
@@ -371,15 +369,14 @@ To set up a completely independent realm without relying on the sample deploymen
              "file": "garden.inkforge",
              "publicExits": [],
              "dependencies": [],
-             "channels": {},
-             "approve": []
+             "channels": {}
            }
          ]
        }
      ]
    }
    ```
-   If the world has server-only Lua scripts, the first startup prints the exact missing script ID and SHA-256 digest. Review the script source, then add its digest to `approve`.
+   All scripts in `worlds/` and `assets/` are hashed into memory at boot/load (`scriptDigests` on `World` / `getScriptDigests(zone)` on client) for future integrity verification, while server scripts run directly without manual hash allowlists.
 6. Start the gateway pointing at your realm:
    ```powershell
    .\Server\build\gateway.exe --settings C:\Realms\MyWorld\server.yaml
@@ -391,8 +388,8 @@ To set up a completely independent realm without relying on the sample deploymen
 
 1. Author the zone locally in Studio (or pack from source control with `bun run zone pack`).
 2. Keep the authoritative `.inkforge` file (including `audience: "server"` scripts) in `worlds/`. Never serve `worlds/` as a static website.
-3. Add a zone entry under the desired node in `realm.json` with its matching `id`, `file`, optional `publicExits`, `dependencies`, `channels`, and `approve` digests.
-4. For zone-to-zone travel, define matching transitions inside the authored zone file. List only player-selectable exits in `publicExits`; gated exits should call `Net.Travel(sender, key)` from an approved server behaviour after checking permissions or game state.
+3. Add a zone entry under the desired node in `realm.json` with its matching `id`, `file`, optional `publicExits`, `dependencies`, and `channels`.
+4. For zone-to-zone travel, define matching transitions inside the authored zone file. List only player-selectable exits in `publicExits`; gated exits should call `Net.Travel(sender, key)` from a server behaviour after checking permissions or game state.
 5. Restart the gateway (or the affected remote game server) to load the new or updated world. At startup the server automatically derives the stripped client projection using `clientZone` and `publish`.
 
 ## Assets: loose folders and ZIP packages

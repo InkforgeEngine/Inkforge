@@ -9,7 +9,6 @@ export type ZoneConfig = {
   packs?: string[];
   dependencies?: string[];
   channels?: Record<string, string[]>;
-  approve?: string[];
   space?: WorldSpaceConfig;
 };
 export type NodeConfig = {

@@ -478,13 +478,62 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     expect(await cache.getRaw(zHash)).toBeDefined();
     expect(cacheHits).toBeGreaterThan(0);
 
-    // 9. Validation failure: add an unapproved server script -> save -> bring online fails with 422 diagnostics.
-    const customServerSource = 'local M = {}\nfunction M:OnReady() print("custom") end\nreturn M';
-    const customHash = await sha256(new Blob([customServerSource]));
+    // 9. Validation failure keeps world in maintenance; valid server scripts activate directly without hash approvals.
+    const validTransitions =
+      (
+        await decode(
+          await fetch(new URL('/author/zone', route3.endpoint), {
+            headers: { Authorization: 'Bearer ' + ed3.welcome.access },
+          }).then((r) => r.blob()),
+        )
+      ).transitions ?? {};
     ed3.send({
       op: 'apply',
       clientSeq: 1,
       baseRevision: savedMsg.revision,
+      delta: {
+        kind: 'transitions',
+        transitions: {},
+      },
+    });
+    const badTransMsg = (await ed3.next((m) => m.op === 'delta', 'invalid transitions delta')) as Extract<
+      import('../packages/shared/authoring').AuthorServerMessage,
+      { op: 'delta' }
+    >;
+    ed3.send({ op: 'save' });
+    await ed3.next((m) => m.op === 'saved', 'saved invalid transitions');
+
+    let caught: MaintenanceError | undefined;
+    try {
+      await worldMaintenance(url, adminAuth2.session, 'amberwind', { op: 'online' });
+    } catch (e) {
+      caught = e as MaintenanceError;
+    }
+    expect(caught).toBeInstanceOf(MaintenanceError);
+    expect(caught!.diagnostics.some((d) => /public exit/i.test(d))).toBe(true);
+    expect(
+      (await listWorlds(url, adminAuth2.session)).worlds.find((w) => w.id === 'amberwind')?.state,
+    ).toBe('maintenance');
+
+    // Restore valid transitions and add a server script; bring online directly with zero manual hash approval.
+    const customServerSource = 'local M = {}\nfunction M:OnReady() print("custom") end\nreturn M';
+    ed3.send({
+      op: 'apply',
+      clientSeq: 2,
+      baseRevision: badTransMsg.revision,
+      delta: {
+        kind: 'transitions',
+        transitions: validTransitions,
+      },
+    });
+    const restoredTransMsg = (await ed3.next((m) => m.op === 'delta', 'restored transitions delta')) as Extract<
+      import('../packages/shared/authoring').AuthorServerMessage,
+      { op: 'delta' }
+    >;
+    ed3.send({
+      op: 'apply',
+      clientSeq: 3,
+      baseRevision: restoredTransMsg.revision,
       delta: {
         kind: 'scripts',
         upsert: {
@@ -494,23 +543,8 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     });
     await ed3.next((m) => m.op === 'delta', 'script delta');
     ed3.send({ op: 'save' });
-    await ed3.next((m) => m.op === 'saved', 'saved unapproved');
+    await ed3.next((m) => m.op === 'saved', 'saved custom script');
 
-    let caught: MaintenanceError | undefined;
-    try {
-      await worldMaintenance(url, adminAuth2.session, 'amberwind', { op: 'online' });
-    } catch (e) {
-      caught = e as MaintenanceError;
-    }
-    expect(caught).toBeInstanceOf(MaintenanceError);
-    expect(caught!.diagnostics.some((d) => d.includes('custom_srv.lua'))).toBe(true);
-    expect(
-      (await listWorlds(url, adminAuth2.session)).worlds.find((w) => w.id === 'amberwind')?.state,
-    ).toBe('maintenance');
-
-    // Approve the script via AuthorRoom and bring the world online!
-    ed3.send({ op: 'approveScript', script: 'custom_srv.lua', sha256: customHash });
-    await ed3.next((m) => m.op === 'approved', 'script approved');
     const onlineSummary = await worldMaintenance(url, adminAuth2.session, 'amberwind', { op: 'online' });
     expect(onlineSummary.state).toBe('online');
     ed3.close();

@@ -7,7 +7,6 @@ import { SceneData } from '../../../src/engine/scene';
 import { sha256 } from '../../../src/resources/catalog';
 import {
   applyAuthorDelta,
-  collectUnapprovedServerScripts,
   deltasConflict,
   type AuthorClientMessage,
   type AuthorDelta,
@@ -207,8 +206,6 @@ export class AuthorRoom {
     this.identities.set(ws, Symbol());
     await this.ensureLoaded();
     this.editors.add(ws);
-    const approved = this.opts.world.approvedHashes();
-    const unapprovedScripts = await collectUnapprovedServerScripts(this.zone, approved);
     this.send(ws, {
       op: 'welcome',
       zone: this.opts.config.id,
@@ -224,8 +221,6 @@ export class AuthorRoom {
       permissions: ws.data.grant.permissions,
       ...(ws.data.grant.space ? { space: ws.data.grant.space } : {}),
       editors: this.editorList(),
-      unapprovedScripts,
-      approvedHashes: [...approved],
     });
     this.broadcastEditors();
   }
@@ -314,10 +309,6 @@ export class AuthorRoom {
           this.dirty = true;
           this.history.push({ revision: this.revision, delta: msg.delta, editor });
           if (this.history.length > MAX_HISTORY) this.history.shift();
-          const unapprovedScripts =
-            msg.delta.kind === 'scripts'
-              ? await collectUnapprovedServerScripts(this.zone, this.opts.world.approvedHashes())
-              : undefined;
           // Broadcast to all connected editors (sender sees clientSeq ack).
           for (const peer of this.editors) {
             this.send(peer, {
@@ -327,7 +318,6 @@ export class AuthorRoom {
               ...(peer === ws ? { clientSeq: msg.clientSeq } : {}),
               dirty: this.dirty,
               delta: msg.delta,
-              ...(unapprovedScripts ? { unapprovedScripts } : {}),
             });
           }
         } catch (err) {
@@ -374,36 +364,6 @@ export class AuthorRoom {
         return;
       }
 
-      case 'approveScript': {
-        if (!grant.permissions['scripts.server']) {
-          this.send(ws, { op: 'error', message: 'Requires world.scripts.server permission' });
-          return;
-        }
-        const script = this.zone.scripts[msg.script];
-        if (!script || script.audience !== 'server') {
-          this.send(ws, { op: 'error', message: 'Unknown server script: ' + msg.script });
-          return;
-        }
-        const digest = await sha256(new Blob([script.source]));
-        if (digest !== msg.sha256) {
-          this.send(ws, { op: 'error', message: 'Script hash does not match current source' });
-          return;
-        }
-        this.opts.world.approveScript(msg.script, digest, grant.account);
-        const unapprovedScripts = await collectUnapprovedServerScripts(
-          this.zone,
-          this.opts.world.approvedHashes(),
-        );
-        this.broadcast({
-          op: 'approved',
-          script: msg.script,
-          sha256: digest,
-          actor: grant.account,
-          unapprovedScripts,
-        });
-        return;
-      }
-
       case 'revert': {
         if (!grant.permissions.edit && !grant.permissions.save) {
           this.send(ws, { op: 'error', message: 'Access denied' });
@@ -443,12 +403,10 @@ export class AuthorRoom {
       };
     }
     try {
-      const extraApprovals = [...this.opts.world.approvedHashes()];
       const nextContent = await prepare(this.opts.config, {
         worldsDir: this.opts.worldsDir,
         assetsDir: this.opts.assetsDir,
         sharedAssets: this.opts.sharedAssets,
-        extraApprovals,
       });
       await this.opts.world.reload(nextContent);
       const bytes = new Uint8Array(await Bun.file(this.worldPath).arrayBuffer());

@@ -45,8 +45,6 @@ export class RemoteAuthorSession {
   diagnostics: string[] = [];
   lastError = '';
   editors: AuthorEditorInfo[] = [];
-  unapprovedScripts: { id: string; sha256: string }[] = [];
-  approvedHashes = new Set<string>();
   permissions: WorldPermissionSet = {
     read: true,
     maintenance: false,
@@ -163,8 +161,6 @@ export class RemoteAuthorSession {
     this.permissions = msg.permissions;
     this.space = msg.space;
     this.editors = msg.editors;
-    this.unapprovedScripts = msg.unapprovedScripts;
-    this.approvedHashes = new Set(msg.approvedHashes);
     await this.downloadWorld();
   }
 
@@ -211,7 +207,6 @@ export class RemoteAuthorSession {
       case 'delta': {
         this.revision = msg.revision;
         this.dirty = msg.dirty;
-        if (msg.unapprovedScripts) this.unapprovedScripts = msg.unapprovedScripts;
         if (msg.clientSeq !== undefined) {
           const p = this.pendingAcks.get(msg.clientSeq);
           if (p) {
@@ -318,14 +313,6 @@ export class RemoteAuthorSession {
         return;
       }
 
-      case 'approved': {
-        this.approvedHashes.add(msg.sha256);
-        this.unapprovedScripts = msg.unapprovedScripts;
-        this.hooks.onToast(`Approved script "${msg.script}"`);
-        this.hooks.onUpdate();
-        return;
-      }
-
       case 'reverted': {
         this.revision = msg.revision;
         this.savedRevision = msg.savedRevision;
@@ -428,13 +415,6 @@ export class RemoteAuthorSession {
     this.syncProgress = 'Saving to server…';
     this.hooks.onUpdate();
     this.ws.send(JSON.stringify({ op: 'save' } satisfies AuthorClientMessage));
-  }
-
-  approveScript(script: string, sha256Hex: string) {
-    if (!this.ws || this.ws.readyState !== 1) throw Error('Not connected to authoring server');
-    this.ws.send(
-      JSON.stringify({ op: 'approveScript', script, sha256: sha256Hex } satisfies AuthorClientMessage),
-    );
   }
 
   revert() {

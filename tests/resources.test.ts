@@ -17,6 +17,7 @@ import { publish, stageRevision, type RevisionStore } from '../src/resources/pub
 import { Resources } from '../src/resources/resolver';
 import {
   clientZone,
+  getScriptDigests,
   importContent,
   loadPublishedZone,
   projectZones,
@@ -216,7 +217,7 @@ test('private scripts, pins and attachments stay out of published client catalog
   const projection = await loadPublishedZone(resources, ref('zone'));
   expect(projection.entities[0].scripts).toEqual([]);
   expect(projection.prefabs.gate.nodes[0].scripts).toEqual([]);
-  expect(projection.scripts.view.profile).toBe('restricted');
+  expect(getScriptDigests(projection).view).toMatch(/^[0-9a-f]{64}$/);
   const invalid = await publish(ref('bad'), [
     draft('client', '', [ref('private')]),
     { ...draft('private', 'secret'), audience: 'server' },

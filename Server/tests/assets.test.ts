@@ -150,25 +150,16 @@ resources:
     const starter = resolve(import.meta.dir, '../../public/starter.inkforge');
     await Bun.write(join(worldsDir, 'amberwind.inkforge'), Bun.file(starter));
 
-    const { parseLibrary } = await import('../../src/engine/gameplay/library');
-    const { sha256 } = await import('../../src/resources/catalog');
-    const valeCol = discovered.find((c) => c.catalog.id === 'vale:shared')!;
-    const libEntry = valeCol.catalog.resources.find((r) => r.kind === 'library')!;
-    const valeLib = parseLibrary(await (await valeCol.read(libEntry)).text());
-    const approve = await Promise.all(
-      Object.values(valeLib.scripts ?? {})
-        .filter((s) => s.audience !== 'client')
-        .map((s) => sha256(new Blob([s.source]))),
-    );
     const prepared = await prepare(
       {
         id: 'amberwind',
         file: 'amberwind.inkforge',
         dependencies: ['shared:top/script'],
-        approve,
       },
       { worldsDir, assetsDir, sharedAssets: discovered },
     );
+    expect(prepared.scriptDigests.get('shared:top/script')).toMatch(/^[0-9a-f]{64}$/);
+    expect(prepared.scriptDigests.get('shared:base/script')).toMatch(/^[0-9a-f]{64}$/);
     expect(prepared.catalogs.has('shared:base')).toBe(true);
     expect(prepared.catalogs.has('shared:top')).toBe(true);
     expect(prepared.catalogs.has('shared:unused')).toBe(false);

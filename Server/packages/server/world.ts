@@ -167,14 +167,6 @@ export class World {
         value TEXT NOT NULL,
         PRIMARY KEY(zone, entity, script, name)
       );
-      CREATE TABLE IF NOT EXISTS approved_scripts(
-        zone TEXT NOT NULL,
-        sha256 TEXT NOT NULL,
-        script TEXT NOT NULL,
-        approved_by TEXT NOT NULL,
-        approved_at INTEGER NOT NULL,
-        PRIMARY KEY(zone, sha256)
-      );
       CREATE TABLE IF NOT EXISTS world_player_data(
         zone TEXT NOT NULL,
         actor_key TEXT NOT NULL,
@@ -213,16 +205,11 @@ export class World {
         expires_at INTEGER NOT NULL,
         PRIMARY KEY(zone, id)
       );`);
-    const extraApprovals = db
-      .query<{ sha256: string }, [string]>('SELECT sha256 FROM approved_scripts WHERE zone=?')
-      .all(config.id)
-      .map((r) => r.sha256);
     try {
       const content = await prepare(config, {
         worldsDir: options.worldsDir,
         assetsDir: options.assetsDir,
         sharedAssets: options.sharedAssets,
-        extraApprovals,
       });
       const world = new World(content, options);
       world.db = db;
@@ -236,23 +223,8 @@ export class World {
     }
   }
 
-  approvedHashes(): Set<string> {
-    const out = new Set<string>(this.config.approve ?? []);
-    const rows = this.db
-      .query<{ sha256: string }, [string]>('SELECT sha256 FROM approved_scripts WHERE zone=?')
-      .all(this.config.id);
-    for (const r of rows) out.add(r.sha256);
-    return out;
-  }
-
-  approveScript(script: string, sha256: string, actor: string) {
-    this.db.run('INSERT OR REPLACE INTO approved_scripts VALUES (?,?,?,?,?)', [
-      this.config.id,
-      sha256,
-      script,
-      actor,
-      Date.now(),
-    ]);
+  get scriptDigests(): ReadonlyMap<string, string> {
+    return this.content.scriptDigests;
   }
 
   /** Reload the world's runtime simulation with newly validated content while preserving surviving entity state. */
@@ -325,7 +297,7 @@ export class World {
   }
 
   private async mountSimulation() {
-    const { zone, approved } = this.content;
+    const { zone } = this.content;
     const wasmPath = join(this.runtimeDir, 'glue.wasm');
     if (!existsSync(wasmPath)) throw Error(`Missing runtime dependency: ${wasmPath}`);
     const { bootstrap, stdlibModules } = loadStdlibFromRuntime(this.runtimeDir);
@@ -572,7 +544,6 @@ export class World {
           for (const p of this.peers.values()) p.sendControl(msg);
         }
       },
-      approveProject: (id) => approved.has(id),
       playerInfo: (account) => this.peers.get(account)?.state.point,
       getPlayers: () =>
         [...this.peers.values()].map((p) => ({
