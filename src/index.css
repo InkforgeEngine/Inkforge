@@ -403,6 +403,66 @@ kbd {
 .realm [role='alert'] {
   color: #ffb6a4;
 }
+.realm .gateway-field {
+  display: grid;
+  gap: 5px;
+}
+.realm .gateway-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.realm .gateway-row select {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+.realm .gateway-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.realm .gateway-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+}
+.realm .gateway-url {
+  color: #9ba5b5;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.realm .gateway-editor,
+.realm .gateway-confirm {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 6px;
+  background: #101318cc;
+  border: 1px solid #ffffff24;
+}
+.realm .gateway-editor label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.realm .gateway-editor input {
+  width: 68%;
+}
+.realm .gateway-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.realm .gateway-editor-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .realm {
   max-height: 90dvh;
   overflow: auto;

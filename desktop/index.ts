@@ -104,6 +104,25 @@ registerMethod('gateways', async () => {
   const file = Bun.file(target);
   return (await file.exists()) ? file.text() : null;
 });
+registerMethod('gateways.save', async (payload: { text?: string }) => {
+  if (typeof payload?.text !== 'string' || payload.text.length > 256 * 1024) {
+    throw Error('Invalid gateways payload');
+  }
+  const parsed = JSON.parse(payload.text);
+  if (!Array.isArray(parsed)) throw Error('Expected gateway array');
+  const target = development
+    ? join(process.cwd(), 'public', 'gateways.json')
+    : resolveDesktopPath(
+        settingsDir,
+        loaded.settings.paths.gateways,
+        join(settingsDir, 'gateways.json'),
+      );
+  await mkdir(dirname(target), { recursive: true });
+  const temp = target + '.' + crypto.randomUUID() + '.tmp';
+  await Bun.write(temp, payload.text);
+  await rename(temp, target);
+  return { path: target };
+});
 
 const cacheDir = verifyRoot
   ? join(verifyRoot, 'cache')

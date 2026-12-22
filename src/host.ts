@@ -1,4 +1,5 @@
 import { parseGateways } from './multiplayer/gateways';
+import type { Gateway } from './multiplayer/client';
 import type { Session } from './engine/session';
 import { encode, type Zone } from './engine/world';
 import { Resources } from './resources/resolver';
@@ -85,13 +86,29 @@ export async function loadPlayerData() {
     cachePlayerData(localStorage.getItem('inkforge.playerdata.v1'));
   }
 }
+const GATEWAYS_STORAGE_KEY = 'inkforge.gateways.v1';
 export async function gatewayList() {
   const local = native ? await (await native).run('gateways') : null;
-  const data =
-    typeof local === 'string'
-      ? JSON.parse(local.replace(/^\uFEFF/, ''))
-      : await (await fetch('/gateways.json')).json();
-  return parseGateways(data);
+  let data: unknown;
+  if (typeof local === 'string') {
+    data = JSON.parse(local.replace(/^\uFEFF/, ''));
+  } else if (!native && typeof localStorage !== 'undefined') {
+    const stored = localStorage.getItem(GATEWAYS_STORAGE_KEY);
+    data = stored !== null ? JSON.parse(stored) : await (await fetch('/gateways.json')).json();
+  } else {
+    data = await (await fetch('/gateways.json')).json();
+  }
+  return parseGateways(data, { allowEmpty: true });
+}
+export async function saveGatewayList(entries: Gateway[]): Promise<Gateway[]> {
+  const validated = parseGateways(entries, { allowEmpty: true });
+  const text = JSON.stringify(validated, null, 2) + '\n';
+  if (native) {
+    await (await native).run('gateways.save', { text });
+  } else if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(GATEWAYS_STORAGE_KEY, text);
+  }
+  return validated;
 }
 export const resources = new Resources();
 export const downloads = new DownloadCache(
