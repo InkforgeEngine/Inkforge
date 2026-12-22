@@ -1,0 +1,155 @@
+name: CI & Rolling Releases
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test-release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+
+      - name: Install dependencies
+        run: |
+          bun install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          bun install --cwd Server --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Typecheck
+        run: |
+          bun run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run tests
+        run: |
+          bun test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build all targets
+        run: |
+          bun run build:all
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package release assets
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path release-assets) { Remove-Item -Recurse -Force release-assets }
+          New-Item -ItemType Directory -Path release-assets | Out-Null
+
+          Compress-Archive -Path 'build/Windows x64/*' -DestinationPath 'release-assets/Inkforge-Player-Windows-x64.zip' -Force
+          Compress-Archive -Path 'build/Studio x64/*' -DestinationPath 'release-assets/Inkforge-Studio-Windows-x64.zip' -Force
+          Compress-Archive -Path 'Server/build/*' -DestinationPath 'release-assets/Inkforge-Server-x64.zip' -Force
+
+          $hashes = Get-ChildItem 'release-assets/*.zip' | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          }
+          $hashes | Set-Content -Path 'release-assets/SHA256SUMS.txt' -Encoding UTF8
+
+          Get-ChildItem release-assets | Format-Table Name, Length -AutoSize
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: inkforge-builds-${{ github.ref_name }}
+          path: release-assets/*
+          retention-days: 14
+
+      - name: Publish rolling release
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REF -eq 'refs/heads/main') {
+            $tag = 'rolling-release'
+            $title = 'Inkforge Rolling Release (main)'
+            $branch = 'main'
+            $isPrerelease = $false
+          } else {
+            $tag = 'rolling-test'
+            $title = 'Inkforge Rolling Test (develop)'
+            $branch = 'develop'
+            $isPrerelease = $true
+          }
+
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $timestamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss UTC')
+          $logLines = git log -n 10 --pretty=format:'- %h %s'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $notes = @(
+            "Automated rolling build from ``$branch``."
+            ""
+            "- **Commit:** ``$shortSha`` (``$env:GITHUB_SHA``)"
+            "- **Built:** $timestamp"
+            ""
+            "### Assets"
+            "- ``Inkforge-Player-Windows-x64.zip`` — Desktop player"
+            "- ``Inkforge-Studio-Windows-x64.zip`` — Desktop Studio + editor"
+            "- ``Inkforge-Server-x64.zip`` — Windows & Linux gateway/server + runtime & starter assets"
+            "- ``SHA256SUMS.txt`` — SHA-256 checksums"
+            ""
+            "### Recent commits"
+            ($logLines -join "`n")
+          ) -join "`n"
+          Set-Content -Path 'release-notes.md' -Value $notes -Encoding UTF8
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git tag -f $tag $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git push --force origin "refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $assets = (Get-ChildItem 'release-assets/*' | ForEach-Object { $_.FullName })
+          $exists = $false
+          $ErrorActionPreference = 'Continue'
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+          $ErrorActionPreference = 'Stop'
+
+          if ($exists) {
+            if ($isPrerelease) {
+              gh release edit $tag --title $title --notes-file release-notes.md --prerelease
+            } else {
+              gh release edit $tag --title $title --notes-file release-notes.md '--prerelease=false' --latest
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            if ($isPrerelease) {
+              gh release create $tag @assets --title $title --notes-file release-notes.md --prerelease
+            } else {
+              gh release create $tag @assets --title $title --notes-file release-notes.md --latest
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
