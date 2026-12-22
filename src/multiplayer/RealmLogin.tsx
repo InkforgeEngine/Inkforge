@@ -171,28 +171,8 @@ export function RealmLogin({
       }}
     >
       <div className="gateway-field">
-        <label htmlFor="realm-gateway-select">Gateway</label>
-        <div className="gateway-row">
-          <select
-            id="realm-gateway-select"
-            name="gateway"
-            value={list.length ? selected : ''}
-            disabled={!list.length || busy || savingGw}
-            onChange={(e) => {
-              select(e.target.value);
-              if (mode !== 'none') cancelEditor();
-            }}
-          >
-            {list.length ? (
-              list.map((g, i) => (
-                <option key={g.url} value={i} data-url={g.url}>
-                  {g.name}
-                </option>
-              ))
-            ) : (
-              <option value="">No gateways configured</option>
-            )}
-          </select>
+        <div className="gateway-header">
+          <label htmlFor="realm-gateway-select">Gateway</label>
           <div className="gateway-actions">
             <button
               type="button"
@@ -223,6 +203,26 @@ export function RealmLogin({
             </button>
           </div>
         </div>
+        <select
+          id="realm-gateway-select"
+          name="gateway"
+          value={list.length ? selected : ''}
+          disabled={!list.length || busy || savingGw}
+          onChange={(e) => {
+            select(e.target.value);
+            if (mode !== 'none') cancelEditor();
+          }}
+        >
+          {list.length ? (
+            list.map((g, i) => (
+              <option key={g.url} value={i} data-url={g.url}>
+                {g.name}
+              </option>
+            ))
+          ) : (
+            <option value="">No gateways configured</option>
+          )}
+        </select>
         {currentGateway ? (
           <small className="gateway-url">{currentGateway.url}</small>
         ) : (
