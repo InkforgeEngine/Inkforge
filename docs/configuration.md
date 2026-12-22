@@ -2,6 +2,8 @@
 
 This guide covers application settings (`settings.yaml`), the `SettingManager`, the multi-tab Settings screen, gateway configuration (`gateways.json`), portable paths, and build/update behaviour for both the Inkforge desktop player and Studio builds.
 
+Configure [authored locations, pocket templates and hosting capacity](dimensions.md) in the gateway's `realm.json`. Studio and Player discover permitted templates from the realm.
+
 ## Desktop installation structure
 
 ```text

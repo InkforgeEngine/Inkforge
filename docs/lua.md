@@ -54,8 +54,9 @@ Each attachment evaluates its source with a fresh environment and must return a 
 | `entity:Connect(name,fn)`, `entity:EmitSignal(name,...)` | Listen or send on a specific entity |
 | `World.Find(idOrName)`, `World.Nearby(x,z,radius)` | Find an entity or list nearby enabled IDs |
 | `World.Create(name,x,y,z)`, `entity:Destroy()` | Create or remove at the next fixed boundary |
-| `World.Terrain(x,z)` | Height y, normal, slope in degrees, material ID, waterDepth, cell i and j, and chunk. Missing outside the grid |
-| `World.Zone()`, `World.Resource(key)`, `World.Transition(key)` | Read zone identity, resolve a resource ID and request travel |
+| `World.Terrain(x,z)` | Height y, normal, slope in degrees, material ID, waterDepth, cell i and j, and chunk. Missing outside the grid or without a heightfield |
+| `World.Support(x,y,z)` | Supporting floor height or `nil`. Pass the actor’s feet Y to distinguish stacked floors. |
+| `World.Zone()`, `World.Resource(key)`, `World.Transition(key)` | Read zone identity (including optional `dimension` preset), resolve a resource ID and request travel |
 | `Clock.now()`, `Clock.after(seconds,fn)`, `Clock.every(seconds,fn)`, `Clock.cancel(id)` | Simulation time and instance-owned timers |
 | `World.Log(...)`, `print(...)` | Development console |
 | `GUI.define`, `GUI.open`, `GUI.close` | Existing declarative UI bindings with viewport anchors and modal support |

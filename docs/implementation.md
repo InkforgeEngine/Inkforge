@@ -66,8 +66,8 @@ Run `bun run build:all` and `bun run smoke:multiplayer` on Windows to check the 
 
 ## Scope and limits
 
-- Walking is continuous, follows terrain and the water surface, checks slope and radius obstacles, and attempts sliding along an axis. There is no long-distance route planner. Direct pointer interaction targets a scripted model. Projects must enforce their own range and gameplay rules.
-- The heightfield cannot represent overhangs or caves. Use separate geometry. There is a single water elevation per zone. No hydrology, terrain LOD or disk paging is included.
+- Walking combines terrain and water with transformed structural surfaces, clearance tests and obstacle sliding. NPCs can search locally around obstacles. Transfer points support direct travel. Scripts remain responsible for project-specific rules.
+- [Dimensions and the world format](dimensions.md) cover empty grids, overlapping floors, dungeon geometry and restricted instances. Heightfields have one water elevation per zone and no hydrology, terrain LOD or disk paging.
 - Generation and zone bounds are finite, up to 4096 cells per axis. The format uses whole-zone containers. Imported images and full terrain buffers can consume significant memory. Large histories of regenerations are more expensive than brush deltas.
 - Local playtest runs a private project copy. Connected sessions use the [authoritative zone runtime](../Server/README.md). Editor capabilities remain local policy. Only reviewed scripts should run with project privileges.
 - The bundled example and authoring UI target desktop mouse and keyboard. Browser preview works with WebGL 2. No mobile control scheme or non-Windows desktop packages were tested.

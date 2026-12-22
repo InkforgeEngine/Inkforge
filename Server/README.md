@@ -2,6 +2,8 @@
 
 This document is the complete operator and configuration reference for running, configuring, maintaining, and extending an Inkforge multiplayer realm.
 
+See [Dimensions](../docs/dimensions.md) for authored spaces, templates, access, dynamic host allocation and recovery.
+
 ## Installation structure
 
 `Server/build/` holds both Windows and Linux x64 executables together, sharing a single set of runtime dependencies, configuration files, worlds, assets, and persistent data.
@@ -492,7 +494,7 @@ A running gateway polls `access_versions` every second and pushes permission cha
 | --- | --- |
 | `player` | `account.login`, `account.read`, `server.connect`, `server.move`, `server.interact`, `server.channels`, `server.travel` |
 | `gm` | `gm.inspect`, `gm.kick` |
-| `admin` | `account.*`, `server.*`, `gm.*`, `admin.*` (includes `admin.roles.read`, `admin.access.manage`, `admin.protected`) |
+| `admin` | `account.*`, `server.*`, `gm.*`, `admin.*`, `world.*` (includes `admin.roles.read`, `admin.access.manage`, `admin.protected`) |
 
 ### Custom permissions via `access apply`
 
@@ -518,7 +520,7 @@ In-game management: open **Esc → Online → Account** for your effective permi
 | Data | Location | Scope |
 | --- | --- | --- |
 | Accounts, password hashes (Argon2id), characters (zone, position, yaw), roles, memberships, overrides, audit log | `data/accounts.sqlite` (configurable via `realm.json`'s `database`) | Realm-wide |
-| Declared Lua `ServerProperties` (keyed by zone, authoritative file SHA-256, entity, slot, property name) | `data/<world-id>/properties.sqlite` | World-scoped |
+| Declared Lua `ServerProperties` (keyed by stable world ID, entity, script slot and property name) | `data/<world-id>/properties.sqlite` | World-scoped |
 
 ### Backup
 
@@ -573,6 +575,6 @@ Net.Expose({
 - **Editing requires maintenance.** Studio collaborators can edit and save the server copy while players are out. Bring the zone online to validate and activate changes.
 - **Persistence has limits.** Character location, realm and world PlayerData, GameKeys, NPC minds and declared server properties have storage. Spawned objects, arbitrary transforms and Lua timers are transient. Surviving entity properties persist across edits.
 - **Single gateway per realm:** Gateways do not discover or federate with each other. Sharing account storage across multiple machines requires replacing the local SQLite adapter.
-- **No automatic sharding, load balancing, or live migration:** Zone-to-node placement is static in `realm.json`.
+- Geographical zones and authored Dimensions have static placement in `realm.json`. The gateway allocates player pockets on local hosts on demand. Running worlds cannot migrate between nodes.
 - **Script sandboxing:** Server zones run in separate Wasmoon VMs with `luaTimeoutMs` per-call timeouts and no GUI bindings, but there is no hard per-script memory quota or isolation against hostile Lua. Deploy only reviewed server scripts.
 - **Network transport & scale:** Reliable ordered WebSocket delivery at 20 Hz ticks (can stall under packet loss). MMO-scale concurrency and public TLS deployments have not been load-tested.

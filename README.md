@@ -4,6 +4,8 @@ Build a landscape, attach Lua to objects and test the result without closing the
 
 ![Amberwind Vale, the bundled starter zone](docs/amberwind.png)
 
+[Build a dungeon, link doors and host player-owned Dimensions](docs/dimensions.md)
+
 ## Take a first walk
 
 Open **`build/Studio x64/InkforgeEngine.exe`** to play and edit. Use **`build/Windows x64/InkforgeEngine.exe`** for the player build. Both support multiplayer. Each starts in local play and needs no server for offline use.
