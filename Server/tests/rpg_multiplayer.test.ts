@@ -278,8 +278,8 @@ test('multiplayer RPG foundation: shared library, per-actor dialogue/journal, re
     bob.remote!.character('view');
     await until(
       () =>
-        alice.remote!.sheet!.items.some((i) => i.id === 'wolf_pelt') &&
-        !bob.remote!.sheet!.items.some((i) => i.id === 'wolf_pelt'),
+        Boolean(alice.remote?.sheet?.items.some((i) => i.id === 'wolf_pelt')) &&
+        Boolean(bob.remote?.sheet && !bob.remote.sheet.items.some((i) => i.id === 'wolf_pelt')),
       'loot granted to killer only',
     );
 
@@ -294,7 +294,10 @@ test('multiplayer RPG foundation: shared library, per-actor dialogue/journal, re
     alice.remote!.travel('mill');
     await until(() => alice.active.id === 'mill' && !alice.loading, 'alice arrived at mill');
     alice.remote!.character('view');
-    await until(() => alice.remote!.sheet!.items.some((i) => i.id === 'warden_seal'), 'seal survived travel');
+    await until(
+      () => Boolean(alice.remote?.sheet?.items.some((i) => i.id === 'warden_seal')),
+      'seal survived travel',
+    );
     const miller = alice.active.entities.find((e) => e.name === 'Old Miller')!;
     await walkToward(alice, () => alice.sim!.scene.position(miller.id), 4.5, 'Old Miller');
     alice.sim!.interact(miller.id, 'talk');
@@ -311,7 +314,7 @@ test('multiplayer RPG foundation: shared library, per-actor dialogue/journal, re
 
     const aliceReauth = await account(url, 'login', 'alice', password);
     const alice2 = await connectPlayer(await enter(url, aliceReauth.session));
-    expect(alice2.remote!.sheet!.items.some((i) => i.id === 'warden_seal')).toBe(true);
+    expect(Boolean(alice2.remote?.sheet?.items.some((i) => i.id === 'warden_seal'))).toBe(true);
     alice2.requestJournalSync();
     await until(() => alice2.journal.find((j) => j.id === 'mill_road')?.state === 'complete', 'journal survived restart');
 
