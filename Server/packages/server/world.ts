@@ -585,6 +585,69 @@ export class World {
     for (const p of this.peers.values()) p.sendControl(payload);
   }
 
+  applySettings(patch: Partial<ServerSettings['server']>) {
+    this.settings = { ...this.settings, ...patch };
+  }
+
+  playerSnapshots(nodeId: string, connectedAtMap: Map<string, number>) {
+    const now = Date.now();
+    const out = [];
+    for (const p of this.peers.values()) {
+      const since = connectedAtMap.get(p.grant.account) ?? now;
+      out.push({
+        account: p.grant.account,
+        node: nodeId,
+        zone: this.content.zone.id,
+        zoneName: this.content.zone.name,
+        ready: p.ready,
+        position: { x: p.avatar.x, y: p.avatar.y, z: p.avatar.z },
+        yaw: p.avatar.yaw,
+        vitals: this.sim.getVitalsSnapshot(p.grant.account),
+        sessionDurationMs: Math.max(0, now - since),
+        roles: p.grant.access.roles,
+        protected: p.can('admin.protected'),
+      });
+    }
+    return out;
+  }
+
+  hasPlayer(account: string) {
+    return this.peers.has(account);
+  }
+
+  killPlayer(account: string, actor: string, reason?: string): boolean {
+    if (!this.peers.has(account)) return false;
+    return this.sim.killActor(account, actor, reason);
+  }
+
+  sendAdminMessage(account: string | undefined, text: string, sender: string, channel: 'system' | 'whisper' = 'system') {
+    if (account && !this.peers.has(account)) return false;
+    return this.sim.sendSystemChat(account, text, sender, channel);
+  }
+
+  teleportPlayerLocal(account: string, destination: State): boolean {
+    const p = this.peers.get(account);
+    if (!p) return false;
+    const z = this.content.zone;
+    let target = destination.point ?? z.spawns[destination.spawn ?? 'start'] ?? z.spawns.start;
+    if (!target) return false;
+    const grounded = support(z, this.sim.scene, target);
+    p.avatar.x = target.x;
+    p.avatar.z = target.z;
+    p.avatar.y = grounded ?? target.y;
+    if (Number.isFinite(destination.yaw)) p.avatar.yaw = destination.yaw!;
+    p.avatar.moving = false;
+    p.inputs = [];
+    this.spatial.put(String(p.avatar.id), { ...p.avatar });
+    this.dirty.add(p.avatar.id);
+    p.send(player(p.avatar));
+    return true;
+  }
+
+  execAdminCommand(actor: string, command: string) {
+    return this.sim.execAdminCommand(actor, command);
+  }
+
   private broadcast = (data: Packet, target?: string) => {
     if (target !== undefined) {
       this.peers.get(target)?.send(data);

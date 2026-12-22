@@ -567,6 +567,53 @@ Net.Expose({
 - `Net.Channel(name)` supports JSON-compatible events and single-response requests (`On`, `Emit`, `Request`), restricted on incoming client messages to the zone's `channels` allowlist.
 - Payloads: `BOOL`, `INT`, `FLOAT`, `STRING` (≤1,024 bytes) for RPCs; ≤8 KiB and 12 nesting levels for channel JSON; 16 KiB binary frame limit.
 
+## Realm Administration Console & Remote Server Management
+
+Authenticated accounts with any `admin.*` or `gm.*` permission can open the maximised **Realm Administration** modal from the pause menu (`Esc → Realm Administration`) or **Online → Admin** — both while in-game and outside gameplay.
+
+| Tab | Capabilities |
+|---|---|
+| **Overview** | Live KPI summary, node health, recent audit log, quick realm-wide announcement |
+| **Accounts** | Searchable, sortable, paginated table; create/edit accounts, notes, disable/enable, role assignments, permission overrides, password resets, temporary/permanent bans, session revocation, offline character moves, deletion |
+| **Players** | Realm-wide live players across all nodes with vitals, position, and session duration; kick, ban, authoritative kill (fires `game.vitals.died` via Vitals), private message (chat whisper), goto, summon, and cross-node teleport |
+| **Roles & Permissions** | Create/edit/delete roles, wildcard and exact Allow/Deny rules, live updates, effective-permission account inspector |
+| **Gateway** | Runtime metrics, live settings (registration, log level, TTLs, rate limits, timeouts), realm broadcasts, graceful shutdown |
+| **Servers** | RCON node table (managed vs remote), runtime metrics, start/stop/restart for gateway-managed nodes, remote shutdown request, live node settings, node announcements, add/edit/remove configured nodes |
+| **Worlds & Dimensions** | Unified table of zones, dimensions, and pocket dimensions (including unloaded instances); maintenance lifecycle, open in Studio, unload idle pockets, manage pocket templates |
+| **Console & Logs** | Selectable Gateway or node target, live `WS /admin/stream` log feed, severity/search filter, pause/resume, copy & export `.log`, command input with history and built-in + Lua `Admin.RegisterCommand` execution |
+| **Audit** | Searchable, filterable, paginated history of administrative actions (no passwords, hashes, or session tokens stored) |
+
+### Granular Admin & GM Permissions
+
+All `/admin/*` endpoints and `WS /admin/stream` are individually authorised server-side. Default `admin` grants `admin.*`, `gm.*`, `server.*`, `account.*`, and `world.*`. Default `gm` grants `gm.inspect`, `gm.kick`, `gm.message`, `gm.teleport`, and `gm.summon`.
+
+Fine-grained keys:
+
+- `admin.accounts.read`, `admin.accounts.create`, `admin.accounts.edit`, `admin.accounts.ban`, `admin.accounts.password`, `admin.accounts.sessions`, `admin.accounts.delete`
+- `gm.inspect`, `gm.kick`, `gm.ban`, `gm.kill`, `gm.teleport`, `gm.summon`, `gm.message`
+- `admin.gateway.read`, `admin.gateway.manage`, `admin.gateway.broadcast`, `admin.gateway.lifecycle`
+- `admin.servers.read`, `admin.servers.manage`, `admin.servers.lifecycle`, `admin.servers.announce`
+- `admin.pockets.read`, `admin.pockets.manage`
+- `admin.console.read`, `admin.console.exec`
+- `admin.audit.read`
+
+### Lua Administrative Commands
+
+Non-restricted server scripts can register game-specific RCON console commands separately from ordinary player `Chat` commands:
+
+```lua
+Admin.RegisterCommand("spawnboss", function(ctx, args, rawArgs)
+    local name = args[1] or "briar_wolf"
+    ctx.reply("Spawned " .. name)
+end, {
+    description = "Spawn a boss entity in this zone",
+    usage = "<prefab>",
+    permission = "gm.spawn",
+})
+```
+
+Commands run in the target world's authoritative simulation via `POST /admin/console` (or the **Console & Logs** tab), enforce `permission` against the caller's live permissions, and return structured output lines.
+
 ## Known limitations and unsupported functionality
 
 - **Editing requires maintenance.** Studio collaborators can edit and save the server copy while players are out. Bring the zone online to validate and activate changes.

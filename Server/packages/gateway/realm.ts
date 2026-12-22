@@ -21,6 +21,15 @@ import {
   type Logger,
   type ServerSettings,
 } from '@inkforge/shared/settings';
+import type {
+  AdminAccountDetail,
+  AdminAccountSummary,
+  AdminAuditEntry,
+  AdminBanRecord,
+  AdminPlayerEntry,
+  AdminWorldEntry,
+  PaginatedResult,
+} from '@inkforge/shared/admin';
 import {
   token,
   type Command,
@@ -31,6 +40,7 @@ import {
   type AccessUpdate,
   type NodeAction,
   type NodeActionResult,
+  type PocketTemplate,
   type WorldStatEntry,
   type ZoneConfig,
 } from '@inkforge/shared/deployment';
@@ -239,13 +249,14 @@ export class Realm {
   private settings: ServerSettings['gateway'];
   private log: Logger;
   private callNode: NodeDispatch;
-  private sessions = new Map<string, { account: string; expires: number }>();
+  readonly startedAt = Date.now();
+  readonly sessions = new Map<string, { account: string; expires: number; createdAt: number }>();
   private reservations = new Map<string, Reservation>();
   private authorTickets = new Map<string, AuthorTicket>();
   private owners = new Map<string, Owner>();
   private orphaned = new Map<string, number>();
   private occupied = new Map<string, string>();
-  private zoneConfigs = new Map<string, { nodeId: string; zone: ZoneConfig }>();
+  readonly zoneConfigs = new Map<string, { nodeId: string; zone: ZoneConfig }>();
   private worldStats = new Map<string, WorldStatEntry>();
   private activating = new Set<string>();
   private lastMilestone = new Map<string, number>();
@@ -287,7 +298,44 @@ export class Realm {
       actor TEXT,
       updated_at INTEGER NOT NULL,
       PRIMARY KEY(realm, zone)
-    );`);
+    );
+    CREATE TABLE IF NOT EXISTS account_bans(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      realm TEXT NOT NULL,
+      account TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      actor TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER,
+      revoked_at INTEGER,
+      revoked_by TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_bans_account ON account_bans(realm, account);
+    CREATE TABLE IF NOT EXISTS admin_audit(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      realm TEXT NOT NULL,
+      timestamp INTEGER NOT NULL,
+      actor TEXT NOT NULL,
+      category TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target TEXT NOT NULL,
+      reason TEXT,
+      outcome TEXT NOT NULL,
+      details TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_audit_realm_ts ON admin_audit(realm, timestamp DESC);`);
+    // Additive columns on accounts (safe when upgrading an existing database).
+    const cols = new Set(
+      this.db
+        .query<{ name: string }, []>('PRAGMA table_info(accounts)')
+        .all()
+        .map((c) => c.name),
+    );
+    if (!cols.has('created_at')) this.db.exec('ALTER TABLE accounts ADD COLUMN created_at INTEGER');
+    if (!cols.has('last_login_at')) this.db.exec('ALTER TABLE accounts ADD COLUMN last_login_at INTEGER');
+    if (!cols.has('last_seen_at')) this.db.exec('ALTER TABLE accounts ADD COLUMN last_seen_at INTEGER');
+    if (!cols.has('status')) this.db.exec("ALTER TABLE accounts ADD COLUMN status TEXT DEFAULT 'active'");
+    if (!cols.has('note')) this.db.exec('ALTER TABLE accounts ADD COLUMN note TEXT');
     this.access = new AccessStore(this.db, config.realm);
     this.revision = this.access.revision;
     this.pockets = new Pockets(this.db, config, options.dataDir ?? '.', options.worldsDir ?? '.');
@@ -464,27 +512,46 @@ export class Realm {
         memoryCost: 65536,
         timeCost: 3,
       });
-      check(this.db.run('INSERT OR IGNORE INTO accounts VALUES (?,?)', [account, hash]).changes === 1);
+      const now = Date.now();
+      check(
+        this.db.run(
+          "INSERT OR IGNORE INTO accounts(name, hash, created_at, last_login_at, last_seen_at, status) VALUES (?,?,?,?,?,'active')",
+          [account, hash, now, now, now],
+        ).changes === 1,
+      );
     } else {
       const record = this.db
-        .query<{ hash: string }, [string]>('SELECT hash FROM accounts WHERE name=?')
+        .query<{ hash: string; status?: string }, [string]>('SELECT hash, status FROM accounts WHERE name=?')
         .get(account);
       check(record && (await Bun.password.verify(password, record.hash)));
+      check(record.status !== 'disabled', 'Account disabled');
+      const now = Date.now();
+      this.db.run('UPDATE accounts SET last_login_at=?, last_seen_at=? WHERE name=?', [now, now, account]);
+    }
+    const ban = this.activeBan(account);
+    if (ban) {
+      const exp = ban.expiresAt ? ` until ${new Date(ban.expiresAt).toISOString()}` : ' (permanent)';
+      throw Error(`Account banned${exp}: ${ban.reason}`);
     }
     const access = this.access.resolve(account);
     check(can(access, 'account.login'));
     const session = token();
+    const now = Date.now();
     this.sessions.set(session, {
       account,
-      expires: Date.now() + this.settings.sessionTTLSeconds * 1000,
+      createdAt: now,
+      expires: now + this.settings.sessionTTLSeconds * 1000,
     });
     return { session, account, ...(can(access, 'account.read') ? access : {}) };
   }
 
-  private authenticated(session: string) {
+  authenticated(session: string) {
     const auth = this.sessions.get(session);
     check(auth && auth.expires > Date.now(), 'Session expired');
     const { account } = auth;
+    check(!this.activeBan(account), 'Account banned');
+    const accRow = this.db.query<{ status?: string }, [string]>('SELECT status FROM accounts WHERE name=?').get(account);
+    check(accRow && accRow.status !== 'disabled', 'Account disabled');
     const access = this.access.resolve(account);
     check(can(access, 'account.login'), 'Access denied');
     return { account, access };
@@ -724,15 +791,21 @@ export class Realm {
             const target = accountName(command.account);
             check(!can(this.access.resolve(target), 'admin.protected'), 'Access denied');
             this.revoke(target, true);
-            console.info('Kick', account, target);
+            this.audit(account, 'players', 'kick', target, undefined, 'ok');
+            this.log.info('Kick', account, target);
             return { account: target };
           }
           case 'roles':
             requirePermission('admin.roles.read');
             return this.access.roles();
-          default:
+          default: {
             requirePermission('admin.access.manage');
-            return this.access.edit(account, command);
+            const edited = this.access.edit(account, command);
+            const target =
+              'account' in command ? command.account : 'role' in command ? command.role : 'roles';
+            this.audit(account, 'access', command.op, target, undefined, 'ok', edited.change as Record<string, unknown>);
+            return edited;
+          }
         }
       })
       .immediate();
@@ -972,6 +1045,7 @@ export class Realm {
       check(r && r.node === node && r.expires > Date.now() && this.occupied.get(r.account) === c.ticket);
       const { account, state } = r,
         lease = token();
+      check(!this.activeBan(account), 'Account banned');
       const access = this.access.resolve(account);
       check(can(access, 'account.login') && can(access, 'server.connect'));
       const lc = this.getLifecycle(state.zone);
@@ -981,8 +1055,10 @@ export class Realm {
       this.reservations.delete(c.ticket);
       this.occupied.set(account, lease);
       this.owners.set(lease, { account, node, zone: state.zone, grants: JSON.stringify(access) });
+      this.db.run('UPDATE accounts SET last_seen_at=? WHERE name=?', [Date.now(), account]);
       return { lease, account, state, access, playerData: this.loadPlayerData(account) };
     }
+    if (c.op === 'nodeMetrics' || c.op === 'nodeLog') return true;
     const owner = this.owners.get(c.lease);
     check(
       owner &&
@@ -990,7 +1066,7 @@ export class Realm {
         c.state.zone === owner.zone &&
         this.occupied.get(owner.account) === c.lease,
     );
-    check(c.op === 'save' || c.op === 'release' || c.op === 'transfer');
+    check(c.op === 'save' || c.op === 'release' || c.op === 'transfer' || c.op === 'adminTransfer');
     const { account } = owner;
     if (c.op === 'transfer') {
       const access = this.access.resolve(account);
@@ -1002,10 +1078,16 @@ export class Realm {
       );
       const destLc = this.getLifecycle(c.destination!.zone);
       check(destLc.state !== 'maintenance', 'Destination world is currently in maintenance');
+    } else if (c.op === 'adminTransfer') {
+      const destLc = this.getLifecycle(c.destination!.zone);
+      check(destLc.state !== 'maintenance', 'Destination world is currently in maintenance');
     }
     this.commit(account, c.state, c.playerData);
     if (c.op === 'save') return true;
-    const route = c.op === 'transfer' ? this.reserve(account, c.destination!) : undefined;
+    const route =
+      c.op === 'transfer' || c.op === 'adminTransfer'
+        ? this.reserve(account, c.destination!)
+        : undefined;
     this.owners.delete(c.lease);
     if (!route) this.occupied.delete(account);
     return route ?? true;
@@ -1082,6 +1164,643 @@ export class Realm {
         this.drop(n);
         n.terminate();
       }
+  }
+
+  audit(
+    actor: string,
+    category: string,
+    action: string,
+    target: string,
+    reason?: string,
+    outcome: 'ok' | 'denied' | 'error' = 'ok',
+    details?: Record<string, unknown>,
+  ) {
+    try {
+      this.db.run(
+        'INSERT INTO admin_audit(realm, timestamp, actor, category, action, target, reason, outcome, details) VALUES (?,?,?,?,?,?,?,?,?)',
+        [
+          this.config.realm,
+          Date.now(),
+          actor,
+          category,
+          action,
+          target,
+          reason ?? null,
+          outcome,
+          details ? JSON.stringify(details) : null,
+        ],
+      );
+    } catch {
+      // Never break operations if audit write fails
+    }
+  }
+
+  listAudit(query: {
+    search?: string;
+    category?: string;
+    actor?: string;
+    outcome?: string;
+    page?: number;
+    pageSize?: number;
+  }): PaginatedResult<AdminAuditEntry> {
+    const where: string[] = ['realm=?'];
+    const params: (string | number)[] = [this.config.realm];
+    if (query.category) {
+      where.push('category=?');
+      params.push(query.category);
+    }
+    if (query.actor) {
+      where.push('lower(actor)=lower(?)');
+      params.push(query.actor);
+    }
+    if (query.outcome) {
+      where.push('outcome=?');
+      params.push(query.outcome);
+    }
+    if (query.search?.trim()) {
+      where.push('(actor LIKE ? OR action LIKE ? OR target LIKE ? OR COALESCE(reason,\'\') LIKE ?)');
+      const pat = `%${query.search.trim()}%`;
+      params.push(pat, pat, pat, pat);
+    }
+    const whereSql = where.join(' AND ');
+    const page = Math.max(1, Math.floor(query.page ?? 1));
+    const pageSize = Math.max(1, Math.min(200, Math.floor(query.pageSize ?? 50)));
+    const total = this.db
+      .query<{ n: number }, (string | number)[]>(`SELECT count(*) AS n FROM admin_audit WHERE ${whereSql}`)
+      .get(...params)!.n;
+    const rows = this.db
+      .query<
+        {
+          id: number;
+          timestamp: number;
+          actor: string;
+          category: string;
+          action: string;
+          target: string;
+          reason: string | null;
+          outcome: 'ok' | 'denied' | 'error';
+          details: string | null;
+        },
+        (string | number)[]
+      >(
+        `SELECT id, timestamp, actor, category, action, target, reason, outcome, details
+         FROM admin_audit WHERE ${whereSql} ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?`,
+      )
+      .all(...params, pageSize, (page - 1) * pageSize);
+    return {
+      items: rows.map((r) => ({
+        id: r.id,
+        timestamp: r.timestamp,
+        actor: r.actor,
+        category: r.category,
+        action: r.action,
+        target: r.target,
+        ...(r.reason ? { reason: r.reason } : {}),
+        outcome: r.outcome,
+        ...(r.details ? { details: JSON.parse(r.details) } : {}),
+      })),
+      total,
+      page,
+      pageSize,
+    };
+  }
+
+  private mapBan(row: {
+    id: number;
+    account: string;
+    reason: string;
+    actor: string;
+    created_at: number;
+    expires_at: number | null;
+    revoked_at: number | null;
+    revoked_by: string | null;
+  }): AdminBanRecord {
+    const now = Date.now();
+    const active = row.revoked_at === null && (row.expires_at === null || row.expires_at > now);
+    return {
+      id: row.id,
+      account: row.account,
+      reason: row.reason,
+      actor: row.actor,
+      createdAt: row.created_at,
+      ...(row.expires_at !== null ? { expiresAt: row.expires_at } : {}),
+      ...(row.revoked_at !== null ? { revokedAt: row.revoked_at } : {}),
+      ...(row.revoked_by !== null ? { revokedBy: row.revoked_by } : {}),
+      active,
+    };
+  }
+
+  activeBan(account: string): AdminBanRecord | undefined {
+    const now = Date.now();
+    const row = this.db
+      .query<
+        {
+          id: number;
+          account: string;
+          reason: string;
+          actor: string;
+          created_at: number;
+          expires_at: number | null;
+          revoked_at: number | null;
+          revoked_by: string | null;
+        },
+        [string, string, number]
+      >(
+        `SELECT id, account, reason, actor, created_at, expires_at, revoked_at, revoked_by
+         FROM account_bans
+         WHERE realm=? AND account=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(this.config.realm, account.toLowerCase(), now);
+    return row ? this.mapBan(row) : undefined;
+  }
+
+  get activeBanCount(): number {
+    return this.db
+      .query<{ n: number }, [string, number]>(
+        `SELECT count(DISTINCT account) AS n FROM account_bans
+         WHERE realm=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
+      )
+      .get(this.config.realm, Date.now())!.n;
+  }
+
+  get totalAccountCount(): number {
+    return this.db.query<{ n: number }, []>('SELECT count(*) AS n FROM accounts').get()!.n;
+  }
+
+  get onlinePlayerCount(): number {
+    return this.owners.size;
+  }
+
+  getActiveZone(account: string): string | undefined {
+    const lease = this.occupied.get(account.toLowerCase());
+    return lease ? this.owners.get(lease)?.zone : undefined;
+  }
+
+  listAccounts(query: {
+    search?: string;
+    status?: string;
+    role?: string;
+    sort?: string;
+    dir?: 'asc' | 'desc';
+    page?: number;
+    pageSize?: number;
+  }): PaginatedResult<AdminAccountSummary> {
+    const rows = this.db
+      .query<
+        {
+          name: string;
+          created_at: number | null;
+          last_login_at: number | null;
+          last_seen_at: number | null;
+          status: string | null;
+          note: string | null;
+        },
+        []
+      >('SELECT name, created_at, last_login_at, last_seen_at, status, note FROM accounts ORDER BY name')
+      .all();
+
+    const sessionCounts = new Map<string, number>();
+    const now = Date.now();
+    for (const s of this.sessions.values()) {
+      if (s.expires > now) sessionCounts.set(s.account, (sessionCounts.get(s.account) ?? 0) + 1);
+    }
+
+    const needle = (query.search ?? '').trim().toLowerCase();
+    let list: AdminAccountSummary[] = [];
+    for (const r of rows) {
+      const access = this.access.resolve(r.name);
+      const ban = this.activeBan(r.name);
+      const zone = this.getActiveZone(r.name);
+      const summary: AdminAccountSummary = {
+        name: r.name,
+        status: ban ? 'banned' : r.status || 'active',
+        ...(r.note ? { note: r.note } : {}),
+        roles: access.roles,
+        ...(r.created_at ? { createdAt: r.created_at } : {}),
+        ...(r.last_login_at ? { lastLoginAt: r.last_login_at } : {}),
+        ...(r.last_seen_at ? { lastSeenAt: r.last_seen_at } : {}),
+        activeSessions: sessionCounts.get(r.name) ?? 0,
+        online: Boolean(zone),
+        ...(zone ? { zone } : {}),
+        banned: Boolean(ban),
+        ...(ban?.expiresAt ? { banExpiresAt: ban.expiresAt } : {}),
+        ...(ban?.reason ? { banReason: ban.reason } : {}),
+        protected: can(access, 'admin.protected'),
+      };
+      if (needle && !summary.name.includes(needle) && !summary.roles.some((x) => x.includes(needle))) continue;
+      if (query.status && query.status !== 'all') {
+        if (query.status === 'online' && !summary.online) continue;
+        if (query.status === 'banned' && !summary.banned) continue;
+        if (query.status === 'disabled' && summary.status !== 'disabled') continue;
+        if (query.status === 'active' && (summary.banned || summary.status === 'disabled')) continue;
+      }
+      if (query.role && query.role !== 'all' && !summary.roles.includes(query.role)) continue;
+      list.push(summary);
+    }
+
+    const dir = query.dir === 'desc' ? -1 : 1;
+    switch (query.sort) {
+      case 'lastLoginAt':
+        list.sort((a, b) => ((a.lastLoginAt ?? 0) - (b.lastLoginAt ?? 0)) * dir);
+        break;
+      case 'createdAt':
+        list.sort((a, b) => ((a.createdAt ?? 0) - (b.createdAt ?? 0)) * dir);
+        break;
+      case 'status':
+        list.sort((a, b) => a.status.localeCompare(b.status) * dir);
+        break;
+      case 'online':
+        list.sort((a, b) => (Number(a.online) - Number(b.online)) * dir);
+        break;
+      default:
+        list.sort((a, b) => a.name.localeCompare(b.name) * dir);
+        break;
+    }
+
+    const page = Math.max(1, Math.floor(query.page ?? 1));
+    const pageSize = Math.max(1, Math.min(200, Math.floor(query.pageSize ?? 25)));
+    const total = list.length;
+    const start = (page - 1) * pageSize;
+    return { items: list.slice(start, start + pageSize), total, page, pageSize };
+  }
+
+  getAccountDetail(input: string): AdminAccountDetail {
+    const name = accountName(input);
+    const row = this.db
+      .query<
+        {
+          name: string;
+          created_at: number | null;
+          last_login_at: number | null;
+          last_seen_at: number | null;
+          status: string | null;
+          note: string | null;
+        },
+        [string]
+      >('SELECT name, created_at, last_login_at, last_seen_at, status, note FROM accounts WHERE name=?')
+      .get(name);
+    check(row, 'Unknown account');
+    const access = this.access.resolve(name);
+    const now = Date.now();
+    const sessions = [...this.sessions.entries()]
+      .filter(([, s]) => s.account === name && s.expires > now)
+      .map(([id, s]) => ({ id: id.slice(0, 8) + '…', expiresAt: s.expires }));
+    const banRows = this.db
+      .query<
+        {
+          id: number;
+          account: string;
+          reason: string;
+          actor: string;
+          created_at: number;
+          expires_at: number | null;
+          revoked_at: number | null;
+          revoked_by: string | null;
+        },
+        [string, string]
+      >('SELECT id, account, reason, actor, created_at, expires_at, revoked_at, revoked_by FROM account_bans WHERE realm=? AND account=? ORDER BY created_at DESC LIMIT 25')
+      .all(this.config.realm, name);
+    const bans = banRows.map((b) => this.mapBan(b));
+    const active = bans.find((b) => b.active);
+    const zone = this.getActiveZone(name);
+    const charRow = this.db
+      .query<{ state: string }, [string, string]>('SELECT state FROM characters WHERE realm=? AND account=?')
+      .get(this.config.realm, name);
+    let pocketCount = 0;
+    for (const p of this.pockets.entries.values()) {
+      if (p.space?.owner === name) pocketCount++;
+    }
+    return {
+      name,
+      status: active ? 'banned' : row.status || 'active',
+      ...(row.note ? { note: row.note } : {}),
+      roles: access.roles,
+      ...(row.created_at ? { createdAt: row.created_at } : {}),
+      ...(row.last_login_at ? { lastLoginAt: row.last_login_at } : {}),
+      ...(row.last_seen_at ? { lastSeenAt: row.last_seen_at } : {}),
+      activeSessions: sessions.length,
+      online: Boolean(zone),
+      ...(zone ? { zone } : {}),
+      banned: Boolean(active),
+      ...(active?.expiresAt ? { banExpiresAt: active.expiresAt } : {}),
+      ...(active?.reason ? { banReason: active.reason } : {}),
+      protected: can(access, 'admin.protected'),
+      access,
+      ...(charRow ? { character: JSON.parse(charRow.state) } : {}),
+      sessions,
+      bans,
+      pocketCount,
+    };
+  }
+
+  async createAccountAdmin(
+    actor: string,
+    input: { name: string; password: string; roles?: string[]; note?: string; status?: 'active' | 'disabled' },
+  ) {
+    const name = accountName(input.name);
+    check(name !== 'server', 'Reserved account name');
+    check(typeof input.password === 'string' && input.password.length >= 10 && input.password.length <= 128, 'Password must be 10–128 characters');
+    const hash = await Bun.password.hash(input.password, { algorithm: 'argon2id', memoryCost: 65536, timeCost: 3 });
+    const now = Date.now();
+    const status = input.status === 'disabled' ? 'disabled' : 'active';
+    check(
+      this.db.run(
+        'INSERT OR IGNORE INTO accounts(name, hash, created_at, status, note) VALUES (?,?,?,?,?)',
+        [name, hash, now, status, input.note?.trim() || null],
+      ).changes === 1,
+      'Account already exists',
+    );
+    for (const role of input.roles ?? []) {
+      if (role && role !== 'player') this.access.edit(actor, { op: 'add', account: name, role });
+    }
+    this.audit(actor, 'accounts', 'create', name, undefined, 'ok', { roles: input.roles ?? [], status });
+    this.refreshAccess();
+    return this.getAccountDetail(name);
+  }
+
+  editAccountAdmin(actor: string, targetInput: string, patch: { status?: 'active' | 'disabled'; note?: string }) {
+    const name = accountName(targetInput);
+    check(this.db.query('SELECT 1 FROM accounts WHERE name=?').get(name), 'Unknown account');
+    if (patch.status === 'disabled') {
+      check(!can(this.access.resolve(name), 'admin.protected'), 'Account is protected');
+    }
+    if (patch.status !== undefined) {
+      check(patch.status === 'active' || patch.status === 'disabled', 'Invalid status');
+      this.db.run('UPDATE accounts SET status=? WHERE name=?', [patch.status, name]);
+      if (patch.status === 'disabled') this.revoke(name, true);
+    }
+    if (patch.note !== undefined) {
+      this.db.run('UPDATE accounts SET note=? WHERE name=?', [patch.note.trim().slice(0, 500) || null, name]);
+    }
+    this.audit(actor, 'accounts', 'edit', name, undefined, 'ok', {
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.note !== undefined ? { noteUpdated: true } : {}),
+    });
+    return this.getAccountDetail(name);
+  }
+
+  async resetPasswordAdmin(actor: string, targetInput: string, newPassword: string, revokeSessions = true) {
+    const name = accountName(targetInput);
+    check(this.db.query('SELECT 1 FROM accounts WHERE name=?').get(name), 'Unknown account');
+    check(typeof newPassword === 'string' && newPassword.length >= 10 && newPassword.length <= 128, 'Password must be 10–128 characters');
+    const hash = await Bun.password.hash(newPassword, { algorithm: 'argon2id', memoryCost: 65536, timeCost: 3 });
+    this.db.run('UPDATE accounts SET hash=? WHERE name=?', [hash, name]);
+    if (revokeSessions) this.revoke(name, true);
+    this.audit(actor, 'accounts', 'password_reset', name, undefined, 'ok', { revokeSessions });
+    return { ok: true, account: name };
+  }
+
+  banAccount(actor: string, targetInput: string, reason: string, durationSeconds?: number) {
+    const name = accountName(targetInput);
+    check(this.db.query('SELECT 1 FROM accounts WHERE name=?').get(name), 'Unknown account');
+    check(!can(this.access.resolve(name), 'admin.protected'), 'Account is protected');
+    const cleanReason = String(reason ?? '').trim().slice(0, 300) || 'Banned by administrator';
+    const now = Date.now();
+    const expiresAt =
+      durationSeconds && Number.isFinite(durationSeconds) && durationSeconds > 0
+        ? now + Math.round(durationSeconds) * 1000
+        : null;
+    this.db.run(
+      'INSERT INTO account_bans(realm, account, reason, actor, created_at, expires_at) VALUES (?,?,?,?,?,?)',
+      [this.config.realm, name, cleanReason, actor, now, expiresAt],
+    );
+    this.revoke(name, true);
+    this.audit(actor, 'accounts', 'ban', name, cleanReason, 'ok', { durationSeconds: durationSeconds ?? null, expiresAt });
+    return this.getAccountDetail(name);
+  }
+
+  unbanAccount(actor: string, targetInput: string, reason?: string) {
+    const name = accountName(targetInput);
+    const now = Date.now();
+    const changes = this.db.run(
+      'UPDATE account_bans SET revoked_at=?, revoked_by=? WHERE realm=? AND account=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)',
+      [now, actor, this.config.realm, name, now],
+    ).changes;
+    this.audit(actor, 'accounts', 'unban', name, reason, 'ok', { lifted: changes });
+    return this.getAccountDetail(name);
+  }
+
+  revokeAccountSessions(actor: string, targetInput: string) {
+    const name = accountName(targetInput);
+    let count = 0;
+    for (const [k, s] of this.sessions) {
+      if (s.account === name) {
+        this.sessions.delete(k);
+        count++;
+      }
+    }
+    this.revoke(name, false);
+    this.audit(actor, 'accounts', 'revoke_sessions', name, undefined, 'ok', { revoked: count });
+    return { ok: true, revoked: count };
+  }
+
+  deleteAccountAdmin(actor: string, targetInput: string) {
+    const name = accountName(targetInput);
+    check(this.db.query('SELECT 1 FROM accounts WHERE name=?').get(name), 'Unknown account');
+    check(!can(this.access.resolve(name), 'admin.protected'), 'Account is protected');
+    this.revoke(name, true);
+    this.db.transaction(() => {
+      this.db.run('DELETE FROM memberships WHERE realm=? AND account=?', [this.config.realm, name]);
+      this.db.run('DELETE FROM account_permissions WHERE realm=? AND account=?', [this.config.realm, name]);
+      this.db.run('DELETE FROM characters WHERE realm=? AND account=?', [this.config.realm, name]);
+      this.db.run('DELETE FROM player_data WHERE realm=? AND actor_key=?', [this.config.realm, name]);
+      this.db.run('DELETE FROM account_bans WHERE realm=? AND account=?', [this.config.realm, name]);
+      this.db.run('DELETE FROM accounts WHERE name=?', [name]);
+    })();
+    this.audit(actor, 'accounts', 'delete', name, undefined, 'ok');
+    return { ok: true, account: name };
+  }
+
+  moveOfflineCharacter(actor: string, targetInput: string, state: State) {
+    const name = accountName(targetInput);
+    check(!this.occupied.has(name), 'Player is currently online; use live teleport instead');
+    check(this.zoneConfigs.has(state.zone), 'Unknown destination zone');
+    this.commit(name, state);
+    this.audit(actor, 'players', 'move_offline', name, undefined, 'ok', { destination: state });
+    return { ok: true, state };
+  }
+
+  async listPlayersAdmin(): Promise<AdminPlayerEntry[]> {
+    const results = await Promise.all(
+      [...this.nodes.values()]
+        .filter((n) => n.data.ready)
+        .map(async (n) => {
+          try {
+            const res = await this.callNode(n, { op: 'adminPlayers' });
+            return res.ok && Array.isArray(res.data) ? (res.data as AdminPlayerEntry[]) : [];
+          } catch {
+            return [];
+          }
+        }),
+    );
+    return results.flat().sort((a, b) => a.account.localeCompare(b.account));
+  }
+
+  async kickPlayerAdmin(actor: string, targetInput: string, reason = 'Kicked by administrator') {
+    const target = accountName(targetInput);
+    check(!can(this.access.resolve(target), 'admin.protected'), 'Account is protected');
+    const lease = this.occupied.get(target);
+    const owner = lease ? this.owners.get(lease) : undefined;
+    if (owner?.node.data.ready) {
+      await this.callNode(owner.node, { op: 'adminKick', account: target, reason }).catch(() => {});
+    }
+    this.revoke(target, true);
+    this.audit(actor, 'players', 'kick', target, reason, 'ok');
+    return { ok: true, account: target };
+  }
+
+  async killPlayerAdmin(actor: string, targetInput: string, reason?: string) {
+    const target = accountName(targetInput);
+    const lease = this.occupied.get(target);
+    const owner = lease ? this.owners.get(lease) : undefined;
+    check(owner?.node.data.ready, 'Player is not currently online');
+    const res = await this.callNode(owner.node, { op: 'adminKill', account: target, actor, reason });
+    check(res.ok, res.error ?? 'Kill failed');
+    this.audit(actor, 'players', 'kill', target, reason, 'ok');
+    return { ok: true };
+  }
+
+  async messagePlayerAdmin(actor: string, targetInput: string, text: string) {
+    const target = accountName(targetInput);
+    const lease = this.occupied.get(target);
+    const owner = lease ? this.owners.get(lease) : undefined;
+    check(owner?.node.data.ready, 'Player is not currently online');
+    const res = await this.callNode(owner.node, {
+      op: 'adminMessage',
+      account: target,
+      text,
+      sender: actor,
+      channel: 'whisper',
+    });
+    check(res.ok, res.error ?? 'Message failed');
+    this.audit(actor, 'players', 'message', target, undefined, 'ok', { length: text.length });
+    return { ok: true };
+  }
+
+  async broadcastRealm(actor: string, text: string, nodeId?: string) {
+    const clean = String(text ?? '').trim().slice(0, 300);
+    check(clean, 'Message cannot be empty');
+    const targets = nodeId
+      ? [this.nodes.get(nodeId)].filter((n): n is NodeLink => !!n?.data.ready)
+      : [...this.nodes.values()].filter((n) => n.data.ready);
+    await Promise.all(
+      targets.map((n) =>
+        this.callNode(n, { op: 'adminMessage', text: clean, sender: actor, channel: 'system' }).catch(() => {}),
+      ),
+    );
+    this.audit(actor, nodeId ? 'servers' : 'gateway', 'broadcast', nodeId ?? this.config.realm, clean, 'ok', {
+      nodes: targets.length,
+    });
+    return { ok: true, nodes: targets.length };
+  }
+
+  async teleportPlayerAdmin(actor: string, targetInput: string, destination: State) {
+    const target = accountName(targetInput);
+    check(this.zoneConfigs.has(destination.zone), 'Unknown destination zone');
+    const destLc = this.getLifecycle(destination.zone);
+    check(destLc.state !== 'maintenance', 'Destination world is currently in maintenance');
+    if (this.pockets.entries.has(destination.zone)) await this.ensure(destination.zone);
+    const lease = this.occupied.get(target);
+    const owner = lease ? this.owners.get(lease) : undefined;
+    if (!owner?.node.data.ready) {
+      return this.moveOfflineCharacter(actor, target, destination);
+    }
+    const res = await this.callNode(owner.node, { op: 'adminTeleport', account: target, destination });
+    check(res.ok, res.error ?? 'Teleport failed');
+    this.audit(actor, 'players', 'teleport', target, undefined, 'ok', { destination });
+    return { ok: true };
+  }
+
+  async summonPlayerAdmin(actor: string, targetInput: string) {
+    const target = accountName(targetInput);
+    check(target !== actor, 'Cannot summon yourself');
+    const players = await this.listPlayersAdmin();
+    const me = players.find((p) => p.account === actor);
+    check(me, 'You must be connected to a world to summon a player');
+    return this.teleportPlayerAdmin(actor, target, {
+      zone: me.zone,
+      point: { x: me.position.x + 1.5, y: me.position.y, z: me.position.z },
+      yaw: me.yaw,
+    });
+  }
+
+  async gotoPlayerAdmin(actor: string, targetInput: string) {
+    const target = accountName(targetInput);
+    check(target !== actor, 'Cannot teleport to yourself');
+    const players = await this.listPlayersAdmin();
+    const dest = players.find((p) => p.account === target);
+    check(dest, 'Target player is not currently online');
+    return this.teleportPlayerAdmin(actor, actor, {
+      zone: dest.zone,
+      point: { x: dest.position.x + 1.5, y: dest.position.y, z: dest.position.z },
+      yaw: dest.yaw,
+    });
+  }
+
+  listAllWorldsAdmin(actor: string, access: Access): AdminWorldEntry[] {
+    const out: AdminWorldEntry[] = [];
+    for (const [id, meta] of this.zoneConfigs) {
+      const lc = this.getLifecycle(id);
+      const stats = this.worldStats.get(id) ?? { players: 0, editors: 0, dirty: false };
+      const sp = meta.zone.space;
+      const isPocket = Boolean(sp?.pocket);
+      out.push({
+        id,
+        name: sp?.pocket?.name ?? id,
+        kind: isPocket ? 'pocket' : sp ? 'dimension' : 'zone',
+        node: meta.nodeId,
+        file: meta.zone.file,
+        state: lc.state,
+        loaded: this.zones.has(id),
+        revision: lc.revision,
+        ...(lc.authoredHash ? { authoredHash: lc.authoredHash } : {}),
+        ...(lc.endsAt ? { endsAt: lc.endsAt } : {}),
+        ...(lc.reason ? { reason: lc.reason } : {}),
+        players: stats.players,
+        editors: stats.editors,
+        dirty: stats.dirty,
+        permissions: worldPermissions(access, actor, id, sp),
+        ...(sp?.owner ? { owner: sp.owner } : {}),
+        ...(sp?.collaborators ? { collaborators: sp.collaborators } : {}),
+        ...(sp?.pocket?.template ? { template: sp.pocket.template } : {}),
+        ...(sp?.pocket?.collective ? { collective: sp.pocket.collective } : {}),
+        ...(sp?.limits ? { limits: sp.limits } : {}),
+      });
+    }
+    return out.sort((a, b) => a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
+  }
+
+  async unloadPocketAdmin(actor: string, zoneId: string) {
+    check(this.pockets.entries.has(zoneId), 'Not a pocket dimension');
+    const node = this.mounted.get(zoneId);
+    check(node?.data.ready, 'Pocket is not currently loaded');
+    const res = await this.callNode(node, { op: 'unmountPocket', zone: zoneId });
+    check(res.ok, res.error ?? 'Pocket is busy (players, editors, or unsaved edits)');
+    this.mounted.delete(zoneId);
+    this.zones.delete(zoneId);
+    this.worldStats.delete(zoneId);
+    this.touched.delete(zoneId);
+    this.zoneConfigs.get(zoneId)!.nodeId = '';
+    this.audit(actor, 'pockets', 'unload', zoneId, undefined, 'ok');
+    return { ok: true };
+  }
+
+  getPocketCapacitySummary() {
+    let capacity = 0;
+    let loaded = this.mounted.size;
+    for (const n of this.nodes.values()) {
+      if (n.data.ready && !n.data.config.remoteKeyEnv) {
+        capacity += n.data.config.pocketHost?.capacity ?? 0;
+      }
+    }
+    return { total: this.pockets.entries.size, loaded, capacity };
+  }
+
+  setRegistration(actor: string, enabled: boolean) {
+    this.config.registration = Boolean(enabled);
+    this.audit(actor, 'gateway', 'registration', this.config.realm, undefined, 'ok', { enabled: this.config.registration });
+    return this.config.registration;
   }
 
   close() {

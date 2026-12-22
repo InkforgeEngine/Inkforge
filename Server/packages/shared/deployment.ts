@@ -2,6 +2,8 @@ import type { Point } from '../../../src/engine/terrain';
 import type { Route } from './protocol';
 import type { Access, WorldPermissionSet, WorldSpaceConfig } from './permissions';
 import type { WorldStatus } from './protocol';
+import type { LogEntry, NodeRuntimeMetrics } from './admin';
+import type { LogLevel, ServerSettings } from './settings';
 export type ZoneConfig = {
   id: string;
   file: string;
@@ -69,14 +71,16 @@ export type Command =
   | { op: 'claim'; ticket: string }
   | { op: 'claimAuthor'; ticket: string }
   | {
-      op: 'save' | 'release' | 'transfer';
+      op: 'save' | 'release' | 'transfer' | 'adminTransfer';
       lease: string;
       state: State;
       destination?: State;
       playerData?: Record<string, unknown>;
     }
   | { op: 'worldSaved'; zone: string; revision: number; authoredHash: string }
-  | { op: 'worldStats'; stats: Record<string, WorldStatEntry> };
+  | { op: 'worldStats'; stats: Record<string, WorldStatEntry> }
+  | { op: 'nodeMetrics'; metrics: NodeRuntimeMetrics }
+  | { op: 'nodeLog'; entries: LogEntry[] };
 export type NodeAction =
   | {
       op: 'mountPocket';
@@ -106,13 +110,30 @@ export type NodeAction =
       zone: string;
       permissions: WorldPermissionSet | null;
       access?: Access;
-    };
+    }
+  | { op: 'adminPlayers' }
+  | { op: 'adminKick'; account: string; reason: string }
+  | { op: 'adminKill'; account: string; actor: string; reason?: string }
+  | {
+      op: 'adminMessage';
+      account?: string;
+      text: string;
+      sender: string;
+      channel?: 'system' | 'whisper';
+    }
+  | { op: 'adminTeleport'; account: string; destination: State }
+  | { op: 'adminLogs'; sinceSeq?: number; limit?: number; level?: LogLevel }
+  | { op: 'adminConsole'; actor: string; command: string; access: Access }
+  | { op: 'adminMetrics' }
+  | { op: 'adminSettings'; patch: Partial<ServerSettings['server']> & { logLevel?: LogLevel } }
+  | { op: 'adminShutdown'; reason: string };
 export type NodeActionResult = {
   ok?: boolean;
   revision?: number;
   authoredHash?: string;
   diagnostics?: string[];
   error?: string;
+  data?: unknown;
 };
 export type Result = Grant | AuthorGrant | Route | true;
 export const token = () => crypto.randomUUID() + crypto.randomUUID();

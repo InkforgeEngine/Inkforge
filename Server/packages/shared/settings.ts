@@ -308,30 +308,93 @@ export function stringifyServerSettings(settings: ServerSettings = DEFAULT_SERVE
   );
 }
 
+export type LogRecord = {
+  seq: number;
+  timestamp: number;
+  level: LogLevel;
+  source: string;
+  message: string;
+};
+
 export type Logger = {
   debug: (...args: unknown[]) => void;
   info: (...args: unknown[]) => void;
   warn: (...args: unknown[]) => void;
   error: (...args: unknown[]) => void;
+  level: LogLevel;
+  setLevel: (level: LogLevel) => void;
+  getLogs: (sinceSeq?: number, limit?: number, minLevel?: LogLevel) => LogRecord[];
+  recordExternal: (entry: Omit<LogRecord, 'seq'>) => LogRecord;
+};
+
+export type LoggerOptions = {
+  source?: string;
+  bufferSize?: number;
+  onEntry?: (entry: LogRecord) => void;
+  silent?: boolean;
 };
 
 const LEVEL_RANK: Record<LogLevel, number> = { debug: 0, info: 1, warn: 2, error: 3 };
 
-export function createLogger(level: LogLevel = 'info'): Logger {
-  const threshold = LEVEL_RANK[level];
+function formatLogArg(arg: unknown): string {
+  if (typeof arg === 'string') return arg;
+  if (arg instanceof Error) return arg.message;
+  try {
+    return JSON.stringify(arg);
+  } catch {
+    return String(arg);
+  }
+}
+
+export function createLogger(level: LogLevel = 'info', opts: LoggerOptions = {}): Logger {
+  let currentLevel: LogLevel = level;
+  let seq = 0;
+  const maxEntries = Math.max(50, opts.bufferSize ?? 1000);
+  const source = opts.source ?? 'system';
+  const buffer: LogRecord[] = [];
+
+  const push = (entry: LogRecord) => {
+    buffer.push(entry);
+    if (buffer.length > maxEntries) buffer.splice(0, buffer.length - maxEntries);
+    opts.onEntry?.(entry);
+  };
+
+  const emit = (lvl: LogLevel, args: unknown[]) => {
+    const entry: LogRecord = {
+      seq: ++seq,
+      timestamp: Date.now(),
+      level: lvl,
+      source,
+      message: args.map(formatLogArg).join(' '),
+    };
+    push(entry);
+    if (!opts.silent && LEVEL_RANK[currentLevel] <= LEVEL_RANK[lvl]) {
+      console[lvl](...args);
+    }
+  };
+
   return {
-    debug: (...args) => {
-      if (threshold <= LEVEL_RANK.debug) console.debug(...args);
+    get level() {
+      return currentLevel;
     },
-    info: (...args) => {
-      if (threshold <= LEVEL_RANK.info) console.info(...args);
+    setLevel(next: LogLevel) {
+      if (next in LEVEL_RANK) currentLevel = next;
     },
-    warn: (...args) => {
-      if (threshold <= LEVEL_RANK.warn) console.warn(...args);
+    getLogs(sinceSeq = 0, limit = 200, minLevel?: LogLevel) {
+      const rank = minLevel ? LEVEL_RANK[minLevel] : 0;
+      const clamped = Math.max(1, Math.min(1000, Math.floor(limit)));
+      const out = buffer.filter((e) => e.seq > sinceSeq && LEVEL_RANK[e.level] >= rank);
+      return out.length > clamped ? out.slice(out.length - clamped) : out;
     },
-    error: (...args) => {
-      if (threshold <= LEVEL_RANK.error) console.error(...args);
+    recordExternal(entry) {
+      const saved: LogRecord = { ...entry, seq: ++seq };
+      push(saved);
+      return saved;
     },
+    debug: (...args) => emit('debug', args),
+    info: (...args) => emit('info', args),
+    warn: (...args) => emit('warn', args),
+    error: (...args) => emit('error', args),
   };
 }
 

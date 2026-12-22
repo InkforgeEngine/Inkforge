@@ -10,7 +10,7 @@ import {
   type PocketAccess,
   type WorldSpaceConfig,
 } from '@inkforge/shared/permissions';
-import type { Deployment, ZoneConfig } from '@inkforge/shared/deployment';
+import type { Deployment, PocketTemplate, ZoneConfig } from '@inkforge/shared/deployment';
 import { checkPocketStart, validatePocket } from '@inkforge/shared/pocket';
 import { decode, encode, makeDimension } from '../../../src/engine/world';
 import { starterMaterials } from '../../../src/project/starter';
@@ -20,8 +20,30 @@ export type PocketRequest =
   | { op: 'list' }
   | { op: 'create'; template: string; name: string; collective?: string }
   | { op: 'grant'; id: string; account: string; rights: PocketAccess[] };
+function validateTemplate(key: string, t: PocketTemplate) {
+  check(
+    /^[a-z0-9_-]{1,48}$/.test(key) &&
+      typeof t.name === 'string' &&
+      t.name.trim().length > 0 &&
+      t.name.length <= 64 &&
+      ['interior', 'exterior', 'dungeon'].includes(t.preset) &&
+      Number.isInteger(t.extent) &&
+      t.extent >= 16 &&
+      t.extent <= 512 &&
+      typeof t.createPermission === 'string' &&
+      t.createPermission.length > 0 &&
+      Number.isInteger(t.maxOwned) &&
+      t.maxOwned > 0 &&
+      t.limits.entities > 0 &&
+      t.limits.entities <= 5000 &&
+      t.limits.scale > 0 &&
+      t.limits.scale <= 32,
+    'Invalid pocket template ' + key,
+  );
+}
+
 export class Pockets {
-  readonly templates;
+  readonly templates: Record<string, PocketTemplate>;
   readonly entries = new Map<string, ZoneConfig>();
   constructor(
     private db: Database,
@@ -29,22 +51,10 @@ export class Pockets {
     private data: string,
     private worlds: string,
   ) {
-    this.templates = config.pocketDimensions?.templates ?? {};
+    config.pocketDimensions ??= { templates: {} };
+    this.templates = config.pocketDimensions.templates;
     for (const [key, t] of Object.entries(this.templates)) {
-      check(
-        /^[a-z0-9_-]{1,48}$/.test(key) &&
-          ['interior', 'exterior', 'dungeon'].includes(t.preset) &&
-          Number.isInteger(t.extent) &&
-          t.extent >= 16 &&
-          t.extent <= 512 &&
-          Number.isInteger(t.maxOwned) &&
-          t.maxOwned > 0 &&
-          t.limits.entities > 0 &&
-          t.limits.entities <= 5000 &&
-          t.limits.scale > 0 &&
-          t.limits.scale <= 32,
-        'Invalid pocket template ' + key,
-      );
+      validateTemplate(key, t);
     }
     db.exec(
       'CREATE TABLE IF NOT EXISTS pockets(realm TEXT,id TEXT PRIMARY KEY,name TEXT,owner TEXT,template TEXT,grants TEXT);CREATE INDEX IF NOT EXISTS pocket_owner ON pockets(realm,owner,template)',
@@ -54,6 +64,29 @@ export class Pockets {
       .all(config.realm)) {
       if (Object.hasOwn(this.templates, row.template)) this.entries.set(row.id, this.describe(row));
     }
+  }
+  listTemplates() {
+    return Object.entries(this.templates).map(([id, tpl]) => {
+      let instanceCount = 0;
+      for (const entry of this.entries.values()) {
+        if (entry.space?.pocket?.template === id) instanceCount++;
+      }
+      return { id, ...tpl, instanceCount };
+    });
+  }
+  upsertTemplate(id: string, tpl: PocketTemplate) {
+    const key = id.trim().toLowerCase();
+    validateTemplate(key, tpl);
+    this.templates[key] = structuredClone(tpl);
+    return { id: key, ...this.templates[key] };
+  }
+  deleteTemplate(id: string) {
+    const key = id.trim().toLowerCase();
+    check(Object.hasOwn(this.templates, key), 'Unknown pocket template');
+    for (const entry of this.entries.values()) {
+      check(entry.space?.pocket?.template !== key, 'Template is in use by existing instances');
+    }
+    delete this.templates[key];
   }
   private describe(row: RecordRow): ZoneConfig {
     const t = this.templates[row.template],

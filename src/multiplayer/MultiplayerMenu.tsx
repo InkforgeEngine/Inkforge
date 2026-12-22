@@ -19,7 +19,8 @@ import type { EngineViewport } from '../engine/viewport';
 import { downloads } from '../host';
 import { Settings } from '../Settings';
 import { enter, type RealmSession } from './client';
-import { AccessPanel, Grants } from './AccessPanel';
+import { AdminModal, hasAnyAdminPermission } from './admin/AdminModal';
+import { Grants } from './AccessPanel';
 import { RealmLogin } from './RealmLogin';
 import { ZonePanel, editZone } from './ZonePanel';
 import './menu.css';
@@ -34,12 +35,11 @@ export function MultiplayerMenu({ s, view }: { s: Session; view: EngineViewport 
   const [error, report] = useState('');
   const [busy, wait] = useState(false);
   const [hasZones, visible] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
   const realm = s.realm,
     remote = s.remote;
   const studio = s.access.can('editor.access');
-  const admin =
-    realm &&
-    ['gm.inspect', 'gm.kick', 'admin.roles.read', 'admin.access.manage'].some((k) => realm.can(k));
+  const admin = realm ? hasAnyAdminPermission(realm) : false;
   const zoneTab = hasZones || realm?.can('world.list') || (!remote && !!realm);
   const allowed = (Object.keys(tabs) as Tab[]).filter((k) =>
     k === 'Admin' ? admin : k === 'Zones' ? zoneTab : k === 'Travel' ? remote : true,
@@ -173,6 +173,17 @@ export function MultiplayerMenu({ s, view }: { s: Session; view: EngineViewport 
             Editor <kbd>F2</kbd>
           </button>
         )}
+        {admin && (
+          <button
+            onClick={() => {
+              pause.current?.close();
+              setAdminOpen(true);
+            }}
+          >
+            <Shield size={17} />
+            Realm Administration
+          </button>
+        )}
         <Settings onOpen={() => pause.current?.close()} />
       </dialog>
       <dialog
@@ -261,7 +272,23 @@ export function MultiplayerMenu({ s, view }: { s: Session; view: EngineViewport 
                     <Grants rules={realm.capabilities.effective.permissions} />
                   </>
                 )}
-                {current === 'Admin' && <AccessPanel remote={realm} />}
+                {current === 'Admin' && realm && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'flex-start' }}>
+                    <p style={{ margin: 0, color: '#cbd5e1' }}>
+                      Manage accounts, realm-wide players, roles &amp; permissions, gateway settings, game server nodes, worlds &amp; dimensions, live console/logs, and audit history.
+                    </p>
+                    <button
+                      type="button"
+                      className="confirm"
+                      onClick={() => {
+                        close();
+                        setAdminOpen(true);
+                      }}
+                    >
+                      <Shield size={16} /> Open Realm Administration
+                    </button>
+                  </div>
+                )}
               </section>
               <footer>
                 <button
@@ -290,6 +317,14 @@ export function MultiplayerMenu({ s, view }: { s: Session; view: EngineViewport 
           ))}
         {error && <p role="alert">{error}</p>}
       </dialog>
+      {realm && (
+        <AdminModal
+          open={adminOpen}
+          onClose={() => setAdminOpen(false)}
+          realm={realm}
+          s={s}
+        />
+      )}
     </>
   );
 }

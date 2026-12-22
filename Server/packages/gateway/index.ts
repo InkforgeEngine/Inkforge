@@ -1,3 +1,4 @@
+import type { ServerWebSocket } from 'bun';
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -21,7 +22,14 @@ import {
   type NodeActionResult,
   type NodeConfig,
 } from '@inkforge/shared/deployment';
-import { createLogger, resolveServerEnvironment } from '@inkforge/shared/settings';
+import { createLogger, resolveServerEnvironment, type LogLevel, type LogRecord } from '@inkforge/shared/settings';
+import {
+  handleAdminRequest,
+  saveRealmFile,
+  saveSettingsFile,
+  type AdminContext,
+  type NodeRuntimeState,
+} from './adminRoutes';
 
 const source = import.meta.path.endsWith('.ts') && !import.meta.path.includes('$bunfs');
 const cwd = process.cwd();
@@ -55,7 +63,33 @@ Access commands:
 }
 
 const { settings } = env;
-const log = createLogger(settings.logging.level);
+type AdminSocketData = {
+  mode: 'admin';
+  account: string;
+  target: string;
+  minLevel: LogLevel;
+};
+const adminStreams = new Set<ServerWebSocket<AdminSocketData>>();
+const LEVEL_RANK: Record<LogLevel, number> = { debug: 0, info: 1, warn: 2, error: 3 };
+function broadcastAdminLog(target: string, entry: LogRecord) {
+  if (!adminStreams.size) return;
+  const payload = JSON.stringify({ op: 'log', target, entry });
+  for (const ws of adminStreams) {
+    if (ws.data.target !== '*' && ws.data.target !== target) continue;
+    if (LEVEL_RANK[entry.level] < LEVEL_RANK[ws.data.minLevel]) continue;
+    try {
+      if (ws.getBufferedAmount() < 512 * 1024) ws.send(payload);
+    } catch {
+      adminStreams.delete(ws);
+    }
+  }
+}
+
+const log = createLogger(settings.logging.level, {
+  source: 'gateway',
+  bufferSize: 1500,
+  onEntry: (entry) => broadcastAdminLog('gateway', entry),
+});
 if (!existsSync(env.realmFile)) {
   throw Error(`Realm configuration not found: ${env.realmFile}`);
 }
@@ -160,6 +194,20 @@ function callNode(node: NodeLink, action: NodeAction): Promise<NodeActionResult>
   });
 }
 
+const nodeStates = new Map<string, NodeRuntimeState>();
+for (const node of config.nodes) {
+  nodeStates.set(node.id, {
+    id: node.id,
+    managed: !node.remoteKeyEnv,
+    autoRestart: !node.remoteKeyEnv,
+    manualStop: false,
+    state: 'offline',
+    restartCount: 0,
+    logBuffer: [],
+    logSeq: 0,
+  });
+}
+
 const realm = new Realm(config, {
   dataDir: env.dataDir,
   worldsDir: env.worldsDir,
@@ -167,15 +215,88 @@ const realm = new Realm(config, {
   logger: log,
   callNode,
 });
+const adminCtx: AdminContext = {
+  realm,
+  config,
+  settings,
+  settingsPath: env.settingsPath,
+  realmFile: env.realmFile,
+  log,
+  keys,
+  nodeStates,
+  callNode: (nodeId, action) => {
+    const node = realm.nodes.get(nodeId);
+    if (!node?.data.ready) return Promise.resolve({ ok: false, error: 'Node offline', diagnostics: [] });
+    return callNode(node, action);
+  },
+  startManagedNode: (nodeId) => {
+    const entry = [...keys.entries()].find(([, n]) => n.id === nodeId);
+    if (!entry) return;
+    const [key, node] = entry;
+    const rt = nodeStates.get(nodeId);
+    if (rt) rt.manualStop = false;
+    if (children.has(nodeId) || realm.nodes.has(nodeId)) return;
+    launch(node, key, 0);
+  },
+  stopManagedNode: async (nodeId, manual) => {
+    const rt = nodeStates.get(nodeId);
+    if (rt) {
+      rt.manualStop = manual;
+      rt.state = 'stopping';
+    }
+    const link = realm.nodes.get(nodeId);
+    if (link) link.send(JSON.stringify({ stop: true }));
+    const child = children.get(nodeId);
+    const deadline = Date.now() + settings.gateway.shutdownTimeoutMs;
+    while ((children.has(nodeId) || realm.nodes.has(nodeId)) && Date.now() < deadline) {
+      await Bun.sleep(50);
+    }
+    if (child && children.has(nodeId)) child.kill();
+    if (rt) rt.state = 'offline';
+  },
+  restartManagedNode: async (nodeId) => {
+    await adminCtx.stopManagedNode(nodeId, true);
+    adminCtx.startManagedNode(nodeId);
+  },
+  shutdownGateway: () => void shutdown(),
+  persistRealm: () => saveRealmFile(env.realmFile, config),
+  persistSettings: () => saveSettingsFile(env.settingsPath, settings),
+  broadcastLog: broadcastAdminLog,
+  reply,
+};
 const attempts = new Map<string, number>();
 let hashing = 0,
   stopping = false;
-const http = Bun.serve<NodeLink['data']>({
+const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
   hostname: config.host,
   port: config.port,
   maxRequestBodySize: 16 * 1024 * 1024,
   async fetch(req, s) {
-    const path = new URL(req.url).pathname;
+    const reqUrl = new URL(req.url);
+    const path = reqUrl.pathname;
+    if (path === '/admin/stream') {
+      const tokenStr = reqUrl.searchParams.get('token') ?? bearer(req) ?? '';
+      try {
+        const auth = realm.authenticated(tokenStr);
+        if (!can(auth.access, 'admin.console.read')) return reply({ error: 'Access denied' }, 403);
+        const target = reqUrl.searchParams.get('target') ?? '*';
+        const minLevel = (reqUrl.searchParams.get('level') ?? 'info') as LogLevel;
+        if (
+          s.upgrade(req, {
+            data: {
+              mode: 'admin',
+              account: auth.account,
+              target,
+              minLevel: minLevel in LEVEL_RANK ? minLevel : 'info',
+            },
+          })
+        )
+          return;
+      } catch {
+        return reply({ error: 'Access denied' }, 403);
+      }
+      return reply({}, 400);
+    }
     if (path === '/control') {
       const node = keys.get(bearer(req) ?? '');
       if (
@@ -188,6 +309,10 @@ const http = Bun.serve<NodeLink['data']>({
       return reply({}, 403);
     }
     if (req.method === 'OPTIONS') return new Response(null, { headers });
+    if (path.startsWith('/admin/') && !stopping) {
+      const res = await handleAdminRequest(req, reqUrl, adminCtx);
+      if (res) return res;
+    }
     if (path === '/health')
       return reply(
         {
@@ -413,19 +538,44 @@ const http = Bun.serve<NodeLink['data']>({
     maxPayloadLength: 65536,
     idleTimeout: 15,
     open(ws) {
-      if (realm.nodes.has(ws.data.config.id)) {
-        ws.close();
+      if ('mode' in ws.data && ws.data.mode === 'admin') {
+        adminStreams.add(ws as ServerWebSocket<AdminSocketData>);
         return;
       }
-      realm.nodes.set(ws.data.config.id, ws);
+      const nws = ws as NodeLink;
+      if (realm.nodes.has(nws.data.config.id)) {
+        nws.close();
+        return;
+      }
+      realm.nodes.set(nws.data.config.id, nws);
+      const rt = nodeStates.get(nws.data.config.id);
+      if (rt) {
+        rt.state = 'starting';
+        rt.lastHeartbeat = Date.now();
+      }
     },
     async message(ws, raw) {
+      if ('mode' in ws.data && ws.data.mode === 'admin') {
+        try {
+          const msg = JSON.parse(String(raw));
+          if (typeof msg.target === 'string') ws.data.target = msg.target;
+          if (typeof msg.level === 'string' && msg.level in LEVEL_RANK) {
+            ws.data.minLevel = msg.level as LogLevel;
+          }
+        } catch {
+          // Ignore malformed filter update
+        }
+        return;
+      }
+      const nws = ws as NodeLink;
       try {
         const msg = JSON.parse(String(raw));
-        ws.data.last = Date.now();
+        nws.data.last = Date.now();
+        const rt = nodeStates.get(nws.data.config.id);
+        if (rt) rt.lastHeartbeat = nws.data.last;
         if (Number.isSafeInteger(msg.replyId)) {
           const pending = pendingCalls.get(msg.replyId);
-          if (pending && pending.node === ws) {
+          if (pending && pending.node === nws) {
             clearTimeout(pending.timer);
             pendingCalls.delete(msg.replyId);
             pending.resolve(
@@ -440,24 +590,50 @@ const http = Bun.serve<NodeLink['data']>({
         }
         const { id, command } = msg;
         check(Number.isSafeInteger(id));
+        if (command?.op === 'nodeMetrics' && rt) {
+          rt.metrics = command.metrics;
+          rt.state = 'online';
+          if (command.metrics?.startedAt) rt.startedAt = command.metrics.startedAt;
+          nws.send(JSON.stringify({ id, result: true }));
+          return;
+        }
+        if (command?.op === 'nodeLog' && rt && Array.isArray(command.entries)) {
+          for (const e of command.entries as LogRecord[]) {
+            const saved: LogRecord = { ...e, seq: ++rt.logSeq };
+            rt.logBuffer.push(saved);
+            if (rt.logBuffer.length > 1000) rt.logBuffer.splice(0, rt.logBuffer.length - 1000);
+            broadcastAdminLog(nws.data.config.id, saved);
+          }
+          nws.send(JSON.stringify({ id, result: true }));
+          return;
+        }
         try {
-          ws.send(JSON.stringify({ id, result: await realm.dispatch(ws, command) }));
+          const result = await realm.dispatch(nws, command);
+          if (command?.op === 'ready' && rt) rt.state = 'online';
+          nws.send(JSON.stringify({ id, result }));
         } catch (err) {
-          ws.send(JSON.stringify({ id, error: (err as Error).message || 'Request denied' }));
+          nws.send(JSON.stringify({ id, error: (err as Error).message || 'Request denied' }));
         }
       } catch {
-        ws.close(1008);
+        nws.close(1008);
       }
     },
     close(ws) {
+      if ('mode' in ws.data && ws.data.mode === 'admin') {
+        adminStreams.delete(ws as ServerWebSocket<AdminSocketData>);
+        return;
+      }
+      const nws = ws as NodeLink;
+      const rt = nodeStates.get(nws.data.config.id);
+      if (rt) rt.state = 'offline';
       for (const [callId, pending] of pendingCalls) {
-        if (pending.node === ws) {
+        if (pending.node === nws) {
           clearTimeout(pending.timer);
           pendingCalls.delete(callId);
           pending.resolve({ ok: false, error: 'Node disconnected', diagnostics: [] });
         }
       }
-      realm.drop(ws);
+      realm.drop(nws);
     },
   },
 });
@@ -473,6 +649,12 @@ log.debug('Gateway paths', {
 const children = new Map<string, Bun.Subprocess>();
 function launch(node: NodeConfig, key: string, failures = 0) {
   if (stopping) return;
+  const rt = nodeStates.get(node.id);
+  if (rt) {
+    rt.state = 'starting';
+    rt.startedAt = Date.now();
+    if (failures > 0) rt.restartCount++;
+  }
   const started = Date.now();
   const command = source
     ? [process.execPath, join(import.meta.dir, '../server/index.ts')]
@@ -504,7 +686,12 @@ function launch(node: NodeConfig, key: string, failures = 0) {
   void child.exited.then((code) => {
     clearInterval(watchdog);
     children.delete(node.id);
-    if (stopping) return;
+    const curRt = nodeStates.get(node.id);
+    if (curRt) {
+      curRt.state = 'offline';
+      if (code && code !== 0) curRt.lastError = `Exited with code ${code}`;
+    }
+    if (stopping || curRt?.manualStop || curRt?.autoRestart === false) return;
     if (Date.now() - started > 60000) failures = 0;
     const delay = Math.min(30000, 500 * 2 ** failures);
     log.warn('Restarting', node.id, 'exit', code, 'in', delay, 'ms');

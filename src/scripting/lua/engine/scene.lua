@@ -1186,6 +1186,37 @@ local Chat = {
     end,
 }
 
+local adminCommands = {}
+local Admin = {
+    RegisterCommand = function(name, fn, opts)
+        assert(type(name) == "string" and name ~= "" and type(fn) == "function", "Invalid admin command")
+        opts = opts or {}
+        local key = name:lower():gsub("^/+", "")
+        adminCommands[key] = {
+            name = key,
+            fn = fn,
+            description = opts.description,
+            usage = opts.usage,
+            permission = opts.permission,
+        }
+        return true
+    end,
+    UnregisterCommand = function(name)
+        local key = tostring(name or ""):lower():gsub("^/+", "")
+        adminCommands[key] = nil
+    end,
+    ListCommands = function(actorId)
+        local out = {}
+        for _, cmd in pairs(adminCommands) do
+            if not cmd.permission or not actorId or host("can", "", tostring(actorId), cmd.permission) then
+                out[#out + 1] = { name = cmd.name, description = cmd.description, usage = cmd.usage, permission = cmd.permission }
+            end
+        end
+        table.sort(out, function(a, b) return a.name < b.name end)
+        return out
+    end,
+}
+
 local Factions = {
     Set = function(entityOrId, faction)
         local eid = type(entityOrId) == "table" and entityOrId.id or tostring(entityOrId or "")
@@ -1351,6 +1382,7 @@ makeEnv = function(i)
         env.AI = AI
         env.Factions = Factions
         env.Chat = Chat
+        env.Admin = Admin
         env.Audio = Audio
         env.Sandbox = Sandbox
         env.Tasks = makeTasks(i.timers)
@@ -1556,6 +1588,54 @@ local commands = {
             Chat.Send(sender, "Command failed: " .. tostring(err), "system")
         end
         return true
+    end,
+    admin_command = function(name, actorId, argsJson, rawArgs)
+        local key = tostring(name or ""):lower():gsub("^/+", "")
+        if key == "help" and not adminCommands.help then
+            local list = Admin.ListCommands(actorId)
+            return jsonEncode({ ok = true, commands = list })
+        end
+        local cmd = adminCommands[key]
+        if not cmd then
+            return jsonEncode({ ok = false, notFound = true, error = "Unknown admin command: " .. key })
+        end
+        if cmd.permission and not host("can", "", tostring(actorId or ""), cmd.permission) then
+            return jsonEncode({ ok = false, denied = true, error = "Missing permission: " .. cmd.permission })
+        end
+        local args = jsonDecode(argsJson) or {}
+        local lines = {}
+        local ctx = {
+            actor = actorId,
+            reply = function(msg)
+                lines[#lines + 1] = tostring(msg)
+            end,
+        }
+        local ok, res = pcall(cmd.fn, ctx, args, rawArgs or "")
+        if not ok then
+            host("log", "__admin", tostring(res))
+            return jsonEncode({ ok = false, error = tostring(res), lines = lines })
+        end
+        if res ~= nil and #lines == 0 then
+            lines[#lines + 1] = type(res) == "table" and jsonEncode(sanitizeValue(res)) or tostring(res)
+        end
+        return jsonEncode({ ok = true, lines = lines })
+    end,
+    kill_actor = function(actorId, source, reason)
+        if not stdlibSources["core.Vitals"] then return false end
+        local ok, res = pcall(function()
+            local Vitals = getSystemEnv().require("core.Vitals")
+            local cur = Vitals.Get(actorId, "health")
+            local max = Vitals.GetMax(actorId, "health")
+            if max <= 0 then
+                Vitals.RegisterPool({ id = "health", max = 100, initial = 100, isHealth = true })
+                cur = Vitals.Get(actorId, "health")
+                max = Vitals.GetMax(actorId, "health")
+            end
+            if cur <= 0 then return true end
+            return Vitals.Damage(actorId, cur, { source = source or "admin", damageType = "admin", reason = reason or "Administrative kill" })
+        end)
+        if not ok then host("log", "__admin", tostring(res)); return false end
+        return res ~= false and res ~= nil
     end,
     rpc = rpc,
     property = property,

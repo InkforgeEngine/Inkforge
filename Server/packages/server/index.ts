@@ -17,7 +17,8 @@ import {
   type Grant,
   type WorldStatEntry,
 } from '@inkforge/shared/deployment';
-import { createLogger, resolveServerEnvironment, resolveWorldDataDir } from '@inkforge/shared/settings';
+import { createLogger, resolveServerEnvironment, resolveWorldDataDir, type LogLevel, type LogRecord } from '@inkforge/shared/settings';
+import type { NodeRuntimeMetrics } from '@inkforge/shared/admin';
 import {
   check,
   maxPacket,
@@ -61,7 +62,26 @@ Environment variables:
 }
 
 const { settings } = env;
-const log = createLogger(settings.logging.level);
+const startedAt = Date.now();
+let tickCount = 0;
+let tickSumMs = 0;
+let tickMaxMs = 0;
+const pendingLogs: LogRecord[] = [];
+let gatewayRef: ControlLink | undefined;
+let registered = false;
+let log = createLogger(settings.logging.level, {
+  source: 'node',
+  bufferSize: 1000,
+  onEntry: (entry) => {
+    if (pendingLogs.length < 500) pendingLogs.push(entry);
+  },
+});
+
+const logFlusher = setInterval(() => {
+  if (!gatewayRef || !registered || !gatewayRef.live || !pendingLogs.length) return;
+  const batch = pendingLogs.splice(0, 50);
+  void gatewayRef.call({ op: 'nodeLog', entries: batch }).catch(() => {});
+}, 250);
 const baseHeaders = makeHeaders(settings.gateway.corsOrigin);
 const headers: Record<string, string> = {
   ...baseHeaders,
@@ -80,6 +100,13 @@ if (process.env.INK_NODE) {
 }
 expandLocations(config);
 check(/^[A-Za-z0-9_-]{1,64}$/.test(config.id), 'Invalid node ID');
+log = createLogger(settings.logging.level, {
+  source: `node:${config.id}`,
+  bufferSize: 1000,
+  onEntry: (entry) => {
+    if (pendingLogs.length < 500) pendingLogs.push(entry);
+  },
+});
 const gatewayUrl = process.env.INK_GATEWAY;
 const gatewayKey = process.env.INK_KEY;
 check(gatewayUrl && gatewayKey, 'Missing INK_GATEWAY or INK_KEY environment variable');
@@ -98,7 +125,6 @@ if (sharedAssets.length) {
 const maintenanceZones = new Set<string>();
 const worlds = new Map<string, World>();
 const rooms = new Map<string, AuthorRoom>();
-let gatewayRef: ControlLink | undefined;
 
 for (const zone of config.zones) await mount(zone);
 const locks = new Map<string, Database>();
@@ -166,9 +192,9 @@ const clients = new Set<PlayPeer>(),
   access = new Map<string, World>(),
   authorAccess = new Map<string, { room: AuthorRoom; grant: AuthorGrant }>();
 const leases = new Map<string, PlayPeer>();
+const playerConnectedAt = new Map<string, number>();
 let serial = 0,
-  stopping = false,
-  registered = false;
+  stopping = false;
 let loop: ReturnType<typeof setInterval> | undefined;
 
 function evictZonePlayers(zoneId: string, reason: string) {
@@ -286,7 +312,240 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
       }
       return { ok: true };
     }
+
+    case 'adminPlayers': {
+      const players = [];
+      for (const w of worlds.values()) {
+        players.push(...w.playerSnapshots(config.id, playerConnectedAt));
+      }
+      return { ok: true, data: players };
+    }
+
+    case 'adminKick': {
+      const ws = [...clients].find((c) => c.data.player?.grant.account === action.account);
+      if (!ws) return { ok: false, error: 'Player not found on node' };
+      try {
+        ws.send(JSON.stringify({ op: 'notice', kind: 'kick', message: action.reason || 'Kicked by administrator' }));
+      } catch {
+        // Ignore send failure while closing
+      }
+      await disconnect(ws);
+      ws.close(1008, action.reason || 'Kicked by administrator');
+      log.info('Admin kick', action.account, action.reason || '');
+      return { ok: true };
+    }
+
+    case 'adminKill': {
+      const w = [...worlds.values()].find((world) => world.hasPlayer(action.account));
+      if (!w) return { ok: false, error: 'Player not found on node' };
+      const killed = w.killPlayer(action.account, action.actor, action.reason);
+      if (!killed) return { ok: false, error: 'Failed to kill player via Vitals lifecycle' };
+      log.info('Admin kill', action.actor, '->', action.account);
+      return { ok: true };
+    }
+
+    case 'adminMessage': {
+      if (action.account) {
+        const w = [...worlds.values()].find((world) => world.hasPlayer(action.account!));
+        if (!w) return { ok: false, error: 'Player not found on node' };
+        const sent = w.sendAdminMessage(action.account, action.text, action.sender, action.channel ?? 'whisper');
+        return { ok: sent, ...(sent ? {} : { error: 'Failed to deliver message' }) };
+      }
+      for (const w of worlds.values()) {
+        w.sendAdminMessage(undefined, action.text, action.sender, action.channel ?? 'system');
+      }
+      return { ok: true };
+    }
+
+    case 'adminTeleport': {
+      const ws = [...clients].find((c) => c.data.player?.grant.account === action.account);
+      const p = ws?.data.player;
+      if (!ws || !p) return { ok: false, error: 'Player not found on node' };
+      if (p.world.content.zone.id === action.destination.zone) {
+        const ok = p.world.teleportPlayerLocal(action.account, action.destination);
+        return ok ? { ok: true } : { ok: false, error: 'Destination spawn unavailable' };
+      }
+      await transfer(ws, action.destination, true);
+      return { ok: true };
+    }
+
+    case 'adminLogs': {
+      return { ok: true, data: log.getLogs(action.sinceSeq ?? 0, action.limit ?? 200, action.level) };
+    }
+
+    case 'adminMetrics': {
+      return { ok: true, data: collectMetrics() };
+    }
+
+    case 'adminSettings': {
+      const { logLevel, ...serverPatch } = action.patch;
+      if (logLevel && ['debug', 'info', 'warn', 'error'].includes(logLevel)) {
+        log.setLevel(logLevel);
+        settings.logging.level = logLevel;
+      }
+      const nextPatch: Partial<typeof settings.server> = {};
+      if (typeof serverPatch.maxClients === 'number' && serverPatch.maxClients >= 1 && serverPatch.maxClients <= 16384) {
+        nextPatch.maxClients = Math.floor(serverPatch.maxClients);
+      }
+      if (typeof serverPatch.saveIntervalMs === 'number' && serverPatch.saveIntervalMs >= 1000 && serverPatch.saveIntervalMs <= 300000) {
+        nextPatch.saveIntervalMs = Math.floor(serverPatch.saveIntervalMs);
+      }
+      if (typeof serverPatch.joinTimeoutMs === 'number' && serverPatch.joinTimeoutMs >= 5000 && serverPatch.joinTimeoutMs <= 600000) {
+        nextPatch.joinTimeoutMs = Math.floor(serverPatch.joinTimeoutMs);
+      }
+      if (typeof serverPatch.visibilityRadius === 'number' && serverPatch.visibilityRadius >= 16 && serverPatch.visibilityRadius <= 1024) {
+        nextPatch.visibilityRadius = Math.floor(serverPatch.visibilityRadius);
+      }
+      if (typeof serverPatch.luaTimeoutMs === 'number' && serverPatch.luaTimeoutMs >= 10 && serverPatch.luaTimeoutMs <= 5000) {
+        nextPatch.luaTimeoutMs = Math.floor(serverPatch.luaTimeoutMs);
+      }
+      Object.assign(settings.server, nextPatch);
+      for (const w of worlds.values()) w.applySettings(nextPatch);
+      log.info('Admin updated node settings', JSON.stringify(action.patch));
+      return { ok: true, data: { server: settings.server, logLevel: log.level } };
+    }
+
+    case 'adminShutdown': {
+      log.warn('Admin shutdown requested:', action.reason);
+      for (const w of worlds.values()) {
+        w.announce(action.reason || 'Server shutting down', 'maintenance');
+      }
+      setTimeout(() => void shutdown(false), 100);
+      return { ok: true };
+    }
+
+    case 'adminConsole': {
+      const line = action.command.trim();
+      const tokens = line.match(/"([^"]*)"|'([^']*)'|(\S+)/g)?.map((t) => t.replace(/^["']|["']$/g, '')) ?? [];
+      const cmd = (tokens.shift() ?? '').toLowerCase();
+      switch (cmd) {
+        case 'help': {
+          const luaCmds: string[] = [];
+          for (const [id, w] of worlds) {
+            const res = w.execAdminCommand(action.actor, 'help');
+            if (res.ok && res.commands) {
+              for (const c of res.commands) luaCmds.push(`${c.name} (${id})${c.description ? ' — ' + c.description : ''}`);
+            }
+          }
+          const lines = [
+            'Built-in node commands:',
+            '  help — list commands',
+            '  status — show uptime, memory, ticks, players',
+            '  players — list players on this node',
+            '  worlds — list mounted worlds on this node',
+            '  say <message> — announce message to all players on this node',
+            '  kick <account> [reason] — kick player from this node',
+            '  kill <account> [reason] — kill player via Vitals lifecycle',
+            '  tp <account> <zone> [x] [y] [z] — teleport player',
+            '  loglevel <debug|info|warn|error> — change log threshold',
+          ];
+          if (luaCmds.length) {
+            lines.push('Lua Admin commands:', ...luaCmds.map((l) => '  ' + l));
+          }
+          return { ok: true, data: { output: lines.join('\n'), lines } };
+        }
+        case 'status': {
+          const m = collectMetrics();
+          const lines = [
+            `Node: ${config.id} | Uptime: ${Math.round(m.uptimeMs / 1000)}s | Log level: ${m.logLevel}`,
+            `Players: ${m.players} | Worlds: ${m.worlds} | Pockets: ${m.pocketsLoaded}/${m.pocketsCapacity}`,
+            `Memory RSS: ${(m.memoryRssBytes / 1048576).toFixed(1)} MB | Heap: ${(m.heapUsedBytes / 1048576).toFixed(1)}/${(m.heapTotalBytes / 1048576).toFixed(1)} MB`,
+            `Ticks: ${m.tickCount} | Avg: ${m.tickAvgMs.toFixed(2)} ms | Max: ${m.tickMaxMs.toFixed(2)} ms`,
+          ];
+          return { ok: true, data: { output: lines.join('\n'), lines } };
+        }
+        case 'players': {
+          const list = [];
+          for (const w of worlds.values()) list.push(...w.playerSnapshots(config.id, playerConnectedAt));
+          const lines = list.length
+            ? list.map((p) => `${p.account} @ ${p.zone} (${p.position.x.toFixed(1)}, ${p.position.y.toFixed(1)}, ${p.position.z.toFixed(1)})`)
+            : ['No players connected to this node.'];
+          return { ok: true, data: { output: lines.join('\n'), lines } };
+        }
+        case 'worlds': {
+          const lines = [...worlds.entries()].map(
+            ([id, w]) => `${id} — ${w.playerCount} players, ${rooms.get(id)?.editorCount ?? 0} editors${maintenanceZones.has(id) ? ' [maintenance]' : ' [online]'}`,
+          );
+          return { ok: true, data: { output: lines.join('\n'), lines } };
+        }
+        case 'say': {
+          const msg = tokens.join(' ').trim();
+          if (!msg) return { ok: false, error: 'Usage: say <message>' };
+          for (const w of worlds.values()) w.sendAdminMessage(undefined, msg, action.actor, 'system');
+          return { ok: true, data: { output: `Announced to ${worlds.size} world(s).` } };
+        }
+        case 'kick': {
+          const target = tokens[0]?.toLowerCase();
+          if (!target) return { ok: false, error: 'Usage: kick <account> [reason]' };
+          const res = await handleNodeAction({ op: 'adminKick', account: target, reason: tokens.slice(1).join(' ') || 'Kicked from console' });
+          return res.ok ? { ok: true, data: { output: `Kicked ${target}.` } } : res;
+        }
+        case 'kill': {
+          const target = tokens[0]?.toLowerCase();
+          if (!target) return { ok: false, error: 'Usage: kill <account> [reason]' };
+          const res = await handleNodeAction({ op: 'adminKill', account: target, actor: action.actor, reason: tokens.slice(1).join(' ') });
+          return res.ok ? { ok: true, data: { output: `Killed ${target}.` } } : res;
+        }
+        case 'tp': {
+          const target = tokens[0]?.toLowerCase();
+          const zone = tokens[1];
+          if (!target || !zone) return { ok: false, error: 'Usage: tp <account> <zone> [x] [y] [z]' };
+          const dest: State =
+            tokens.length >= 5
+              ? { zone, point: { x: Number(tokens[2]), y: Number(tokens[3]), z: Number(tokens[4]) } }
+              : { zone };
+          const res = await handleNodeAction({ op: 'adminTeleport', account: target, destination: dest });
+          return res.ok ? { ok: true, data: { output: `Teleported ${target} to ${zone}.` } } : res;
+        }
+        case 'loglevel': {
+          const lvl = tokens[0]?.toLowerCase() as LogLevel;
+          if (!['debug', 'info', 'warn', 'error'].includes(lvl)) {
+            return { ok: false, error: 'Usage: loglevel <debug|info|warn|error>' };
+          }
+          log.setLevel(lvl);
+          settings.logging.level = lvl;
+          return { ok: true, data: { output: `Log level set to ${lvl}.` } };
+        }
+        default: {
+          // Try zone-scoped Lua Admin commands across mounted worlds.
+          const zoneHint = tokens[0] && worlds.has(tokens[0]) ? tokens.shift() : undefined;
+          const targets = zoneHint ? [[zoneHint, worlds.get(zoneHint)!] as const] : [...worlds.entries()];
+          for (const [, w] of targets) {
+            const subLine = zoneHint ? `${cmd} ${tokens.join(' ')}` : line;
+            const res = w.execAdminCommand(action.actor, subLine);
+            if (!res.notFound) {
+              if (!res.ok) return { ok: false, error: res.error ?? 'Command failed' };
+              const lines = res.lines ?? [];
+              return { ok: true, data: { output: lines.join('\n') || 'OK', lines } };
+            }
+          }
+          return { ok: false, error: `Unknown command "${cmd}". Try "help".` };
+        }
+      }
+    }
   }
+}
+
+function collectMetrics(): NodeRuntimeMetrics {
+  const mem = process.memoryUsage();
+  const cpu = process.cpuUsage();
+  return {
+    uptimeMs: Date.now() - startedAt,
+    startedAt,
+    memoryRssBytes: mem.rss,
+    heapUsedBytes: mem.heapUsed,
+    heapTotalBytes: mem.heapTotal,
+    tickCount,
+    tickAvgMs: tickCount > 0 ? tickSumMs / tickCount : 0,
+    tickMaxMs: tickMaxMs,
+    players: clients.size,
+    worlds: worlds.size,
+    pocketsLoaded: locks.size,
+    pocketsCapacity: config.pocketHost?.capacity ?? 0,
+    logLevel: log.level,
+    cpuUserMs: cpu.user / 1000,
+    cpuSystemMs: cpu.system / 1000,
+  };
 }
 
 const gateway = (gatewayRef = new ControlLink(
@@ -317,6 +576,7 @@ const gateway = (gatewayRef = new ControlLink(
       };
     }
     void gateway.call({ op: 'worldStats', stats }).catch(() => {});
+    void gateway.call({ op: 'nodeMetrics', metrics: collectMetrics() }).catch(() => {});
   },
 ));
 
@@ -552,6 +812,7 @@ async function admit(ws: PlayPeer, ticket: string) {
       },
     ));
     d.since = Date.now();
+    playerConnectedAt.set(grant.account, d.since);
     leases.set(grant.lease, ws);
     d.access = token();
     access.set(d.access, world);
@@ -575,26 +836,28 @@ async function admit(ws: PlayPeer, ticket: string) {
   }
 }
 
-async function transfer(ws: PlayPeer, destination: State) {
+async function transfer(ws: PlayPeer, destination: State, adminOverride = false) {
   const d = ws.data,
     p = d.player;
   if (!p || d.busy || d.closed || !p.ready || d.preparing) return;
-  d.preparing = true;
-  try {
-    await gateway.call({ op: 'prepareTravel', zone: destination.zone, lease: p.grant.lease });
-  } catch (e) {
-    if (!d.closed)
-      ws.send(JSON.stringify({ op: 'notice', kind: 'travel', message: (e as Error).message }));
-    return;
-  } finally {
-    d.preparing = false;
+  if (!adminOverride) {
+    d.preparing = true;
+    try {
+      await gateway.call({ op: 'prepareTravel', zone: destination.zone, lease: p.grant.lease });
+    } catch (e) {
+      if (!d.closed)
+        ws.send(JSON.stringify({ op: 'notice', kind: 'travel', message: (e as Error).message }));
+      return;
+    } finally {
+      d.preparing = false;
+    }
   }
   if (d.closed || d.player !== p || !p.ready) return;
   d.busy = true;
   const playerData = p.world.detach(p);
   try {
     const route = (await gateway.call({
-      op: 'transfer',
+      op: adminOverride ? 'adminTransfer' : 'transfer',
       lease: p.grant.lease,
       state: p.state,
       destination,
@@ -629,6 +892,7 @@ async function disconnect(ws: PlayPeer) {
   const p = d.player;
   if (!p) return;
   leases.delete(p.grant.lease);
+  playerConnectedAt.delete(p.grant.account);
   const playerData = p.world.detach(p);
   try {
     await gateway.call({ op: 'release', lease: p.grant.lease, state: p.state, playerData });
@@ -646,7 +910,12 @@ loop = setInterval(() => {
   const now = performance.now(),
     save = now - lastSave >= settings.server.saveIntervalMs;
   if (save) lastSave = now;
+  const tickStart = performance.now();
   for (const w of worlds.values()) w.tick();
+  const tickElapsed = performance.now() - tickStart;
+  tickCount++;
+  tickSumMs += tickElapsed;
+  if (tickElapsed > tickMaxMs) tickMaxMs = tickElapsed;
   for (const ws of clients) {
     const d = ws.data,
       p = d.player;
@@ -670,6 +939,7 @@ async function shutdown(lost = false) {
   if (stopping) return;
   stopping = true;
   clearInterval(loop);
+  clearInterval(logFlusher);
   await Promise.all([...clients].map(disconnect));
   await http.stop(true);
   for (const w of worlds.values()) w.close();

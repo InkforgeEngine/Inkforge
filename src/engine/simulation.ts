@@ -815,6 +815,61 @@ export class Simulation {
     this.context.onChat?.(msg, recipient);
   }
 
+  /** Execute a server-side Lua command registered via Admin.RegisterCommand. */
+  execAdminCommand(
+    actor: string,
+    rawLine: string,
+  ): { ok: boolean; notFound?: boolean; denied?: boolean; lines?: string[]; commands?: { name: string; description?: string; usage?: string; permission?: string }[]; error?: string } {
+    if (!this.isAuthoritative || this.disposed) {
+      return { ok: false, error: 'Simulation unavailable' };
+    }
+    const text = String(rawLine ?? '').trim().replace(/^\/+/, '');
+    if (!text) return { ok: false, error: 'Empty command' };
+    const tokens: string[] = [];
+    const regex = /"([^"]*)"|'([^']*)'|(\S+)/g;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(text)) !== null) {
+      tokens.push(match[1] ?? match[2] ?? match[3]);
+    }
+    const name = (tokens.shift() ?? '').toLowerCase();
+    const rawArgs = text.slice(name.length).trim();
+    const raw = this.dispatch('admin_command', name, actor, JSON.stringify(tokens), rawArgs);
+    if (!raw) return { ok: false, notFound: true, error: `Unknown admin command: ${name}` };
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return { ok: false, error: 'Malformed admin command response' };
+    }
+  }
+
+  /** Kill an actor through the authoritative Vitals lifecycle so death events fire normally. */
+  killActor(actorId: string, source: string, reason?: string): boolean {
+    if (!this.isAuthoritative || this.disposed) return false;
+    return Boolean(this.dispatch('kill_actor', actorId, source, reason ?? 'Administrative kill'));
+  }
+
+  /** Send a system or private whisper message through the existing chat channel. */
+  sendSystemChat(recipient: string | undefined, text: string, sender = 'Admin', channel: 'system' | 'whisper' = 'system') {
+    const clean = String(text ?? '').trim().slice(0, 300);
+    if (!clean) return false;
+    this.emitChat(
+      {
+        id: `chat_${++this.chatSeq}`,
+        channel,
+        sender,
+        text: clean,
+        timestamp: Date.now(),
+      },
+      recipient,
+    );
+    return true;
+  }
+
+  getVitalsSnapshot(actorId: string): Record<string, { current: number; max: number }> {
+    const bucket = this.actorVitals.get(actorId);
+    return bucket ? structuredClone(bucket) : {};
+  }
+
   private resolveActorPos(actorId: string): Point | undefined {
     const npcEntityId = actorId.startsWith('npc:') ? actorId.slice(4) : undefined;
     if (npcEntityId && this.scene.nodes.has(npcEntityId)) {
