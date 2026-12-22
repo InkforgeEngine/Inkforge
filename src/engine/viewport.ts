@@ -418,8 +418,13 @@ export class EngineViewport {
       const s = this.settings.controls.orbitSensitivity;
       const flip = this.settings.controls.invertY ? -1 : 1;
       c.yaw -= dx * 0.006 * s;
-      c.pitch = clamp(c.pitch - dy * 0.005 * s * flip, 0.11, 1.53);
-    } else if (d.button === 1 && !s.sim) this.pan(-dx, -dy, c.distance / this.canvas.clientHeight);
+      c.pitch = clamp(
+        c.pitch - dy * 0.005 * s * flip,
+        this.session.sim ? 0.11 : -1.48,
+        this.session.sim ? 1.53 : 1.48,
+      );
+    } else if (d.button === 1 && !s.sim)
+      this.panScreen(-dx, dy, c.distance / this.canvas.clientHeight);
     else if (d.button === 0) {
       const p = this.hit(e);
       if (s.sim) {
@@ -444,22 +449,53 @@ export class EngineViewport {
       c.focus.y = t.sample(c.focus.x, c.focus.z)?.y ?? c.focus.y;
     }
   }
+  private fly(rightInput: number, forwardInput: number, k: number) {
+    const c = this.rig,
+      t = this.session.zone.terrain,
+      cosP = Math.cos(c.pitch),
+      sinP = Math.sin(c.pitch),
+      cosY = Math.cos(c.yaw),
+      sinY = Math.sin(c.yaw);
+    const fx = -sinY * cosP,
+      fy = -sinP,
+      fz = -cosY * cosP;
+    const rx = cosY,
+      rz = -sinY;
+    c.focus.x = clamp(c.focus.x + (rx * rightInput + fx * forwardInput) * k, 0, t.width);
+    c.focus.y = clamp(c.focus.y + fy * forwardInput * k, -256, 512);
+    c.focus.z = clamp(c.focus.z + (rz * rightInput + fz * forwardInput) * k, 0, t.depth);
+  }
+  private panScreen(rightInput: number, upInput: number, k: number) {
+    const c = this.rig,
+      t = this.session.zone.terrain,
+      cosP = Math.cos(c.pitch),
+      sinP = Math.sin(c.pitch),
+      cosY = Math.cos(c.yaw),
+      sinY = Math.sin(c.yaw);
+    const rx = cosY,
+      rz = -sinY;
+    const ux = -sinY * sinP,
+      uy = cosP,
+      uz = -cosY * sinP;
+    c.focus.x = clamp(c.focus.x + (rx * rightInput + ux * upInput) * k, 0, t.width);
+    c.focus.y = clamp(c.focus.y + uy * upInput * k, -256, 512);
+    c.focus.z = clamp(c.focus.z + (rz * rightInput + uz * upInput) * k, 0, t.depth);
+  }
   private cameraFrame(dt: number) {
     const s = this.session,
       c = this.rig;
     const x = Number(this.keys.has('KeyD')) - Number(this.keys.has('KeyA')),
       z = Number(this.keys.has('KeyS')) - Number(this.keys.has('KeyW'));
     if (s.sim && this.held) s.sim.goal = this.hit({ clientX: this.held.x, clientY: this.held.y });
-    if (x || z)
-      this.pan(
-        x,
-        z,
-        s.sim
-          ? s.remote
-            ? s.sim.speed * networkStep
-            : Math.max(0.12, s.sim.speed * dt)
-          : dt * c.distance * 0.74,
-      );
+    if (x || z) {
+      if (s.sim)
+        this.pan(
+          x,
+          z,
+          s.remote ? s.sim.speed * networkStep : Math.max(0.12, s.sim.speed * dt),
+        );
+      else this.fly(x, -z, dt * c.distance * 0.74);
+    }
     if (s.sim) {
       const sim = s.sim;
       s.remote?.update(dt);
@@ -509,7 +545,8 @@ export class EngineViewport {
       .set(Math.sin(c.yaw) * h, Math.sin(c.pitch) * c.distance, Math.cos(c.yaw) * h)
       .add(c.focus);
     const ground = s.active.terrain.sample(this.camera.position.x, this.camera.position.z);
-    if (ground) this.camera.position.y = Math.max(ground.y + 0.8, this.camera.position.y);
+    if (ground)
+      this.camera.position.y = Math.max(ground.y + (s.sim ? 0.8 : 0.35), this.camera.position.y);
     if (s.sim) {
       const delta = this.camera.position.clone().sub(c.focus);
       const hit = surfaces(s.graph).hit(c.focus, delta, delta.length());
