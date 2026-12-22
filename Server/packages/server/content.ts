@@ -1,3 +1,4 @@
+import {validatePocket} from '@inkforge/shared/pocket'
 import {support} from '../../../src/engine/surfaces'
 import {SceneData} from '../../../src/engine/scene'
 import { parseCatalog, validateBindings } from '../../../src/engine/gameplay/catalog';
@@ -52,6 +53,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   } catch (err) {
     throw new ValidationError('Failed to decode world file', [(err as Error).message]);
   }
+  if(config.space?.pocket)validatePocket(zone,config.space)
   if (zone.id !== config.id) {
     diagnostics.push(`Zone ID mismatch: expected "${config.id}", got "${zone.id}"`);
   }

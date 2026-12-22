@@ -3,7 +3,7 @@ import { entity, type Entity } from '../engine/scene';
 import { defaults } from '../engine/terrain';
 import { hash } from '../engine/generator';
 import { readMaterials } from '../engine/materials';
-export function starter() {
+export function starterMaterials() {
   const surfaces = readMaterials(`
 materials:
   - {id: grass, name: Heath, role: base, tint: '#92b84e', feather: medium, blend: true, canHostCover: true, canContainResource: false, textures: {all: 'field.svg#0,0@3x2'}}
@@ -16,6 +16,10 @@ materials:
   - {id: copper, name: Copper, role: base, tint: '#bd652b', feather: short, blend: false, canHostCover: false, canContainResource: false, textures: {all: 'field.svg#1,1@3x2'}}
   - {id: water, name: Lagoon, role: base, opacity: translucent, tint: '#259eae', feather: none, blend: false, canHostCover: false, canContainResource: false, textures: {all: 'field.svg#0,1@3x2'}}
   - {id: lava, name: Ember, role: base, tint: '#eb531e', feather: none, blend: false, canHostCover: false, canContainResource: false, textures: {all: 'field.svg#0,1@3x2'}}`);
+  return surfaces
+}
+export function starter() {
+  const surfaces=starterMaterials()
   const z = makeZone(
     'Amberwind Vale',
     { surfaces, images: {} },

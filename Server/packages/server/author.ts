@@ -129,6 +129,7 @@ export class AuthorRoom {
   }
 
   async putBlob(hash: string, bytes: Uint8Array<ArrayBuffer>, grant: AuthorGrant): Promise<void> {
+    if(grant.space?.pocket)throw Error('Pocket uploads disabled')
     if (!grant.permissions.resources && !grant.permissions.edit) {
       throw Error('Access denied');
     }

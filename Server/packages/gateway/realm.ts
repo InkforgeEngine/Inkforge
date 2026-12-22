@@ -1,3 +1,5 @@
+import {Pockets,type PocketRequest} from './pockets'
+import {pocketRights} from '@inkforge/shared/permissions'
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -41,6 +43,7 @@ export type NodeLink = ServerWebSocket<{ config: NodeConfig; ready: boolean; las
 export type NodeDispatch = (node: NodeLink, action: NodeAction) => Promise<NodeActionResult>;
 export type RealmOptions = {
   dataDir?: string;
+  worldsDir?:string;
   settings?: ServerSettings['gateway'];
   logger?: Logger;
   callNode?: NodeDispatch;
@@ -74,6 +77,39 @@ const COUNTDOWN_MILESTONES = [300, 180, 120, 60, 30, 15, 10, 5, 4, 3, 2, 1];
 export class Realm {
   private db: Database;
   readonly access: AccessStore;
+  readonly pockets:Pockets
+  async dimensions(session:string,req:PocketRequest){
+    const {account,access}=this.authenticated(session)
+    if(req.op==='create'){
+      const zone=await this.pockets.create(account,access,req,()=>this.authenticated(session).access)
+      this.zoneConfigs.set(zone.id,{nodeId:'',zone})
+      this.setLifecycle(zone.id,{state:'online',revision:1})
+    }else if(req.op==='grant'){
+      const user=this.pockets.grant(account,access,req)
+      this.syncPocketAccess(user,req.id)
+    }else check(req.op==='list')
+    const result=this.pockets.list(account,access)
+    return {...result,spaces:result.spaces.map(p=>({...p,state:this.getLifecycle(p.id).state,loaded:this.zones.has(p.id)}))}
+  }
+  private syncPocketAccess(user:string,id:string){
+    const z=this.pockets.entries.get(id)
+    if(!z)return
+    const access=this.access.resolve(user)
+    if(!pocketRights(z.space!,user,access).includes('visit')){
+      const key=this.occupied.get(user)
+      if(key&&this.owners.get(key)?.zone===id)this.revoke(user,false)
+    }
+    const node=this.zones.get(id)
+    if(node&&this.activeEditors.get(user)?.has(id)){
+      const permissions=worldPermissions(access,user,id,z.space)
+      void this.callNode(node,{op:'authorAccess',account:user,zone:id,permissions:permissions.read?permissions:null,access}).catch(()=>{})
+    }
+  }
+  private visit(account:string,id:string){
+    if(!id.startsWith('pd_'))return true
+    const space=this.pockets.entries.get(id)?.space
+    return !!space&&pocketRights(space,account,this.access.resolve(account)).includes('visit')
+  }
   private revision: number;
   private settings: ServerSettings['gateway'];
   private log: Logger;
@@ -129,10 +165,13 @@ export class Realm {
     );`);
     this.access = new AccessStore(this.db, config.realm);
     this.revision = this.access.revision;
+    this.pockets=new Pockets(this.db,config,options.dataDir??'.',options.worldsDir??'.')
+    for(const [id,zone] of this.pockets.entries)this.zoneConfigs.set(id,{nodeId:'',zone})
 
     const now = Date.now();
     for (const node of config.nodes) {
       for (const z of node.zones) {
+        check(!z.id.startsWith('pd_'),'Reserved pocket ID prefix')
         this.zoneConfigs.set(z.id, { nodeId: node.id, zone: z });
         this.db.run('INSERT OR IGNORE INTO world_lifecycle VALUES (?,?,?,?,?,?,?,?,?)', [
           config.realm,
@@ -257,7 +296,7 @@ export class Realm {
     const perms = worldPermissions(access, account, zoneId, meta.zone.space);
     return {
       id: zoneId,
-      name: zoneId,
+      name: meta.zone.space?.pocket?.name??zoneId,
       node: meta.nodeId,
       state: lc.state,
       revision: lc.revision,
@@ -345,7 +384,7 @@ export class Realm {
   }
 
   configuredZones(): { id: string; file: string; state: WorldStatus }[] {
-    return [...this.zoneConfigs.entries()].map(([id, meta]) => ({
+    return [...this.zoneConfigs.entries()].filter(([,m])=>!m.zone.space?.pocket).map(([id, meta]) => ({
       id,
       file: meta.zone.file,
       state: this.getLifecycle(id).state,
@@ -597,6 +636,8 @@ export class Realm {
     }
     for (const account of accounts) {
       const access = this.access.resolve(account);
+      const current=this.owners.get(this.occupied.get(account)??'')
+      if(current&&!this.visit(account,current.zone))this.revoke(account,false)
       const login = can(access, 'account.login');
       // Push live authoring permission changes to any active remote editors.
       const zones = this.activeEditors.get(account);
@@ -646,6 +687,7 @@ export class Realm {
   }
 
   private reserve(account: string, state: State): Route {
+    check(this.visit(account,state.zone),'Access denied')
     const lc = this.getLifecycle(state.zone);
     check(lc.state !== 'maintenance', 'World is currently in maintenance');
     const node = this.zones.get(state.zone);
@@ -786,6 +828,7 @@ export class Realm {
       check(can(access, 'account.login') && can(access, 'server.connect'));
       const lc = this.getLifecycle(state.zone);
       check(lc.state !== 'maintenance', 'World is currently in maintenance');
+      check(this.visit(account,state.zone),'Access denied')
       this.commit(account, state);
       this.reservations.delete(c.ticket);
       this.occupied.set(account, lease);

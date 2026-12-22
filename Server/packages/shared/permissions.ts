@@ -27,7 +27,10 @@ export type WorldAction =
   | 'save'
   | 'publish';
 export type SpaceAction = Exclude<WorldAction, 'list' | 'scripts.server'>;
+export type PocketAccess = 'visit'|'edit'|'publish'|'manage'
 export type WorldSpaceConfig = {
+  pocket?: {template:string;name:string;collective?:string;grants:Record<string,PocketAccess[]>;sections:number;allowGeometry:boolean;extent:number}
+
   owner: string;
   collaborators?: string[];
   /** Omit bounds for the entire finite zone. */
@@ -108,6 +111,14 @@ export function canWorld(
   action: WorldAction,
   space?: WorldSpaceConfig,
 ): boolean {
+  if(space?.pocket){
+    if(action==='scripts'||action==='scripts.server'||action==='resources')return false
+    const rights=pocketRights(space,account,access)
+    const required=action==='publish'?'publish':action==='list'||action==='read'?'read':'edit'
+    const key='world.'+zoneId+'.'+action
+    if(match(access.effective.permissions,key)===false)return false
+    return rights.includes('manage')||(required==='read'?rights.includes('edit')||rights.includes('publish'):rights.includes(required))
+  }
   const globalKey = 'world.' + action;
   if (action === 'list') {
     return can(access, globalKey);
@@ -170,3 +181,11 @@ export type AccessEdit =
   | { op: 'add' | 'remove'; account: string; role: string }
   | { op: 'override'; account: string; permissions: Permissions };
 export type AccessRequest = AccessEdit | { op: 'roles' } | { op: 'inspect' | 'kick'; account: string };
+
+export function pocketRights(space:WorldSpaceConfig,account:string,access:Pick<Access,'effective'>&Partial<Pick<Access,'roles'>>):PocketAccess[]{
+ const p=space.pocket!
+ if(p.collective?can(access,'collective.'+p.collective+'.manage'):account===space.owner)return ['manage','visit','edit','publish']
+ const rights=Object.hasOwn(p.grants,account)?[...p.grants[account]]:[]
+ if(p.collective&&access.roles?.includes(p.collective))rights.push('visit')
+ return rights
+}

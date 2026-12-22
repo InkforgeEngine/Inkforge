@@ -1,3 +1,4 @@
+import {validatePocket} from './pocket'
 import { parseCatalog, validateBindings } from '../../../src/engine/gameplay/catalog';
 import type { Settings } from '../../../src/engine/generator';
 import { surfaceRole, type Library } from '../../../src/engine/materials';
@@ -416,6 +417,10 @@ export async function applyAuthorDelta(
   options: ApplyDeltaOptions,
 ): Promise<{ zone: Zone; scene: SceneData }> {
   const { permissions: perms, space, resolveBlob } = options;
+  if(space?.pocket){
+    check(delta.kind==='entities'||delta.kind==='terrainStroke'||(delta.kind==='field'&&['camera','environment'].includes(delta.field)),'Operation disabled by pocket policy')
+    if(delta.kind==='entities'&&!space.pocket.allowGeometry)for(const e of delta.upsert??[])check(!e.dungeon,'Geometry disabled')
+  }
   const unrestricted = perms['scripts.server'];
 
   switch (delta.kind) {
@@ -458,7 +463,7 @@ export async function applyAuthorDelta(
       // Validate through developer author mode for structure + SceneData integrity.
       const nextScene = new SceneData(next);
       validateLandmarks(zone, nextScene, prevEntities);
-      if (space) enforceSpaceLimits(zone, nextScene, space);
+      if (space) { enforceSpaceLimits(zone, nextScene, space); if(space.pocket)validatePocket({...zone,entities:next},space,nextScene) }
 
       const synced = { entities: next, spawns: zone.spawns, transitions: zone.transitions };
       syncLandmarks(synced, nextScene, prevEntities);
@@ -473,6 +478,10 @@ export async function applyAuthorDelta(
       check(!space || space.allowTerrain !== false, 'Terrain editing is disabled for this space');
       const terrain = zone.terrain.clone();
       applyTerrainPatch(terrain, delta.patch);
+      if(space?.pocket){
+        check(!terrain.grid.empty&&terrain.materials.every(i=>i<zone.library.surfaces.length||i===65535)&&[terrain.covers,terrain.resources,terrain.effects].every(b=>b.every(i=>i<=zone.library.surfaces.length)),'Invalid material')
+        validatePocket({...zone,terrain},space,scene)
+      }
       return { zone: { ...zone, terrain }, scene };
     }
 

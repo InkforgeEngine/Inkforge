@@ -153,7 +153,7 @@ function callNode(node: NodeLink, action: NodeAction): Promise<NodeActionResult>
 }
 
 const realm = new Realm(config, {
-  dataDir: env.dataDir,
+  dataDir: env.dataDir,worldsDir:env.worldsDir,
   settings: settings.gateway,
   logger: log,
   callNode,
@@ -181,8 +181,8 @@ const http = Bun.serve<NodeLink['data']>({
     if (req.method === 'OPTIONS') return new Response(null, { headers });
     if (path === '/health')
       return reply(
-        { realm: config.realm, zones: [...realm.zones.keys()], version },
-        realm.zones.size === assigned.size ? 200 : 503,
+        { realm: config.realm, zones: [...realm.zones.keys()].filter(id=>assigned.has(id)), version },
+        [...assigned].every(id=>realm.zones.has(id)) ? 200 : 503,
       );
     if (!stopping && req.method === 'GET' && path === '/me') {
       try {
@@ -319,6 +319,10 @@ const http = Bun.serve<NodeLink['data']>({
       }
     }
     if (stopping || req.method !== 'POST') return reply({}, 404);
+    if(path==='/dimensions'){
+      try{return reply(await realm.dimensions(bearer(req)??'',await req.json()))}
+      catch(e){return reply({error:(e as Error).message},400)}
+    }
     const authorMatch = path.match(/^\/worlds\/([A-Za-z0-9_-]{1,64})\/author$/);
     if (authorMatch) {
       try {
