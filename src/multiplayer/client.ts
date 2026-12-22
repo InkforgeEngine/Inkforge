@@ -317,6 +317,8 @@ export class Multiplayer {
             this.session.setJournalView(c.view);
           } else if (c.op === 'hud') {
             this.session.setHudConfig(c.config);
+          } else if (c.op === 'chat') {
+            this.session.handleChatMessage(c.message);
           } else if (c.op === 'zone')
             void this.load(ws, route.endpoint, c).catch((e) => {
               if (ws === this.ws) this.session.leave(String(e));
@@ -461,6 +463,10 @@ export class Multiplayer {
       default:
         net.receive(r, 'server', () => true);
     }
+  }
+  sendChat(text: string) {
+    if (!this.ready) return;
+    this.send(new Writer(Op.Chat).str(text.slice(0, 512), 512).finish());
   }
   private predict(p: Point, i: Input) {
     if (!this.can('server.move')) return p;

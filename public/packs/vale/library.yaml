@@ -34,8 +34,18 @@ scriptFiles:
     file: scripts/encounter.lua
     kind: behaviour
     audience: server
+  vale_camp:
+    file: scripts/camp.lua
+    kind: behaviour
+    audience: server
+  vale_camp_use:
+    file: scripts/camp_use.lua
+    kind: module
+    audience: server
 prefabFiles:
   briar_wolf: prefabs/briar_wolf.prefab.yaml
+  campfire: prefabs/campfire.prefab.yaml
+  tent: prefabs/tent.prefab.yaml
 rpg: |
   player:
     class: warden
@@ -49,6 +59,7 @@ rpg: |
       ember: 5
       tome: 1
       shard: 12
+      campfire_kit: 1
     equip: [helm, pilgrim, duskblade]
   classes:
     warden:
@@ -249,6 +260,26 @@ rpg: |
       icon: engine:icons/pendant
       description: A bronze seal vouching that you cleared the Briar Road.
       maxStack: 1
+    campfire_kit:
+      name: Campfire Kit
+      icon: engine:icons/shard
+      description: Pitch a crackling campfire on clear ground. Rest to recover and keep it burning; decays after 30 minutes idle.
+      maxStack: 1
+      consume: true
+      spawnable: true
+      deployPrefab: campfire
+      deployRange: 8
+      script: vale_camp_use
+    tent_kit:
+      name: Traveler's Tent
+      icon: engine:icons/coat
+      description: Set up a small canvas tent on clear ground. Rest to recover; decays after 30 minutes idle.
+      maxStack: 1
+      consume: true
+      spawnable: true
+      deployPrefab: tent
+      deployRange: 8
+      script: vale_camp_use
 dialogue:
   conversations:
     mira_watch:

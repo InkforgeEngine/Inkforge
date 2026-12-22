@@ -1,0 +1,30 @@
+name: Campfire
+nodes:
+  - id: campfire_root
+    name: Campfire
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 0.75
+    mesh: beacon
+    collider: 0.6
+    light: '#ff9d42'
+    interactive: true
+    interactions:
+      - id: rest
+        label: Rest
+      - id: pack
+        label: Pack up
+    tags:
+      - camp
+      - deployable
+    scripts:
+      - script: vale_camp
+        props:
+          kit: campfire_kit
+    wires: []

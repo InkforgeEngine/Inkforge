@@ -1114,6 +1114,17 @@ local function makeWorldApi(id, name, restricted)
             local spawnedId = host("spawn_prefab", id, tostring(prefabId or ""), jsonEncode(opts))
             return spawnedId and ref(spawnedId) or nil
         end,
+        TouchEntity = function(entityOrId)
+            local eid = type(entityOrId) == "table" and entityOrId.id or tostring(entityOrId or "")
+            return host("touch_entity", id, eid) == true
+        end,
+        GetEntityOwner = function(entityOrId)
+            local eid = type(entityOrId) == "table" and entityOrId.id or tostring(entityOrId or "")
+            return host("entity_owner", id, eid)
+        end,
+        CountOwned = function(actorId, prefabId)
+            return host("count_owned", id, tostring(actorId or ""), prefabId and tostring(prefabId) or "") or 0
+        end,
         GetDialogue = function(convId)
             return jsonDecode(host("dialogue_def", id, tostring(convId or "")))
         end,
@@ -1137,6 +1148,43 @@ local function makeWorldApi(id, name, restricted)
     world.Spawn = world.SpawnPrefab
     return world, log
 end
+
+local chatCommands = {}
+local Chat = {
+    RegisterCommand = function(name, fn, opts)
+        assert(type(name) == "string" and name ~= "" and type(fn) == "function", "Invalid chat command")
+        opts = opts or {}
+        local key = name:lower():gsub("^/+", "")
+        chatCommands[key] = {
+            name = key,
+            fn = fn,
+            description = opts.description,
+            usage = opts.usage,
+            permission = opts.permission,
+        }
+        return true
+    end,
+    UnregisterCommand = function(name)
+        local key = tostring(name or ""):lower():gsub("^/+", "")
+        chatCommands[key] = nil
+    end,
+    ListCommands = function(actorId)
+        local out = {}
+        for _, cmd in pairs(chatCommands) do
+            if not cmd.permission or not actorId or host("can", "", tostring(actorId), cmd.permission) then
+                out[#out + 1] = { name = cmd.name, description = cmd.description, usage = cmd.usage }
+            end
+        end
+        table.sort(out, function(a, b) return a.name < b.name end)
+        return out
+    end,
+    Send = function(actorId, text, channel, sender)
+        return host("chat_send", "", tostring(actorId or ""), tostring(text or ""), tostring(channel or "system"), sender and tostring(sender) or "") == true
+    end,
+    Broadcast = function(text, channel, sender)
+        return host("chat_send", "", "", tostring(text or ""), tostring(channel or "system"), sender and tostring(sender) or "") == true
+    end,
+}
 
 local Factions = {
     Set = function(entityOrId, faction)
@@ -1302,6 +1350,7 @@ makeEnv = function(i)
         env.Conditions = Conditions
         env.AI = AI
         env.Factions = Factions
+        env.Chat = Chat
         env.Audio = Audio
         env.Sandbox = Sandbox
         env.Tasks = makeTasks(i.timers)
@@ -1478,6 +1527,35 @@ local commands = {
         end)
         if not ok then host("log", "__journal", tostring(res)); return false end
         return res ~= nil and res ~= false
+    end,
+    chat_command = function(name, sender, argsJson, rawArgs)
+        local key = tostring(name or ""):lower()
+        if key == "help" and not chatCommands.help then
+            local list = Chat.ListCommands(sender)
+            if #list == 0 then
+                Chat.Send(sender, "No commands registered.", "system")
+            else
+                local parts = {}
+                for _, c in ipairs(list) do
+                    parts[#parts + 1] = "/" .. c.name .. (c.usage and (" " .. c.usage) or "") .. (c.description and (" — " .. c.description) or "")
+                end
+                Chat.Send(sender, "Commands: " .. table.concat(parts, " | "), "system")
+            end
+            return true
+        end
+        local cmd = chatCommands[key]
+        if not cmd then return false end
+        if cmd.permission and not host("can", "", tostring(sender or ""), cmd.permission) then
+            Chat.Send(sender, "You do not have permission to use /" .. key .. ".", "system")
+            return true
+        end
+        local args = jsonDecode(argsJson) or {}
+        local ok, err = pcall(cmd.fn, sender, args, rawArgs or "")
+        if not ok then
+            host("log", "__chat", tostring(err))
+            Chat.Send(sender, "Command failed: " .. tostring(err), "system")
+        end
+        return true
     end,
     rpc = rpc,
     property = property,

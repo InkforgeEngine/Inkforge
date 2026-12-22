@@ -85,7 +85,7 @@ export class EngineViewport {
     opacity: 0.53,
     depthWrite: false,
   });
-  private ghostSource?: Session['placement'];
+  private ghostSource?: Session['placement'] | string;
   private replicas = new Map<number, T.Group>();
   private lantern = new T.PointLight(0xffbd78, 13, 6.8, 1.85);
   private avatar: T.Group;
@@ -292,6 +292,15 @@ export class EngineViewport {
     const pos = s.graph.position(id);
     return { x: pos.x, y: pos.y + 1.85, z: pos.z };
   }
+  avatarPosition(sender: string): Point | undefined {
+    const s = this.session;
+    if (!s.sim) return undefined;
+    const localActor = s.sim.context.localActorId ?? s.realm?.account ?? 'player:local';
+    if (sender === localActor) {
+      return { x: this.avatar.position.x, y: this.avatar.position.y + 2.2, z: this.avatar.position.z };
+    }
+    return undefined;
+  }
   projectWorld(p: Point): { x: number; y: number; visible: boolean } {
     this.camera.updateMatrixWorld();
     const v = new T.Vector3(p.x, p.y, p.z).project(this.camera);
@@ -395,6 +404,16 @@ export class EngineViewport {
       } else {
         s.setTarget('');
       }
+      return;
+    }
+    if (e.code === 'Escape' && s.sim && s.runtimePlacement) {
+      e.preventDefault();
+      s.cancelRuntimePlacement();
+      return;
+    }
+    if (e.code === 'KeyR' && s.sim && s.runtimePlacement) {
+      s.runtimePlacement.yaw = (s.runtimePlacement.yaw + 15) % 360;
+      s.notify();
       return;
     }
     if (e.code === 'Escape' && s.mode === 'editor') {
@@ -530,6 +549,21 @@ export class EngineViewport {
       p = this.hit(e);
     if (s.sim) {
       s.aimPoint = p;
+      if (s.runtimePlacement) {
+        if (p) {
+          const rp = s.runtimePlacement;
+          const dist = Math.hypot(p.x - s.sim.player.x, p.z - s.sim.player.z);
+          const land = s.active.terrain.sample(p.x, p.z);
+          const valid = dist <= rp.range && (!land || land.slope <= 38);
+          if (valid) {
+            s.commitRuntimePlacement(p);
+          } else {
+            s.toast(dist > rp.range ? 'Out of placement range' : 'Terrain is too steep');
+          }
+        }
+        this.drag = undefined;
+        return;
+      }
       const pickedId = this.visuals.pick(this.ray, true);
       const pickedEntity = pickedId ? s.sim.scene.nodes.get(pickedId) : undefined;
       if (pickedEntity && (pickedEntity.npc || pickedEntity.faction)) {
@@ -640,6 +674,10 @@ export class EngineViewport {
     this.rmb = undefined;
     this.held = undefined;
     this.drag = undefined;
+    if (quickRmb && this.session.sim && this.session.runtimePlacement) {
+      this.session.cancelRuntimePlacement();
+      return;
+    }
     if (quickRmb && this.session.sim && this.session.selectedWeapon) {
       this.session.triggerWeaponAction('secondary');
     }
@@ -1094,6 +1132,43 @@ export class EngineViewport {
     this.ghost.visible = !!p && placing && !s.sim;
     this.circle.visible = !!p && !s.sim;
     if (s.sim) {
+      if (s.runtimePlacement && this.pointer) {
+        const rp = s.runtimePlacement;
+        const prefab = s.active.prefabs[rp.prefab];
+        if (prefab?.nodes?.length) {
+          const key = `runtime:${rp.prefab}`;
+          if (this.ghostSource !== key) {
+            this.ghost.clear();
+            this.ghostSource = key;
+            const groups = new Map<string, T.Group>();
+            for (const e of prefab.nodes) {
+              const g = this.visuals.prototype(e).clone();
+              g.traverse((o) => {
+                if (o instanceof T.Mesh) o.material = this.ghostMat;
+                if (o instanceof T.Light) o.visible = false;
+              });
+              if (groups.size) {
+                g.matrixAutoUpdate = false;
+                g.matrix.copy(matrix(e.transform));
+              }
+              (groups.get(e.parent ?? '') ?? this.ghost).add(g);
+              groups.set(e.id, g);
+            }
+          }
+          const dist = Math.hypot(this.pointer.x - s.sim.player.x, this.pointer.z - s.sim.player.z);
+          const land = s.active.terrain.sample(this.pointer.x, this.pointer.z);
+          const valid = dist <= rp.range && (!land || land.slope <= 38);
+          this.ghostMat.color.setHex(valid ? 0x6ee7b7 : 0xf87171);
+          this.ghost.position.set(this.pointer.x, this.pointer.y, this.pointer.z);
+          this.ghost.rotation.y = (rp.yaw * Math.PI) / 180;
+          this.ghost.scale.setScalar(1);
+          this.ghost.visible = true;
+        } else {
+          this.ghost.visible = false;
+        }
+      } else {
+        this.ghost.visible = false;
+      }
       const target = s.targetId ? s.graph.nodes.get(s.targetId) : undefined;
       if (s.targetId && !target) {
         s.setTarget('');
@@ -1161,6 +1236,7 @@ export class EngineViewport {
     }
     if (!p) return;
     if (placing) {
+      this.ghostMat.color.setHex(0xffda89);
       const at = s.at(p);
       if (this.ghostSource !== s.placement) {
         this.ghost.clear();

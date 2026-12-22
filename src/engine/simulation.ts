@@ -101,7 +101,31 @@ type ActiveAnim = {
   markers: { time: number; name: string; fired: boolean }[];
 };
 
+export type ChatMessage = {
+  id: string;
+  channel: 'zone' | 'system' | 'whisper' | 'emote';
+  sender?: string;
+  text: string;
+  timestamp: number;
+  x?: number;
+  y?: number;
+  z?: number;
+};
+
+export type DeployableRecord = {
+  id: string;
+  prefab: string;
+  owner: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  ttlSeconds: number;
+  expiresAt: number;
+};
+
 type SpawnPrefabOptions = {
+  id?: string;
   x?: number;
   y?: number;
   z?: number;
@@ -111,6 +135,11 @@ type SpawnPrefabOptions = {
   faction?: string;
   tags?: string[];
   persistent?: boolean;
+  owner?: string;
+  ttlSeconds?: number;
+  maxPerOwner?: number;
+  validatePlacement?: boolean;
+  persist?: boolean;
 };
 
 /** Authority is supplied by the host, independently of catalog or ownership. */
@@ -144,6 +173,9 @@ export interface ExecutionContext {
   onDialogueView?: (actorId: string, view: DialogueView | null) => void;
   onJournalView?: (actorId: string, view: JournalView) => void;
   onHudConfig?: (cfg: HudConfig) => void;
+  onChat?: (msg: ChatMessage, recipient?: string) => void;
+  onDeployableChanged?: (record: DeployableRecord | null, id: string) => void;
+  initialDeployables?: DeployableRecord[];
 }
 
 function scriptRunsOnSide(script: Script, side: SimulationSide): boolean {
@@ -173,6 +205,9 @@ export class Simulation {
   readonly ai: AiSimulationManager;
   readonly actorVitals = new Map<string, Record<string, { current: number; max: number }>>();
   readonly transientEntities = new Set<string>();
+  readonly deployables = new Map<string, DeployableRecord>();
+  private deployableSweep = 0;
+  private chatSeq = 0;
   hudConfig: HudConfig = {};
   private factions = new Map<string, Set<string>>();
   private activeAnimations = new Map<string, ActiveAnim>();
@@ -428,7 +463,10 @@ export class Simulation {
       this.dispatch('run_world_script', id, s.source, 'main', restricted);
     }
 
-    // 6. Fire World.OnReady and (in standalone playtest) local player join.
+    // 6. Fire World.OnReady and restore persisted deployables.
+    if (this.isAuthoritative && context.initialDeployables?.length) {
+      this.restoreDeployables(context.initialDeployables);
+    }
     this.dispatch('world_ready', zone.id, zone.name);
     if (context.side === 'standalone') {
       this.playerJoined(context.localActorId ?? 'player:local');
@@ -514,25 +552,71 @@ export class Simulation {
     if (!this.isAuthoritative) return undefined;
     const prefab = this.zone.prefabs[prefabId];
     if (!prefab?.nodes?.length) return undefined;
-    const idMap = new Map<string, string>();
-    for (const node of prefab.nodes) idMap.set(node.id, uid());
-    const rootOldIds = new Set(
-      prefab.nodes.filter((n) => !n.parent || !idMap.has(n.parent)).map((n) => n.id),
-    );
+
     const hasCoords = Number.isFinite(opts.x) || Number.isFinite(opts.z);
+    const px = opts.x ?? 0;
+    const pz = opts.z ?? 0;
     const baseY = (() => {
       if (Number.isFinite(opts.y)) return opts.y!;
       if (hasCoords) {
         return (
           support(this.zone, this.scene, {
-            x: opts.x ?? 0,
-            z: opts.z ?? 0,
+            x: px,
+            z: pz,
             y: this.zone.spawns.start.y,
           }) ?? 0
         );
       }
       return 0;
     })();
+
+    if (opts.validatePlacement) {
+      if (!Number.isFinite(px) || !Number.isFinite(pz)) return undefined;
+      const land = this.zone.terrain.sample(px, pz);
+      if (land && land.slope > 38) return undefined;
+      const sup = support(this.zone, this.scene, { x: px, y: baseY, z: pz }, 38);
+      if (sup === undefined) return undefined;
+      if (this.zone.terrain.grid.empty && Math.abs(sup - baseY) > 3) return undefined;
+      const checkRadius = Math.max(
+        0.5,
+        prefab.nodes[0].collider ?? 0.65,
+      );
+      for (const cid of this.scene.spatial.near(px, pz, checkRadius + 2)) {
+        const node = this.scene.nodes.get(cid);
+        if (!node?.collider || !this.scene.enabled.has(cid)) continue;
+        const pos = this.scene.position(cid);
+        const r = node.collider * (this.scene.world.get(cid)?.getMaxScaleOnAxis() ?? 1);
+        if (Math.hypot(pos.x - px, pos.z - pz) < r + checkRadius * 0.65) return undefined;
+      }
+    }
+
+    // Enforce per-owner cap by removing oldest matching deployable first.
+    if (opts.owner && opts.maxPerOwner && opts.maxPerOwner > 0) {
+      const owned = [...this.deployables.values()]
+        .filter((r) => r.owner === opts.owner && r.prefab === prefabId)
+        .sort((a, b) => a.expiresAt - b.expiresAt);
+      while (owned.length >= opts.maxPerOwner) {
+        const oldest = owned.shift()!;
+        this.pending.add(oldest.id);
+        this.deployables.delete(oldest.id);
+        this.context.onDeployableChanged?.(null, oldest.id);
+      }
+      if (this.pending.size) this.flush();
+    }
+
+    const idMap = new Map<string, string>();
+    const rootOldIds = new Set(
+      prefab.nodes.filter((n) => !n.parent || !prefab.nodes.some((x) => x.id === n.parent)).map((n) => n.id),
+    );
+    let usedForcedId = false;
+    for (const node of prefab.nodes) {
+      if (opts.id && !usedForcedId && rootOldIds.has(node.id) && !this.scene.nodes.has(opts.id)) {
+        idMap.set(node.id, opts.id);
+        usedForcedId = true;
+      } else {
+        idMap.set(node.id, uid());
+      }
+    }
     const spawned: Entity[] = prefab.nodes.map((src) => {
       const cloned = structuredClone(src);
       const newId = idMap.get(src.id)!;
@@ -646,7 +730,100 @@ export class Simulation {
     const rootNode =
       spawned.find((n) => rootOldIds.has([...idMap.entries()].find(([, v]) => v === n.id)?.[0] ?? '')) ??
       spawned[0];
+    if (rootNode && (opts.owner || (opts.ttlSeconds && opts.ttlSeconds > 0))) {
+      const ttl = Math.max(0, opts.ttlSeconds ?? 0);
+      const rec: DeployableRecord = {
+        id: rootNode.id,
+        prefab: prefabId,
+        owner: opts.owner ?? '',
+        x: rootNode.transform.x,
+        y: rootNode.transform.y,
+        z: rootNode.transform.z,
+        yaw: rootNode.transform.yaw,
+        ttlSeconds: ttl,
+        expiresAt: ttl > 0 ? Date.now() + ttl * 1000 : 0,
+      };
+      this.deployables.set(rootNode.id, rec);
+      if (opts.persist) this.context.onDeployableChanged?.(rec, rootNode.id);
+    }
     return rootNode?.id;
+  }
+
+  restoreDeployables(records: DeployableRecord[]) {
+    const now = Date.now();
+    for (const rec of records) {
+      if (rec.ttlSeconds > 0 && rec.expiresAt > 0 && rec.expiresAt <= now) {
+        this.context.onDeployableChanged?.(null, rec.id);
+        continue;
+      }
+      const spawnedId = this.spawnPrefab(rec.prefab, {
+        id: rec.id,
+        x: rec.x,
+        y: rec.y,
+        z: rec.z,
+        yaw: rec.yaw,
+        owner: rec.owner,
+        ttlSeconds: rec.ttlSeconds,
+        persistent: true,
+        persist: false,
+      });
+      if (spawnedId) {
+        const stored = this.deployables.get(spawnedId);
+        if (stored && rec.expiresAt > 0) stored.expiresAt = rec.expiresAt;
+      }
+    }
+  }
+
+  touchDeployable(entityId: string) {
+    const rec = this.deployables.get(entityId);
+    if (!rec || rec.ttlSeconds <= 0) return false;
+    rec.expiresAt = Date.now() + rec.ttlSeconds * 1000;
+    this.context.onDeployableChanged?.(rec, entityId);
+    return true;
+  }
+
+  submitChat(sender: string, rawText: string) {
+    if (!this.isAuthoritative || this.disposed) return;
+    const text = String(rawText ?? '').trim().slice(0, 300);
+    if (!text) return;
+    if (text.startsWith('/')) {
+      const tokens: string[] = [];
+      const regex = /"([^"]*)"|'([^']*)'|(\S+)/g;
+      let match: RegExpExecArray | null;
+      const body = text.slice(1);
+      while ((match = regex.exec(body)) !== null) {
+        tokens.push(match[1] ?? match[2] ?? match[3]);
+      }
+      const name = (tokens.shift() ?? '').toLowerCase();
+      if (!name) return;
+      const rawArgs = body.slice(name.length).trim();
+      const handled = this.dispatch('chat_command', name, sender, JSON.stringify(tokens), rawArgs);
+      if (!handled) {
+        this.emitChat(
+          {
+            id: `chat_${++this.chatSeq}`,
+            channel: 'system',
+            text: `Unknown command /${name}. Try /help.`,
+            timestamp: Date.now(),
+          },
+          sender,
+        );
+      }
+      return;
+    }
+    const pos = this.resolveActorPos(sender);
+    this.emitChat({
+      id: `chat_${++this.chatSeq}`,
+      channel: 'zone',
+      sender,
+      text,
+      timestamp: Date.now(),
+      ...(pos ? { x: pos.x, y: pos.y, z: pos.z } : {}),
+    });
+  }
+
+  private emitChat(msg: ChatMessage, recipient?: string) {
+    this.context.onChat?.(msg, recipient);
   }
 
   private resolveActorPos(actorId: string): Point | undefined {
@@ -991,6 +1168,41 @@ export class Simulation {
       case 'spawn_prefab': {
         const opts = safeJsonParse<SpawnPrefabOptions>(b) ?? {};
         return this.spawnPrefab(String(a ?? ''), opts);
+      }
+      case 'touch_entity':
+        return this.touchDeployable(String(a ?? id ?? ''));
+      case 'entity_owner':
+        return this.deployables.get(String(a ?? id ?? ''))?.owner;
+      case 'count_owned': {
+        const actor = String(a ?? '');
+        const prefabFilter = b ? String(b) : undefined;
+        let count = 0;
+        for (const rec of this.deployables.values()) {
+          if (rec.owner === actor && (!prefabFilter || rec.prefab === prefabFilter)) count++;
+        }
+        return count;
+      }
+      case 'chat_send': {
+        const recipient = a ? String(a) : undefined;
+        const text = String(b ?? '').slice(0, 300);
+        const channel = (['zone', 'system', 'whisper', 'emote'].includes(String(c))
+          ? String(c)
+          : 'system') as ChatMessage['channel'];
+        const sender = d ? String(d) : undefined;
+        if (!text) return false;
+        const pos = sender ? this.resolveActorPos(sender) : undefined;
+        this.emitChat(
+          {
+            id: `chat_${++this.chatSeq}`,
+            channel,
+            ...(sender ? { sender } : {}),
+            text,
+            timestamp: Date.now(),
+            ...(pos ? { x: pos.x, y: pos.y, z: pos.z } : {}),
+          },
+          recipient || undefined,
+        );
+        return true;
       }
       case 'dialogue_def': {
         const def = this.zone.dialogue?.conversations[String(a ?? '')];
@@ -1478,6 +1690,9 @@ export class Simulation {
       this.context.interact?.(target, action);
     }
     if (target) {
+      if (this.isAuthoritative && this.deployables.has(target)) {
+        this.touchDeployable(target);
+      }
       const actor = this.context.localActorId ?? 'player:local';
       if (action !== undefined) {
         this.emit(target, 'interacted', actor, action);
@@ -1501,6 +1716,9 @@ export class Simulation {
         this.transientEntities.delete(id);
         this.activeAnimations.delete(id);
         this.actorVitals.delete('npc:' + id);
+        if (this.deployables.delete(id)) {
+          this.context.onDeployableChanged?.(null, id);
+        }
         this.dispatch('npc_leave', id);
         this.dispatch('remove', id);
         this.context.network?.remove(id);
@@ -1559,7 +1777,21 @@ export class Simulation {
         this.triggers,
       );
     }
-    if (this.isAuthoritative) this.ai.tick(dt);
+    if (this.isAuthoritative) {
+      this.ai.tick(dt);
+      this.deployableSweep += dt;
+      if (this.deployableSweep >= 1) {
+        this.deployableSweep = 0;
+        const now = Date.now();
+        for (const [did, rec] of this.deployables) {
+          if (rec.ttlSeconds > 0 && rec.expiresAt > 0 && now >= rec.expiresAt) {
+            this.pending.add(did);
+            this.deployables.delete(did);
+            this.context.onDeployableChanged?.(null, did);
+          }
+        }
+      }
+    }
     if (this.activeAnimations.size) {
       for (const [id, anim] of [...this.activeAnimations]) {
         if (!this.scene.nodes.has(id)) {

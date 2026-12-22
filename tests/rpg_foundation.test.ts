@@ -417,7 +417,7 @@ describe('Authored Vale questline end-to-end across two regions', () => {
 
     // Effective merged zone exposes the full shared library catalog.
     const effCat = parseCatalog(sourceFor(effectiveZone(amber)));
-    expect(Object.keys(effCat.items).length).toBe(11);
+    expect(Object.keys(effCat.items).length).toBe(13);
     expect(Object.keys(effCat.npcs).sort()).toEqual([
       'briar_wolf',
       'old_miller',

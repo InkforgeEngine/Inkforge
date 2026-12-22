@@ -36,6 +36,9 @@ export type Definition = {
   cooldown?: number;
   toggle?: boolean;
   consume?: boolean;
+  spawnable?: boolean;
+  deployPrefab?: string;
+  deployRange?: number;
   maxStack?: number;
   rarities?: string[];
   effects?: string[];
@@ -198,6 +201,20 @@ export function parseCatalog(src: string): Catalog {
     if (d.color !== undefined && (typeof d.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(d.color)))
       fail('color');
     if (d.consume !== undefined && typeof d.consume !== 'boolean') fail('consume');
+    if (d.spawnable !== undefined && typeof d.spawnable !== 'boolean') fail('spawnable');
+    if (
+      d.deployPrefab !== undefined &&
+      (typeof d.deployPrefab !== 'string' || !d.deployPrefab.trim() || d.deployPrefab.length > 256)
+    )
+      fail('deployPrefab');
+    if (
+      d.deployRange !== undefined &&
+      (typeof d.deployRange !== 'number' ||
+        !Number.isFinite(d.deployRange) ||
+        d.deployRange < 1 ||
+        d.deployRange > 64)
+    )
+      fail('deployRange');
     if (d.toggle !== undefined && typeof d.toggle !== 'boolean') fail('toggle');
     if (group === 'powers' && !['feat', 'skill', 'ability'].includes(d.kind ?? '')) fail('kind');
     for (const field of ['duration', 'cooldown', 'maxStack', 'weight', 'rolls'] as const) {

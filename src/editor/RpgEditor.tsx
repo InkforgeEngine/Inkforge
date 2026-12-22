@@ -2176,15 +2176,70 @@ export function RpgEditor({
                               )}
                             </>
                           )}
-                          {group === 'items' && itemTypeOf(d) === 'consumable' && (
-                            <label className="rpg-check rpg-check-inline">
-                              <input
-                                type="checkbox"
-                                checked={!!d.consume}
-                                onChange={(e) => updateRecord({ consume: e.target.checked })}
-                              />
-                              Consume on use
-                            </label>
+                          {group === 'items' && (
+                            <>
+                              {itemTypeOf(d) === 'consumable' && (
+                                <label className="rpg-check rpg-check-inline">
+                                  <input
+                                    type="checkbox"
+                                    checked={!!d.consume}
+                                    onChange={(e) => updateRecord({ consume: e.target.checked })}
+                                  />
+                                  Consume on use
+                                </label>
+                              )}
+                              <label className="rpg-check rpg-check-inline">
+                                <input
+                                  type="checkbox"
+                                  checked={!!d.spawnable}
+                                  onChange={(e) =>
+                                    updateRecord({
+                                      spawnable: e.target.checked || undefined,
+                                      ...(e.target.checked
+                                        ? {}
+                                        : { deployPrefab: undefined, deployRange: undefined }),
+                                    })
+                                  }
+                                />
+                                Spawnable in world
+                              </label>
+                              {d.spawnable && (
+                                <div className="rpg-field-row">
+                                  <label>
+                                    Deploy prefab
+                                    <select
+                                      aria-label="Deploy prefab"
+                                      value={d.deployPrefab ?? ''}
+                                      onChange={(e) =>
+                                        updateRecord({ deployPrefab: e.target.value || undefined })
+                                      }
+                                    >
+                                      <option value="">Choose prefab…</option>
+                                      {Object.keys(activePrefabs)
+                                        .sort((a, b) => a.localeCompare(b))
+                                        .map((pid) => (
+                                          <option key={pid} value={pid}>
+                                            {activePrefabs[pid]?.name ?? pid}
+                                          </option>
+                                        ))}
+                                    </select>
+                                  </label>
+                                  <label>
+                                    Deploy range
+                                    <Entry
+                                      value={d.deployRange ?? 8}
+                                      label="Deploy range"
+                                      type="number"
+                                      min={1}
+                                      max={64}
+                                      save={(v) =>
+                                        updateRecord({ deployRange: v ? Number(v) : undefined })
+                                      }
+                                    />
+                                  </label>
+                                </div>
+                              )}
+                            </>
                           )}
                           {group === 'rarities' && (
                             <>

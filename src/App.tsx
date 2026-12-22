@@ -1,4 +1,5 @@
 import { CharacterPanel } from './CharacterPanel';
+import { ChatPanel } from './ChatPanel';
 import { Hotbar } from './Hotbar';
 import { InteractionPrompt } from './InteractionPrompt';
 import { PlayHud } from './PlayHud';
@@ -31,7 +32,8 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
         return;
       }
       if (e.key === 'Escape' && s.mode === 'playtest') {
-        if (s.dialogue || s.journalOpen) return;
+        if (s.dialogue || s.journalOpen || s.runtimePlacement) return;
+        if ((e.target as HTMLElement).closest('input,textarea,select,[contenteditable=true]')) return;
         s.modeTo('editor');
         return;
       }
@@ -78,6 +80,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
           {playActive && (
             <>
               <PlayHud s={s} view={view} />
+              <ChatPanel s={s} view={view} />
               <CharacterPanel s={s} view={view} />
               <InteractionPrompt s={s} view={view} />
               <Hotbar s={s} />

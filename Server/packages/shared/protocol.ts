@@ -1,6 +1,12 @@
 import type { Sheet } from '../../../src/engine/gameplay/catalog';
 import type { DialogueView, JournalView } from '../../../src/engine/gameplay/library';
-import type { ActorVitalsEvent, AudioEvent, FeedbackEvent, HudConfig } from '../../../src/engine/simulation';
+import type {
+  ActorVitalsEvent,
+  AudioEvent,
+  ChatMessage,
+  FeedbackEvent,
+  HudConfig,
+} from '../../../src/engine/simulation';
 import type { Point } from '../../../src/engine/terrain';
 import type { Ref } from '../../../src/resources/catalog';
 import type { Access } from './permissions';
@@ -34,6 +40,7 @@ export type Control =
   | { op: 'dialogue'; view: DialogueView | null }
   | { op: 'journal'; view: JournalView }
   | { op: 'hud'; config: HudConfig }
+  | { op: 'chat'; message: ChatMessage }
   | {
       op: 'notice';
       kind: 'maintenance' | 'info';
@@ -58,6 +65,7 @@ export enum Op {
   Destroy,
   Sync,
   Character,
+  Chat,
 }
 export type Field = 'bool' | 'int' | 'float' | 'string';
 export type Scalar = number | string | boolean;

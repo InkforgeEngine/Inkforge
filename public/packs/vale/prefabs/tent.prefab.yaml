@@ -1,0 +1,29 @@
+name: Tent
+nodes:
+  - id: tent_root
+    name: Tent
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 0.45
+    mesh: cabin
+    collider: 1.0
+    interactive: true
+    interactions:
+      - id: rest
+        label: Rest
+      - id: pack
+        label: Pack up
+    tags:
+      - camp
+      - deployable
+    scripts:
+      - script: vale_camp
+        props:
+          kit: tent_kit
+    wires: []

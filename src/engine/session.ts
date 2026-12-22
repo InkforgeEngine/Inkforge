@@ -27,7 +27,7 @@ import {
 import { RemoteAuthorSession } from '../multiplayer/author';
 import { extractStrokePatch, type AuthorDelta } from '../../Server/packages/shared/authoring';
 import type { DownloadCache } from '../resources/cache';
-import type { Route } from '../../Server/packages/shared/protocol';
+import type { CharacterIntent, Route } from '../../Server/packages/shared/protocol';
 import type { Network } from '../../Server/packages/shared/network';
 import { Resources } from '../resources/resolver';
 import { content, importContent } from '../resources/project';
@@ -42,6 +42,7 @@ import {
   Simulation,
   type ActorVitalsEvent,
   type AudioEvent,
+  type ChatMessage,
   type FeedbackEvent,
   type HudConfig,
 } from './simulation';
@@ -217,6 +218,18 @@ export class Session extends EventTarget {
     at: number;
   }[] = [];
   hudConfig: HudConfig = {};
+  chatMessages: ChatMessage[] = [];
+  chatBubbles: {
+    id: string;
+    sender: string;
+    text: string;
+    expiresAt: number;
+    x?: number;
+    y?: number;
+    z?: number;
+  }[] = [];
+  runtimePlacement?: { item: ItemStack; prefab: string; range: number; yaw: number };
+  lastChatAt = 0;
   projectWorld?: (
     x: number,
     y: number,
@@ -353,7 +366,7 @@ export class Session extends EventTarget {
       this.notify();
     }
   }
-  requestCharacter(verb: Verb = 'view', item?: ItemStack, power = '') {
+  requestCharacter(verb: Verb = 'view', item?: ItemStack, power = '', intentOverride?: CharacterIntent) {
     const id = item ? String(item.index) : power;
     const uid = item?.uid ?? item?.id ?? '';
     const intent =
@@ -365,6 +378,7 @@ export class Session extends EventTarget {
               ? { aim: { x: this.aimPoint.x, y: this.aimPoint.y, z: this.aimPoint.z } }
               : {}),
             yaw: this.playerYaw,
+            ...intentOverride,
           };
     try {
       if (verb !== 'view') this.characterError = '';
@@ -383,6 +397,54 @@ export class Session extends EventTarget {
       this.characterError = String(e);
       this.notify();
     }
+  }
+  handleChatMessage(msg: ChatMessage) {
+    this.chatMessages = [...this.chatMessages.slice(-99), msg];
+    this.lastChatAt = Date.now();
+    if (msg.sender && msg.channel === 'zone') {
+      const now = Date.now();
+      this.chatBubbles = [
+        ...this.chatBubbles.filter((b) => b.expiresAt > now && b.sender !== msg.sender),
+        {
+          id: msg.id,
+          sender: msg.sender,
+          text: msg.text,
+          expiresAt: now + 5000,
+          x: msg.x,
+          y: msg.y,
+          z: msg.z,
+        },
+      ];
+    }
+    this.notify();
+  }
+  sendChat(text: string) {
+    const clean = text.trim();
+    if (!clean) return;
+    if (this.remote) {
+      this.remote.sendChat(clean);
+    } else if (this.sim && this.sim.isAuthoritative) {
+      this.sim.submitChat(this.sim.context.localActorId ?? 'player:local', clean);
+    }
+  }
+  beginRuntimePlacement(item: ItemStack, prefab: string, range = 8) {
+    this.runtimePlacement = { item, prefab, range, yaw: 0 };
+    this.notify();
+  }
+  cancelRuntimePlacement() {
+    if (!this.runtimePlacement) return;
+    this.runtimePlacement = undefined;
+    this.notify();
+  }
+  commitRuntimePlacement(point: Point) {
+    const rp = this.runtimePlacement;
+    if (!rp) return;
+    this.runtimePlacement = undefined;
+    this.requestCharacter('use', rp.item, '', {
+      aim: { x: point.x, y: point.y, z: point.z },
+      yaw: rp.yaw,
+    });
+    this.notify();
   }
   selectWeapon(item: ItemStack | undefined) {
     if (!item) {
@@ -465,6 +527,7 @@ export class Session extends EventTarget {
       onDialogueView: (_actor, view) => this.setDialogueView(view),
       onJournalView: (_actor, view) => this.setJournalView(view),
       onHudConfig: (cfg) => this.setHudConfig(cfg),
+      onChat: (msg) => this.handleChatMessage(msg),
       allowRestricted: (id, script) =>
         zone === this.zone &&
         this.mode === 'playtest' &&
@@ -487,6 +550,8 @@ export class Session extends EventTarget {
     this.selectedWeapon = undefined;
     this.dialogue = null;
     this.targetId = '';
+    this.runtimePlacement = undefined;
+    this.chatBubbles = [];
     this.resetUI();
   }
   realm?: RealmSession;
@@ -610,6 +675,7 @@ export class Session extends EventTarget {
       projectWorld: (x, y, z) => this.projectWorld?.(x, y, z),
       onAudio: (evt) => this.handleAudioEvent(evt),
       onHudConfig: (cfg) => this.setHudConfig(cfg),
+      onChat: (msg) => this.handleChatMessage(msg),
     }));
   }
   leave(reason?: string, keepRealm = false) {

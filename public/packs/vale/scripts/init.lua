@@ -45,6 +45,33 @@ function M:OnInit()
         WorldEvents.TriggerEvent(actor, "vale_briar_start", true, true)
     end)
 
+    -- Register server-side Lua chat commands.
+    Chat.RegisterCommand("me", function(sender, _args, rawArgs)
+        if rawArgs == "" then
+            Chat.Send(sender, "Usage: /me <action>", "system")
+            return
+        end
+        Chat.Broadcast(rawArgs, "emote", sender)
+    end, { description = "Perform an emote", usage = "<action>" })
+
+    Chat.RegisterCommand("roll", function(sender, args)
+        local sides = tonumber(args[1]) or 100
+        sides = math.max(2, math.min(10000, math.floor(sides)))
+        local n = math.random(1, sides)
+        Chat.Broadcast(sender .. " rolled " .. n .. " (1-" .. sides .. ")", "system")
+    end, { description = "Roll a die", usage = "[sides]" })
+
+    Chat.RegisterCommand("who", function(sender)
+        local nearby = World.Query({ radius = 1000, kind = "player" }) or {}
+        Chat.Send(sender, "Adventurers nearby: " .. tostring(math.max(1, #nearby)), "system")
+    end, { description = "Show players in this zone" })
+
+    Chat.RegisterCommand("camp", function(sender)
+        local fires = World.CountOwned(sender, "campfire")
+        local tents = World.CountOwned(sender, "tent")
+        Chat.Send(sender, "Active camp gear — Campfires: " .. fires .. ", Tents: " .. tents, "system")
+    end, { description = "Check your active camp deployables" })
+
     -- Authoritative death handler: reward the killer and advance narrative state.
     Session.On("game.vitals.died", function(ctx)
         if not ctx or type(ctx.actorId) ~= "string" then return end

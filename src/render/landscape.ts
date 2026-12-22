@@ -11,6 +11,15 @@ export class Landscape {
   maxChunkRadius = 16;
   water: T.Mesh<T.PlaneGeometry, T.ShaderMaterial>;
   sky: T.Mesh<T.SphereGeometry, T.ShaderMaterial>;
+  clouds = new T.Group();
+  private cloudMeta: { mesh: T.Group; x: number; y: number; z: number; speed: number }[] = [];
+  private cloudGeo = new T.DodecahedronGeometry(1, 0);
+  private cloudMat = new T.MeshLambertMaterial({
+    color: 0xffffff,
+    flatShading: true,
+    transparent: true,
+    opacity: 0.9,
+  });
   sun = new T.DirectionalLight(0xffecd0);
   ambient = new T.HemisphereLight(0xfff9f0, 0xb3c3dd);
   constructor(
@@ -44,9 +53,12 @@ export class Landscape {
         fragmentShader: `varying vec3 dir;uniform vec3 sky,horizon;
     void main(){
       vec3 d=normalize(dir);
-      vec3 c=mix(horizon,sky,smoothstep(-.06,.42,d.y));
+      vec3 glowHorizon=mix(horizon,vec3(1.,.98,.92),0.22);
+      vec3 c=mix(glowHorizon,sky,smoothstep(-.05,.38,d.y));
+      float haze=exp(-abs(d.y)*7.5)*0.18;
+      c=mix(c,vec3(.98,.96,.9),haze);
       float sun=max(0.,dot(d,normalize(vec3(.53,.252,-1.))));
-      gl_FragColor=vec4(c+vec3(1.,.73,.39)*(.25*pow(sun,18.)+.88*smoothstep(.9988,.999,sun)),1.);
+      gl_FragColor=vec4(c+vec3(1.,.78,.45)*(.28*pow(sun,16.)+.92*smoothstep(.9986,.999,sun)),1.);
       #include <colorspace_fragment>
     }`,
       }),
@@ -79,7 +91,34 @@ export class Landscape {
       }),
     );
     this.water.position.set(t.width / 2, 0, t.depth / 2);
-    scene.add(this.water, this.sky);
+    // Deterministic flat-shaded low-poly drifting clouds (Ylands-inspired sky atmosphere).
+    let seed = 1337;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 20; i++) {
+      const cluster = new T.Group();
+      const puffs = 3 + Math.floor(rand() * 3);
+      for (let p = 0; p < puffs; p++) {
+        const puff = new T.Mesh(this.cloudGeo, this.cloudMat);
+        const sx = 3.2 + rand() * 3.8;
+        const sy = 1.15 + rand() * 1.1;
+        const sz = 2.6 + rand() * 3.1;
+        puff.scale.set(sx, sy, sz);
+        puff.position.set((p - (puffs - 1) / 2) * (3.2 + rand() * 1.4), (rand() - 0.5) * 0.9, (rand() - 0.5) * 2.2);
+        puff.rotation.y = rand() * Math.PI * 2;
+        cluster.add(puff);
+      }
+      const x = (rand() - 0.5) * 320;
+      const y = 42 + rand() * 26;
+      const z = (rand() - 0.5) * 320;
+      const speed = 0.9 + rand() * 1.6;
+      cluster.position.set(x, y, z);
+      this.clouds.add(cluster);
+      this.cloudMeta.push({ mesh: cluster, x, y, z, speed });
+    }
+    scene.add(this.water, this.sky, this.clouds);
     scene.fog = new T.Fog(0xffffff, 10, 120);
   }
   applySettings(graphics: ClientSettings['graphics']) {
@@ -105,10 +144,17 @@ export class Landscape {
     this.sun.intensity = e.sun;
     this.sun.target.position.copy(target);
     this.sun.position.copy(target).add(new T.Vector3(-36, 55, 23));
-    this.water.visible = this.sky.visible = !this.zone.terrain.grid.empty;
+    this.water.visible = this.sky.visible = this.clouds.visible = !this.zone.terrain.grid.empty;
     if (this.zone.terrain.grid.empty) {
       this.scene.background = new T.Color(e.sky);
       return;
+    }
+    const span = 320;
+    const half = span / 2;
+    for (const c of this.cloudMeta) {
+      const dx = (((c.x + time * c.speed - camera.position.x + half) % span) + span) % span - half;
+      const dz = (((c.z - camera.position.z + half) % span) + span) % span - half;
+      c.mesh.position.set(camera.position.x + dx, c.y, camera.position.z + dz);
     }
     this.water.position.y = e.water;
     const u = this.water.material.uniforms;
@@ -158,7 +204,11 @@ export class Landscape {
   dispose() {
     for (const group of this.chunks.values()) disposeMeshes(group);
     this.sun.shadow.dispose();
-    this.scene.remove(this.sun, this.sun.target, this.ambient, this.sky, this.water);
+    this.scene.remove(this.sun, this.sun.target, this.ambient, this.sky, this.water, this.clouds);
+    this.clouds.clear();
+    this.cloudMeta.length = 0;
+    this.cloudGeo.dispose();
+    this.cloudMat.dispose();
     this.sky.geometry.dispose();
     this.sky.material.dispose();
     this.water.geometry.dispose();

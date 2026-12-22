@@ -157,6 +157,10 @@ export function Hotbar({ s }: { s: Session }) {
       }
 
       if (stack.usable || def?.consume || def?.effect || def?.teaches) {
+        if (def?.spawnable && def.deployPrefab) {
+          s.beginRuntimePlacement(stack, def.deployPrefab, def.deployRange ?? 8);
+          return;
+        }
         s.requestCharacter('use', stack);
         return;
       }

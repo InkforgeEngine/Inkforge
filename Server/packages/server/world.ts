@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { createLuaBridge, jsonBindings } from 'webluabridge';
-import { Simulation } from '../../../src/engine/simulation';
+import { Simulation, type DeployableRecord } from '../../../src/engine/simulation';
 import { Sectors } from '../../../src/engine/scene';
 import { advance } from '../../../src/engine/movement';
 import { PlayerDataStore } from '../../../src/engine/gameplay/playerData';
@@ -199,6 +199,19 @@ export class World {
         state TEXT NOT NULL,
         updated_at INTEGER NOT NULL,
         PRIMARY KEY(zone, entity)
+      );
+      CREATE TABLE IF NOT EXISTS deployables(
+        zone TEXT NOT NULL,
+        id TEXT NOT NULL,
+        prefab TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        x REAL NOT NULL,
+        y REAL NOT NULL,
+        z REAL NOT NULL,
+        yaw REAL NOT NULL,
+        ttl INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY(zone, id)
       );`);
     const extraApprovals = db
       .query<{ sha256: string }, [string]>('SELECT sha256 FROM approved_scripts WHERE zone=?')
@@ -378,6 +391,45 @@ export class World {
     } catch {
       npcCatalog = undefined;
     }
+    const depSave = this.db.prepare(
+      'INSERT OR REPLACE INTO deployables(zone, id, prefab, owner, x, y, z, yaw, ttl, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+    );
+    const depDel = this.db.prepare('DELETE FROM deployables WHERE zone=? AND id=?');
+    const nowMs = Date.now();
+    const initialDeployables: DeployableRecord[] = [];
+    for (const row of this.db
+      .query<
+        {
+          id: string;
+          prefab: string;
+          owner: string;
+          x: number;
+          y: number;
+          z: number;
+          yaw: number;
+          ttl: number;
+          expires_at: number;
+        },
+        [string]
+      >('SELECT id, prefab, owner, x, y, z, yaw, ttl, expires_at FROM deployables WHERE zone=?')
+      .all(zone.id)) {
+      if (row.ttl > 0 && row.expires_at > 0 && row.expires_at <= nowMs) {
+        depDel.run(zone.id, row.id);
+        continue;
+      }
+      initialDeployables.push({
+        id: row.id,
+        prefab: row.prefab,
+        owner: row.owner,
+        x: row.x,
+        y: row.y,
+        z: row.z,
+        yaw: row.yaw,
+        ttlSeconds: row.ttl,
+        expiresAt: row.expires_at,
+      });
+    }
+
     const aiIds = new Set(
       zone.entities
         .filter((e) => e.ai?.enabled || (e.npc && npcCatalog?.npcs[e.npc]?.ai?.enabled))
@@ -506,6 +558,19 @@ export class World {
       onHudConfig: (config) => {
         const msg = JSON.stringify({ op: 'hud', config });
         for (const p of this.peers.values()) p.sendControl(msg);
+      },
+      initialDeployables,
+      onDeployableChanged: (rec, id) => {
+        if (!rec) depDel.run(zone.id, id);
+        else depSave.run(zone.id, rec.id, rec.prefab, rec.owner, rec.x, rec.y, rec.z, rec.yaw, rec.ttlSeconds, rec.expiresAt);
+      },
+      onChat: (message, recipient) => {
+        const msg = JSON.stringify({ op: 'chat', message });
+        if (recipient) {
+          this.peers.get(recipient)?.sendControl(msg);
+        } else {
+          for (const p of this.peers.values()) p.sendControl(msg);
+        }
       },
       approveProject: (id) => approved.has(id),
       playerInfo: (account) => this.peers.get(account)?.state.point,
@@ -676,6 +741,12 @@ export class World {
           else if (action) this.sim.emit(id, 'interacted', p.grant.account, action);
           else this.sim.emit(id, 'interacted', p.grant.account);
         }
+        break;
+      }
+      case Op.Chat: {
+        const text = r.str(512);
+        r.end();
+        this.sim.submitChat(p.grant.account, text);
         break;
       }
       case Op.Travel: {
