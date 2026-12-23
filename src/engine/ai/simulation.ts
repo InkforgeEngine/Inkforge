@@ -45,7 +45,12 @@ import {
   type CandidateBudget,
   type CandidateTarget,
 } from './candidates';
-import { claimSharedDecisionBudget, sharedDecisionBudgetStats } from './scheduler';
+import {
+  claimSharedDecisionBudget,
+  recordSharedDecisionWork,
+  sharedDecisionBudgetStats,
+  type SharedDecisionBudgetStats,
+} from './scheduler';
 
 const PERCEPTION_INTERVAL_SEC = 0.5;
 
@@ -54,10 +59,48 @@ export interface AiRuntimeLimits {
   maxTargetsPerAction: number;
   maxFactProviderCalls: number;
   maxConsiderationTermsPerDecision: number;
+  /** Admission limit per 1/60 simulation tick. */
   maxDecisionEvaluationsPerTick: number;
+  /** Admission limit per authoritative Simulation.update call (normally 3 ticks at 20 Hz). */
+  maxDecisionEvaluationsPerUpdate: number;
   maxStepTransitionsPerTick: number;
   maxConcurrentLuaCallbacks: number;
   maxLuaStartsPerTick: number;
+}
+
+export interface AiAgentScheduleStats {
+  entityId: string;
+  due: number;
+  admitted: number;
+  completed: number;
+  skippedActiveLocked: number;
+  deferredAdmissions: number;
+  deferredEvaluations: number;
+  waitingForAdmission: boolean;
+  waitSince?: number;
+  lastWaitMs?: number;
+  maxWaitMs?: number;
+  lastDecisionAt?: number;
+  lastDecisionMs?: number;
+  lastLatenessMs?: number;
+  decisionDueAt: number;
+}
+
+export interface AiSchedulerStats {
+  limits: AiRuntimeLimits;
+  shared: SharedDecisionBudgetStats;
+  pendingLuaCallbacks: number;
+  updateAdmissions: number;
+  decisions: {
+    due: number;
+    admitted: number;
+    completed: number;
+    skippedActiveLocked: number;
+    deferredAdmissions: number;
+    deferredEvaluations: number;
+    budgetExhausted: number;
+  };
+  perAgent: Record<string, AiAgentScheduleStats>;
 }
 
 export const DEFAULT_AI_LIMITS: AiRuntimeLimits = {
@@ -66,6 +109,7 @@ export const DEFAULT_AI_LIMITS: AiRuntimeLimits = {
   maxFactProviderCalls: 8,
   maxConsiderationTermsPerDecision: 512,
   maxDecisionEvaluationsPerTick: 4,
+  maxDecisionEvaluationsPerUpdate: 12,
   maxStepTransitionsPerTick: 32,
   maxConcurrentLuaCallbacks: 8,
   maxLuaStartsPerTick: 4,
@@ -152,6 +196,7 @@ export interface AiAgentDiagnostics {
   counters: {
     decisions: number;
     deferredDecisions: number;
+    deferredAdmissions: number;
     candidatesEvaluated: number;
     luaFactCalls: number;
     actionsStarted: number;
@@ -239,6 +284,45 @@ export interface LuaFactInvocation {
     targetPoint?: Vec3;
     distance: number;
     key: string;
+    /** Bounded immutable snapshot of primitive facts already resolved for this decision. */
+    facts: Record<string, string | number | boolean>;
+    agent: {
+      entityId: string;
+      name: string;
+      role?: string;
+      behaviour?: string | null;
+      personality?: string | null;
+      socialId: string;
+      hpRatio: number;
+      traits: NpcTraits;
+      emotion: Record<string, number>;
+      affordances: Record<string, number>;
+      situations: string[];
+      nearbyThreats: number;
+      nearbyAllies: number;
+    };
+    target?: {
+      entityId?: string;
+      name?: string;
+      point?: Vec3;
+      distance: number;
+      affordances: Record<string, number>;
+      interactive: boolean;
+      tags: string[];
+    };
+    memory: {
+      entities: { entityId: string; lastPosition: Vec3; lastSeenAt: number; isAlive: boolean }[];
+      episodes: { at: number; kind: string; salience: number; tags: string[]; entityId?: string }[];
+      acquaintances: { entityId: string; displayName: string; familiarity: number; trust: number }[];
+    };
+    world: {
+      zoneId: string;
+      height: number;
+      slope: number;
+      surface: string;
+      waterDepth: number;
+      submerged: boolean;
+    };
   };
 }
 
@@ -275,6 +359,7 @@ export interface AiHostCallbacks {
 interface DecisionWork {
   targetsConsidered: number;
   targetsTruncated: boolean;
+  workloadTruncated: boolean;
   budgetExhausted: boolean;
   actionsEvaluated: number;
   candidatesEvaluated: number;
@@ -290,6 +375,7 @@ function makeDiagnostics(enabled: boolean): AiAgentDiagnostics {
     counters: {
       decisions: 0,
       deferredDecisions: 0,
+      deferredAdmissions: 0,
       candidatesEvaluated: 0,
       luaFactCalls: 0,
       actionsStarted: 0,
@@ -319,6 +405,17 @@ export class AiSimulationManager {
   private luaStartsThisTick = 0;
   private luaDispatchDepth = 0;
   private stepTransitionsThisTick = 0;
+  private updateAdmissionsThisUpdate = 0;
+  private scheduleByAgent = new Map<string, AiAgentScheduleStats>();
+  private scheduleTotals = {
+    due: 0,
+    admitted: 0,
+    completed: 0,
+    skippedActiveLocked: 0,
+    deferredAdmissions: 0,
+    deferredEvaluations: 0,
+    budgetExhausted: 0,
+  };
 
   constructor(private readonly host: AiHostCallbacks) {
     this.limits = { ...DEFAULT_AI_LIMITS, ...(host.limits ?? {}) };
@@ -333,16 +430,62 @@ export class AiSimulationManager {
     return { ...this.limits };
   }
 
-  getSchedulerStats(): {
-    limits: AiRuntimeLimits;
-    shared: { used: number; max: number; windowMs: number };
-    pendingLuaCallbacks: number;
-  } {
+  beginUpdate(): void {
+    this.updateAdmissionsThisUpdate = 0;
+  }
+
+  endUpdate(): void {
+    // Reservations are per update; remaining work is deferred to the next update.
+  }
+
+  getSchedulerStats(): AiSchedulerStats {
     return {
       limits: { ...this.limits },
       shared: sharedDecisionBudgetStats(),
       pendingLuaCallbacks: this.pendingLua.size,
+      updateAdmissions: this.updateAdmissionsThisUpdate,
+      decisions: { ...this.scheduleTotals },
+      perAgent: Object.fromEntries(
+        [...this.scheduleByAgent.entries()].map(([id, stats]) => [id, { ...stats }]),
+      ),
     };
+  }
+
+  private noteDecisionDeferred(agent: NpcAgent): void {
+    const stats = this.scheduleStats(agent);
+    stats.deferredEvaluations++;
+    this.scheduleTotals.deferredEvaluations++;
+    if (agent.diagnostics?.enabled) agent.diagnostics.counters.deferredDecisions++;
+  }
+
+  private markDueWaiting(agent: NpcAgent): AiAgentScheduleStats {
+    const stats = this.scheduleStats(agent);
+    if (!stats.waitingForAdmission) {
+      stats.waitingForAdmission = true;
+      stats.waitSince = this.simTime;
+      stats.due++;
+      this.scheduleTotals.due++;
+    }
+    return stats;
+  }
+
+  private scheduleStats(agent: NpcAgent): AiAgentScheduleStats {
+    let stats = this.scheduleByAgent.get(agent.entityId);
+    if (!stats) {
+      stats = {
+        entityId: agent.entityId,
+        due: 0,
+        admitted: 0,
+        completed: 0,
+        skippedActiveLocked: 0,
+        deferredAdmissions: 0,
+        deferredEvaluations: 0,
+        waitingForAdmission: false,
+        decisionDueAt: agent.decisionDueAt,
+      };
+      this.scheduleByAgent.set(agent.entityId, stats);
+    }
+    return stats;
   }
 
   loadZoneDefinitions(zone: Zone): void {
@@ -457,6 +600,7 @@ export class AiSimulationManager {
     if (agent) this.finishAction(agent, 'cancelled', 'disabled');
     this.host.getNavDirector?.()?.cancel(entity.id, 'ai');
     this.agents.delete(entity.id);
+    this.scheduleByAgent.delete(entity.id);
   }
 
   getAgent(entityId: string): NpcAgent | undefined {
@@ -517,6 +661,7 @@ export class AiSimulationManager {
           this.finishAction(existing, 'cancelled', 'disabled');
           this.host.getNavDirector?.()?.cancel(entity.id, 'ai');
           this.agents.delete(entity.id);
+          this.scheduleByAgent.delete(entity.id);
         }
         continue;
       }
@@ -528,6 +673,7 @@ export class AiSimulationManager {
         this.finishAction(existing, 'cancelled', 'disabled');
         this.host.getNavDirector?.()?.cancel(entity.id, 'ai');
         this.agents.delete(entity.id);
+        this.scheduleByAgent.delete(entity.id);
       }
     }
     for (const id of [...this.agents.keys()]) {
@@ -536,6 +682,7 @@ export class AiSimulationManager {
         this.finishAction(existing, 'cancelled', 'entity-destroyed');
         this.host.getNavDirector?.()?.cancel(id);
         this.agents.delete(id);
+        this.scheduleByAgent.delete(id);
       }
     }
   }
@@ -868,8 +1015,23 @@ export class AiSimulationManager {
       }
     }
     const definitions = effectiveAiDefinitions(this.host.getZone().ai);
-    bag.setResolver((key) => this.resolveLuaFact(agent, self, selfPos, candidate, key, definitions, work));
+    bag.setResolver((key) =>
+      this.resolveLuaFact(agent, self, selfPos, candidate, key, definitions, work, bag),
+    );
     return bag;
+  }
+
+  private boundedAffordances(values: Record<string, number>): Record<string, number> {
+    const out: Record<string, number> = {};
+    let count = 0;
+    for (const [key, value] of Object.entries(values)) {
+      if (count >= 64) break;
+      if (Number.isFinite(value)) {
+        out[key] = value;
+        count++;
+      }
+    }
+    return out;
   }
 
   private resolveLuaFact(
@@ -880,6 +1042,7 @@ export class AiSimulationManager {
     rawKey: string,
     definitions: AiDefinitions,
     work?: DecisionWork,
+    bag?: FactBag,
   ): unknown {
     const key = rawKey.toLowerCase();
     if (!key.startsWith('lua.')) return undefined;
@@ -898,6 +1061,14 @@ export class AiSimulationManager {
     }
     work.luaFactCalls++;
     if (agent.diagnostics?.enabled) agent.diagnostics.counters.luaFactCalls++;
+    const target = candidate?.target;
+    const targetEntity = target?.entityId ? this.host.getScene().nodes.get(target.entityId) : undefined;
+    const targetAffordances = targetEntity
+      ? resolveEntityAffordances(this.host.getZone(), targetEntity).values
+      : {};
+    const zone = this.host.getZone();
+    const sample = zone.terrain.sample(selfPos.x, selfPos.z);
+    const waterDepth = zone.terrain.depthAt(selfPos.x, selfPos.z, zone.environment.water);
     const result = this.host.evaluateLuaFact?.({
       module: provider.module,
       export: provider.export,
@@ -905,10 +1076,74 @@ export class AiSimulationManager {
       context: {
         agentId: self.id,
         actionId: candidate?.actionId ?? '',
-        targetEntityId: candidate?.target.entityId,
-        targetPoint: clonePoint(candidate?.target.point),
-        distance: candidate?.target.distance ?? 0,
+        targetEntityId: target?.entityId,
+        targetPoint: clonePoint(target?.point),
+        distance: target?.distance ?? 0,
         key: rawKey,
+        facts: bag?.snapshot() ?? {},
+        agent: {
+          entityId: self.id,
+          name: self.name,
+          role: agent.spec.role,
+          behaviour: agent.spec.behaviour ?? null,
+          personality: agent.spec.personality ?? null,
+          socialId: this.resolveSocialId(self, agent),
+          hpRatio: agent.hpRatio,
+          traits: { ...agent.traits },
+          emotion: { ...agent.mind.emotion },
+          affordances: this.boundedAffordances(resolveEntityAffordances(zone, self).values),
+          situations: [...agent.mind.situations.keys()].slice(0, 32),
+          nearbyThreats: agent.nearbyThreats,
+          nearbyAllies: agent.nearbyAllies,
+        },
+        ...(target
+          ? {
+              target: {
+                entityId: target.entityId,
+                name: target.name,
+                point: clonePoint(target.point),
+                distance: target.distance,
+                affordances: this.boundedAffordances(targetAffordances),
+                interactive: Boolean(
+                  targetEntity &&
+                    (targetEntity.interactive ||
+                      targetEntity.scripts.length ||
+                      targetEntity.interactions?.length ||
+                      targetEntity.npc),
+                ),
+                tags: (targetEntity?.tags ?? []).slice(0, 32).map((tag) => tag.slice(0, 64)),
+              },
+            }
+          : {}),
+        memory: {
+          entities: [...agent.mind.entities.values()].slice(-12).map((entry) => ({
+            entityId: entry.entityId,
+            lastPosition: { ...entry.lastPosition },
+            lastSeenAt: entry.lastSeenAt,
+            isAlive: entry.isAlive,
+          })),
+          episodes: agent.mind.memories.slice(-12).map((entry) => ({
+            at: entry.at,
+            kind: entry.kind,
+            salience: entry.salience,
+            tags: entry.tags.slice(0, 12).map((tag) => tag.slice(0, 64)),
+            ...(entry.entityId ? { entityId: entry.entityId } : {}),
+          })),
+          acquaintances: [...agent.mind.acquaintances.values()].slice(-12).map((entry) => ({
+            entityId: entry.entityId,
+            displayName: entry.displayName,
+            familiarity: entry.familiarity,
+            trust: entry.trust,
+          })),
+        },
+        world: {
+          zoneId: zone.id,
+          height: sample?.y ?? selfPos.y,
+          slope: sample?.slope ?? 0,
+          surface: sample ? (zone.library.surfaces[sample.material]?.id ?? 'unknown') : 'unknown',
+          waterDepth,
+          submerged: waterDepth > 0.25,
+        },
       },
     });
     let value: unknown;
@@ -1104,6 +1339,7 @@ export class AiSimulationManager {
     const work: DecisionWork = {
       targetsConsidered: 0,
       targetsTruncated: false,
+      workloadTruncated: false,
       budgetExhausted: false,
       actionsEvaluated: 0,
       candidatesEvaluated: 0,
@@ -1143,6 +1379,7 @@ export class AiSimulationManager {
     const candidates = generateCandidates(agent.resolved.actionBindings, ctxBase, budget);
     work.targetsConsidered = budget.targetsConsidered;
     work.targetsTruncated = budget.truncated;
+    work.workloadTruncated = budget.workloadTruncated === true;
     const luaPayloads = this.host.onCollectCandidates(self.id, agent) ?? [];
     for (const payload of luaPayloads) {
       const candidate = luaCandidateFromPayload(payload, ctxBase, budget, agent.resolved.actionBindings);
@@ -1161,6 +1398,7 @@ export class AiSimulationManager {
     }
     work.targetsConsidered = budget.targetsConsidered;
     work.targetsTruncated = work.targetsTruncated || budget.truncated;
+    work.workloadTruncated = work.workloadTruncated || budget.workloadTruncated === true;
 
     const evaluated: { candidate: ActionCandidate; score: number; rawScore: number; breakdown?: ScoreBreakdown }[] = [];
     for (const candidate of candidates) {
@@ -1183,24 +1421,32 @@ export class AiSimulationManager {
       evaluated.push({ candidate, score: result.score, rawScore: result.rawScore, breakdown: result.breakdown });
       if (agent.diagnostics?.enabled) agent.diagnostics.counters.candidatesEvaluated++;
     }
-    if ((work.budgetExhausted && evaluated.length === 0) || (work.targetsTruncated && evaluated.length === 0)) {
-      if (agent.diagnostics?.enabled) agent.diagnostics.counters.deferredDecisions++;
+    if (work.budgetExhausted || work.workloadTruncated) {
+      this.noteDecisionDeferred(agent);
       const diag = this.buildDecisionDiagnostic(
         agent,
         work,
         'deferred',
-        work.budgetExhausted ? 'workload-budget' : 'target-search-truncated',
+        work.budgetExhausted ? 'workload-budget' : 'target-workload-truncated',
         undefined,
         evaluated,
       );
       this.recordDecision(agent, diag);
+      // Keep any active action and retry soon; incomplete work never masquerades as no action.
       agent.decisionDueAt = this.simTime + 0.1;
       return;
     }
 
     const chosen = this.chooseCandidate(agent, evaluated);
     if (!chosen) {
-      const diag = this.buildDecisionDiagnostic(agent, work, 'no-eligible', 'no-eligible-candidates', undefined, evaluated);
+      const diag = this.buildDecisionDiagnostic(
+        agent,
+        work,
+        'no-eligible',
+        work.targetsTruncated ? 'selected-targets-none-eligible' : 'no-eligible-candidates',
+        undefined,
+        evaluated,
+      );
       this.recordDecision(agent, diag);
       if (active) {
         agent.decisionDueAt =
@@ -1885,30 +2131,65 @@ export class AiSimulationManager {
     const list = [...this.agents.values()].sort((a, b) => a.entityId.localeCompare(b.entityId));
     if (!list.length) return;
     let processed = 0;
-    let lastIndex = -1;
+    let sharedBlocked = false;
     const start = this.schedulerCursor % list.length;
+    let nextCursor = start;
     for (let offset = 0; offset < list.length; offset++) {
-      if (processed >= this.limits.maxDecisionEvaluationsPerTick) break;
       const index = (start + offset) % list.length;
       const agent = list[index];
+      const stats = this.scheduleStats(agent);
+      stats.decisionDueAt = agent.decisionDueAt;
       if (agent.decisionDueAt > this.simTime) continue;
       const self = scene.nodes.get(agent.entityId);
       if (!self || !scene.enabled.has(self.id)) continue;
       if (agent.currentAction && agent.currentAction.definition.interruption?.allowInterruption !== true) {
         agent.decisionDueAt =
           this.simTime + Math.max(0.25, agent.spec.decisionCooldown);
+        stats.decisionDueAt = agent.decisionDueAt;
+        stats.skippedActiveLocked++;
+        this.scheduleTotals.skippedActiveLocked++;
+        continue;
+      }
+      this.markDueWaiting(agent);
+      const updateLimitReached =
+        this.updateAdmissionsThisUpdate >= this.limits.maxDecisionEvaluationsPerUpdate;
+      const tickLimitReached = processed >= this.limits.maxDecisionEvaluationsPerTick;
+      if (tickLimitReached || updateLimitReached || sharedBlocked) {
+        stats.deferredAdmissions++;
+        this.scheduleTotals.deferredAdmissions++;
+        if (agent.diagnostics?.enabled) agent.diagnostics.counters.deferredAdmissions++;
         continue;
       }
       if (!claimSharedDecisionBudget()) {
-        if (agent.diagnostics?.enabled) agent.diagnostics.counters.deferredDecisions++;
-        agent.lastOutcome = { at: this.simTime, outcome: 'deferred', reason: 'shared-scheduler-budget' };
-        break;
+        sharedBlocked = true;
+        stats.deferredAdmissions++;
+        this.scheduleTotals.deferredAdmissions++;
+        if (agent.diagnostics?.enabled) agent.diagnostics.counters.deferredAdmissions++;
+        continue;
       }
-      this.decideForAgent(agent, self, scene.position(self.id));
+      const waitMs = stats.waitSince !== undefined ? Math.max(0, this.simTime - stats.waitSince) : 0;
+      const lateness = Math.max(0, this.simTime - agent.decisionDueAt);
+      this.updateAdmissionsThisUpdate++;
       processed++;
-      lastIndex = index;
+      stats.waitingForAdmission = false;
+      stats.waitSince = undefined;
+      stats.admitted++;
+      stats.lastWaitMs = waitMs;
+      stats.maxWaitMs = Math.max(stats.maxWaitMs ?? 0, waitMs);
+      stats.lastLatenessMs = lateness;
+      this.scheduleTotals.admitted++;
+      nextCursor = (index + 1) % list.length;
+      const decisionStart = performance.now();
+      this.decideForAgent(agent, self, scene.position(self.id));
+      const decisionMs = Math.max(0, performance.now() - decisionStart);
+      recordSharedDecisionWork(decisionMs);
+      stats.completed++;
+      stats.lastDecisionAt = this.simTime;
+      stats.lastDecisionMs = decisionMs;
+      stats.decisionDueAt = agent.decisionDueAt;
+      this.scheduleTotals.completed++;
     }
-    if (lastIndex >= 0) this.schedulerCursor = (lastIndex + 1) % list.length;
+    if (processed > 0) this.schedulerCursor = nextCursor;
   }
 
   private runDialogue(): void {
@@ -2007,6 +2288,11 @@ export class AiSimulationManager {
     }
     this.pendingLua.clear();
     this.agents.clear();
+    this.scheduleByAgent.clear();
+    this.updateAdmissionsThisUpdate = 0;
+    for (const key of Object.keys(this.scheduleTotals) as (keyof typeof this.scheduleTotals)[]) {
+      this.scheduleTotals[key] = 0;
+    }
     this.stimulusBus.clear();
     this.dialogueDirector.clear();
     this.situations.clear();

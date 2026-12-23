@@ -18,7 +18,10 @@ export interface CandidateTarget {
 export interface CandidateBudget {
   targetsConsidered: number;
   maxTargetsPerAction: number;
+  /** Bounded target-selection policy or workload returned fewer potential targets. */
   truncated: boolean;
+  /** True specifically when workload limits prevented producing candidates. */
+  workloadTruncated?: boolean;
 }
 
 export interface ActionCandidate {
@@ -284,6 +287,7 @@ export function luaCandidateFromPayload(
   if (!definition) return undefined;
   if (budget.targetsConsidered >= budget.maxTargetsPerAction * 4) {
     budget.truncated = true;
+    budget.workloadTruncated = true;
     return undefined;
   }
   budget.targetsConsidered++;

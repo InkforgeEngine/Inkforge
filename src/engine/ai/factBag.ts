@@ -41,6 +41,28 @@ export class FactBag {
     return v === undefined || v === null ? fallback : String(v);
   }
 
+  /** Bounded immutable-view copy of already-resolved primitive facts. */
+  snapshot(maxEntries = 256): Record<string, string | number | boolean> {
+    const out: Record<string, string | number | boolean> = {};
+    let count = 0;
+    for (const [key, raw] of this.values) {
+      if (count >= maxEntries) break;
+      if (typeof raw === 'number') {
+        if (Number.isFinite(raw)) {
+          out[key] = raw;
+          count++;
+        }
+      } else if (typeof raw === 'boolean') {
+        out[key] = raw;
+        count++;
+      } else if (typeof raw === 'string') {
+        out[key] = raw.length > 256 ? raw.slice(0, 256) : raw;
+        count++;
+      }
+    }
+    return out;
+  }
+
   evaluate(condition?: AiConditionSpec): boolean {
     if (!condition) return true;
 

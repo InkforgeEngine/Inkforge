@@ -74,10 +74,28 @@ function Session.GetPlayerPosition(actorId)
     return Net.Player(id)
 end
 
+function Session.GetActorPosition(actorId)
+    local id = Session.NormalizeActorId(actorId)
+    if id == "" then return nil end
+    if Session.IsRemoteClient and Session.IsRemoteClient() then
+        return Net and Net.Player and Net.Player(id) or nil
+    end
+    -- Authoritative gameplay may act as a player or as an ordinary entity.
+    if Net and Net.Player then
+        local p = Net.Player(id)
+        if p then return p end
+    end
+    if World and World.GetEntity then
+        local ent = World.GetEntity(id)
+        if ent and ent.Position then return ent:Position() end
+    end
+    return nil
+end
+
 function Session.IsWithinReach(actorId, entityOrId, maxRange)
     maxRange = tonumber(maxRange) or 6.0
-    local ppos = Session.GetPlayerPosition(actorId)
-    if not ppos then return false, "Player position unavailable" end
+    local apos = Session.GetActorPosition(actorId)
+    if not apos then return false, "Actor position unavailable" end
     local ent = entityOrId
     if type(ent) == "string" and World and World.GetEntity then
         ent = World.GetEntity(ent)
@@ -85,9 +103,9 @@ function Session.IsWithinReach(actorId, entityOrId, maxRange)
     if not (ent and ent.Position) then return false, "Entity unavailable" end
     local epos = ent:Position()
     if not epos then return false, "Entity position unavailable" end
-    local dx = (ppos.x or 0) - (epos.x or 0)
-    local dy = (ppos.y or 0) - (epos.y or 0)
-    local dz = (ppos.z or 0) - (epos.z or 0)
+    local dx = (apos.x or 0) - (epos.x or 0)
+    local dy = (apos.y or 0) - (epos.y or 0)
+    local dz = (apos.z or 0) - (epos.z or 0)
     if math.sqrt(dx * dx + dy * dy + dz * dz) <= maxRange then
         return true
     end

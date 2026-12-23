@@ -1801,18 +1801,55 @@ export class Simulation {
     return out;
   }
 
-  private performActionInteraction(
-    actorEntityId: string,
+  private tryCoreInteraction(
+    actorId: string,
+    targetId: string,
+    interaction?: string,
+  ): { status: 'missing' | 'ok' | 'rejected'; error?: string } {
+    if (!this.isAuthoritative) return { status: 'missing' };
+    if (typeof this.dispatch !== 'function') return { status: 'missing' };
+    const raw = this.dispatch(
+      'ai_interaction_try',
+      actorId,
+      targetId,
+      JSON.stringify(interaction !== undefined ? { actionId: interaction } : {}),
+    );
+    const text = String(raw ?? '');
+    if (text === 'ok') return { status: 'ok' };
+    if (text === 'missing' || text === '') return { status: 'missing' };
+    if (text.startsWith('rejected:')) {
+      return { status: 'rejected', error: text.slice(9) || 'interaction-rejected' };
+    }
+    return { status: 'rejected', error: text || 'interaction-rejected' };
+  }
+
+  /**
+   * Actor-aware authoritative interaction boundary shared by players and AI.
+   * Entity interaction identifiers are validated, core.Interaction access/reach and
+   * decision hooks are consulted when a spec exists, and the existing entity
+   * `interacted` dispatch is emitted once on success.
+   */
+  performActorInteraction(
+    actorEntityId: string | undefined,
+    actorId: string,
     targetEntityId: string,
     interaction?: string,
+    opts: {
+      actorPos?: { x: number; y: number; z: number };
+      emitStimulus?: boolean;
+      skipRangeCheck?: boolean;
+    } = {},
   ): boolean | string {
     if (this.disposed) return 'simulation-disposed';
-    const actor = this.scene.nodes.get(actorEntityId);
     const target = this.scene.nodes.get(targetEntityId);
-    if (!actor || !target) return 'target-unavailable';
-    if (!this.scene.enabled.has(actorEntityId) || !this.scene.enabled.has(targetEntityId)) {
-      return 'target-unavailable';
+    if (!target || !this.scene.enabled.has(targetEntityId)) return 'target-unavailable';
+    let actorPos = opts.actorPos;
+    if (actorEntityId !== undefined) {
+      const actor = this.scene.nodes.get(actorEntityId);
+      if (!actor || !this.scene.enabled.has(actorEntityId)) return 'actor-unavailable';
+      actorPos = this.scene.position(actorEntityId);
     }
+    if (!actorPos) return 'actor-unavailable';
     const interactions = target.interactions ?? [];
     let actionId = interaction;
     if (actionId !== undefined) {
@@ -1824,30 +1861,50 @@ export class Simulation {
     } else if (interactions.length === 1) {
       actionId = interactions[0].id;
     }
-    const actorPos = this.scene.position(actorEntityId);
     const targetPos = this.scene.position(targetEntityId);
-    if (
-      Math.hypot(actorPos.x - targetPos.x, actorPos.y - targetPos.y, actorPos.z - targetPos.z) >
-      interactionRadius + 0.35
-    ) {
-      return 'out-of-range';
-    }
     if (this.scene.solidRevision && !clearSight(this.scene, actorPos, targetPos, 1)) {
       return 'out-of-sight';
     }
-    if (actionId !== undefined) this.emit(targetEntityId, 'interacted', actorEntityId, actionId);
-    else this.emit(targetEntityId, 'interacted', actorEntityId);
-    if (this.deployables.has(targetEntityId)) this.touchDeployable(targetEntityId);
-    this.ai.emitStimulus('entity_interacted', {
-      tags: ['interaction'],
-      worldPos: targetPos,
-      radius: 14,
-      intensity: 0.45,
-      actorId: actorEntityId,
-      targetId: targetEntityId,
-      entityId: targetEntityId,
-    });
+    const core = this.tryCoreInteraction(actorId, targetEntityId, actionId);
+    if (core.status === 'rejected') return core.error || 'interaction-rejected';
+    if (core.status === 'missing' && !opts.skipRangeCheck) {
+      if (
+        Math.hypot(actorPos.x - targetPos.x, actorPos.y - targetPos.y, actorPos.z - targetPos.z) >
+        interactionRadius + 0.35
+      ) {
+        return 'out-of-range';
+      }
+    }
+    if (actionId !== undefined) this.emit(targetEntityId, 'interacted', actorId, actionId);
+    else this.emit(targetEntityId, 'interacted', actorId);
+    if (this.isAuthoritative && this.deployables.has(targetEntityId)) {
+      this.touchDeployable(targetEntityId);
+    }
+    if (opts.emitStimulus !== false) {
+      this.ai.emitStimulus('entity_interacted', {
+        tags: ['interaction'],
+        worldPos: targetPos,
+        radius: 14,
+        intensity: 0.45,
+        actorId,
+        targetId: targetEntityId,
+        entityId: targetEntityId,
+      });
+    }
     return true;
+  }
+
+  private performActionInteraction(
+    actorEntityId: string,
+    targetEntityId: string,
+    interaction?: string,
+  ): boolean | string {
+    return this.performActorInteraction(
+      actorEntityId,
+      actorEntityId,
+      targetEntityId,
+      interaction,
+    );
   }
 
   private startActionAnimation(
@@ -1858,6 +1915,8 @@ export class Simulation {
   ): boolean {
     const e = this.scene.nodes.get(entityId);
     if (!e || !this.scene.enabled.has(entityId) || !clip.trim()) return false;
+    const current = this.activeAnimations.get(entityId);
+    if (current && current.owner !== 'ai') return false;
     e.clip = clip;
     this.scene.changed.add(entityId);
     const duration =
@@ -1933,7 +1992,7 @@ export class Simulation {
         call.module,
         call.export,
         JSON.stringify(call.context),
-        String(call.timeoutSec ?? 1),
+        String(call.timeoutSec ?? 0.1),
       );
       const text = String(raw ?? '');
       if (text === 'missing') return { ok: true, value: undefined };
@@ -1964,35 +2023,27 @@ export class Simulation {
           );
         })
         .sort((a, b) => this.distance(a) - this.distance(b))[0];
-    if (
-      target &&
-      (this.context.interact || this.scene.nodes.get(target)?.transfer || this.scene.solidRevision)
-    ) {
-      if (!this.scene.enabled.has(target)) return;
+    if (!target || !this.scene.enabled.has(target)) return;
+    const door = this.scene.nodes.get(target)?.transfer;
+    if (door && !this.context.network && (!action || action === 'travel')) {
       const q = this.scene.position(target);
       if (
         Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) > interactionRadius ||
         !clearSight(this.scene, p, q, 1)
       )
         return;
-      const door = this.scene.nodes.get(target)?.transfer;
-      if (door && !this.context.network && (!action || action === 'travel')) {
-        this.transfer = this.zone.transitions[door.key];
-        return;
-      }
-      this.context.interact?.(target, action);
+      this.transfer = this.zone.transitions[door.key];
+      return;
     }
-    if (target) {
-      if (this.isAuthoritative && this.deployables.has(target)) {
-        this.touchDeployable(target);
-      }
-      const actor = this.context.localActorId ?? 'player:local';
-      if (action !== undefined) {
-        this.emit(target, 'interacted', actor, action);
-      } else {
-        this.emit(target, 'interacted', actor);
-      }
-    }
+    const actor = this.context.localActorId ?? 'player:local';
+    const result = this.performActorInteraction(undefined, actor, target, action, {
+      actorPos: p,
+      // Explicit player target selection is validated by the caller/UI; preserve
+      // the established direct-interact semantics when no core spec is registered.
+      skipRangeCheck: id !== undefined && !this.context.interact,
+    });
+    if (result !== true) return;
+    this.context.interact?.(target, action);
   }
 
   private distance(id: string) {
@@ -2221,11 +2272,13 @@ export class Simulation {
     this.context.network?.tick();
     const start = performance.now();
     this.luaMS = 0;
+    this.ai.beginUpdate();
     this.elapsed += Math.min(0.25, dt);
     while (this.elapsed >= 1 / 60) {
       this.step(1 / 60);
       this.elapsed -= 1 / 60;
     }
+    this.ai.endUpdate();
     const luaStart = performance.now();
     this.dispatch('tick', false, dt);
     this.luaMS += performance.now() - luaStart;

@@ -98,7 +98,7 @@ export type AiConsiderationOperator = 'sum' | 'product' | 'min' | 'max';
 export interface AiFactProviderDefinition {
   module: string;
   export: string;
-  /** Bounded execution time in seconds (max 1s, also bounded by bridge timeout). */
+  /** Bounded execution time in seconds (max 0.2s; instruction hook and bridge timeout also apply). */
   timeoutSec?: number;
 }
 
@@ -1150,8 +1150,8 @@ function validateFactProviderDefinition(value: unknown, path: string): void {
     throw Error(`${path}.export: invalid Lua export name`);
   }
   if (value.timeoutSec !== undefined) {
-    const timeout = finiteNumber(value.timeoutSec, `${path}.timeoutSec`, 0, 1);
-    if (timeout <= 0) throw Error(`${path}.timeoutSec: expected a positive timeout (max 1s)`);
+    const timeout = finiteNumber(value.timeoutSec, `${path}.timeoutSec`, 0, 0.2);
+    if (timeout <= 0) throw Error(`${path}.timeoutSec: expected a positive timeout (max 0.2s)`);
   }
 }
 

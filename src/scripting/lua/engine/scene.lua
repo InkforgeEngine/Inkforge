@@ -1501,9 +1501,12 @@ local function evalFactProvider(module, exportName, ctxJson, timeoutStr)
     local fn = mod[exportName]
     if type(fn) ~= "function" then return "error:fact provider export not found" end
     local ctx = jsonDecode(ctxJson) or {}
-    local timeout = tonumber(timeoutStr) or 1
-    if timeout <= 0 then timeout = 1 end
-    local limit = math.max(1000, math.floor(50000 * math.min(1, timeout)))
+    local timeout = tonumber(timeoutStr) or 0.1
+    if timeout <= 0 then timeout = 0.1 end
+    timeout = math.min(0.2, timeout)
+    -- Count hooks fire every 1000 VM instructions. 5..20 hook ticks caps a
+    -- provider at 5k..20k instructions, independent of the bridge call timeout.
+    local limit = math.max(5, math.floor(100 * timeout))
     local count = 0
     if debugSetHook then
         debugSetHook(function()
@@ -1521,6 +1524,9 @@ local function evalFactProvider(module, exportName, ctxJson, timeoutStr)
     end
     if kind == "number" and (result ~= result or result == math.huge or result == -math.huge) then
         return "error:fact provider returned a non-finite number"
+    end
+    if kind == "string" and #result > 512 then
+        return "error:fact provider string exceeds 512 bytes"
     end
     return "ok:" .. jsonEncode(result)
 end
@@ -1601,7 +1607,10 @@ local function invokeActionLua(token, module, exportName, ctxJson, timeoutStr)
     end
     local timeout = tonumber(timeoutStr) or 1
     if timeout <= 0 then timeout = 1 end
-    local limit = math.max(5000, math.floor(50000 * math.min(1, timeout)))
+    timeout = math.min(0.5, timeout)
+    -- Synchronous callback work is bounded; asynchronous waits are governed by
+    -- simulation-time timeoutSec in the AI action runner.
+    local limit = math.max(20, math.floor(1000 * timeout))
     local count = 0
     if debugSetHook then
         debugSetHook(function()
@@ -1871,6 +1880,19 @@ local commands = {
     end,
     ai_fact_provider = function(module, exportName, ctxJson, timeoutStr)
         return evalFactProvider(tostring(module or ""), tostring(exportName or ""), ctxJson, timeoutStr)
+    end,
+    ai_interaction_try = function(actorId, targetId, ctxJson)
+        local okReq, Interaction = pcall(function()
+            return getSystemEnv().require("core.Interaction")
+        end)
+        if not okReq or type(Interaction) ~= "table" then return "missing" end
+        if Interaction.GetPrompt and not Interaction.GetPrompt(targetId) then return "missing" end
+        local ctx = jsonDecode(ctxJson) or {}
+        if type(ctx) ~= "table" then ctx = {} end
+        if ctx.actionId == "" then ctx.actionId = nil end
+        local ok, err = Interaction.TryInteract(tostring(actorId or ""), tostring(targetId or ""), ctx)
+        if ok then return "ok" end
+        return "rejected:" .. tostring(err or "interaction-rejected")
     end,
     run_world_script = runWorldScript,
     world_ready = function(zoneId, zoneName) fireWorldHook("ready", false, zoneId, zoneName) end,
