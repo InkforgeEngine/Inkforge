@@ -1,5 +1,6 @@
 import { parse } from 'yaml';
 import { parseModel } from '../vendor/yam';
+import { hasAuthoritativeAiFields, stripAuthoritativeAiFields, validateAiEntityFields } from '../engine/ai/definitions';
 import { readMaterials, rectangle, type Surface } from '../engine/materials';
 import { SceneData, type Prefab, type Script } from '../engine/scene';
 import { decode, encode, type Zone, type Asset } from '../engine/world';
@@ -134,7 +135,7 @@ export function clientZone(zone: Zone) {
   );
   const filter = (nodes: Zone['entities']) =>
     nodes.map(({ transfer: _transfer, ...e }) => ({
-      ...e,
+      ...stripAuthoritativeAiFields(e),
       scripts: e.scripts.filter((a) => Object.hasOwn(scripts, a.script)),
     }));
   const prefabs = Object.fromEntries(
@@ -149,7 +150,15 @@ export function clientZone(zone: Zone) {
       destination,
     ]),
   );
-  return encode({ ...zone, scripts, entities: filter(zone.entities), prefabs, imports, transitions });
+  const { ai: _ai, ...clientBase } = zone;
+  return encode({
+    ...clientBase,
+    scripts,
+    entities: filter(zone.entities),
+    prefabs,
+    imports,
+    transitions,
+  });
 }
 
 function required(d: Descriptor, id: string, kind: Kind, resources: Resources) {
@@ -205,6 +214,16 @@ export async function loadPublishedZone(resources: Resources, ref: Ref | Resourc
     }
     Object.assign(zone, await importContent(zone, resources, dep));
   }
+  if (zone.ai !== undefined) throw Error('AI definitions in client zone');
+  if (
+    zone.entities.some(hasAuthoritativeAiFields) ||
+    Object.values(zone.prefabs).some((prefab) => prefab.nodes.some(hasAuthoritativeAiFields))
+  ) {
+    throw Error('AI entity data in client zone');
+  }
+  if (libraries.some((library) => library.ai !== undefined)) {
+    throw Error('AI definitions in client library');
+  }
   if (libraries.length) rememberLibraries(zone, libraries);
   await hashZoneScripts(zone);
   return zone;
@@ -235,7 +254,6 @@ function validatePrefab(prefab: Prefab) {
       (n.spawn !== undefined && typeof n.spawn !== 'string') ||
       (n.active !== undefined && typeof n.active !== 'boolean') ||
       (n.tags !== undefined && (!Array.isArray(n.tags) || n.tags.some((t) => typeof t !== 'string'))) ||
-      (n.affordances !== undefined && (typeof n.affordances !== 'object' || n.affordances === null || Array.isArray(n.affordances))) ||
       (n.npc !== undefined && typeof n.npc !== 'string') ||
       (n.faction !== undefined && (typeof n.faction !== 'string' || n.faction.length > 64)) ||
       (n.interactions !== undefined &&
@@ -252,13 +270,17 @@ function validatePrefab(prefab: Prefab) {
               !a.label ||
               a.label.length > 64,
           ))) ||
-      (n.ai !== undefined && (typeof n.ai !== 'object' || n.ai === null || Array.isArray(n.ai) || typeof n.ai.enabled !== 'boolean')) ||
       n.transfer ||
       n.build ||
       n.prefab ||
       n.template
     )
       throw Error('Invalid template node');
+    try {
+      validateAiEntityFields(n, 'template node');
+    } catch {
+      throw Error('Invalid template node');
+    }
     for (const r of [n.trigger, n.collider])
       if (r !== undefined && (!Number.isFinite(r) || r < 0)) throw Error('Invalid radius');
     for (const wire of n.wires)

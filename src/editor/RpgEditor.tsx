@@ -5,7 +5,6 @@ import {
   collectKnownStats,
   computeEffectiveProfile,
   findReferences,
-  isCallbackModule,
   parseCatalog,
   removeAndCleanReferences,
   renameRecordId,
@@ -27,9 +26,10 @@ import {
   type GameLibrary,
   type NarrativeDef,
 } from '../engine/gameplay/library';
-import type { NpcAiSpec } from '../engine/ai/types';
+import type { AiAgentConfig } from '../engine/ai/types';
 import type { Session } from '../engine/session';
 import { storage } from '../host';
+import { isCallbackModule } from '../engine/callbackModule';
 import { listIconOptions, resolveIconUrl } from '../resources/icons';
 import { LuaModuleField } from './LuaModuleField';
 import { DialogueTab, EncountersTab, NarrativeTab } from './NarrativeTabs';
@@ -1558,7 +1558,7 @@ export function RpgEditor({
                                   checked={d.ai.useBuiltInLocomotion ?? true}
                                   onChange={(e) =>
                                     updateRecord({
-                                      ai: { ...d.ai!, useBuiltInLocomotion: e.target.checked } as Partial<NpcAiSpec>,
+                                      ai: { ...d.ai!, useBuiltInLocomotion: e.target.checked } as Partial<AiAgentConfig>,
                                     })
                                   }
                                 />
@@ -1570,7 +1570,7 @@ export function RpgEditor({
                                   checked={d.ai.conspicuous ?? false}
                                   onChange={(e) =>
                                     updateRecord({
-                                      ai: { ...d.ai!, conspicuous: e.target.checked } as Partial<NpcAiSpec>,
+                                      ai: { ...d.ai!, conspicuous: e.target.checked } as Partial<AiAgentConfig>,
                                     })
                                   }
                                 />

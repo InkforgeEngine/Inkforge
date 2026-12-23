@@ -1,9 +1,9 @@
 import { validateDungeon, type Dungeon } from './dungeon';
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import { key, type Point } from './terrain';
-import type { EntityAffordances, NpcAiSpec, NpcTraitBiases, NpcTraits } from './ai/types';
+import type { AffordanceValues, AiAgentConfig, NpcTraitBiases, NpcTraits } from './ai/types';
 
-export type { EntityAffordances, NpcAiSpec, NpcTraitBiases, NpcTraits };
+export type { AffordanceValues, AiAgentConfig, NpcTraitBiases, NpcTraits };
 
 export type Value = number | string | boolean;
 export type Properties = Record<string, Value>;
@@ -48,11 +48,12 @@ export interface Entity {
   spawn?: string;
   transfer?: Transfer;
   tags?: string[];
-  affordances?: EntityAffordances;
+  affordances?: AffordanceValues;
+  affordanceProfile?: string | null;
   npc?: string;
   /** Runtime or authored faction name. Hostility is data, not a built-in allegiance table. */
   faction?: string;
-  ai?: NpcAiSpec;
+  ai?: AiAgentConfig;
   scripts: Attachment[];
   wires: Wire[];
   prefab?: string;

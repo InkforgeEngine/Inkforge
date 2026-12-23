@@ -10,20 +10,14 @@ export interface NpcTraits {
 
 export type NpcTraitBiases = Partial<NpcTraits>;
 
-/** Semantic affordance vector advertised by world entities for Utility AI scoring (typically 0..1). */
-export interface EntityAffordances {
-  curiosity?: number;
-  novelty?: number;
-  reward?: number;
-  gathering?: number;
-  comfort?: number;
-  danger?: number;
-  interaction?: number;
-  social?: number;
-}
+/** Sparse semantic affordance values keyed by authored or built-in channel ID (normalized 0..1). */
+export type AffordanceValues = Record<string, number>;
 
-export interface NpcAiSpec {
-  enabled: boolean;
+/** Entity-neutral authored AI configuration. Missing fields inherit; null references clear lower layers. */
+export interface AiAgentConfig {
+  enabled?: boolean;
+  behaviour?: string | null;
+  personality?: string | null;
   role?: string;
   dialogueRole?: string;
   socialId?: string;
@@ -36,6 +30,8 @@ export interface NpcAiSpec {
   conspicuous?: boolean;
   useBuiltInLocomotion?: boolean;
   traitBiases?: NpcTraitBiases;
+  /** Multiplier on procedural trait-roll spread; 0 deterministic, 1 default. */
+  variation?: number;
 }
 
 export interface EmotionState {
@@ -57,12 +53,14 @@ export interface SituationAppraisalSpec {
   tick?: EmotionDeltaSpec;
 }
 
+export type AiConditionOperator = '==' | '!=' | '~=' | '>' | '>=' | '<' | '<=' | 'exists';
+
 export interface AiConditionSpec {
   all?: AiConditionSpec[];
   any?: AiConditionSpec[];
   not?: AiConditionSpec;
   fact?: string;
-  op?: '==' | '!=' | '>' | '>=' | '<' | '<=' | 'exists' | string;
+  op?: AiConditionOperator;
   value?: unknown;
   tag?: string;
 }
@@ -96,11 +94,6 @@ export interface DialoguePoolDefinition {
   speakerCooldown?: number;
   condition?: AiConditionSpec;
   lines: DialogueLineDefinition[];
-}
-
-export interface ZoneAiDefinitions {
-  situations?: SituationDefinition[];
-  dialoguePools?: DialoguePoolDefinition[];
 }
 
 export type NpcTaskKind =
@@ -194,7 +187,7 @@ export interface NpcMindSnapshot {
 }
 
 export interface SavedNpcState {
-  spec: NpcAiSpec;
+  spec: AiAgentConfig;
   traits: NpcTraits;
   hpRatio: number;
   mind: NpcMindSnapshot;

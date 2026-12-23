@@ -3,6 +3,12 @@ import type { Asset, Zone } from '../world';
 import type { Prefab, Properties, Script } from '../scene';
 import type { PaletteMaterial, Surface } from '../materials';
 import { groups, parseCatalog, type Catalog } from './catalog';
+import {
+  mergeAiDefinitions,
+  parseAiDefinitions,
+  stripAuthoritativeAiFields,
+  type AiDefinitions,
+} from '../ai/definitions';
 
 export type DialogueRequirement = {
   key?: string;
@@ -113,6 +119,7 @@ export type GameLibrary = {
   id?: string;
   name?: string;
   rpg: string;
+  ai?: AiDefinitions;
   scripts?: Record<string, Script>;
   scriptFiles?: Record<string, PackScriptRef>;
   prefabs?: Record<string, Prefab>;
@@ -181,6 +188,7 @@ export function parseLibrary(raw: string): GameLibrary {
         : '';
   if (rpgRaw.length > 8 * 1024 * 1024) throw Error('Library rpg exceeds 8 MiB');
   const lib: GameLibrary = { version: 1, rpg: rpgRaw || '{}' };
+  if (doc.ai !== undefined) lib.ai = parseAiDefinitions(doc.ai, 'ai');
   if (typeof doc.id === 'string' && doc.id.trim()) lib.id = doc.id.trim();
   if (typeof doc.name === 'string' && doc.name.trim()) lib.name = doc.name.trim();
   if (doc.scripts !== undefined)
@@ -255,6 +263,7 @@ export async function resolvePackLibrary(
     ...(lib.id ? { id: lib.id } : {}),
     ...(lib.name ? { name: lib.name } : {}),
     rpg: lib.rpg,
+    ...(lib.ai ? { ai: structuredClone(lib.ai) } : {}),
     scripts: copyRecord(lib.scripts),
     prefabs: copyRecord(lib.prefabs),
     assets: copyRecord(lib.assets),
@@ -328,6 +337,7 @@ export function applyLibraries(zone: Zone, libraries: GameLibrary[]): Zone {
   const sharedPalette: PaletteMaterial[] = [];
   let hasSharedMaterials = false;
   let rpg: string | undefined;
+  let ai: AiDefinitions | undefined;
   for (const lib of list) {
     Object.assign(scripts, copyRecord(lib.scripts));
     Object.assign(prefabs, copyRecord(lib.prefabs));
@@ -353,6 +363,7 @@ export function applyLibraries(zone: Zone, libraries: GameLibrary[]): Zone {
       factions[k] = [...new Set([...(factions[k] ?? []), ...v])];
     }
     rpg = mergeRpg(rpg, lib.rpg);
+    ai = mergeAiDefinitions(ai, lib.ai);
   }
   const localScripts = copyRecord(zone.scripts);
   const localPrefabs = copyRecord(zone.prefabs);
@@ -361,6 +372,7 @@ export function applyLibraries(zone: Zone, libraries: GameLibrary[]): Zone {
     factions[k] = [...new Set([...(factions[k] ?? []), ...v])];
   }
   rpg = mergeRpg(rpg, zone.rpg);
+  ai = mergeAiDefinitions(ai, zone.ai);
   let mergedLibrary = zone.library;
   if (hasSharedMaterials) {
     // Keep zone-local surfaces first at indices 0..N-1 so terrain cell buffers never shift.
@@ -389,6 +401,7 @@ export function applyLibraries(zone: Zone, libraries: GameLibrary[]): Zone {
     assets: { ...assets, ...localAssets },
     library: mergedLibrary,
     rpg,
+    ...(ai ? { ai } : {}),
   };
   if (Object.keys(conversations).length || zone.dialogue) {
     next.dialogue = {
@@ -418,10 +431,12 @@ export function clientLibrary(lib: GameLibrary): GameLibrary {
   for (const [id, prefab] of Object.entries(lib.prefabs ?? {})) {
     prefabs[id] = {
       ...prefab,
-      nodes: prefab.nodes.map((node) => ({
-        ...node,
-        scripts: node.scripts.filter((attachment) => Object.hasOwn(scripts, attachment.script)),
-      })),
+      nodes: prefab.nodes.map((node) =>
+        stripAuthoritativeAiFields({
+          ...node,
+          scripts: node.scripts.filter((attachment) => Object.hasOwn(scripts, attachment.script)),
+        }),
+      ),
     };
   }
   const out: GameLibrary = {
@@ -500,6 +515,8 @@ const effectiveCache = new WeakMap<
     assets: Zone['assets'];
     scripts: Zone['scripts'];
     prefabs: Zone['prefabs'];
+    rpg: Zone['rpg'];
+    ai: Zone['ai'];
     result: Zone;
   }
 >();
@@ -524,7 +541,9 @@ export function effectiveZone(zone: Zone): Zone {
     cached.library === zone.library &&
     cached.assets === zone.assets &&
     cached.scripts === zone.scripts &&
-    cached.prefabs === zone.prefabs
+    cached.prefabs === zone.prefabs &&
+    cached.rpg === zone.rpg &&
+    cached.ai === zone.ai
   ) {
     return cached.result;
   }
@@ -535,6 +554,8 @@ export function effectiveZone(zone: Zone): Zone {
     assets: zone.assets,
     scripts: zone.scripts,
     prefabs: zone.prefabs,
+    rpg: zone.rpg,
+    ai: zone.ai,
     result,
   });
   return result;

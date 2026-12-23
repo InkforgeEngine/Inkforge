@@ -1,4 +1,5 @@
 import { validatePocket } from './pocket';
+import { parseAiDefinitions, validateAiEntityFields } from '../../../src/engine/ai/definitions';
 import { parseCatalog, validateBindings } from '../../../src/engine/gameplay/catalog';
 import type { Settings } from '../../../src/engine/generator';
 import { surfaceRole, type Library } from '../../../src/engine/materials';
@@ -78,9 +79,14 @@ export type AuthorDelta =
     }
   | {
       kind: 'field';
-      field: 'rpg' | 'name' | 'environment' | 'generator' | 'camera' | 'libraryRefs';
+      field: 'rpg' | 'ai' | 'name' | 'environment' | 'generator' | 'camera' | 'libraryRefs';
       value:
-        Zone['name'] | Zone['environment'] | Zone['generator'] | Zone['camera'] | Zone['libraryRefs'];
+        | Zone['name']
+        | Zone['environment']
+        | Zone['generator']
+        | Zone['camera']
+        | Zone['libraryRefs']
+        | Zone['ai'];
     }
   | {
       kind: 'prefabs';
@@ -416,6 +422,7 @@ export async function applyAuthorDelta(
       const prevEntities = zone.entities;
       const removeSet = new Set(delta.remove ?? []);
       const upsertMap = new Map((delta.upsert ?? []).map((e) => [e.id, structuredClone(e)]));
+      for (const e of upsertMap.values()) validateAiEntityFields(e, `entities.${e.id}`);
 
       if (space && !unrestricted) {
         // Space editors can only reference approved scripts or restricted scripts.
@@ -517,6 +524,15 @@ export async function applyAuthorDelta(
         validateBindings(parseCatalog(delta.value as string), zone);
         return { zone: { ...zone, rpg: delta.value as string }, scene };
       }
+      if (delta.field === 'ai') {
+        check(
+          perms.scripts && unrestricted && !space,
+          'Requires script and server script editing on a world',
+        );
+        const nextAi = delta.value as Zone['ai'];
+        if (nextAi !== undefined) parseAiDefinitions(nextAi, 'ai');
+        return { zone: { ...zone, ai: nextAi === undefined ? undefined : structuredClone(nextAi) }, scene };
+      }
       if (delta.field === 'name') {
         check(
           typeof delta.value === 'string' && delta.value.trim().length > 0 && delta.value.length <= 128,
@@ -549,6 +565,7 @@ export async function applyAuthorDelta(
       for (const k of delta.remove ?? []) delete next[k];
       for (const [k, p] of Object.entries(delta.upsert ?? {})) {
         check(p && typeof p.name === 'string' && Array.isArray(p.nodes) && p.nodes.length > 0);
+        p.nodes.forEach((node, index) => validateAiEntityFields(node, `prefabs.${k}.nodes[${index}]`));
         new SceneData(p.nodes);
         next[k] = structuredClone(p);
       }

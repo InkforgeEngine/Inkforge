@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { ExternalLink, FilePlus2 } from 'lucide-react';
-import { isCallbackModule } from '../engine/gameplay/catalog';
+import { isCallbackModule } from '../engine/callbackModule';
 import type { Session } from '../engine/session';
 import { groupFromId, labelFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
 

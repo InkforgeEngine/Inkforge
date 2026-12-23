@@ -1,6 +1,6 @@
 import { support, settle, clearSight } from './surfaces';
+import { isCallbackModule } from './callbackModule';
 import {
-  isCallbackModule,
   parseCatalog,
   sourceFor,
   type Catalog,

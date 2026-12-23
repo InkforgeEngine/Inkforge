@@ -1,6 +1,8 @@
 import { parse } from 'yaml';
 import { valeRpg } from '../../project/valeRpg';
-import type { NpcAiSpec } from '../ai/types';
+import { validateAiAgentConfig } from '../ai/definitions';
+import { isCallbackModule } from '../callbackModule';
+import type { AiAgentConfig } from '../ai/types';
 import type { Entity } from '../scene';
 import type { Zone } from '../world';
 
@@ -49,7 +51,7 @@ export type Definition = {
   items?: Stats;
   equip?: string[];
   tags?: string[];
-  ai?: Partial<NpcAiSpec>;
+  ai?: AiAgentConfig;
 };
 export type Catalog = Record<Group, Record<string, Definition>> & { player: Definition };
 export type ItemStack = {
@@ -91,49 +93,13 @@ export type Verb = (typeof verbs)[number];
 export const sourceFor = (zone: Zone) =>
   zone.rpg ?? (zone.libraryRefs?.length ? '{}' : zone.metadata.project === 'vale' ? valeRpg : '{}');
 
-const TRAIT_KEYS = ['greed', 'curiosity', 'industrious', 'courage', 'patience', 'teamwork'] as const;
-
 function validateAiSpec(ai: unknown, fail: (field: string) => never) {
-  if (!ai || typeof ai !== 'object' || Array.isArray(ai)) fail('ai');
-  const spec = ai as Record<string, unknown>;
-  for (const field of ['enabled', 'conspicuous', 'useBuiltInLocomotion'] as const) {
-    if (spec[field] !== undefined && typeof spec[field] !== 'boolean') fail('ai.' + field);
-  }
-  for (const field of ['role', 'dialogueRole', 'socialId'] as const) {
-    if (
-      spec[field] !== undefined &&
-      (typeof spec[field] !== 'string' || (spec[field] as string).length > 128)
-    ) {
-      fail('ai.' + field);
-    }
-  }
-  for (const field of [
-    'sightRadius',
-    'hearingRadius',
-    'moveSpeed',
-    'decisionCooldown',
-    'softmaxTemperature',
-  ] as const) {
-    const n = spec[field];
-    if (n !== undefined && (typeof n !== 'number' || !Number.isFinite(n) || n <= 0 || n > 10000)) {
-      fail('ai.' + field);
-    }
-  }
-  if (spec.traitBiases !== undefined) {
-    if (!spec.traitBiases || typeof spec.traitBiases !== 'object' || Array.isArray(spec.traitBiases)) {
-      fail('ai.traitBiases');
-    }
-    for (const [trait, value] of Object.entries(spec.traitBiases as Record<string, unknown>)) {
-      if (
-        !(TRAIT_KEYS as readonly string[]).includes(trait) ||
-        typeof value !== 'number' ||
-        !Number.isFinite(value) ||
-        value < -50 ||
-        value > 50
-      ) {
-        fail('ai.traitBiases.' + trait);
-      }
-    }
+  try {
+    validateAiAgentConfig(ai);
+  } catch (err) {
+    const message = (err as Error).message;
+    const field = message.startsWith('ai.') ? message.slice(3).split(':')[0] : 'ai';
+    fail('ai' + (field && field !== 'ai' ? '.' + field : ''));
   }
 }
 
@@ -297,16 +263,6 @@ export function parseCatalog(src: string): Catalog {
   validateLoadout(data.player, data, 'player');
   for (const [id, d] of Object.entries(data.npcs)) validateLoadout(d, data, 'npcs.' + id);
   return data;
-}
-
-export function isCallbackModule(zone: Zone, key: string) {
-  const m = zone.scripts[key];
-  return (
-    m?.kind === 'module' &&
-    m.profile !== 'restricted' &&
-    !zone.imports?.[key] &&
-    (m.audience === 'shared' || m.audience === 'server')
-  );
 }
 
 export function validateBindings(data: Catalog, zone: Zone) {

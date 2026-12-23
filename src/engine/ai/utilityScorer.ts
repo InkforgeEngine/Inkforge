@@ -1,17 +1,17 @@
 import type { NpcMind } from './mind';
-import type { EntityAffordances, NpcAiSpec, NpcTraits, UtilityActionCandidate, Vec3 } from './types';
+import type { AffordanceValues, AiAgentConfig, NpcTraits, UtilityActionCandidate, Vec3 } from './types';
 
 export interface PerceivedEntityRef {
   id: string;
   name: string;
   position: Vec3;
-  affordances?: EntityAffordances;
+  affordances?: AffordanceValues;
 }
 
 export interface UtilityEvaluationInput {
   selfId: string;
   position: Vec3;
-  spec: NpcAiSpec;
+  spec: AiAgentConfig;
   traits: NpcTraits;
   hpRatio: number;
   mind: NpcMind;

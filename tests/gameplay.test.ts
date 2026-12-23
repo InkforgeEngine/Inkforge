@@ -342,26 +342,24 @@ describe('NPC AI, Conditions, Narrative WorldEvents, and Core gameplay modules',
     chest.affordances = { reward: 0.95, curiosity: 0.8, interaction: 0.9 };
     zone.entities.push(scout, chest);
     zone.ai = {
-      situations: [
-        {
-          id: 'curious_day',
+      situations: {
+        curious_day: {
           priority: 50,
           minDuration: 0,
           cooldown: 10,
           when: { fact: 'self.curiosity', op: '>=', value: 1 },
           appraisal: { enter: { excitement: 0.2 } },
         },
-      ],
-      dialoguePools: [
-        {
-          id: 'spotted_chest',
+      },
+      dialoguePools: {
+        spotted_chest: {
           triggers: ['situation:curious_day'],
           priority: 50,
           cooldown: 1,
           speakerCooldown: 1,
           lines: [{ key: 'line1', text: '{speaker} feels curious in {zone}', tone: 'curious' }],
         },
-      ],
+      },
     };
     zone.scripts = {
       'scout.lua': {

@@ -15,7 +15,9 @@ import {
   swapWorldScope,
   type LocalPlayerDataDocument,
 } from './gameplay/localPlayerData';
-import type { DialogueView, JournalView } from './gameplay/library';
+import { effectiveZone, type DialogueView, type JournalView } from './gameplay/library';
+import { validateZoneAi } from './ai/content';
+import type { AiAgentConfig } from './ai/types';
 import type { DungeonViewMode } from '../render/stone';
 import { soundEngine } from './audio';
 import {
@@ -727,6 +729,23 @@ export class Session extends EventTarget {
         return;
       }
     }
+    if (mode !== 'editor') {
+      try {
+        const effective = effectiveZone(this.zone);
+        const catalog = effective.rpg !== undefined ? parseCatalog(effective.rpg) : undefined;
+        const agentConfigs: Record<string, AiAgentConfig> = {};
+        for (const [group, records] of Object.entries(catalog ?? {})) {
+          if (group === 'player' || !records || typeof records !== 'object') continue;
+          for (const [id, definition] of Object.entries(records as Record<string, { ai?: AiAgentConfig }>)) {
+            if (definition?.ai) agentConfigs[`rpg.${group}.${id}`] = definition.ai;
+          }
+        }
+        validateZoneAi(effective, { agentConfigs });
+      } catch (e) {
+        this.error(e);
+        return;
+      }
+    }
     this.access.change(mode);
     if (mode !== 'editor') {
       this.dungeonSelection = undefined;
@@ -829,6 +848,7 @@ export class Session extends EventTarget {
       | 'spawns'
       | 'transitions'
       | 'rpg'
+      | 'ai'
       | 'libraryRefs'
       | 'dialogue'
       | 'narrative'
@@ -841,7 +861,7 @@ export class Session extends EventTarget {
   >(key: K, value: Zone[K], grant: Grant) {
     this.access.edit(grant);
     const expected: Grant =
-      key === 'scripts' || key === 'rpg' || key === 'libraryRefs'
+      key === 'scripts' || key === 'rpg' || key === 'ai' || key === 'libraryRefs'
         ? 'editor.scripts'
         : ['terrain', 'camera', 'environment', 'generator', 'name', 'spawns', 'transitions'].includes(
               key,
@@ -858,6 +878,8 @@ export class Session extends EventTarget {
       const cur = this.zone[key];
       if (key === 'rpg') {
         this.emitRemoteDelta({ kind: 'field', field: 'rpg', value: sourceFor(this.zone) });
+      } else if (key === 'ai') {
+        this.emitRemoteDelta({ kind: 'field', field: 'ai', value: cur as Zone['ai'] });
       } else if (key === 'libraryRefs') {
         this.emitRemoteDelta({
           kind: 'field',

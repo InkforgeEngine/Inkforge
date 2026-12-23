@@ -1,7 +1,13 @@
 import { validatePocket } from '@inkforge/shared/pocket';
 import { support } from '../../../src/engine/surfaces';
 import { SceneData } from '../../../src/engine/scene';
-import { parseCatalog, validateBindings } from '../../../src/engine/gameplay/catalog';
+import {
+  parseCatalog,
+  validateBindings,
+  type Catalog as GameplayCatalog,
+} from '../../../src/engine/gameplay/catalog';
+import { validateZoneAi } from '../../../src/engine/ai/content';
+import type { AiAgentConfig } from '../../../src/engine/ai/types';
 import {
   applyLibraries,
   clientLibrary,
@@ -19,8 +25,10 @@ import {
   reference,
   resourceId,
   sha256,
+  validateCatalog,
   type Catalog,
   type Collection,
+  type Descriptor,
   type ResourceId,
 } from '../../../src/resources/catalog';
 import { check } from '@inkforge/shared/protocol';
@@ -106,22 +114,36 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     }
   }
 
-  function expose(collection: Collection) {
+  async function expose(collection: Collection) {
     const catalog = collection.catalog;
     if (catalogs.has(catalog.id) || catalog.id === 'engine:foundation') return;
     for (const req of catalog.requires) {
       const parent = combined.get(req.id);
-      if (parent) expose(parent);
+      if (parent) await expose(parent);
     }
-    const clientResources = catalog.resources.filter((d) => d.audience === 'client' && d.sha256);
-    if (!clientResources.length) return;
-    catalogs.set(catalog.id, { ...catalog, resources: clientResources });
-    for (const d of clientResources) {
-      downloads.set(d.sha256!, () => collection.read(d));
+    const rawResources = catalog.resources.filter(
+      (d): d is Descriptor & { sha256: string } => d.audience === 'client' && !!d.sha256,
+    );
+    if (!rawResources.length) return;
+    const clientResources: Descriptor[] = [];
+    for (const d of rawResources) {
+      if (d.kind !== 'library') {
+        clientResources.push(d);
+        downloads.set(d.sha256, () => collection.read(d));
+        continue;
+      }
+      // Never serve an authored library resource directly: project it before publication.
+      const projected = clientLibrary(parseLibrary(await (await collection.read(d)).text()));
+      const blob = new Blob([JSON.stringify(projected)]);
+      const digest = await sha256(blob);
+      clientResources.push({ ...d, sha256: digest, size: blob.size });
+      downloads.set(digest, async () => blob);
     }
+    const projectedCatalog = validateCatalog({ ...catalog, resources: clientResources });
+    catalogs.set(catalog.id, projectedCatalog);
   }
 
-  for (const col of explicitPacks) expose(col);
+  for (const col of explicitPacks) await expose(col);
 
   const dependencies = (config.dependencies ?? []).map((id) =>
     reference(resources.describe(resourceId(id))),
@@ -129,7 +151,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   for (const dep of dependencies) {
     for (const item of resources.plan(dep)) {
       const owner = resourceOwner.get(item.id);
-      if (owner && owner.catalog.id !== 'engine:foundation') expose(owner);
+      if (owner && owner.catalog.id !== 'engine:foundation') await expose(owner);
     }
   }
 
@@ -219,12 +241,27 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     }
   }
 
+  let rpgCatalog: GameplayCatalog | undefined;
   if (mergedZone.rpg !== undefined) {
     try {
-      validateBindings(parseCatalog(mergedZone.rpg), mergedZone);
+      const catalog = parseCatalog(mergedZone.rpg);
+      rpgCatalog = catalog;
+      validateBindings(catalog, mergedZone);
     } catch (e) {
       diagnostics.push('RPG catalog: ' + (e as Error).message);
     }
+  }
+  try {
+    const agentConfigs: Record<string, AiAgentConfig> = {};
+    for (const [group, records] of Object.entries(rpgCatalog ?? {})) {
+      if (group === 'player' || !records || typeof records !== 'object') continue;
+      for (const [id, definition] of Object.entries(records as Record<string, { ai?: AiAgentConfig }>)) {
+        if (definition?.ai) agentConfigs[`rpg.${group}.${id}`] = definition.ai;
+      }
+    }
+    validateZoneAi(mergedZone, { agentConfigs });
+  } catch (e) {
+    diagnostics.push('AI content: ' + (e as Error).message);
   }
   const scriptDigests = new Map<string, string>();
   for (const [id, script] of Object.entries(mergedZone.scripts)) {

@@ -5,7 +5,7 @@ import { Terrain, defaults, type Point, type Grid, HOLE } from './terrain';
 import { settings, generate, type Settings } from './generator';
 import { entity, type Entity, type Prefab, type Script, SceneData, uid } from './scene';
 import type { Library } from './materials';
-import type { ZoneAiDefinitions } from './ai/types';
+import { parseAiDefinitions, validateAiEntityFields, type AiDefinitions } from './ai/definitions';
 import type { ConversationDef, EncounterDef, NarrativeDef } from './gameplay/library';
 export type Asset = { kind: string; source: string };
 export type Destination = {
@@ -108,7 +108,7 @@ export interface Zone {
   encounters?: Record<string, EncounterDef>;
   /** Runtime faction table. Empty means nothing is hostile. */
   factions?: Record<string, string[]>;
-  ai?: ZoneAiDefinitions;
+  ai?: AiDefinitions;
   camera?: { distance: number; pitch: number; yaw: number; min: number; max: number };
   library: Library;
 }
@@ -274,6 +274,15 @@ export async function decode(blob: Blob): Promise<Zone> {
     for (const k in node) if (node[k] === null) delete node[k];
     return node;
   });
+  if (data.ai !== undefined) parseAiDefinitions(data.ai, 'zone.ai');
+  expanded.forEach((entity: Entity, index: number) =>
+    validateAiEntityFields(entity, `zone.entities[${index}]`),
+  );
+  for (const [id, prefab] of Object.entries(data.prefabs ?? {})) {
+    (prefab as Prefab).nodes.forEach((node, index) =>
+      validateAiEntityFields(node, `zone.prefabs.${id}.nodes[${index}]`),
+    );
+  }
   new SceneData(expanded);
   return { ...data, terrain, entities: expanded };
 }

@@ -12,8 +12,8 @@ import { appraiseStimulus, computeEmotionBaseline, decayEmotion, NpcMind, rollNp
 import { SituationEvaluator } from './situations';
 import { StimulusBus, type EmitStimulusOptions } from './stimulusBus';
 import type {
+  AiAgentConfig,
   DialoguePoolDefinition,
-  NpcAiSpec,
   NpcDialogueSpokenEvent,
   NpcTaskKind,
   NpcTraits,
@@ -28,7 +28,7 @@ import { evaluateUtility } from './utilityScorer';
 const PERCEPTION_INTERVAL_SEC = 0.5;
 const DEFAULT_SPEC: Required<
   Pick<
-    NpcAiSpec,
+    AiAgentConfig,
     | 'enabled'
     | 'role'
     | 'dialogueRole'
@@ -69,7 +69,7 @@ function classifyRelationshipTier(value: number): string {
 
 export interface NpcAgent {
   entityId: string;
-  spec: NpcAiSpec;
+  spec: AiAgentConfig;
   traits: NpcTraits;
   hpRatio: number;
   mind: NpcMind;
@@ -100,7 +100,7 @@ export interface AiHostCallbacks {
     action: UtilityActionCandidate,
   ) => UtilityActionCandidate | null;
   onInteract: (actorEntityId: string, targetEntityId: string) => void;
-  getArchetypeAi?: (archetypeId: string) => Partial<NpcAiSpec> | undefined;
+  getArchetypeAi?: (archetypeId: string) => AiAgentConfig | undefined;
   /** Per-zone navigation director; absent on non-authoritative sides. */
   getNavDirector?: () => NavDirector | undefined;
 }
@@ -131,8 +131,12 @@ export class AiSimulationManager {
   }
 
   loadZoneDefinitions(zone: Zone): void {
-    for (const s of zone.ai?.situations ?? []) this.registerSituation(s);
-    for (const p of zone.ai?.dialoguePools ?? []) this.registerDialoguePool(p);
+    for (const [id, situation] of Object.entries(zone.ai?.situations ?? {})) {
+      this.registerSituation({ ...situation, id });
+    }
+    for (const [id, pool] of Object.entries(zone.ai?.dialoguePools ?? {})) {
+      this.registerDialoguePool({ ...pool, id });
+    }
   }
 
   registerSituation(def: SituationDefinition): void {
@@ -178,7 +182,7 @@ export class AiSimulationManager {
     return undefined;
   }
 
-  resolveEntityAi(entity: Entity): NpcAiSpec | undefined {
+  resolveEntityAi(entity: Entity): AiAgentConfig | undefined {
     const archAi = entity.npc ? this.host.getArchetypeAi?.(entity.npc) : undefined;
     if (entity.ai?.enabled === false) return undefined;
     if (!entity.ai?.enabled && !archAi?.enabled) return undefined;
@@ -195,14 +199,14 @@ export class AiSimulationManager {
     };
   }
 
-  enableAgent(entity: Entity, spec?: Partial<NpcAiSpec>, writeToEntity = true): NpcAgent {
+  enableAgent(entity: Entity, spec?: Partial<AiAgentConfig>, writeToEntity = true): NpcAgent {
     const archAi = entity.npc ? this.host.getArchetypeAi?.(entity.npc) : undefined;
     const traitBiases = {
       ...(archAi?.traitBiases ?? {}),
       ...(entity.ai?.traitBiases ?? {}),
       ...(spec?.traitBiases ?? {}),
     };
-    const merged: NpcAiSpec = {
+    const merged: AiAgentConfig = {
       ...DEFAULT_SPEC,
       ...(archAi ?? {}),
       ...(entity.ai ?? {}),
