@@ -310,7 +310,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
           : pane === 'Lua'
             ? 'Ctrl+S apply & save   ·   Drag scripts onto entities or folders'
             : pane === 'AI'
-              ? 'Reusable affordance channels and profiles   ·   Ctrl+S save'
+              ? 'AI definitions: behaviours, actions, considerations, affordances, personalities, situations and fact providers   ·   Ctrl+S save'
               : 'Click select   ·   Double-click or F focus   ·   Drag assets into viewport';
 
   return (

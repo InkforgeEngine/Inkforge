@@ -430,7 +430,7 @@ export function ActionEditor({
           </div>
           <div className="ai-section-head">
             <h3>Considerations</h3>
-            <small>{scoring.considerations.length} configured · weight 0 excludes the action from candidate generation</small>
+            <small>{scoring.considerations.length} configured · consideration weights scale their contributions; a package action weight of 0 excludes the action.</small>
           </div>
           {scoring.considerations.map((use, index) => (
             <div className="ai-assigned-row" key={index}>
@@ -505,7 +505,7 @@ export function ActionEditor({
                         : kind === 'animate' ? { kind, clip: 'idle', durationSec: 0.5 }
                         : kind === 'interact' ? { kind }
                         : kind === 'wait' ? { kind, seconds: 0.5 }
-                        : { kind: 'lua', module: '', export: 'run' };
+                        : { kind: 'lua', module: availableModules(s)[0]?.id ?? '', export: 'run' };
                     const list = [...steps];
                     list[index] = next;
                     update({ steps: list });

@@ -5,6 +5,7 @@ import { Modes, grants } from '../src/engine/access';
 import { entity, SceneData, type Prefab } from '../src/engine/scene';
 import { decode, encode, makeZone, type Zone } from '../src/engine/world';
 import { Session } from '../src/engine/session';
+import { createChannelInScope } from '../src/editor/aiAuthoring';
 import { defaults } from '../src/engine/terrain';
 import { settings } from '../src/engine/generator';
 import { parseCatalog } from '../src/engine/gameplay/catalog';
@@ -350,5 +351,134 @@ test('M5 fact-provider references rename safely, block deletion and shared edits
     expect(s.zone.ai?.behaviours?.renamedShared).toBeUndefined();
   } finally {
     dispose();
+  }
+});
+
+test('M5 authored custom channel, action, behaviour, no-archetype entity, save/reload and playtest execution', async () => {
+  const zone = blank();
+  zone.terrain.heights.fill(0);
+  zone.terrain.materials.fill(0);
+  zone.scripts['ai/warm.lua'] = {
+    kind: 'module',
+    audience: 'server',
+    defaults: {},
+    source: `
+      local W = {}
+      function W.run(ctx)
+        World.Log("M5_WARM_CALLBACK:" .. tostring(ctx.actionId) .. ":" .. tostring(ctx.executionId))
+        ctx:Done("ok")
+      end
+      return W
+    `,
+  };
+  const seeker = entity('Seeker', { x: 4, z: 4 });
+  const campfire = entity('Campfire', { x: 7, z: 4 });
+  zone.entities.push(seeker, campfire);
+  const saved = new Map<string, Blob>();
+  const openSession = async (z: Zone) => {
+    const bridge = (await createLuaBridge()) as unknown as EngineBridge;
+    const s = new Session(
+      z,
+      new Modes(grants),
+      bridge,
+      bootstrap,
+      {
+        async save(value) {
+          saved.set(value.id, encode(value));
+        },
+        async load(id) {
+          const blob = saved.get(id);
+          if (!blob) throw Error('No saved zone ' + id);
+          return decode(blob);
+        },
+      },
+      () => {},
+      undefined,
+    );
+    s.modeTo('editor');
+    return {
+      s,
+      dispose() {
+        s.dispose();
+        bridge.close();
+      },
+    };
+  };
+  const first = await openSession(zone);
+  try {
+    await createChannelInScope(first.s, 'local', 'warmth', {
+      name: 'Warmth',
+      description: 'Thermal comfort opportunity',
+    });
+    await createAiDefinitionInScope(first.s, 'local', 'considerations', 'warmWorth', {
+      name: 'Warmth worth',
+      terms: [
+        {
+          input: { source: 'affordance', channel: 'warmth' },
+          range: [0, 1],
+          curve: { type: 'linear' },
+        },
+      ],
+      weight: 50,
+    });
+    await createAiDefinitionInScope(first.s, 'local', 'actions', 'warmUp', {
+      name: 'Warm Up',
+      target: { kind: 'entity', source: 'perceived', range: 12, stopDistance: 1.2 },
+      eligibility: { fact: 'target.affordance.warmth', op: '>=', value: 0.8 },
+      scoring: { base: 0, considerations: [{ ref: 'warmWorth' }] },
+      steps: [
+        { kind: 'face', toward: 'target' },
+        { kind: 'wait', seconds: 0.05 },
+        { kind: 'lua', module: 'ai/warm.lua', export: 'run', timeoutSec: 1 },
+      ],
+    });
+    await createAiDefinitionInScope(first.s, 'local', 'behaviours', 'seekWarm', {
+      name: 'Seek Warmth',
+      actions: [{ action: 'warmUp' }],
+    });
+    first.s.editId(campfire.id, { affordances: { warmth: 0.95 } });
+    first.s.editId(seeker.id, {
+      ai: { enabled: true, behaviour: 'seekWarm', decisionCooldown: 0.05, sightRadius: 20 },
+    });
+    expect(seeker.npc).toBeUndefined();
+    await first.s.save();
+    expect(saved.has(zone.id)).toBe(true);
+  } finally {
+    first.dispose();
+  }
+
+  const restored = await decode(saved.get(zone.id)!);
+  validateZoneAi(restored);
+  expect(restored.ai?.channels?.warmth?.name).toBe('Warmth');
+  expect(restored.ai?.behaviours?.seekWarm?.actions).toEqual([{ action: 'warmUp' }]);
+  expect(restored.entities.find((e) => e.id === campfire.id)?.affordances?.warmth).toBe(0.95);
+  expect(restored.entities.find((e) => e.id === seeker.id)?.npc).toBeUndefined();
+
+  const second = await openSession(restored);
+  try {
+    second.s.modeTo('playtest');
+    const sim = second.s.sim;
+    expect(sim).toBeDefined();
+    sim!.ai.setDiagnostics(seeker.id, true);
+    for (let i = 0; i < 80; i++) {
+      sim!.update(0.05);
+      await new Promise((r) => setTimeout(r, 0));
+      const logs = second.s.logs.join('\n');
+      if (logs.includes('M5_WARM_CALLBACK:')) break;
+    }
+    const logs = second.s.logs.join('\n');
+    expect(logs).toContain('M5_WARM_CALLBACK:warmUp:');
+    const agent = sim!.ai.getAgent(seeker.id);
+    expect(agent).toBeDefined();
+    expect(agent?.resolved.actionBindings[0]?.action).toBe('warmUp');
+    expect(agent?.traits).toBeDefined();
+    expect(second.s.mode === 'playtest').toBe(true);
+    // Let the final Lua completion transition settle and finish the action normally.
+    for (let i = 0; i < 8; i++) sim!.update(0.05);
+    const finalDiag = sim!.ai.getDiagnostics(seeker.id) as { lastResult?: { outcome?: string }; counters?: { actionsCompleted?: number } } | undefined;
+    expect(finalDiag?.lastResult?.outcome === 'completed' || (finalDiag?.counters?.actionsCompleted ?? 0) > 0).toBe(true);
+  } finally {
+    second.s.modeTo('editor');
+    second.dispose();
   }
 });
