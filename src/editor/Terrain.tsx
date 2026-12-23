@@ -22,7 +22,7 @@ import { decode, makeZone, makeDimension, type Preset } from '../engine/world';
 import { hydrateZoneLibraries, storage } from '../host';
 import { Field, Num, Range, UploadFiles, type Props } from './fields';
 import type { EngineViewport } from '../engine/viewport';
-import { entity } from '../engine/scene';
+import { entity, SceneData } from '../engine/scene';
 import { clamp } from '../engine/terrain';
 import { uniqueKey } from './Markers';
 import { formatCountdown } from './RemoteDialog';
@@ -120,7 +120,10 @@ function SharedLibrariesSection({ s, onOpenSharedLibs }: { s: Props['s']; onOpen
             onClick={() => {
               const next = refs.filter((r) => r !== id);
               s.change('libraryRefs', next.length ? next : undefined, 'editor.scripts');
-              void hydrateZoneLibraries(s.zone, s.resources).then(() => s.notify());
+              void hydrateZoneLibraries(s.zone, s.resources).then(() => {
+                s.scene = new SceneData(s.zone.entities);
+                s.notify();
+              });
             }}
           >
             <X />
@@ -148,7 +151,10 @@ function SharedLibrariesSection({ s, onOpenSharedLibs }: { s: Props['s']; onOpen
             if (!pick) return;
             s.change('libraryRefs', [...refs, pick], 'editor.scripts');
             setPick('');
-            void hydrateZoneLibraries(s.zone, s.resources).then(() => s.notify());
+            void hydrateZoneLibraries(s.zone, s.resources).then(() => {
+              s.scene = new SceneData(s.zone.entities);
+              s.notify();
+            });
           }}
         >
           <Plus />
@@ -657,7 +663,10 @@ export function ZonePanel({
                 );
                 s.replace(next, false);
                 void hydrateZoneLibraries(next, s.resources)
-                  .then(() => s.notify())
+                  .then(() => {
+                    if (s.zone === next) s.scene = new SceneData(next.entities);
+                    s.notify();
+                  })
                   .catch(s.error);
               } catch (err) {
                 s.error(err);

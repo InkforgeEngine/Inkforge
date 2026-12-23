@@ -7,6 +7,7 @@ import { entity, type Entity, type Prefab, type Script, SceneData, uid } from '.
 import type { Library } from './materials';
 import { parseAiDefinitions, validateAiEntityFields, type AiDefinitions } from './ai/definitions';
 import type { ConversationDef, EncounterDef, NarrativeDef } from './gameplay/library';
+import { diffEntityOverrides, validatePrefabOverrides } from './prefab';
 export type Asset = { kind: string; source: string };
 export type Destination = {
   zone: string;
@@ -193,24 +194,17 @@ export function instance(zone: Zone): Zone {
   return copy;
 }
 type Packed = Partial<Entity> & Pick<Entity, 'id'>;
-function compact(e: Entity, prefabs: Zone['prefabs']): Packed {
-  const base = e.prefab ? prefabs[e.prefab]?.nodes.find((n) => n.id === e.template) : undefined;
-  if (!base) return e;
-  // Null explicitly removes an inherited optional component.
-  const delta: Record<string, unknown> = { id: e.id, prefab: e.prefab, template: e.template };
-  for (const k of new Set([...Object.keys(e), ...Object.keys(base)]) as Set<keyof Entity>) {
-    if (JSON.stringify(e[k]) !== JSON.stringify(base[k])) delta[k] = e[k] ?? null;
-  }
-  return delta as Packed;
-}
 export function encode(zone: Zone) {
   syncLandmarks(zone);
   const { terrain, entities, ...data } = zone;
   const json = JSON.stringify({
     version: 1,
+    prefabFormat: 2,
     grid: terrain.grid,
     ...data,
-    entities: entities.map((e) => compact(e, data.prefabs)),
+    // Persist the resolved entity plus explicit metadata. Inheritance is never inferred
+    // from a comparison against the current prefab source.
+    entities,
   });
   const header = new TextEncoder().encode(json);
   const prefix = new DataView(new ArrayBuffer(8));
@@ -234,7 +228,9 @@ export async function decode(blob: Blob): Promise<Zone> {
   if (prefix.getUint32(0) !== 0x494e4b46) throw Error('Not an Inkforge zone');
   const offset = 8 + prefix.getUint32(4, true);
   if (offset > blob.size) throw Error('Incomplete header');
-  const { version, grid, entities, ...data } = JSON.parse(await blob.slice(8, offset).text());
+  const { version, prefabFormat, grid, entities, ...data } = JSON.parse(
+    await blob.slice(8, offset).text(),
+  );
   if (version !== 1) throw Error('Unsupported zone version ' + version);
   const terrain = new Terrain(grid);
   const hEnd = offset + terrain.heights.byteLength;
@@ -268,20 +264,29 @@ export async function decode(blob: Blob): Promise<Zone> {
     throw Error('Invalid zone resources');
   const expanded = entities.map((e: Packed) => {
     if (!e.prefab) return e;
-    const base = data.prefabs[e.prefab]?.nodes.find((n: Entity) => n.id === e.template);
-    if (!base) throw Error('Missing prefab template');
-    const node = { ...structuredClone(base), ...e };
+    const prefab = data.prefabs?.[e.prefab] as Prefab | undefined;
+    const base = prefab?.nodes.find((n: Entity) => n.id === e.template);
+    if (!base) return e;
+    if (prefabFormat === 2 || Object.hasOwn(e, 'prefabOverrides')) return e;
+    // Legacy compact delta: reconstruct and translate its explicit stored differences
+    // into the new explicit override list once.
+    const node = { ...structuredClone(base), ...e } as Record<string, unknown>;
     for (const k in node) if (node[k] === null) delete node[k];
-    return node;
+    const root = e.template === prefab!.nodes[0]?.id;
+    node.prefabOverrides = diffEntityOverrides(base, node as unknown as Entity, root);
+    return node as unknown as Entity;
   });
   if (data.ai !== undefined) parseAiDefinitions(data.ai, 'zone.ai');
-  expanded.forEach((entity: Entity, index: number) =>
-    validateAiEntityFields(entity, `zone.entities[${index}]`),
-  );
+  expanded.forEach((entity: Entity, index: number) => {
+    validateAiEntityFields(entity, `zone.entities[${index}]`);
+    validatePrefabOverrides(entity, `zone.entities[${index}]`);
+  });
   for (const [id, prefab] of Object.entries(data.prefabs ?? {})) {
-    (prefab as Prefab).nodes.forEach((node, index) =>
-      validateAiEntityFields(node, `zone.prefabs.${id}.nodes[${index}]`),
-    );
+    (prefab as Prefab).nodes.forEach((node, index) => {
+      validateAiEntityFields(node, `zone.prefabs.${id}.nodes[${index}]`);
+      if (node.prefab || node.template || node.prefabOverrides !== undefined)
+        throw Error('Prefab nodes cannot be prefab instances');
+    });
   }
   new SceneData(expanded);
   return { ...data, terrain, entities: expanded };

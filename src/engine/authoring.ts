@@ -1,5 +1,6 @@
 import type { Modes } from './access';
 import { instantiate, SceneData, type Entity, type Transform } from './scene';
+import { prefabSourceFor } from './prefab';
 import type { Point } from './terrain';
 import type { Zone } from './world';
 
@@ -96,8 +97,9 @@ export function authorEntities(zone: Zone, author: Author, request: Operation) {
           if (!player.space.prefabs.includes(request.prefab))
             throw Error('Prefab unavailable in this space');
         }
-        if (!Object.hasOwn(zone.prefabs, request.prefab)) throw Error('Unknown prefab');
-        const prefab = zone.prefabs[request.prefab];
+        const source = prefabSourceFor(zone, request.prefab);
+        if (!source) throw Error('Unknown prefab');
+        const prefab = source.prefab;
         if (
           !request.at ||
           Object.keys(request.at).some((k) => !Object.hasOwn(prefab.nodes[0].transform, k))
@@ -157,7 +159,14 @@ export function authorEntities(zone: Zone, author: Author, request: Operation) {
         } else if (author.role === 'developer' && ('scripts' in patch || 'wires' in patch))
           author.access.edit('editor.scripts');
         selected = request.id;
-        nodes = nodes.map((e) => (e.id === request.id ? { ...e, ...patch } : e));
+        nodes = nodes.map((e) => {
+          if (e.id !== request.id) return e;
+          const next = { ...e, ...patch };
+          for (const key of Object.keys(patch) as (keyof Entity)[]) {
+            if (patch[key] === undefined) delete next[key];
+          }
+          return next;
+        });
       }
       break;
     }

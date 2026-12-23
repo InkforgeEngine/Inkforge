@@ -9,6 +9,7 @@ import {
   registerPlayerDataBackend,
 } from './engine/gameplay/localPlayerData';
 import { parseLibrary, rememberLibraries, type GameLibrary } from './engine/gameplay/library';
+import { syncAllPrefabInstances } from './engine/prefab';
 import { foundation } from './resources/foundation';
 import { checkExternalNamespaces, discover, type Ref, type Transport } from './resources/catalog';
 import { browserCache, DownloadCache, type CacheStats } from './resources/cache';
@@ -194,6 +195,8 @@ export async function hydrateZoneLibraries(zone: Zone, res: Resources = resource
     else console.warn('Library ' + ref + ' unavailable');
   }
   rememberLibraries(zone, libs);
+  const synced = syncAllPrefabInstances(zone);
+  if (synced.changed) zone.entities = synced.entities;
   return libs;
 }
 export async function startZone() {

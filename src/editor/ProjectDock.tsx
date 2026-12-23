@@ -828,6 +828,38 @@ export function ProjectDock({
           >
             {menu.item.kind === 'script' ? 'Open in Lua IDE' : 'Place in scene'}
           </button>
+          {menu.item.kind === 'prefab' && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const it = menu.item;
+                  setMenu(null);
+                  try {
+                    s.openPrefabEdit(it.id);
+                  } catch (err) {
+                    s.error(err);
+                  }
+                }}
+              >
+                Edit prefab source
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const it = menu.item;
+                  setMenu(null);
+                  try {
+                    s.duplicatePrefabSource(it.id);
+                  } catch (err) {
+                    s.error(err);
+                  }
+                }}
+              >
+                {menu.item.shared ? 'Duplicate as local prefab' : 'Duplicate prefab'}
+              </button>
+            </>
+          )}
           {!menu.item.shared && sharedLibs.length > 0 && (
             <button
               type="button"

@@ -163,6 +163,10 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
     const onDrop = async (e: DragEvent) => {
       const drag = readDrag(e);
       if (!drag || !s.access.can('editor.entities')) return;
+      if (s.prefabEdit) {
+        s.toast('Finish or cancel prefab source editing first.');
+        return;
+      }
       if (
         drag.kind !== 'prefab' &&
         drag.kind !== 'model' &&
@@ -276,6 +280,10 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
         <button
           className="zone-name"
           onClick={() => {
+            if (s.prefabEdit) {
+              s.toast('Finish or cancel prefab source editing first.');
+              return;
+            }
             s.shelf = z.dimension ? 'Dimensions' : 'Zone';
             s.notify();
           }}
@@ -390,6 +398,10 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
                     !s.access.can('editor.terrain')))
               }
               onClick={() => {
+                if (s.prefabEdit && k !== 'Scene') {
+                  s.toast('Finish or cancel prefab source editing first.');
+                  return;
+                }
                 if (k === 'Library') {
                   s.finish();
                   s.shelf = 'Scene';
@@ -442,6 +454,48 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
         </section>
       ) : (
         <aside key={z.id} className="left">
+          {s.prefabEdit && (
+            <div className="prefab-edit-banner" role="status">
+              <strong>Editing prefab source</strong>
+              <span>
+                {s.prefabEdit.originalPrefab.name} ·{' '}
+                {s.prefabEdit.owner === 'local'
+                  ? 'This Zone (Local)'
+                  : `Shared library${s.prefabEdit.libraryId ? ' · ' + s.prefabEdit.libraryId : ''}`}
+              </span>
+              <small>
+                Changes update instances while preserving explicit overrides. Root transform defines
+                the prefab local origin; placed instances keep their own transform.
+              </small>
+              <div className="row">
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    try {
+                      s.commitPrefabEdit();
+                    } catch (err) {
+                      s.error(err);
+                    }
+                  }}
+                >
+                  Done
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (
+                      !s.prefabEditChanged() ||
+                      confirm('Discard all prefab source changes?')
+                    )
+                      s.cancelPrefabEdit();
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
           {pane === 'Scene' || pane === 'Library' ? (
             <Tree s={s} view={view} open={open} toggle={toggle} query={query} search={search} />
           ) : pane === 'Terrain' ? (

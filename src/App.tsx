@@ -16,6 +16,7 @@ import { startZone, ready, access, storage, resources, loadSettings, loadHotbars
 import getBridge, { resetBridge } from './scripting/runtime';
 import { VFS_FILES } from './scripting/vfs';
 import { Editor } from './editor/Editor';
+import { saveSharedLibrary } from './editor/sharedLibraryClient';
 
 function Interface({ s, view }: { s: Session; view: EngineViewport }) {
   useSyncExternalStore(s.subscribe, () => s.version);
@@ -167,6 +168,9 @@ export default function App() {
               requestTimeoutMs: settingsManager.current.online.requestTimeoutMs,
               downloadTimeoutMs: settingsManager.current.online.downloadTimeoutMs,
             }),
+            persistSharedLibrary: (session, id, library) => {
+              void saveSharedLibrary(session, id, library).catch((err) => session.error(err));
+            },
           },
         );
         view = new EngineViewport(canvas.current!, s, presentation(), initialSettings);

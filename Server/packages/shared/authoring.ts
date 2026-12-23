@@ -12,6 +12,14 @@ import {
   terrainLayers,
 } from '../../../src/engine/terrain';
 import { syncLandmarks, type Asset, type Environment, type Zone } from '../../../src/engine/world';
+import {
+  detachPrefabSource,
+  prefabSourceFor,
+  syncPrefabInstances,
+  validatePrefabEntity,
+  validatePrefabOverrides,
+} from '../../../src/engine/prefab';
+import { validatePrefab } from '../../../src/resources/project';
 import { sha256, type Ref } from '../../../src/resources/catalog';
 import { check, type WorldStatus } from './protocol';
 import type { WorldPermissionSet, WorldSpaceConfig } from './permissions';
@@ -438,11 +446,38 @@ export async function applyAuthorDelta(
       const prevEntities = zone.entities;
       const removeSet = new Set(delta.remove ?? []);
       const upsertMap = new Map((delta.upsert ?? []).map((e) => [e.id, structuredClone(e)]));
-      for (const e of upsertMap.values()) validateAiEntityFields(e, `entities.${e.id}`);
+      for (const e of upsertMap.values()) {
+        validateAiEntityFields(e, `entities.${e.id}`);
+        validatePrefabOverrides(e, `entities.${e.id}`);
+        if (e.prefab !== undefined || e.template !== undefined) {
+          const source = e.prefab ? prefabSourceFor(zone, e.prefab) : undefined;
+          if (source) {
+            validatePrefabEntity(zone, e, `entities.${e.id}`);
+          } else if (zone.libraryRefs?.length) {
+            // The authoring room can carry instances of shared-library prefabs before the
+            // library bundle is hydrated; structural validation plus prepare-time resolution
+            // reject bad references once the effective content is assembled.
+            check(
+              typeof e.prefab === 'string' && !!e.prefab && typeof e.template === 'string' && !!e.template,
+              `Invalid prefab reference for entities.${e.id}`,
+            );
+          } else {
+            throw Error(`Unknown prefab source ${e.prefab}`);
+          }
+        }
+      }
       const previousEntities = new Map(prevEntities.map((e) => [e.id, e]));
+      const protectedOverrideChanged = (prev: Entity | undefined, next: Entity | undefined) => {
+        const filter = (e: Entity | undefined) =>
+          (e?.prefabOverrides ?? []).filter((o) => o.path[0] === 'ai');
+        return stableJson(filter(prev)) !== stableJson(filter(next));
+      };
+      const previousById = previousEntities;
       if (
-        [...upsertMap.values()].some((e) =>
-          aiConfigurationChanged(previousEntities.get(e.id)?.ai, e.ai),
+        [...upsertMap.values()].some(
+          (e) =>
+            aiConfigurationChanged(previousById.get(e.id)?.ai, e.ai) ||
+            protectedOverrideChanged(previousById.get(e.id), e),
         )
       ) {
         check(
@@ -593,7 +628,7 @@ export async function applyAuthorDelta(
       let aiChanged = false;
       for (const [k, p] of Object.entries(delta.upsert ?? {})) {
         check(p && typeof p.name === 'string' && Array.isArray(p.nodes) && p.nodes.length > 0);
-        p.nodes.forEach((node, index) => validateAiEntityFields(node, `prefabs.${k}.nodes[${index}]`));
+        validatePrefab(p);
         const previousNodes = new Map((zone.prefabs[k]?.nodes ?? []).map((node) => [node.id, node]));
         if (
           p.nodes.some((node) =>
@@ -602,7 +637,6 @@ export async function applyAuthorDelta(
         ) {
           aiChanged = true;
         }
-        new SceneData(p.nodes);
         next[k] = structuredClone(p);
       }
       if (aiChanged) {
@@ -611,7 +645,21 @@ export async function applyAuthorDelta(
           'Requires script and server script editing on a world',
         );
       }
-      return { zone: { ...zone, prefabs: next }, scene };
+      let working: Zone = { ...zone, prefabs: next };
+      for (const k of delta.remove ?? []) {
+        const detached = detachPrefabSource(working, k);
+        if (detached.changed) working = { ...working, entities: detached.entities };
+      }
+      for (const [k, p] of Object.entries(delta.upsert ?? {})) {
+        const synced = syncPrefabInstances(working, k, next[k] ?? p);
+        if (synced.changed) working = { ...working, entities: synced.entities };
+      }
+      const nextScene = new SceneData(working.entities);
+      working.entities.forEach((e, index) => {
+        validateAiEntityFields(e, `entities.${index}`);
+        validatePrefabOverrides(e, `entities.${e.id}`);
+      });
+      return { zone: working, scene: nextScene };
     }
 
     case 'scripts': {

@@ -15,7 +15,14 @@ import {
   swapWorldScope,
   type LocalPlayerDataDocument,
 } from './gameplay/localPlayerData';
-import { effectiveZone, type DialogueView, type JournalView } from './gameplay/library';
+import {
+  effectiveZone,
+  librariesFor,
+  rememberLibraries,
+  type DialogueView,
+  type GameLibrary,
+  type JournalView,
+} from './gameplay/library';
 import { validateZoneAi } from './ai/content';
 import type { AiAgentConfig } from './ai/types';
 import type { DungeonViewMode } from '../render/stone';
@@ -32,12 +39,29 @@ import type { DownloadCache } from '../resources/cache';
 import type { CharacterIntent, Route } from '../../Server/packages/shared/protocol';
 import type { Network } from '../../Server/packages/shared/network';
 import { Resources } from '../resources/resolver';
-import { content, importContent } from '../resources/project';
+import { content, importContent, validatePrefab } from '../resources/project';
 import type { Descriptor } from '../resources/catalog';
 import { History, Modes, type Mode, type Grant } from './access';
 import { syncLandmarks, type Zone, instance, type Destination } from './world';
-import { SceneData, instantiate, type Entity, type Prefab } from './scene';
+import { SceneData, instantiate, uid, type Entity, type Prefab } from './scene';
 import { authorEntities, type Operation } from './authoring';
+import {
+  clearOverridePath,
+  cloneValue,
+  detachPrefabSource,
+  duplicatePrefabSource as clonePrefabSource,
+  entityPatch,
+  formatPrefabDiagnostics,
+  mappedParentFor,
+  prefabSourceFor,
+  recordEntityOverrides,
+  resolvePrefabNode,
+  setOverrideEntry,
+  syncPrefabInstances,
+  validatePrefabEntity,
+  validatePrefabOverrides,
+  type PrefabSource,
+} from './prefab';
 import { surfaceRole } from './materials';
 import { Stroke, type Brush, type Point } from './terrain';
 import {
@@ -55,6 +79,20 @@ export type Shelf =
 type Store = { load(id: string): Promise<Zone>; save(zone: Zone): Promise<void> };
 export type DungeonTool = 'select' | 'move' | 'resize' | 'rotate' | 'drawTunnel' | 'cutTunnel';
 export type DungeonSelection = { entityId: string; kind: 'section' | 'tunnel'; id: string };
+export interface PrefabEditContext {
+  prefabId: string;
+  owner: 'local' | 'library';
+  libraryId?: string;
+  libraryIndex?: number;
+  originalPrefab: Prefab;
+  originalZone: Zone;
+  originalScene: SceneData;
+  originalHistory: History;
+  originalSaved: number;
+  originalSelected: string;
+  originalShelf: Shelf;
+  originalPlacement?: Session['placement'];
+}
 export class Session extends EventTarget {
   history: History;
   saved = 0;
@@ -111,6 +149,7 @@ export class Session extends EventTarget {
   };
   stroke?: Stroke;
   placement?: { prefab: Prefab; ref?: string };
+  prefabEdit?: PrefabEditContext;
   gizmo: 'translate' | 'rotate' = 'translate';
   snap = false;
   dungeonView: DungeonViewMode = 'interior';
@@ -141,13 +180,18 @@ export class Session extends EventTarget {
       undoLimit?: () => number;
       defaultSnap?: boolean;
       networkTimeouts?: () => NetworkTimeouts;
+      persistSharedLibrary?: (
+        session: Session,
+        id: string,
+        library: GameLibrary,
+      ) => void | Promise<void>;
     } = {},
   ) {
     super();
     this.history = new History(access, options.undoLimit);
     this.snap = options.defaultSnap ?? false;
     this.scene = new SceneData(zone.entities);
-    this.run(zone);
+    if (this.mode !== 'editor') this.run(zone);
   }
   get active() {
     return this.sim?.zone ?? this.zone;
@@ -564,6 +608,23 @@ export class Session extends EventTarget {
   private restoreLocal?: () => void;
   remoteAuthor?: RemoteAuthorSession;
   private applyingRemote = false;
+  private sharedPersistQueue: Promise<void> = Promise.resolve();
+  private queueSharedPersist(id: string, library: GameLibrary) {
+    const persist = this.options.persistSharedLibrary;
+    if (!persist) return;
+    const snapshot = structuredClone(library);
+    this.sharedPersistQueue = this.sharedPersistQueue.then(async () => {
+      try {
+        await persist(this, id, snapshot);
+      } catch (err) {
+        this.error(err);
+      }
+    });
+  }
+  /** Wait for queued shared-library writes, including source-edit undo/redo writes. */
+  async flushSharedPersistence() {
+    await this.sharedPersistQueue;
+  }
   emitRemoteDelta(delta: AuthorDelta) {
     if (this.remoteAuthor && !this.applyingRemote) this.remoteAuthor.sendDelta(delta);
   }
@@ -711,6 +772,10 @@ export class Session extends EventTarget {
     this.stop();
   }
   modeTo(mode: Mode) {
+    if (this.prefabEdit) {
+      this.toast('Finish or cancel prefab source editing first.');
+      return;
+    }
     if (this.remote || this.loading || (this.mode === 'runtime' && this.realm)) return;
     this.finish();
     if (this.mode === 'editor' && !this.applyDrafts()) return;
@@ -789,13 +854,18 @@ export class Session extends EventTarget {
     }
   }
   async save() {
+    if (this.prefabEdit) {
+      if (!this.commitPrefabEdit()) return;
+    }
     this.access.edit('editor.save');
     this.finish();
     if (!this.applyDrafts()) return;
     if (this.remoteAuthor) {
+      await this.flushSharedPersistence();
       this.remoteAuthor.save();
       return;
     }
+    await this.flushSharedPersistence();
     const h = this.history,
       rev = h.revision;
     await this.store.save(this.zone);
@@ -942,9 +1012,24 @@ export class Session extends EventTarget {
     this.notify();
   }
   private author(request: Operation) {
-    const result = authorEntities(this.zone, { role: 'developer', access: this.access }, request);
-    const previous = this.zone.entities,
-      previousSpawns = this.zone.spawns,
+    const previous = this.zone.entities;
+    let result = authorEntities(this.zone, { role: 'developer', access: this.access }, request);
+    if (
+      request.op === 'edit' &&
+      request.changes &&
+      !Object.hasOwn(request.changes, 'prefabOverrides')
+    ) {
+      const old = previous.find((e) => e.id === request.id);
+      const updated = result.nodes.find((e) => e.id === request.id);
+      if (old && updated && updated.prefab && updated.template) {
+        const recorded = recordEntityOverrides(this.zone, old, updated);
+        if (recorded !== updated) {
+          const nodes = result.nodes.map((e) => (e.id === updated.id ? recorded : e));
+          result = { ...result, nodes, scene: new SceneData(nodes) };
+        }
+      }
+    }
+    const previousSpawns = this.zone.spawns,
       previousTransitions = this.zone.transitions;
     const synced = {
       entities: result.nodes,
@@ -1009,6 +1094,235 @@ export class Session extends EventTarget {
     nodes[0] = this.scene.reparent(this.selected);
     return { name, nodes };
   }
+  duplicatePrefabSource(prefabId: string): string {
+    if (this.prefabEdit) throw Error('Finish or cancel prefab source editing first');
+    this.access.edit('editor.entities');
+    const source = prefabSourceFor(this.zone, prefabId);
+    if (!source) throw Error('Unknown prefab source ' + prefabId);
+    const copy = clonePrefabSource(source.prefab);
+    copy.name = source.prefab.name + ' Copy';
+    const id = uid();
+    this.change('prefabs', { ...this.zone.prefabs, [id]: copy }, 'editor.entities');
+    return id;
+  }
+  deletePrefabSource(prefabId: string) {
+    if (this.prefabEdit) throw Error('Finish or cancel prefab source editing first');
+    if (!Object.hasOwn(this.zone.prefabs, prefabId)) return;
+    this.access.edit('editor.entities');
+    const previousEntities = this.zone.entities;
+    const previousPrefabs = this.zone.prefabs;
+    const detached = detachPrefabSource(this.zone, prefabId);
+    const nextPrefabs = { ...previousPrefabs };
+    delete nextPrefabs[prefabId];
+    const apply = () => {
+      this.zone.prefabs = nextPrefabs;
+      this.zone.entities = detached.entities;
+      this.scene = new SceneData(this.zone.entities);
+      if (detached.diagnostics.length) this.toast(formatPrefabDiagnostics(detached.diagnostics));
+      if (this.remoteAuthor && !this.applyingRemote)
+        this.emitRemoteDelta({ kind: 'prefabs', remove: [prefabId] });
+    };
+    const revert = () => {
+      this.zone.prefabs = previousPrefabs;
+      this.zone.entities = previousEntities;
+      this.scene = new SceneData(this.zone.entities);
+      if (this.remoteAuthor && !this.applyingRemote && previousPrefabs[prefabId])
+        this.emitRemoteDelta({
+          kind: 'prefabs',
+          upsert: { [prefabId]: previousPrefabs[prefabId] },
+        });
+    };
+    this.history.commit({ grant: 'editor.entities', apply, revert });
+    this.notify();
+  }
+  prefabEditChanged() {
+    if (!this.prefabEdit) return false;
+    return (
+      JSON.stringify(this.zone.entities) !==
+      JSON.stringify(this.prefabEdit.originalPrefab.nodes)
+    );
+  }
+  openPrefabEdit(prefabId: string) {
+    if (this.prefabEdit) throw Error('Finish or cancel the current prefab source edit first');
+    this.access.edit('editor.entities');
+    this.finish();
+    const source = prefabSourceFor(this.zone, prefabId);
+    if (!source) throw Error('Unknown prefab source ' + prefabId);
+    const libs = librariesFor(this.zone);
+    const sandbox: Zone = {
+      ...this.zone,
+      entities: structuredClone(source.prefab.nodes),
+      prefabs: { ...this.zone.prefabs, [prefabId]: source.prefab },
+      spawns: {},
+      transitions: {},
+    };
+    if (libs) rememberLibraries(sandbox, libs);
+    const scene = new SceneData(sandbox.entities);
+    this.prefabEdit = {
+      prefabId,
+      owner: source.owner,
+      libraryId: source.libraryId,
+      libraryIndex: source.libraryIndex,
+      originalPrefab: structuredClone(source.prefab),
+      originalZone: this.zone,
+      originalScene: this.scene,
+      originalHistory: this.history,
+      originalSaved: this.saved,
+      originalSelected: this.selected,
+      originalShelf: this.shelf,
+      originalPlacement: this.placement,
+    };
+    this.zone = sandbox;
+    this.scene = scene;
+    this.history = new History(this.access, this.options.undoLimit);
+    this.saved = 0;
+    const root = sandbox.entities.find((e) => !e.parent) ?? sandbox.entities[0];
+    this.selected = root?.id ?? '';
+    this.shelf = 'Scene';
+    this.placement = undefined;
+    this.notify();
+  }
+  cancelPrefabEdit() {
+    const ctx = this.prefabEdit;
+    if (!ctx) return;
+    this.prefabEdit = undefined;
+    this.zone = ctx.originalZone;
+    this.scene = ctx.originalScene;
+    this.history = ctx.originalHistory;
+    this.saved = ctx.originalSaved;
+    this.selected = ctx.originalSelected;
+    this.shelf = ctx.originalShelf;
+    this.placement = ctx.originalPlacement;
+    this.notify();
+  }
+  commitPrefabEdit() {
+    const ctx = this.prefabEdit;
+    if (!ctx) return false;
+    const nodes = structuredClone(this.zone.entities);
+    const nextPrefab: Prefab = { ...structuredClone(ctx.originalPrefab), nodes };
+    validatePrefab(nextPrefab);
+    const oldNodes = ctx.originalPrefab.nodes;
+    const changed = JSON.stringify(oldNodes) !== JSON.stringify(nodes);
+    if (changed) {
+      const scriptsChanged =
+        JSON.stringify(oldNodes.map((n) => [n.ai, n.scripts, n.wires])) !==
+        JSON.stringify(nodes.map((n) => [n.ai, n.scripts, n.wires]));
+      if (ctx.owner === 'library' || scriptsChanged) this.access.edit('editor.scripts');
+      else this.access.edit('editor.entities');
+    }
+    const originalPrefab = structuredClone(ctx.originalPrefab);
+    this.prefabEdit = undefined;
+    this.zone = ctx.originalZone;
+    this.scene = ctx.originalScene;
+    this.history = ctx.originalHistory;
+    this.saved = ctx.originalSaved;
+    this.selected = ctx.originalSelected;
+    this.shelf = ctx.originalShelf;
+    this.placement = ctx.originalPlacement;
+    if (!changed) {
+      this.notify();
+      return true;
+    }
+
+    const z = ctx.originalZone;
+    const prevEntities = ctx.originalZone.entities;
+    const prevPrefabs = ctx.originalZone.prefabs;
+    const prevLibs = librariesFor(ctx.originalZone);
+    const prevLibsCopy = prevLibs ? prevLibs.slice() : undefined;
+    const persist = (lib: GameLibrary) => {
+      const id = ctx.libraryId ?? lib.id;
+      if (!id) return;
+      this.queueSharedPersist(id, lib);
+    };
+    const emit = (prefab: Prefab) => {
+      // Shared sources are saved through the library resource/revision endpoint. Sending a
+      // zone prefab delta would create an unintended local shadow copy.
+      if (!this.remoteAuthor || this.applyingRemote || ctx.owner !== 'local') return;
+      this.emitRemoteDelta({
+        kind: 'prefabs',
+        upsert: { [ctx.prefabId]: structuredClone(prefab) },
+      });
+    };
+    const apply = () => {
+      if (ctx.owner === 'local') {
+        z.prefabs = { ...prevPrefabs, [ctx.prefabId]: nextPrefab };
+      } else {
+        const libs = librariesFor(z) ?? prevLibsCopy ?? [];
+        const index =
+          ctx.libraryIndex ??
+          libs.findIndex((lib) => lib.id === (ctx.libraryId ?? undefined));
+        if (index < 0 || !libs[index]) throw Error('Shared library unavailable for prefab source');
+        const oldLib = libs[index];
+        const nextLib: GameLibrary = {
+          ...oldLib,
+          prefabs: { ...(oldLib.prefabs ?? {}), [ctx.prefabId]: nextPrefab },
+        };
+        const nextLibs = libs.slice();
+        nextLibs[index] = nextLib;
+        rememberLibraries(z, nextLibs);
+        persist(nextLib);
+      }
+      const synced = syncPrefabInstances(z, ctx.prefabId, nextPrefab);
+      z.entities = synced.entities;
+      if (this.zone === z) this.scene = new SceneData(z.entities);
+      if (synced.diagnostics.length) this.toast(formatPrefabDiagnostics(synced.diagnostics));
+      emit(nextPrefab);
+    };
+    const revert = () => {
+      z.entities = prevEntities;
+      if (ctx.owner === 'local') {
+        z.prefabs = prevPrefabs;
+      } else if (prevLibsCopy) {
+        const index =
+          ctx.libraryIndex ?? prevLibsCopy.findIndex((lib) => lib.id === (ctx.libraryId ?? undefined));
+        rememberLibraries(z, prevLibsCopy);
+        if (index >= 0 && prevLibsCopy[index]) persist(prevLibsCopy[index]);
+      }
+      if (this.zone === z) this.scene = new SceneData(z.entities);
+      emit(originalPrefab);
+    };
+    this.history.commit({
+      grant: ctx.owner === 'library' ? 'editor.scripts' : 'editor.entities',
+      apply,
+      revert,
+    });
+    this.notify();
+    return true;
+  }
+  private resolveOverrideEntity(entity: Entity, overrides: Entity['prefabOverrides']): Entity {
+    if (!entity.prefab || !entity.template) throw Error('Entity is not a prefab instance');
+    const source = prefabSourceFor(this.zone, entity.prefab);
+    if (!source) throw Error('Unknown prefab source ' + entity.prefab);
+    const base = source.prefab.nodes.find((n) => n.id === entity.template);
+    if (!base) throw Error('Unknown prefab template ' + entity.template);
+    return resolvePrefabNode(
+      base,
+      { ...entity, prefabOverrides: overrides },
+      source.prefab,
+      mappedParentFor(this.zone, entity, source.prefab),
+    );
+  }
+  /** Explicitly create/update an authored override (even when equal to the inherited value). */
+  setOverride(path: string[], value: unknown, remove = false) {
+    const entity = this.current;
+    if (!entity) throw Error('No entity selected');
+    const entry = remove ? { path, remove: true } : { path, value: cloneValue(value) };
+    const overrides = setOverrideEntry(entity.prefabOverrides ?? [], path, entry);
+    validatePrefabEntity(this.zone, { ...entity, prefabOverrides: overrides }, entity.id);
+    const resolved = this.resolveOverrideEntity(entity, overrides);
+    const patch = entityPatch(entity, resolved, true);
+    if (patch) this.editId(entity.id, patch);
+  }
+  /** Remove explicit overrides for a property path and restore inherited values. */
+  resetOverride(path: string[]) {
+    const entity = this.current;
+    if (!entity) throw Error('No entity selected');
+    const overrides = clearOverridePath(entity.prefabOverrides ?? [], path);
+    validatePrefabEntity(this.zone, { ...entity, prefabOverrides: overrides }, entity.id);
+    const resolved = this.resolveOverrideEntity(entity, overrides);
+    const patch = entityPatch(entity, resolved, true);
+    if (patch) this.editId(entity.id, patch);
+  }
   at(p: Point) {
     const x = this.snap ? Math.round(p.x) : p.x,
       z = this.snap ? Math.round(p.z) : p.z;
@@ -1016,6 +1330,10 @@ export class Session extends EventTarget {
   }
   place(p: Point) {
     if (!this.placement) return;
+    if (this.prefabEdit) {
+      this.toast('Finish or cancel prefab source editing first.');
+      return;
+    }
     if (this.placement.ref) this.author({ op: 'place', prefab: this.placement.ref, at: this.at(p) });
     else this.add(instantiate(this.placement.prefab, this.at(p)));
   }

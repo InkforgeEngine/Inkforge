@@ -327,9 +327,7 @@ export function renamePrefab(s: Session, id: string, rawName: string) {
 
 export function deletePrefab(s: Session, id: string) {
   if (!Object.hasOwn(s.zone.prefabs, id)) return;
-  const next = { ...s.zone.prefabs };
-  delete next[id];
-  s.change('prefabs', next, 'editor.entities');
+  s.deletePrefabSource(id);
 }
 
 export function attachScriptToEntity(s: Session, entityId: string, scriptId: string) {
