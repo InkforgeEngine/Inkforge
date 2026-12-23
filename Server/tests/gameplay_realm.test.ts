@@ -134,6 +134,7 @@ describe('Dual-scope PlayerData across Gateway travel + World persistence', () =
 
       expect(worldA.exportRealmPlayerData('Alice')).toEqual({
         inventory: { items: {}, visited: ['zone_a'] },
+        travel: { 'discovered.zone_a': true },
       });
 
       // Mutate NPC state and close worldA -> verify persistence across restart
@@ -151,6 +152,7 @@ describe('Dual-scope PlayerData across Gateway travel + World persistence', () =
       const grantB = realm.handle(nodeE, { op: 'claim', ticket: routeB.ticket }) as Grant;
       expect(grantB.playerData).toEqual({
         inventory: { items: {}, visited: ['zone_a'] },
+        travel: { 'discovered.zone_a': true },
       });
 
       const worldB = await World.load(config.nodes[1].zones[0], {
@@ -162,6 +164,7 @@ describe('Dual-scope PlayerData across Gateway travel + World persistence', () =
       worldB.attach(pB);
       expect(worldB.exportRealmPlayerData('Alice')).toEqual({
         inventory: { items: {}, visited: ['zone_a', 'zone_b'] },
+        travel: { 'discovered.zone_a': true, 'discovered.zone_b': true },
       });
       const snapB = worldB.detach(pB);
       worldB.close();
