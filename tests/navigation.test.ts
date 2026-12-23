@@ -5,7 +5,12 @@ import { HOLE, Terrain, defaults, type Point } from '../src/engine/terrain';
 import { settings } from '../src/engine/generator';
 import { support } from '../src/engine/surfaces';
 import { advance, walk } from '../src/engine/movement';
-import { CRITTER_PROFILE, HUMAN_PROFILE, LARGE_PROFILE } from '../src/engine/navigation/profiles';
+import {
+  CRITTER_PROFILE,
+  HUMAN_PROFILE,
+  LARGE_PROFILE,
+  PROFILES,
+} from '../src/engine/navigation/profiles';
 import type { MovementProfile } from '../src/engine/navigation/types';
 import { buildNavTile } from '../src/engine/navigation/geometry';
 import { createNav, Nav } from '../src/engine/navigation/query';
@@ -1428,4 +1433,359 @@ test('short queries skip the hierarchy', () => {
   expect(res.points).toEqual(direct.points);
   directNav.dispose();
   nav.dispose();
+});
+
+// ---------------------------------------------------------------------------
+// Phase 2 correction pass: per-level pair portal crossings, level-aware
+// corridor caching, corridor-as-optimisation fallback, clearance-reach
+// invalidation and the scheduled-only zero-budget path.
+// ---------------------------------------------------------------------------
+
+test('blocking one portal crossing leaves the pair connected via the other crossing', () => {
+  const zone = flatZone('TwinPortalCrossing', 64, 64);
+  // Full-width wall along z=32 (the tile row 1 | 2 boundary) with two doorways:
+  // A x 13.75..17.25 and B x 21.75..25.75.
+  addSolid(zone, 'wall-west', 6.875, 3, 32, 13.75, 3, 0.4); // x 0..13.75
+  addSolid(zone, 'wall-mid', 19.5, 3, 32, 4.5, 3, 0.4); // x 17.25..21.75
+  addSolid(zone, 'wall-east', 44.875, 3, 32, 38.25, 3, 0.4); // x 25.75..64
+  const scene = sceneOf(zone);
+  const nav = createNav(
+    { zone, scene },
+    { maxExpansions: 12000, maxTilesPerQuery: 64, corridorThreshold: 0 },
+  );
+  nav.requestTilesAround(32, 32, 31, 1);
+  drain(nav);
+
+  const from = { x: 15.75, y: 0, z: 24.25 };
+  const goal = { x: 15.75, y: 0, z: 40.25 };
+  const baseline = settle(nav, () => nav.findPath(from, goal, 'human'));
+  expect(baseline.status).toBe('complete');
+
+  // Interior column centres (0.25 + 0.5k) inside each doorway, derived from the
+  // wall geometry; the boundary tiles contribute edge columns z=31.75/32.25.
+  const doorwayColumns = (lo: number, hi: number): number[] => {
+    const xs: number[] = [];
+    for (let x = 0.25; x < 64; x += 0.5) if (x > lo + 0.2 && x < hi - 0.2) xs.push(x);
+    return xs;
+  };
+  const doorA = { lo: 13.75, hi: 17.25 };
+  const doorB = { lo: 21.75, hi: 25.75 };
+  const doorACols = doorwayColumns(doorA.lo, doorA.hi);
+  const doorBCols = doorwayColumns(doorB.lo, doorB.hi);
+  expect(doorACols.length).toBeGreaterThan(0);
+  expect(doorBCols.length).toBeGreaterThan(0);
+
+  const blockerA = {
+    minX: doorA.lo - 0.25,
+    maxX: doorA.hi + 0.25,
+    minZ: 32 - 0.5,
+    maxZ: 32 + 0.5,
+    minY: 0,
+    maxY: 3,
+  };
+  const inX = (x: number, r: { minX: number; maxX: number }) => x >= r.minX && x <= r.maxX;
+  expect(doorACols.every((x) => inX(x, blockerA))).toBe(true);
+  expect(doorBCols.some((x) => inX(x, blockerA))).toBe(false);
+  expect(blockerA.minZ).toBeLessThanOrEqual(31.75);
+  expect(blockerA.maxZ).toBeGreaterThanOrEqual(32.25);
+
+  nav.addBlocker(blockerA);
+  const corridor = nav.corridorFor(from, goal, 'human');
+  expect(corridor.status).toBe('found');
+
+  const res = settle(nav, () => nav.findPath(from, goal, 'human'));
+  expect(res.status).toBe('complete');
+  expect(res.points.length).toBeGreaterThan(1);
+  for (const p of res.points)
+    expect(inX(p.x, blockerA) && p.z >= blockerA.minZ && p.z <= blockerA.maxZ).toBe(false);
+  for (let i = 1; i < res.points.length; i++)
+    expect(segmentHitsRectXZ(res.points[i - 1], res.points[i], blockerA)).toBe(false);
+  expect(crossingsAtZ(res.points, 32).some((x) => x >= doorB.lo && x <= doorB.hi)).toBe(true);
+
+  // Seal the second doorway as well: both crossings blocked, the local search
+  // exhausts and proves unreachable.
+  const blockerB = {
+    minX: doorB.lo - 0.25,
+    maxX: doorB.hi + 0.25,
+    minZ: 31.5,
+    maxZ: 32.5,
+    minY: 0,
+    maxY: 3,
+  };
+  nav.addBlocker(blockerB);
+  drain(nav);
+  const sealed = settle(nav, () => nav.findPath(from, goal, 'human'));
+  expect(sealed.status).toBe('unreachable');
+  nav.dispose();
+});
+
+test('different floors between the same tile pair use distinct corridor results', () => {
+  const zone = flatZone('DistinctCorridorLevels', 32, 32);
+  // Upper slab top y=4 spanning x 8..24, z 8..24 (16×16 footprint) covering
+  // both tiles of the (0,0)/(0,1) pair; no stairs connect the floors.
+  addSolid(zone, 'upper-slab', 16, 4, 16, 16, 0.3, 16);
+  const scene = sceneOf(zone);
+  const nav = createNav(
+    { zone, scene },
+    { maxExpansions: 12000, maxTilesPerQuery: 64, corridorThreshold: 0 },
+  );
+  nav.requestTilesAround(16, 16, 30, 1);
+  drain(nav);
+  expect(nav.pending()).toBe(0);
+
+  const internals = nav as unknown as {
+    runCorridorSearch: (...args: unknown[]) => unknown;
+    corridorLru: Map<string, { status: string }>;
+  };
+  let corridorRuns = 0;
+  const original = internals.runCorridorSearch.bind(nav);
+  internals.runCorridorSearch = (...args: unknown[]) => {
+    corridorRuns++;
+    return original(...args);
+  };
+
+  const groundFrom = { x: 12.25, y: 0, z: 12.25 };
+  const groundGoal = { x: 12.25, y: 0, z: 20.25 };
+  const upperGoal = { x: 12.25, y: 4, z: 20.25 };
+  expect(Math.floor(groundFrom.x / NAV_TILE)).toBe(0);
+  expect(Math.floor(groundGoal.x / NAV_TILE)).toBe(0);
+  expect(Math.floor(upperGoal.x / NAV_TILE)).toBe(0);
+  expect(Math.floor(groundFrom.z / NAV_TILE)).toBe(0);
+  expect(Math.floor(groundGoal.z / NAV_TILE)).toBe(1);
+  expect(Math.floor(upperGoal.z / NAV_TILE)).toBe(1);
+
+  // Query A: ground -> ground, completes and caches its corridor.
+  const a1 = settle(nav, () => nav.findPath(groundFrom, groundGoal, 'human'));
+  expect(a1.status).toBe('complete');
+  expect(corridorRuns).toBe(1);
+  const a2 = settle(nav, () => nav.findPath(groundFrom, groundGoal, 'human'));
+  expect(a2.status).toBe('complete');
+  expect(corridorRuns).toBe(1);
+  expect(internals.corridorLru.size).toBe(1);
+
+  // Query B: ground -> upper. Must not reuse A's corridor result.
+  const beforeB = corridorRuns;
+  const b1 = settle(nav, () => nav.findPath(groundFrom, upperGoal, 'human'));
+  expect(b1.status).toBe('unreachable');
+  expect(b1.expansions).toBeGreaterThan(1000);
+  expect(corridorRuns).toBe(beforeB + 1);
+
+  // Corridor lookups for B are recomputed per endpoint level and report blocked.
+  const corridorB = nav.corridorFor(groundFrom, upperGoal, 'human');
+  expect(corridorB.status).toBe('blocked');
+  const beforeB2 = corridorRuns;
+  const corridorB2 = nav.corridorFor(groundFrom, upperGoal, 'human');
+  expect(corridorB2.status).toBe('blocked');
+  expect(corridorRuns).toBe(beforeB2 + 1);
+
+  // Only the successful ground corridor is cached.
+  expect(internals.corridorLru.size).toBe(1);
+  expect([...internals.corridorLru.values()].map((c) => c.status)).toEqual(['found']);
+
+  // Query A again after B's failed corridor: still complete and still cached.
+  const beforeA3 = corridorRuns;
+  const a3 = nav.findPath(groundFrom, groundGoal, 'human');
+  expect(a3.status).toBe('complete');
+  expect(corridorRuns).toBe(beforeA3);
+  nav.dispose();
+});
+
+test('a route using the step exemption across a tile boundary completes despite a blocked corridor', () => {
+  const zone = flatZone('BoundaryStepExemption', 32, 32);
+  // Tile boundary z=16: wall band z 16..16.5 with only a 0.58-wide slit at
+  // x 11.96..12.54, and a first tread 0.25 high just north (z 16.5..17).
+  addSolid(zone, 'wall-west', 5.98, 3, 16.25, 11.96, 3, 0.5); // x 0..11.96
+  addSolid(zone, 'wall-east', 22.27, 3, 16.25, 19.46, 3, 0.5); // x 12.54..32
+  addSolid(zone, 'tread', 12.25, 0.25, 16.75, 4, 0.25, 0.5); // x 10.25..14.25, z 16.5..17
+  const scene = sceneOf(zone);
+  const nav = createNav(
+    { zone, scene },
+    { maxExpansions: 12000, maxTilesPerQuery: 64, corridorThreshold: 0 },
+  );
+  nav.requestTilesAround(16, 16, 30, 1);
+  drain(nav);
+  expect(nav.pending()).toBe(0);
+
+  const from = { x: 12.25, y: 0, z: 8.25 };
+  const goal = { x: 12.25, y: 0, z: 24.25 };
+  const corridor = nav.corridorFor(from, goal, 'human');
+  expect(corridor.status).toBe('blocked');
+
+  const res = settle(nav, () => nav.findPath(from, goal, 'human'));
+  expect(res.status).toBe('complete');
+  expect(res.points.length).toBeGreaterThan(1);
+  for (let i = 1; i < res.points.length; i++)
+    expect(walkSegment(zone, scene, res.points[i - 1], res.points[i], HUMAN_PROFILE)).toBe(true);
+  expect(crossingsAtZ(res.points, 16.25).some((x) => x >= 11.96 - 1e-6 && x <= 12.54 + 1e-6)).toBe(true);
+  nav.dispose();
+});
+
+test('a failed corridor constraint still finds the valid alternative outside its padding', () => {
+  const zone = flatZone('CorridorFallbackPadding', 128, 128);
+  // Vertical wall at x 51.8..52.2 covering z 0..31.75: the corridor row (tz=0)
+  // plus its one-tile padding row (tz=1). The detour exists further north.
+  addSolid(zone, 'block', 52, 3, 15.875, 0.4, 3, 31.75);
+  const scene = sceneOf(zone);
+  const nav = createNav(
+    { zone, scene },
+    { maxExpansions: 40000, maxTilesPerQuery: 64, tileRadius: 256 },
+  );
+  for (let tz = 0; tz < 8; tz++) for (let tx = 0; tx < 8; tx++) nav.ensureTile(tx, tz);
+  expect(nav.stats().tiles).toBe(64);
+
+  const from = { x: 8.25, y: 0, z: 8.25 };
+  const goal = { x: 120.25, y: 0, z: 8.25 };
+  const corridor = nav.corridorFor(from, goal, 'human');
+  expect(corridor.status).toBe('found');
+  expect(corridor.corridor.every((t) => t.tz === 0)).toBe(true);
+
+  const res = nav.findPath(from, goal, 'human');
+  expect(res.status).toBe('complete');
+  expect(res.points.length).toBeGreaterThan(1);
+  for (let i = 1; i < res.points.length; i++)
+    expect(walkSegment(zone, scene, res.points[i - 1], res.points[i], HUMAN_PROFILE)).toBe(true);
+  const maxCorridorTz = Math.max(...corridor.corridor.map((t) => t.tz));
+  const paddedMaxZ = (maxCorridorTz + 2) * NAV_TILE;
+  const maxRouteZ = Math.max(...res.points.map((p) => p.z));
+  expect(maxRouteZ).toBeGreaterThan(paddedMaxZ);
+  nav.dispose();
+});
+
+test("geometry change outside a tile still invalidates that tile's clearance via the expanded bounds", () => {
+  const wideProfile: MovementProfile = {
+    name: 'wide-invalidation',
+    radius: 1.3,
+    height: 1.0,
+    stepUp: 0.4,
+    stepDown: 1.1,
+    maxSlope: 46,
+  };
+  PROFILES[wideProfile.name] = wideProfile;
+  try {
+    const zone = flatZone('ExpandedInvalidate', 64, 64);
+    // Barrier across z 24..24.4 with a gap x 14.8..17.6 (straddling the
+    // tile (0,1)/(1,1) boundary).
+    addSolid(zone, 'barrier-west', 7.4, 3, 24.2, 14.8, 3, 0.4); // x 0..14.8
+    addSolid(zone, 'barrier-east', 40.8, 3, 24.2, 46.4, 3, 0.4); // x 17.6..64
+    const scene = sceneOf(zone);
+    const source = { zone, scene };
+    const nav = createNav(source, {
+      maxExpansions: 16000,
+      maxTilesPerQuery: 64,
+      corridorThreshold: 1e9,
+    });
+    nav.requestTilesAround(32, 32, 31, 1);
+    drain(nav);
+    expect(nav.stats().tiles).toBe(16);
+
+    const from = { x: 16.25, y: 0, z: 4.25 };
+    const goal = { x: 16.25, y: 0, z: 44.25 };
+    const before = nav.findPath(from, goal, wideProfile.name);
+    expect(before.status).toBe('complete');
+
+    const adjacentBefore = nav.tileAt(24.25, 24.25);
+    expect(adjacentBefore).toBeDefined();
+    const farBefore = nav.tileAt(56.25, 8.25);
+    expect(farBefore).toBeDefined();
+    const gapColBefore = columnAt(adjacentBefore!, 16.25, 24.25);
+    const clearanceBefore = spanClearanceAtHeight(adjacentBefore!, gapColBefore, 0, wideProfile.height);
+    expect(clearanceBefore).toBeGreaterThanOrEqual(wideProfile.radius);
+    const tilesBeforeInvalidate = nav.stats().tiles;
+    expect(tilesBeforeInvalidate).toBeGreaterThanOrEqual(16);
+
+    // Wall face at x=15.0 sits exactly 1.0 outside tile (1,1)'s x=16 edge,
+    // narrowing the gap within the adjacent tile's clearance sampling reach.
+    addSolid(zone, 'wall-ext', 14.9, 3, 24.2, 0.2, 3, 0.4); // x 14.8..15.0
+    const wallBounds = { minX: 14.8, maxX: 15.0, minZ: 24, maxZ: 24.4 };
+    source.scene = sceneOf(zone);
+    nav.invalidateGeometry(wallBounds);
+
+    // Tile (1,1) hosts the gap column and is disposed even though the wall is
+    // outside its bounds; tiles (0,1) and (1,1) are the two affected tiles.
+    expect(nav.tileAt(24.25, 24.25)).toBeUndefined();
+    expect(nav.tileAt(8.25, 24.25)).toBeUndefined();
+    expect(nav.stats().tiles).toBeLessThanOrEqual(tilesBeforeInvalidate - 2);
+    expect(nav.tileAt(56.25, 8.25)).toBe(farBefore);
+
+    nav.requestTilesAround(32, 32, 31, 1);
+    drain(nav);
+    const adjacentAfter = nav.tileAt(24.25, 24.25);
+    expect(adjacentAfter).toBeDefined();
+    expect(adjacentAfter).not.toBe(adjacentBefore);
+    const gapColAfter = columnAt(adjacentAfter!, 16.25, 24.25);
+    const clearanceAfter = spanClearanceAtHeight(adjacentAfter!, gapColAfter, 0, wideProfile.height);
+    expect(clearanceAfter).toBeLessThan(wideProfile.radius);
+    expect(clearanceAfter).toBeLessThan(clearanceBefore);
+    expect(nav.stats().tiles).toBe(tilesBeforeInvalidate);
+
+    const after = nav.findPath(from, goal, wideProfile.name);
+    expect(after.status).toBe('unreachable');
+
+    // Move the wall 8 units east (old x 14.8..15.0 -> new x 22.8..23.0) and
+    // pass both bounds: the old bounds still dispose tile (0,1) while only the
+    // new bounds touch tile (1,1).
+    const tilesBeforeMove = nav.stats().tiles;
+    zone.entities = zone.entities.filter((e) => e.name !== 'wall-ext');
+    addSolid(zone, 'wall-moved', 22.9, 3, 24.2, 0.2, 3, 0.4);
+    const movedBounds = { minX: 22.8, maxX: 23.0, minZ: 24, maxZ: 24.4 };
+    source.scene = sceneOf(zone);
+    const farBeforeMove = nav.tileAt(56.25, 8.25);
+    expect(farBeforeMove).toBeDefined();
+    nav.invalidateGeometry(movedBounds, wallBounds);
+    expect(nav.tileAt(8.25, 24.25)).toBeUndefined();
+    expect(nav.tileAt(24.25, 24.25)).toBeUndefined();
+    expect(nav.stats().tiles).toBeLessThanOrEqual(tilesBeforeMove - 2);
+    expect(nav.tileAt(56.25, 8.25)).toBe(farBeforeMove);
+    nav.dispose();
+  } finally {
+    delete PROFILES[wideProfile.name];
+  }
+});
+
+test('scheduled-only generation with zero synchronous budget', () => {
+  const zone = flatZone('ZeroBudgetScheduled', 32, 32);
+  const scene = sceneOf(zone);
+  const opts = { maxExpansions: 12000, maxTilesPerQuery: 64, maxBuildMsPerQuery: 0 };
+  const from = { x: 8.25, y: 0, z: 8.25 };
+  const goal = { x: 24.25, y: 0, z: 24.25 };
+
+  const nav = createNav({ zone, scene }, opts);
+  const cold = nav.findPath(from, goal, 'human');
+  expect(cold.status).toBe('budget');
+  expect(cold.tiles).toBe(0);
+  expect(nav.stats().tiles).toBe(0);
+  expect(nav.pending()).toBeGreaterThan(0);
+  expect(nav.tileAt(8.25, 8.25)).toBeUndefined();
+  nav.tick(8);
+  drain(nav);
+  expect(nav.pending()).toBe(0);
+  const warm = nav.findPath(from, goal, 'human');
+  expect(warm.status).toBe('complete');
+  expect(warm.points.length).toBeGreaterThan(1);
+  for (let i = 1; i < warm.points.length; i++)
+    expect(walkSegment(zone, scene, warm.points[i - 1], warm.points[i], HUMAN_PROFILE)).toBe(true);
+  nav.dispose();
+
+  const navCorridor = createNav({ zone, scene }, opts);
+  const coldCorridor = navCorridor.corridorFor(from, goal, 'human');
+  expect(coldCorridor.status).toBe('budget');
+  expect(navCorridor.stats().tiles).toBe(0);
+  expect(navCorridor.pending()).toBeGreaterThan(0);
+  drain(navCorridor);
+  expect(navCorridor.pending()).toBe(0);
+  const warmCorridor = navCorridor.corridorFor(from, goal, 'human');
+  expect(warmCorridor.status).toBe('found');
+  navCorridor.dispose();
+
+  const navSnap = createNav({ zone, scene }, opts);
+  const coldSnap = navSnap.closestPoint(from, 'human');
+  expect(coldSnap).toBeUndefined();
+  expect(navSnap.stats().tiles).toBe(0);
+  expect(navSnap.pending()).toBeGreaterThan(0);
+  drain(navSnap);
+  expect(navSnap.pending()).toBe(0);
+  const warmSnap = navSnap.closestPoint(from, 'human');
+  expect(warmSnap).toBeDefined();
+  expect(warmSnap!.y).toBeCloseTo(0, 3);
+  navSnap.dispose();
 });

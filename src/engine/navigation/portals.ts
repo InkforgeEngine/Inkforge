@@ -12,6 +12,9 @@
  * - `findTileCorridor(...)` runs A* over (tile, level) nodes to produce a tile
  *   corridor constraining a later detailed local search.
  *
+ * Levels cluster spans by elevation, not by internal connectivity; consumers
+ * must treat corridor results as an optimisation hint, not a reachability proof.
+ *
  * All cached data is keyed by tile identity plus a service-supplied geometry /
  * blocker revision. The integrator owns the revision and calls `sync(revision)`
  * (or `invalidate()`) whenever geometry or blockers change.
@@ -41,13 +44,25 @@ export type TileLevel = {
   spans: number;
 };
 
-/** A compatible crossing between levels of two adjacent tiles. */
+/**
+ * A compatible crossing between levels of two adjacent tiles. Every compatible
+ * span-pair crossing is kept (capped at 32 per level pair) rather than one
+ * representative per level pair, so blockers can invalidate individual crossings
+ * without rejecting the whole pair.
+ */
 export type PortalCrossing = {
   axis: 'x' | 'z'; // shared-edge normal axis
   a: { tx: number; tz: number; level: number };
   b: { tx: number; tz: number; level: number };
-  /** A representative world crossing sample (for validation and diagnostics). */
+  /** Edge midpoint at the lower floor (diagnostics only; NOT for blocker tests). */
   sample: { x: number; y: number; z: number };
+  /**
+   * The two participating spans, a-side then b-side: their column centres and
+   * floors. Blocker filtering must use THESE with the same containment semantics
+   * as local span filtering (column centre XZ inside the blocker rect,
+   * [floor, floor+height) overlapping [minY, maxY)) — not the sample midpoint.
+   */
+  endpoints: { x: number; z: number; floor: number }[];
 };
 
 /** Result of a hierarchical corridor search. */
@@ -95,9 +110,21 @@ const DEFAULT_CLUSTER_TOLERANCE = 1.0;
 const DEFAULT_MAX_EXPANSIONS = 4096;
 const DEFAULT_MAX_TILE_BUILDS = 24;
 const LEVEL_CAP = 64; // max routable levels per tile (node key suffix)
+const PORTAL_MAX_CROSSINGS_PER_PAIR = 32; // facing edge has 32 columns; caps degenerate geometry
+/**
+ * Rough resident byte estimate per cached PortalCrossing (diagnostics only):
+ * crossing object (~64 B) + a/b refs (~2×48 B) + sample (~48 B) + endpoints
+ * array (~32 B + 2×48 B records), rounded up to 384 B to cover engine overhead.
+ */
+const CROSSING_BYTES_ESTIMATE = 384;
 const RISE_EPS = 1e-6;
 const HEADROOM_SLACK = 0.01; // same slack as the query A* edge rule
 const LEVEL_EPS = 1e-9;
+
+/** Rough memory estimate for a crossings cache entry. */
+export function crossingsBytes(crossings: PortalCrossing[]): number {
+  return crossings.length * CROSSING_BYTES_ESTIMATE;
+}
 
 // Node key packing: cell = (tz + OFFSET) * WIDTH + (tx + OFFSET); key = cell * 64 + level.
 // Supports tile coordinates within roughly +/-1,048,576 tiles while staying a safe integer.
@@ -262,7 +289,11 @@ export class ConnectivityCache {
     return levels;
   }
 
-  /** Compatible crossings between two orthogonally adjacent tiles. */
+  /**
+   * Compatible crossings between two orthogonally adjacent tiles: every
+   * compatible span-pair crossing, capped at 32 per (levelA, levelB) pair
+   * (spatially spread across the edge) so one blocker cannot hide alternatives.
+   */
   crossings(a: NavTile, b: NavTile, axis: 'x' | 'z'): PortalCrossing[] {
     if (!a || !b) return [];
     const key = a.tx + ',' + a.tz + '|' + b.tx + ',' + b.tz + '|' + axis;
@@ -296,8 +327,8 @@ export class ConnectivityCache {
     const profile = this.profile;
     const edgeA = step > 0 ? TILE_COLUMNS - 1 : 0;
     const edgeB = step > 0 ? 0 : TILE_COLUMNS - 1;
-    const out: PortalCrossing[] = [];
-    const seen = new Set<number>();
+    const ordered: { crossing: PortalCrossing; pairKey: number }[] = [];
+    const byPair = new Map<number, PortalCrossing[]>();
 
     for (let line = 0; line < TILE_COLUMNS; line++) {
       const colA = axis === 'x' ? line * TILE_COLUMNS + edgeA : edgeA * TILE_COLUMNS + line;
@@ -306,10 +337,10 @@ export class ConnectivityCache {
       const countB = spanCount(b, colB);
       if (!countA || !countB) continue;
 
-      let ax: number | undefined;
-      let az: number | undefined;
-      let bx: number | undefined;
-      let bz: number | undefined;
+      const ax = columnX(a, colA);
+      const az = columnZ(a, colA);
+      const bx = columnX(b, colB);
+      const bz = columnZ(b, colB);
 
       for (let ia = 0; ia < countA; ia++) {
         if (!spanUsable(a, colA, ia, profile)) continue;
@@ -331,27 +362,46 @@ export class ConnectivityCache {
           if (levelA < 0 || levelB < 0) continue;
 
           const pairKey = levelA * 65536 + levelB;
-          if (seen.has(pairKey)) continue;
-          seen.add(pairKey);
-
-          if (ax === undefined) {
-            ax = columnX(a, colA);
-            az = columnZ(a, colA);
-            bx = columnX(b, colB);
-            bz = columnZ(b, colB);
-          }
-          out.push({
+          const crossing: PortalCrossing = {
             axis,
             a: { tx: a.tx, tz: a.tz, level: levelA },
             b: { tx: b.tx, tz: b.tz, level: levelB },
             sample: {
-              x: (ax + bx!) * 0.5,
+              x: (ax + bx) * 0.5,
               y: Math.min(floorA, floorB),
-              z: (az! + bz!) * 0.5,
+              z: (az + bz) * 0.5,
             },
-          });
+            endpoints: [
+              { x: ax, z: az, floor: floorA },
+              { x: bx, z: bz, floor: floorB },
+            ],
+          };
+          ordered.push({ crossing, pairKey });
+          const group = byPair.get(pairKey);
+          if (group) group.push(crossing);
+          else byPair.set(pairKey, [crossing]);
         }
       }
+    }
+
+    // Keep every crossing unless a level pair exceeds the cap; for oversized
+    // pairs retain a spatially spread subset (evenly spaced in column order so
+    // blocked and open crossings stay distinguishable along the edge).
+    const keep = new Set<PortalCrossing>();
+    for (const group of byPair.values()) {
+      const n = group.length;
+      if (n <= PORTAL_MAX_CROSSINGS_PER_PAIR) {
+        for (const crossing of group) keep.add(crossing);
+      } else {
+        for (let k = 0; k < PORTAL_MAX_CROSSINGS_PER_PAIR; k++) {
+          const idx = Math.floor((k * (n - 1)) / (PORTAL_MAX_CROSSINGS_PER_PAIR - 1));
+          keep.add(group[idx]);
+        }
+      }
+    }
+    const out: PortalCrossing[] = [];
+    for (const item of ordered) {
+      if (keep.has(item.crossing)) out.push(item.crossing);
     }
     return out;
   }

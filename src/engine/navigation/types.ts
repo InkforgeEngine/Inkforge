@@ -56,4 +56,10 @@ export type NavStats = {
   buildMs: number;
   /** Approximate bytes held by typed-array tile data. */
   bytes: number;
+  /**
+   * Approximate bytes held by hierarchical routing caches: per-profile
+   * connectivity level/crossing entries plus corridor LRU entries. Diagnostic
+   * estimate only (not an exact heap measurement).
+   */
+  hierarchyBytes: number;
 };

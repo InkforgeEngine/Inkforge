@@ -167,11 +167,21 @@ while (result.status === 'budget' && nav.pending() > 0) {
 ```
 
 - `nav.tick(budgetMs = 4)` builds queued tiles (highest priority first, ties nearest the
-  latest query focus) until the time budget is spent. A structural tile cannot be preempted
-  mid-build, so a single tick can overshoot slightly (measured max ≈ 6.5 ms for
-  `tick(2)`); terrain tiles are sub-millisecond.
+  latest query focus) until the time budget is spent. **Tile generation is atomic, not
+  real-time**: a tick cannot preempt a tile mid-build, so a single tick overshoots by up to
+  one full tile build. There are no hard real-time bounds. Measured on the heavy structural
+  fixture (dense 8×8 cluster, 365 solids): a worst-case dense tile builds in ~85–103 ms, so
+  `tick(2)` on a freshly enqueued heavy queue costs ~70–130 ms per tick (one tile); on
+  terrain-only queues `tick(2)` costs ~2–3 ms (3–4 tiles). Callers with tight frame budgets
+  should keep heavy tiles drained ahead of time via background priority prefetch.
 - `nav.requestTilesAround(x, z, radius, priority?)` enqueues prefetch or diagnostic tiles
   without building.
+- `ensureTile` and `ensureAround` are explicitly **synchronous build primitives** that
+  bypass the query budgets; bounded generation uses `requestTilesAround` + `tick`.
+- Setting `maxBuildMsPerQuery: 0` disables synchronous generation entirely — every query
+  path (snapping, local search, corridor, sampling) queues tiles and returns
+  `budget`/undefined, and the caller drains via `tick`. This is the supported mode for
+  production callers that must never generate tiles synchronously.
 - `nav.pending()` reports the queue depth. Studio's overlay drains ~2 ms per frame; the
   authoritative server simulation will do the same in Phase 3.
 
@@ -186,18 +196,29 @@ an A* over `(tile, level)` nodes produces the corridor. The corridor is cached p
 (profile, geometry revision, blocker revision, start/goal tiles).
 
 - Corridor `found` → the detailed local A* is constrained to the corridor tiles plus a
-  1-tile padding ring. If the local search then exhausts _without any constraint firing_,
-  that is a genuine proof → `unreachable`; if corridor limits skipped neighbours, the
-  result is `budget` (constrained, not proven).
-- Corridor `blocked` → the tile-level graph proves disconnection with complete data →
-  `unreachable`.
-- Corridor `budget` (cold cache, tiles not yet built) → the hierarchy is an optimisation,
-  so the query degrades to the unconstrained Phase 1 local search rather than failing.
+  1-tile padding ring. **The hierarchy is an optimisation, never an authoritative proof**:
+  its level clusters group spans by elevation (not internal connectivity) and its
+  crossings mirror strict span validity without the local search's step-approach exemption,
+  so a corridor verdict can be wrong in either direction. Consequently, a corridor
+  `blocked`, or a corridor-`found` local search that fails, falls back to ONE unconstrained
+  local search within the remaining query budget. `unreachable` is only ever concluded by
+  an UNCONSTRAINED local search exhausting its space; resource limits report `budget`.
+- Corridor results are cached per (profile, geometry revision, blocker revision, resolved
+  start level, resolved goal level) — queries between different floors of the same tile
+  pair never share results — and only `found` corridors are cached; failures are recomputed
+  at most once per query.
+- Corridor `budget` (cold cache, tiles not yet built) degrades to the unconstrained
+  Phase 1 local search rather than failing.
 - Short queries skip the hierarchy entirely and behave exactly as Phase 1.
-- `nav.corridorFor(from, to, profileName?)` exposes the corridor for diagnostics.
+- `nav.corridorFor(from, to, profileName?)` exposes the corridor for diagnostics, bounded
+  by the same build budget as queries.
 
 Connectivity caches are keyed by profile and synced to the geometry revision
 (`ConnectivityCache.sync`), so edits and invalidations recompute crossings lazily.
+Crossings are retained per level pair (up to 32, spatially spread along the tile edge)
+with their two participating spans, and blocker filtering applies the exact local span
+predicate to those endpoints — blocking one crossing never seals a level pair that still
+has an open crossing.
 
 ## Dynamic geometry
 
@@ -210,11 +231,15 @@ route with complete tile data yields a provable `unreachable`; blocking one of s
 routes lets the search discover alternatives.
 
 **Structural changes** (new bridges, platforms, moved walls) go through
-`nav.invalidateGeometry(bounds?)`: tiles intersecting the bounds are disposed (all tiles
-when omitted), the geometry revision bumps, connectivity caches and the corridor cache
-invalidate, and affected tiles rebuild lazily through the scheduler. A newly placed bridge
-becomes routable after invalidation; removing it and invalidating again restores the
-previous verdicts.
+`nav.invalidateGeometry(bounds?, previousBounds?)`: a tile is disposed when the rectangle
+formed by expanding its bounds by the geometry sampling reach (`CLEARANCE_LIMIT` + 0.01 on
+each side) intersects the given bounds — a change just outside a tile still invalidates
+that tile, because clearance sampling reads faces up to that reach beyond tile edges. When
+`previousBounds` is provided (geometry that moved), both the old and new affected regions
+are invalidated. The geometry revision bumps, connectivity and corridor caches invalidate,
+and affected tiles rebuild lazily through the scheduler. A newly placed bridge becomes
+routable after invalidation; removing it and invalidating again restores the previous
+verdicts.
 
 ## Known approximations
 
@@ -272,7 +297,7 @@ bun run typecheck
 bun test tests/navigation.test.ts
 ```
 
-47 navigation tests cover: tile/dataset representation, multi-span columns, profile
+53 navigation tests cover: tile/dataset representation, multi-span columns, profile
 filtering (a 1.4 m ceiling admits a critter but not a human; a 1.2-unit opening admits a
 human but not a large agent), automatic stairs and bridge connectivity, slope limits, terrain
 holes, interior dimensions, query outcome semantics (partial/budget never claim arrival),
@@ -285,36 +310,47 @@ clearance exemption, and profile-less movement regression — plus Phase 2: boun
 generation (budget → drain → complete), tick time budgets, request priority, corridor use on
 long routes, corridor-proven unreachability, blocker rerouting and restoration,
 ground-level immunity to elevated blockers, sealed-route proof, bridge invalidation
-lifecycle, bounds-scoped invalidation, and hierarchy skipping on short routes.
+lifecycle, bounds-scoped invalidation, and hierarchy skipping on short routes — plus the
+correction pass: per-crossing blocker isolation, cross-floor corridor cache separation
+(including poisoned-cache protection), step-exemption routes completing past blocked
+corridors, out-of-padding alternatives after failed corridor constraints, expanded
+invalidation reach with moved-geometry bounds, and fully scheduled zero-budget generation.
 
 ## Phase 1 → Phase 2 measurements
 
 Identical fixtures, single Windows machine (Bun 1.4.4), Phase 1 measured at commit
 `4baa6f8` via a git worktree:
 
-| Measurement                          | Phase 1                    | Phase 2                                   |
-| ------------------------------------ | -------------------------- | ----------------------------------------- |
-| Flat 128² diagonal, cold synchronous | 38.5 ms, 231 exp, 30 tiles | 121 ms via drain-retry, 231 exp, 64 tiles |
-| Flat 128² diagonal, warm             | 3.13 ms median             | 3.12 ms median                            |
-| Two-storey ascent, cold synchronous  | 101 ms, 215 exp            | 103 ms via drain-retry, 215 exp           |
-| Two-storey ascent, warm              | 16.0 ms median             | 16.4 ms median                            |
-| Structural tile build                | 6.4 ms median              | 7.4 ms median (single-run noise)          |
-| Memory, 128² fully built             | 1.11 MB, 65,536 spans      | identical                                 |
-| Per-tile synchronous batch           | 73 ms median               | `tick(2)` 3.5 ms median / 6.5 ms max      |
+| Measurement                          | Phase 1                     | Phase 2                                                                                                |
+| ------------------------------------ | --------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Flat 128² diagonal, cold synchronous | 38.5 ms, 231 exp, 30 tiles  | 121 ms via drain-retry, 231 exp, 64 tiles                                                              |
+| Flat 128² diagonal, warm             | 3.13 ms median              | 3.12 ms median                                                                                         |
+| Two-storey ascent, cold synchronous  | 101 ms, 215 exp             | 103 ms via drain-retry, 215 exp                                                                        |
+| Two-storey ascent, warm              | 16.0 ms median              | 16.4 ms median                                                                                         |
+| Structural tile build                | 6.4 ms median               | 7.4 ms median (single-run noise)                                                                       |
+| Worst-case dense structural tile     | —                           | ~85–103 ms (heavy fixture, atomic)                                                                     |
+| Memory, 128² fully built             | 1.11 MB tiles, 65,536 spans | 1.11 MB tiles + 0.82 MB hierarchy (total ≈ 1.96 MB after one corridor query; `stats().hierarchyBytes`) |
+| Per-tile synchronous batch           | 73 ms median                | `tick(2)`: ~2–3 ms median on terrain, ~70–130 ms when a heavy tile is due                              |
 
 Warm-path performance, memory and short-route behaviour are unchanged. The cost of bounded
 generation is cold long-distance latency: a first query that exceeds its 24 ms build budget
 returns `budget` (possibly after exploring the tiles it already has), and completion needs
 the drain-retry round. Studio's overlay and the future server loop avoid this by draining
-in the background before queries need the data.
+in the background before queries need the data. Total memory now includes the hierarchy
+caches (`stats().hierarchyBytes` — connectivity levels, portal crossings and cached
+corridors), which the earlier "identical memory" comparison did not account for.
 
 ## Phase 2 limitations
 
 - Cold long-distance queries pay a drain-retry round (see the measurements above); warm
   queries are unchanged. The build budget bounds tile _generation_, not total search wall
   time — an A* over already-built tiles still runs to its expansion cap.
-- A `tick` cannot preempt a structural tile mid-build, so small tick budgets overshoot by
-  at most one tile build.
+- Tile generation is atomic with no real-time bounds: a `tick` overshoots by up to one
+  full tile build, which on the worst-case dense structural fixture is ~85–103 ms.
+- The hierarchy clusters spans by elevation, not internal connectivity, and its crossings
+  omit step-approach exemptions — it is strictly an optimisation. Any corridor failure
+  falls back to an unconstrained local search within the remaining budget, so corridor
+  mistakes cost performance, never correctness.
 - Corridor granularity is the tile (16 units); corridor `budget` on cold caches falls back
   to unconstrained local search rather than failing.
 - Blockers are checked at span/column granularity (column centre inside the blocker rect);

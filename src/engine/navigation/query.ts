@@ -12,6 +12,7 @@ import type { Point } from '../terrain';
 import { profile } from './profiles';
 import type { MovementProfile, NavStats, PathResult, PathStatus, ReachabilityResult } from './types';
 import {
+  CLEARANCE_LIMIT,
   CLEARANCE_QUANTUM,
   MAX_COLUMN_SPANS,
   NAV_CELL,
@@ -32,6 +33,7 @@ import {
 import { buildNavTile, type NavGeometrySource } from './geometry';
 import {
   ConnectivityCache,
+  crossingsBytes,
   findTileCorridor,
   type CorridorResult,
   type PortalCrossing,
@@ -85,7 +87,9 @@ type BuildGate = {
 const QUERY_PRIORITY = 1000;
 const CORRIDOR_CACHE_SIZE = 16;
 const CORRIDOR_PADDING_TILES = 1;
-const BLOCKER_XZ_MARGIN = 0.3;
+/** Invalidation must also dispose tiles whose clearance sampling reaches into the changed bounds. */
+const INVALIDATE_REACH = CLEARANCE_LIMIT + 0.01;
+const CORRIDOR_LEVEL_CAP = 64;
 
 const WORLD_COLUMNS = 8192; // 4096 world units / 0.5 unit cells
 const CLOSE_ENOUGH = 0.6;
@@ -132,8 +136,8 @@ class BlockerFilteredCache extends ConnectivityCache {
   constructor(
     profile: MovementProfile,
     private readonly hasBlockers: () => boolean,
-    private readonly sampleBlocked: (
-      sample: { x: number; y: number; z: number },
+    private readonly endpointBlocked: (
+      endpoint: { x: number; z: number; floor: number },
       height: number,
     ) => boolean,
   ) {
@@ -147,7 +151,23 @@ class BlockerFilteredCache extends ConnectivityCache {
     const height = this.profile.height;
     for (let i = 0; i < all.length; i++) {
       const crossing = all[i];
-      if (!this.sampleBlocked(crossing.sample, height)) out.push(crossing);
+      const endpoints = crossing.endpoints;
+      let blocked = false;
+      if (!endpoints || endpoints.length === 0) {
+        // Defensive fallback for a malformed crossing: same span predicate on the sample point.
+        blocked = this.endpointBlocked(
+          { x: crossing.sample.x, z: crossing.sample.z, floor: crossing.sample.y },
+          height,
+        );
+      } else {
+        for (let e = 0; e < endpoints.length; e++) {
+          if (this.endpointBlocked(endpoints[e], height)) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+      if (!blocked) out.push(crossing);
     }
     return out;
   }
@@ -277,7 +297,12 @@ export class Nav {
     return tile;
   }
 
-  /** Build + cache the tile if missing. */
+  /**
+   * Synchronous build primitive: builds and caches the tile immediately,
+   * ignoring query build-time budgets. This is not a query path; callers that
+   * need bounded generation should use `requestTilesAround` + `tick` (or a
+   * query entry point, which applies a BuildGate).
+   */
   ensureTile(tx: number, tz: number): NavTile {
     return this.buildTile(tx, tz);
   }
@@ -428,8 +453,11 @@ export class Nav {
   }
 
   /**
-   * Ensure tiles intersecting the disc around (x, z), building at most `budget`
-   * missing tiles (nearest first). Returns the number built in this call.
+   * Synchronous build primitive: ensure tiles intersecting the disc around
+   * (x, z), building at most `budget` missing tiles immediately (nearest
+   * first), ignoring query build-time budgets. Returns the number built in this
+   * call. Callers who need bounded generation use `requestTilesAround` + `tick`
+   * (or a query entry point, which applies a BuildGate).
    */
   ensureAround(x: number, z: number, radiusUnits: number, budget = 8): number {
     if (!(budget > 0) || !(radiusUnits >= 0)) return 0;
@@ -530,29 +558,22 @@ export class Nav {
     return false;
   }
 
-  /** Portal-sample test used by BlockerFilteredCache (0.3 XZ tolerance). */
-  private sampleBlockedBy(sample: { x: number; y: number; z: number }, height: number): boolean {
-    const list = this.blockerList;
-    for (let i = 0; i < list.length; i++) {
-      const b = list[i];
-      if (
-        sample.x < b.minX - BLOCKER_XZ_MARGIN ||
-        sample.x > b.maxX + BLOCKER_XZ_MARGIN ||
-        sample.z < b.minZ - BLOCKER_XZ_MARGIN ||
-        sample.z > b.maxZ + BLOCKER_XZ_MARGIN
-      )
-        continue;
-      if (sample.y < b.maxY && sample.y + height > b.minY) return true;
-    }
-    return false;
-  }
-
-  /** Profile validity of a span including live blockers (query-time truth). */
+  /**
+   * Profile validity of a span including live blockers (query-time truth). The
+   * blocker predicate is the column centre XZ inside the blocker rect and
+   * [floor, floor + height) overlapping [minY, maxY); portal endpoint filtering
+   * uses this exact same predicate.
+   */
   private spanOk(tile: NavTile, col: number, i: number, p: MovementProfile): boolean {
     if (!geometrySpanOk(tile, col, i, p)) return false;
     if (this.blockerList.length === 0) return true;
     const floor = spanFloor(tile, col, i);
     return !this.spanHitsBlocker(columnX(tile, col), columnZ(tile, col), floor, p.height);
+  }
+
+  /** Blocker test for one portal endpoint span (same predicate as spanOk). */
+  private endpointBlocked(endpoint: { x: number; z: number; floor: number }, height: number): boolean {
+    return this.spanHitsBlocker(endpoint.x, endpoint.z, endpoint.floor, height);
   }
 
   /**
@@ -606,21 +627,44 @@ export class Nav {
   }
 
   /**
-   * Drop cached tiles intersecting the bounds (all tiles when omitted), bump
-   * the geometry revision, and invalidate portal caches + corridor LRU. Tiles
-   * rebuild lazily on demand.
+   * Drop cached tiles whose CLEARANCE-expanded rectangle intersects the changed
+   * bounds (all tiles when `bounds` is omitted), bump the geometry revision, and
+   * invalidate portal caches + corridor LRU. Tiles rebuild lazily on demand.
+   *
+   * `prepareColumnMasks` and clearance rays sample faces up to CLEARANCE_LIMIT
+   * outside a tile's own bounds, so a geometry change just outside a tile can
+   * still alter that tile's data; disposal is therefore expanded by the
+   * clearance reach (+0.01 safety) on each side. For a moving/edited solid pass
+   * both its previous and new bounds: the union of both affected regions is
+   * disposed.
    */
-  invalidateGeometry(bounds?: GeometryBounds): void {
+  invalidateGeometry(bounds?: GeometryBounds, previousBounds?: GeometryBounds): void {
     if (!bounds) {
       for (const tile of this.tiles.values()) disposeTile(tile);
       this.tiles.clear();
     } else {
-      const minTx = Math.floor(Math.min(bounds.minX, bounds.maxX) / NAV_TILE);
-      const maxTx = Math.floor(Math.max(bounds.minX, bounds.maxX) / NAV_TILE);
-      const minTz = Math.floor(Math.min(bounds.minZ, bounds.maxZ) / NAV_TILE);
-      const maxTz = Math.floor(Math.max(bounds.minZ, bounds.maxZ) / NAV_TILE);
+      const regions: GeometryBounds[] = [bounds];
+      if (previousBounds) regions.push(previousBounds);
+      const normalized = regions.map((b) => ({
+        minX: Math.min(b.minX, b.maxX),
+        maxX: Math.max(b.minX, b.maxX),
+        minZ: Math.min(b.minZ, b.maxZ),
+        maxZ: Math.max(b.minZ, b.maxZ),
+      }));
       for (const [key, tile] of [...this.tiles]) {
-        if (tile.tx < minTx || tile.tx > maxTx || tile.tz < minTz || tile.tz > maxTz) continue;
+        const tileMinX = tile.originX - INVALIDATE_REACH;
+        const tileMaxX = tile.originX + NAV_TILE + INVALIDATE_REACH;
+        const tileMinZ = tile.originZ - INVALIDATE_REACH;
+        const tileMaxZ = tile.originZ + NAV_TILE + INVALIDATE_REACH;
+        let hit = false;
+        for (const b of normalized) {
+          if (tileMaxX < b.minX || tileMinX > b.maxX || tileMaxZ < b.minZ || tileMinZ > b.maxZ) {
+            continue;
+          }
+          hit = true;
+          break;
+        }
+        if (!hit) continue;
         disposeTile(tile);
         this.tiles.delete(key);
       }
@@ -641,7 +685,7 @@ export class Nav {
       cache = new BlockerFilteredCache(
         p,
         () => this.blockerList.length > 0,
-        (sample, height) => this.sampleBlockedBy(sample, height),
+        (endpoint, height) => this.endpointBlocked(endpoint, height),
       );
       cache.sync(this._revision);
       this.connectivity.set(key, cache);
@@ -649,14 +693,50 @@ export class Nav {
     return cache;
   }
 
-  private corridorKey(
-    profileKey: string,
-    startTx: number,
-    startTz: number,
-    goalTx: number,
-    goalTz: number,
-  ): string {
-    return `${profileKey}|${this._revision}|${this._blockerRevision}|${startTx},${startTz}|${goalTx},${goalTz}`;
+  /**
+   * Resolve an endpoint's level identity inside the connectivity cache for its
+   * tile: the level whose [minFloor, maxFloor] range contains `y`, else the
+   * nearest level (same rule as the corridor search). When the tile is not yet
+   * built the level is unresolvable, so the snapped endpoint y quantized to
+   * 0.25 units is used instead — corridor cache entries are never shared across
+   * different endpoint elevations.
+   */
+  private endpointLevelTag(p: MovementProfile, tile: NavTile | undefined, y: number): string {
+    if (!tile) return 'y' + Math.round(y * 4);
+    const levels = this.cacheFor(p).levels(tile);
+    const limit = Math.min(levels.length, CORRIDOR_LEVEL_CAP);
+    let best = -1;
+    let bestRange = Infinity;
+    let bestFloorDelta = Infinity;
+    for (let i = 0; i < limit; i++) {
+      const level = levels[i];
+      let range = 0;
+      if (y < level.minFloor) range = level.minFloor - y;
+      else if (y > level.maxFloor) range = y - level.maxFloor;
+      const floorDelta = Math.abs(level.floor - y);
+      if (
+        best < 0 ||
+        range < bestRange - EPS ||
+        (Math.abs(range - bestRange) <= EPS &&
+          (floorDelta < bestFloorDelta - EPS ||
+            (Math.abs(floorDelta - bestFloorDelta) <= EPS && i < best)))
+      ) {
+        best = i;
+        bestRange = range;
+        bestFloorDelta = floorDelta;
+      }
+    }
+    return best >= 0 ? 'l' + best : 'y' + Math.round(y * 4);
+  }
+
+  private corridorKey(p: MovementProfile, from: Point, to: Point): string {
+    const startTx = Math.floor(from.x / NAV_TILE);
+    const startTz = Math.floor(from.z / NAV_TILE);
+    const goalTx = Math.floor(to.x / NAV_TILE);
+    const goalTz = Math.floor(to.z / NAV_TILE);
+    const startTag = this.endpointLevelTag(p, this.tiles.get(tileKey(startTx, startTz)), from.y);
+    const goalTag = this.endpointLevelTag(p, this.tiles.get(tileKey(goalTx, goalTz)), to.y);
+    return `${p.name}|${this._revision}|${this._blockerRevision}|${startTx},${startTz},${startTag}|${goalTx},${goalTz},${goalTag}`;
   }
 
   private corridorLruGet(key: string): CorridorResult | undefined {
@@ -695,22 +775,29 @@ export class Nav {
 
   /**
    * Diagnostic corridor lookup for the overlay: runs (or reuses) the same
-   * corridor search findPath uses.
+   * corridor search findPath uses. Goes through the same BuildGate / per-query
+   * build-time budget as findPath: builds are bounded synchronously, and beyond
+   * the budget missing tiles are enqueued and the result is `budget`. Only
+   * successful (`found`) corridors are cached, keyed by endpoint levels.
    */
   corridorFor(from: Point, to: Point, profileName?: string): CorridorResult {
     const p = profile(profileName);
-    const fromPt = this.snap(from, p, CLOSEST_BUILD_BUDGET) ?? from;
-    const toPt = this.snap(to, p, CLOSEST_BUILD_BUDGET) ?? to;
-    const startTx = Math.floor(fromPt.x / NAV_TILE);
-    const startTz = Math.floor(fromPt.z / NAV_TILE);
-    const goalTx = Math.floor(toPt.x / NAV_TILE);
-    const goalTz = Math.floor(toPt.z / NAV_TILE);
-    const key = this.corridorKey(p.name, startTx, startTz, goalTx, goalTz);
+    const gate = this.makeGate(this.maxTilesPerQuery);
+    this.focusX = from.x;
+    this.focusZ = from.z;
+    const limited = () => gate.timeLimited || gate.tileLimited || gate.builds >= gate.maxTiles;
+    const snapBudget = () => Math.min(CLOSEST_BUILD_BUDGET, Math.max(0, gate.maxTiles - gate.builds));
+    const fromPt = this.snap(from, p, snapBudget(), gate);
+    if (!fromPt && limited()) return { status: 'budget', corridor: [], levels: [] };
+    const toPt = fromPt ? this.snap(to, p, snapBudget(), gate) : undefined;
+    if (!toPt && limited()) return { status: 'budget', corridor: [], levels: [] };
+    const startPt = fromPt ?? from;
+    const goalPt = toPt ?? to;
+    const key = this.corridorKey(p, startPt, goalPt);
     const cached = this.corridorLruGet(key);
     if (cached) return cached;
-    const gate = this.makeGate(this.maxTilesPerQuery);
-    const result = this.runCorridorSearch(fromPt, toPt, p, gate);
-    if (result.status !== 'budget') this.corridorLruSet(key, result);
+    const result = this.runCorridorSearch(startPt, goalPt, p, gate);
+    if (result.status === 'found') this.corridorLruSet(key, result);
     return result;
   }
 
@@ -719,13 +806,13 @@ export class Nav {
     point: Point,
     p: MovementProfile,
     buildBudget: number,
+    gate: BuildGate,
     opts?: {
       strictElevation?: boolean;
       maxHorizontal?: number;
       maxAbove?: number;
       maxBelow?: number;
     },
-    gate?: BuildGate,
   ): Point | undefined {
     let remaining = Math.max(0, buildBudget);
     const strict = opts?.strictElevation === true;
@@ -778,9 +865,7 @@ export class Nav {
       if (best && bestDist < lb - EPS) break;
       if (strict && lb > maxHorizontal + EPS) break;
       if (remaining > 0) {
-        const built = gate
-          ? this.ensureAroundGated(point.x, point.z, r * NAV_CELL + NAV_TILE, remaining, gate)
-          : this.ensureAround(point.x, point.z, r * NAV_CELL + NAV_TILE, remaining);
+        const built = this.ensureAroundGated(point.x, point.z, r * NAV_CELL + NAV_TILE, remaining, gate);
         remaining -= built;
       }
       if (r === 0) {
@@ -803,9 +888,13 @@ export class Nav {
   /**
    * Cheap standable-point sampling. Tolerant of elevation (may return a span at
    * a different level) but keeps the horizontal search bounded and never throws.
+   * Generated tiles are bounded by a per-query BuildGate (same budget semantics
+   * as findPath); tiles beyond the budget are queued and snapping returns
+   * undefined.
    */
   closestPoint(point: Point, profileName?: string): Point | undefined {
-    return this.snap(point, profile(profileName), CLOSEST_BUILD_BUDGET);
+    const gate = this.makeGate(this.maxTilesPerQuery);
+    return this.snap(point, profile(profileName), CLOSEST_BUILD_BUDGET, gate);
   }
 
   /**
@@ -1033,13 +1122,9 @@ export class Nav {
       );
     };
 
-    const startPt = this.snap(
-      from,
-      p,
-      Math.min(CLOSEST_BUILD_BUDGET, maxTiles),
-      { strictElevation: true },
-      gate,
-    );
+    const startPt = this.snap(from, p, Math.min(CLOSEST_BUILD_BUDGET, maxTiles), gate, {
+      strictElevation: true,
+    });
     if (!startPt) {
       if (limitedByResources()) {
         return { status: 'budget', points: [], expansions: 0, tiles: tilesUsed() };
@@ -1072,8 +1157,8 @@ export class Nav {
       to,
       p,
       Math.min(CLOSEST_BUILD_BUDGET, Math.max(0, maxTiles - usedByStart)),
-      { strictElevation: true },
       gate,
+      { strictElevation: true },
     );
     if (!goalPt) {
       if (limitedByResources()) {
@@ -1106,30 +1191,21 @@ export class Nav {
     }
 
     // Hierarchical corridor routing for long queries: constrain the local A*
-    // to the tile corridor (+ one-tile padding ring) found at tile level.
+    // to the tile corridor (+ one-tile padding ring) found at tile level. The
+    // hierarchy is an OPTIMISATION, not a reachability proof: a 'blocked' or
+    // 'budget' corridor falls through to an unconstrained local search within
+    // the remaining query budget, so only an exhaustive unconstrained local
+    // search can conclude 'unreachable'. Only successful ('found') corridors are
+    // cached, and the key includes endpoint levels.
     let corridorSet: Set<string> | null = null;
     if (Math.hypot(goalPt.x - startPt.x, goalPt.z - startPt.z) > this.corridorThreshold * NAV_TILE) {
-      const profileKey = p.name;
-      const startCtx = Math.floor(startPt.x / NAV_TILE);
-      const startCtz = Math.floor(startPt.z / NAV_TILE);
-      const goalCtx = Math.floor(goalPt.x / NAV_TILE);
-      const goalCtz = Math.floor(goalPt.z / NAV_TILE);
-      const ckey = this.corridorKey(profileKey, startCtx, startCtz, goalCtx, goalCtz);
+      const ckey = this.corridorKey(p, startPt, goalPt);
       let corridor = this.corridorLruGet(ckey);
       if (!corridor) {
         corridor = this.runCorridorSearch(startPt, goalPt, p, gate);
-        if (corridor.status !== 'budget') this.corridorLruSet(ckey, corridor);
+        if (corridor.status === 'found') this.corridorLruSet(ckey, corridor);
       }
-      if (corridor.status === 'blocked') {
-        // Complete tile-level data proves the two tiles are disconnected.
-        return { status: 'unreachable', points: [], expansions: 0, tiles: tilesUsed() };
-      }
-      if (corridor.status === 'budget') {
-        // Hierarchy could not produce a corridor within its build budget. Fall
-        // through to the unconstrained local search as in Phase 1 so it can
-        // either complete honestly or report 'budget' with verified partial
-        // points (never claiming a tile-limited query is unreachable).
-      } else {
+      if (corridor.status === 'found') {
         corridorSet = new Set<string>();
         for (const t of corridor.corridor) {
           for (let dz = -CORRIDOR_PADDING_TILES; dz <= CORRIDOR_PADDING_TILES; dz++)
@@ -1137,6 +1213,8 @@ export class Nav {
               corridorSet.add(tileKey(t.tx + dx, t.tz + dz));
         }
       }
+      // 'blocked' / 'budget': leave corridorSet null so the unconstrained
+      // local search decides.
     }
 
     const startGx = Math.floor(startPt.x / NAV_CELL);
@@ -1201,209 +1279,268 @@ export class Nav {
     if (goalSpan < 0) {
       return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
     }
-    const goalNodeKey = nodeKey(goalGx, goalGz, goalSpan);
-
-    const startKey = nodeKey(startGx, startGz, startSpan);
-    const goalH = Math.hypot(startPt.x - goalPt.x, startPt.z - goalPt.z);
     const maxExpansions = Math.max(0, opts?.maxExpansions ?? this.maxExpansions);
     const costMult = p.cost ?? 1;
+    let totalExpansions = 0;
 
-    const open = new MinHeap();
-    const closed = new Set<number>();
-    const bestG = new Map<number, number>();
-    const prev = new Map<number, number>();
-    bestG.set(startKey, 0);
-    open.push({ k: startKey, f: goalH });
+    type LocalOutcome = { result: PathResult; reachedGoal: boolean; limited: boolean };
 
-    let frontierKey = startKey;
-    let frontierH = goalH;
-    let expansions = 0;
-    let radiusLimited = false;
-    let corridorLimited = false;
-    let capHit = false;
-    let goalKey = -1;
+    /** One A* search over the local grid, optionally constrained to a tile corridor. */
+    const runLocal = (corridor: Set<string> | null, expansionsLeft: number): LocalOutcome => {
+      const goalNodeKey = nodeKey(goalGx, goalGz, goalSpan);
+      const startKey = nodeKey(startGx, startGz, startSpan);
+      const goalH = Math.hypot(startPt.x - goalPt.x, startPt.z - goalPt.z);
 
-    // Corner check is a navigation-data optimisation to avoid obvious diagonal
-    // squeezing; the physical authority is walk()/advance() verification with
-    // lateral clearance probes. So only positive evidence blocks a diagonal:
-    // an unavailable orthogonal tile (outside radius / no tile budget) is
-    // UNKNOWN and must fail open, never block the edge.
-    type OrthoOutcome = 'passable' | 'blocked' | 'unknown';
-    const orthoColumnOk = (
-      ogx: number,
-      ogz: number,
-      curFloor: number,
-      curCeiling: number,
-    ): OrthoOutcome => {
-      if (ogx < 0 || ogz < 0 || ogx >= WORLD_COLUMNS || ogz >= WORLD_COLUMNS) return 'blocked';
-      const otx = Math.floor(ogx / TILE_COLUMNS);
-      const otz = Math.floor(ogz / TILE_COLUMNS);
-      if (!this.tileAllowed(otx, otz, startPt, goalPt)) {
-        radiusLimited = true;
-        return 'unknown';
-      }
-      const otile = this.tiles.get(tileKey(otx, otz)) ?? this.gatedBuild(otx, otz, gate);
-      if (!otile) return 'unknown';
-      const ocol = (ogz - otz * TILE_COLUMNS) * TILE_COLUMNS + (ogx - otx * TILE_COLUMNS);
-      const ocount = spanCount(otile, ocol);
-      for (let oi = 0; oi < ocount; oi++) {
-        if (!this.spanOk(otile, ocol, oi, p)) continue;
-        const oFloor = spanFloor(otile, ocol, oi);
-        const rise = oFloor - curFloor;
-        if (rise > p.stepUp + 1e-6 || rise < -p.stepDown - 1e-6) continue;
-        const needHead = Math.max(curFloor, oFloor) + p.height - 0.01;
-        if (curCeiling < needHead - 1e-6) continue;
-        if (spanCeiling(otile, ocol, oi) < needHead - 1e-6) continue;
-        return 'passable';
-      }
-      return 'blocked';
-    };
+      const open = new MinHeap();
+      const closed = new Set<number>();
+      const bestG = new Map<number, number>();
+      const prev = new Map<number, number>();
+      bestG.set(startKey, 0);
+      open.push({ k: startKey, f: goalH });
 
-    // A column right in front of a climbable step can have its clearance probe
-    // dominated by that low riser. Allow a borderline clearance deficit (within
-    // one quantisation step) only when the column borders a compatible step-up
-    // span; a real wall has no such rising neighbour and stays blocked.
-    const clearanceBorderline = (tile: NavTile, col: number, i: number): boolean => {
-      if (spanSlopeDeg(tile, col, i) > p.maxSlope) return false;
-      const floor = spanFloor(tile, col, i);
-      const ceiling = spanCeiling(tile, col, i);
-      if (ceiling - floor < p.height) return false;
-      const clearance = spanClearanceAtHeight(tile, col, i, p.height);
-      return clearance < p.radius && clearance + CLEARANCE_QUANTUM >= p.radius;
-    };
-    const hasStepUpNeighbor = (gx: number, gz: number, floor: number): boolean => {
-      for (const dir of DIRS) {
-        const bx = gx + dir.dx;
-        const bz = gz + dir.dz;
-        if (bx < 0 || bz < 0 || bx >= WORLD_COLUMNS || bz >= WORLD_COLUMNS) continue;
-        const btx = Math.floor(bx / TILE_COLUMNS);
-        const btz = Math.floor(bz / TILE_COLUMNS);
-        const btile = this.tiles.get(tileKey(btx, btz));
-        if (!btile) continue;
-        const bcol = (bz - btz * TILE_COLUMNS) * TILE_COLUMNS + (bx - btx * TILE_COLUMNS);
-        const bcount = spanCount(btile, bcol);
-        for (let bi = 0; bi < bcount; bi++) {
-          if (!this.spanOk(btile, bcol, bi, p)) continue;
-          const bFloor = spanFloor(btile, bcol, bi);
-          const rise = bFloor - floor;
-          if (rise > 1e-6 && rise <= p.stepUp + 1e-6) return true;
-        }
-      }
-      return false;
-    };
+      let frontierKey = startKey;
+      let frontierH = goalH;
+      let expansions = 0;
+      let radiusLimited = false;
+      let corridorLimited = false;
+      let capHit = false;
+      let goalKey = -1;
 
-    while (true) {
-      if (open.size === 0) break;
-      const entry = open.pop()!;
-      const key = entry.k;
-      if (closed.has(key)) continue;
-      if (expansions >= maxExpansions) {
-        capHit = true;
-        break;
-      }
-      closed.add(key);
-      expansions++;
-
-      const { gx, gz, span } = decodeKey(key);
-      const tx = Math.floor(gx / TILE_COLUMNS);
-      const tz = Math.floor(gz / TILE_COLUMNS);
-      const tile = this.tiles.get(tileKey(tx, tz));
-      if (!tile) continue;
-      const col = (gz - tz * TILE_COLUMNS) * TILE_COLUMNS + (gx - tx * TILE_COLUMNS);
-      const curFloor = spanFloor(tile, col, span);
-      const curCeiling = spanCeiling(tile, col, span);
-      if (key === goalNodeKey) {
-        goalKey = key;
-        break;
-      }
-      const curG = bestG.get(key) ?? 0;
-
-      for (const dir of DIRS) {
-        const ngx = gx + dir.dx;
-        const ngz = gz + dir.dz;
-        if (ngx < 0 || ngz < 0 || ngx >= WORLD_COLUMNS || ngz >= WORLD_COLUMNS) continue;
-        const ntx = Math.floor(ngx / TILE_COLUMNS);
-        const ntz = Math.floor(ngz / TILE_COLUMNS);
-        if (!this.tileAllowed(ntx, ntz, startPt, goalPt)) {
+      // Corner check is a navigation-data optimisation to avoid obvious diagonal
+      // squeezing; the physical authority is walk()/advance() verification with
+      // lateral clearance probes. So only positive evidence blocks a diagonal:
+      // an unavailable orthogonal tile (outside radius / no tile budget) is
+      // UNKNOWN and must fail open, never block the edge.
+      type OrthoOutcome = 'passable' | 'blocked' | 'unknown';
+      const orthoColumnOk = (
+        ogx: number,
+        ogz: number,
+        curFloor: number,
+        curCeiling: number,
+      ): OrthoOutcome => {
+        if (ogx < 0 || ogz < 0 || ogx >= WORLD_COLUMNS || ogz >= WORLD_COLUMNS) return 'blocked';
+        const otx = Math.floor(ogx / TILE_COLUMNS);
+        const otz = Math.floor(ogz / TILE_COLUMNS);
+        if (!this.tileAllowed(otx, otz, startPt, goalPt)) {
           radiusLimited = true;
-          continue;
+          return 'unknown';
         }
-        const nKeyStr = tileKey(ntx, ntz);
-        if (corridorSet && !corridorSet.has(nKeyStr)) {
-          corridorLimited = true;
-          continue;
-        }
-        if (dir.dx !== 0 && dir.dz !== 0) {
-          if (orthoColumnOk(gx + dir.dx, gz, curFloor, curCeiling) === 'blocked') continue;
-          if (orthoColumnOk(gx, gz + dir.dz, curFloor, curCeiling) === 'blocked') continue;
-        }
-        const ntile = this.tiles.get(nKeyStr) ?? this.gatedBuild(ntx, ntz, gate);
-        if (!ntile) continue;
-        const ncol = (ngz - ntz * TILE_COLUMNS) * TILE_COLUMNS + (ngx - ntx * TILE_COLUMNS);
-        const ncount = spanCount(ntile, ncol);
-        if (!ncount) continue;
-        const nWorldX = (ngx + 0.5) * NAV_CELL;
-        const nWorldZ = (ngz + 0.5) * NAV_CELL;
-        const h = Math.hypot(nWorldX - goalPt.x, nWorldZ - goalPt.z);
-        for (let si = 0; si < ncount; si++) {
-          const targetFloor = spanFloor(ntile, ncol, si);
-          if (!this.spanOk(ntile, ncol, si, p)) {
-            // A live blocker is definitive: never exempt a blocked span.
-            if (
-              this.blockerList.length > 0 &&
-              this.spanHitsBlocker(columnX(ntile, ncol), columnZ(ntile, ncol), targetFloor, p.height)
-            ) {
-              continue;
-            }
-            if (!clearanceBorderline(ntile, ncol, si)) continue;
-            if (!hasStepUpNeighbor(ngx, ngz, targetFloor)) continue;
-          }
-          const nFloor = targetFloor;
-          const rise = nFloor - curFloor;
+        const otile = this.tiles.get(tileKey(otx, otz)) ?? this.gatedBuild(otx, otz, gate);
+        if (!otile) return 'unknown';
+        const ocol = (ogz - otz * TILE_COLUMNS) * TILE_COLUMNS + (ogx - otx * TILE_COLUMNS);
+        const ocount = spanCount(otile, ocol);
+        for (let oi = 0; oi < ocount; oi++) {
+          if (!this.spanOk(otile, ocol, oi, p)) continue;
+          const oFloor = spanFloor(otile, ocol, oi);
+          const rise = oFloor - curFloor;
           if (rise > p.stepUp + 1e-6 || rise < -p.stepDown - 1e-6) continue;
-          const needHead = Math.max(curFloor, nFloor) + p.height - 0.01;
+          const needHead = Math.max(curFloor, oFloor) + p.height - 0.01;
           if (curCeiling < needHead - 1e-6) continue;
-          if (spanCeiling(ntile, ncol, si) < needHead - 1e-6) continue;
-          const nkey = nodeKey(ngx, ngz, si);
-          const ng = curG + dir.dist * costMult;
-          const existing = bestG.get(nkey);
-          if (existing !== undefined && ng >= existing - 1e-12) continue;
-          bestG.set(nkey, ng);
-          prev.set(nkey, key);
-          if (h < frontierH - EPS) {
-            frontierH = h;
-            frontierKey = nkey;
+          if (spanCeiling(otile, ocol, oi) < needHead - 1e-6) continue;
+          return 'passable';
+        }
+        return 'blocked';
+      };
+
+      // A column right in front of a climbable step can have its clearance probe
+      // dominated by that low riser. Allow a borderline clearance deficit (within
+      // one quantisation step) only when the column borders a compatible step-up
+      // span; a real wall has no such rising neighbour and stays blocked.
+      const clearanceBorderline = (tile: NavTile, col: number, i: number): boolean => {
+        if (spanSlopeDeg(tile, col, i) > p.maxSlope) return false;
+        const floor = spanFloor(tile, col, i);
+        const ceiling = spanCeiling(tile, col, i);
+        if (ceiling - floor < p.height) return false;
+        const clearance = spanClearanceAtHeight(tile, col, i, p.height);
+        return clearance < p.radius && clearance + CLEARANCE_QUANTUM >= p.radius;
+      };
+      const hasStepUpNeighbor = (gx: number, gz: number, floor: number): boolean => {
+        for (const dir of DIRS) {
+          const bx = gx + dir.dx;
+          const bz = gz + dir.dz;
+          if (bx < 0 || bz < 0 || bx >= WORLD_COLUMNS || bz >= WORLD_COLUMNS) continue;
+          const btx = Math.floor(bx / TILE_COLUMNS);
+          const btz = Math.floor(bz / TILE_COLUMNS);
+          const btile = this.tiles.get(tileKey(btx, btz));
+          if (!btile) continue;
+          const bcol = (bz - btz * TILE_COLUMNS) * TILE_COLUMNS + (bx - btx * TILE_COLUMNS);
+          const bcount = spanCount(btile, bcol);
+          for (let bi = 0; bi < bcount; bi++) {
+            if (!this.spanOk(btile, bcol, bi, p)) continue;
+            const bFloor = spanFloor(btile, bcol, bi);
+            const rise = bFloor - floor;
+            if (rise > 1e-6 && rise <= p.stepUp + 1e-6) return true;
           }
-          open.push({ k: nkey, f: ng + h });
+        }
+        return false;
+      };
+
+      while (true) {
+        if (open.size === 0) break;
+        const entry = open.pop()!;
+        const key = entry.k;
+        if (closed.has(key)) continue;
+        if (expansions >= expansionsLeft) {
+          capHit = true;
+          break;
+        }
+        closed.add(key);
+        expansions++;
+
+        const { gx, gz, span } = decodeKey(key);
+        const tx = Math.floor(gx / TILE_COLUMNS);
+        const tz = Math.floor(gz / TILE_COLUMNS);
+        const tile = this.tiles.get(tileKey(tx, tz));
+        if (!tile) continue;
+        const col = (gz - tz * TILE_COLUMNS) * TILE_COLUMNS + (gx - tx * TILE_COLUMNS);
+        const curFloor = spanFloor(tile, col, span);
+        const curCeiling = spanCeiling(tile, col, span);
+        if (key === goalNodeKey) {
+          goalKey = key;
+          break;
+        }
+        const curG = bestG.get(key) ?? 0;
+
+        for (const dir of DIRS) {
+          const ngx = gx + dir.dx;
+          const ngz = gz + dir.dz;
+          if (ngx < 0 || ngz < 0 || ngx >= WORLD_COLUMNS || ngz >= WORLD_COLUMNS) continue;
+          const ntx = Math.floor(ngx / TILE_COLUMNS);
+          const ntz = Math.floor(ngz / TILE_COLUMNS);
+          if (!this.tileAllowed(ntx, ntz, startPt, goalPt)) {
+            radiusLimited = true;
+            continue;
+          }
+          const nKeyStr = tileKey(ntx, ntz);
+          if (corridor && !corridor.has(nKeyStr)) {
+            corridorLimited = true;
+            continue;
+          }
+          if (dir.dx !== 0 && dir.dz !== 0) {
+            if (orthoColumnOk(gx + dir.dx, gz, curFloor, curCeiling) === 'blocked') continue;
+            if (orthoColumnOk(gx, gz + dir.dz, curFloor, curCeiling) === 'blocked') continue;
+          }
+          const ntile = this.tiles.get(nKeyStr) ?? this.gatedBuild(ntx, ntz, gate);
+          if (!ntile) continue;
+          const ncol = (ngz - ntz * TILE_COLUMNS) * TILE_COLUMNS + (ngx - ntx * TILE_COLUMNS);
+          const ncount = spanCount(ntile, ncol);
+          if (!ncount) continue;
+          const nWorldX = (ngx + 0.5) * NAV_CELL;
+          const nWorldZ = (ngz + 0.5) * NAV_CELL;
+          const h = Math.hypot(nWorldX - goalPt.x, nWorldZ - goalPt.z);
+          for (let si = 0; si < ncount; si++) {
+            const targetFloor = spanFloor(ntile, ncol, si);
+            if (!this.spanOk(ntile, ncol, si, p)) {
+              // A live blocker is definitive: never exempt a blocked span.
+              if (
+                this.blockerList.length > 0 &&
+                this.spanHitsBlocker(columnX(ntile, ncol), columnZ(ntile, ncol), targetFloor, p.height)
+              ) {
+                continue;
+              }
+              if (!clearanceBorderline(ntile, ncol, si)) continue;
+              if (!hasStepUpNeighbor(ngx, ngz, targetFloor)) continue;
+            }
+            const nFloor = targetFloor;
+            const rise = nFloor - curFloor;
+            if (rise > p.stepUp + 1e-6 || rise < -p.stepDown - 1e-6) continue;
+            const needHead = Math.max(curFloor, nFloor) + p.height - 0.01;
+            if (curCeiling < needHead - 1e-6) continue;
+            if (spanCeiling(ntile, ncol, si) < needHead - 1e-6) continue;
+            const nkey = nodeKey(ngx, ngz, si);
+            const ng = curG + dir.dist * costMult;
+            const existing = bestG.get(nkey);
+            if (existing !== undefined && ng >= existing - 1e-12) continue;
+            bestG.set(nkey, ng);
+            prev.set(nkey, key);
+            if (h < frontierH - EPS) {
+              frontierH = h;
+              frontierKey = nkey;
+            }
+            open.push({ k: nkey, f: ng + h });
+          }
         }
       }
-    }
 
-    if (goalKey >= 0) {
-      const keys = this.chainTo(goalKey, prev, startKey);
-      const gridPts = this.chainPoints(keys);
-      if (!gridPts.length) gridPts.push(startPt);
-      gridPts.unshift(from);
-      gridPts.push(goalPt);
-      const verified = this.smoothAndVerify(gridPts, p, startPt);
-      let status: PathStatus = verified.status;
-      if (status === 'complete' && !arrivedAtOriginal(verified.points[verified.points.length - 1])) {
-        status = 'partial';
+      if (goalKey >= 0) {
+        const keys = this.chainTo(goalKey, prev, startKey);
+        const gridPts = this.chainPoints(keys);
+        if (!gridPts.length) gridPts.push(startPt);
+        gridPts.unshift(from);
+        gridPts.push(goalPt);
+        const verified = this.smoothAndVerify(gridPts, p, startPt);
+        let status: PathStatus = verified.status;
+        if (status === 'complete' && !arrivedAtOriginal(verified.points[verified.points.length - 1])) {
+          status = 'partial';
+        }
+        return {
+          result: { status, points: verified.points, expansions, tiles: tilesUsed() },
+          reachedGoal: true,
+          limited: false,
+        };
       }
-      return { status, points: verified.points, expansions, tiles: tilesUsed() };
+
+      if (capHit || radiusLimited || corridorLimited || gate.tileLimited || gate.timeLimited) {
+        const keys = this.chainTo(frontierKey, prev, startKey);
+        let pts = this.chainPoints(keys);
+        if (!pts.length) pts = [startPt];
+        pts.unshift(from);
+        const verified = this.smoothAndVerify(pts, p, startPt);
+        const outPts = verified.points.length ? verified.points : [from];
+        return {
+          result: { status: 'budget', points: outPts, expansions, tiles: tilesUsed() },
+          reachedGoal: false,
+          limited: true,
+        };
+      }
+
+      return {
+        result: { status: 'unreachable', points: [], expansions, tiles: tilesUsed() },
+        reachedGoal: false,
+        limited: false,
+      };
+    };
+
+    const withTotals = (outcome: LocalOutcome): PathResult => ({
+      ...outcome.result,
+      expansions: totalExpansions,
+      tiles: tilesUsed(),
+    });
+    const lastHorizontalDistance = (points: Point[]): number => {
+      if (!points.length) return Infinity;
+      const last = points[points.length - 1];
+      return Math.hypot(last.x - to.x, last.z - to.z);
+    };
+
+    if (corridorSet) {
+      const constrained = runLocal(corridorSet, Math.max(0, maxExpansions - totalExpansions));
+      totalExpansions += constrained.result.expansions;
+      if (constrained.reachedGoal) return withTotals(constrained);
+      // The constrained search did not reach the goal (corridorLimited or
+      // resource limits). Make one unconstrained local-search attempt within
+      // the remaining query budget before concluding anything.
+      const fallback = runLocal(null, Math.max(0, maxExpansions - totalExpansions));
+      totalExpansions += fallback.result.expansions;
+      if (fallback.reachedGoal) return withTotals(fallback);
+      if (!fallback.limited) return withTotals(fallback);
+      // Both searches hit limits: report 'budget' with the frontier that got
+      // closest to the goal.
+      const chosen =
+        lastHorizontalDistance(fallback.result.points) <
+        lastHorizontalDistance(constrained.result.points)
+          ? fallback
+          : constrained;
+      return {
+        status: 'budget',
+        points: chosen.result.points,
+        expansions: totalExpansions,
+        tiles: tilesUsed(),
+      };
     }
 
-    if (capHit || radiusLimited || corridorLimited || gate.tileLimited || gate.timeLimited) {
-      const keys = this.chainTo(frontierKey, prev, startKey);
-      let pts = this.chainPoints(keys);
-      if (!pts.length) pts = [startPt];
-      pts.unshift(from);
-      const verified = this.smoothAndVerify(pts, p, startPt);
-      const outPts = verified.points.length ? verified.points : [from];
-      return { status: 'budget', points: outPts, expansions, tiles: tilesUsed() };
-    }
-
-    return { status: 'unreachable', points: [], expansions, tiles: tilesUsed() };
+    const unconstrained = runLocal(null, Math.max(0, maxExpansions - totalExpansions));
+    totalExpansions += unconstrained.result.expansions;
+    return withTotals(unconstrained);
   }
 
   checkReachability(
@@ -1421,7 +1558,12 @@ export class Nav {
   }
 
   /** One sampling attempt inside `r` around `point`; enforces the radius after snapping. */
-  private sampleCandidate(point: Point, r: number, p: MovementProfile): Point | undefined {
+  private sampleCandidate(
+    point: Point,
+    r: number,
+    p: MovementProfile,
+    gate: BuildGate,
+  ): Point | undefined {
     const angle = Math.random() * Math.PI * 2;
     const dist = r * Math.sqrt(Math.random());
     const target = {
@@ -1429,7 +1571,7 @@ export class Nav {
       y: point.y,
       z: point.z + Math.sin(angle) * dist,
     };
-    const snapped = this.snap(target, p, CLOSEST_BUILD_BUDGET);
+    const snapped = this.snap(target, p, CLOSEST_BUILD_BUDGET, gate);
     if (!snapped) return undefined;
     if (Math.hypot(snapped.x - point.x, snapped.z - point.z) > r + EPS) return undefined;
     return snapped;
@@ -1438,8 +1580,9 @@ export class Nav {
   randomPointNear(point: Point, radius: number, profileName?: string): Point | undefined {
     const p = profile(profileName);
     const r = Math.max(0, radius);
+    const gate = this.makeGate(this.maxTilesPerQuery);
     for (let attempt = 0; attempt < 24; attempt++) {
-      const snapped = this.sampleCandidate(point, r, p);
+      const snapped = this.sampleCandidate(point, r, p, gate);
       if (snapped) return snapped;
     }
     return undefined;
@@ -1462,10 +1605,11 @@ export class Nav {
     const p = profile(profileName);
     const r = Math.max(0, radius);
     const attempts = Math.max(0, opts?.attempts ?? 24);
+    const gate = this.makeGate(this.maxTilesPerQuery);
     let sawCandidate = false;
     let inconclusive: PathStatus | undefined;
     for (let attempt = 0; attempt < attempts; attempt++) {
-      const point = this.sampleCandidate(origin, r, p);
+      const point = this.sampleCandidate(origin, r, p, gate);
       if (!point) continue;
       sawCandidate = true;
       const path = this.findPath(origin, point, profileName);
@@ -1477,9 +1621,47 @@ export class Nav {
       }
     }
     if (inconclusive !== undefined) return { status: inconclusive };
-    if (!sawCandidate) return { status: 'unavailable' };
+    if (!sawCandidate) {
+      const limited = gate.timeLimited || gate.tileLimited || gate.builds >= gate.maxTiles;
+      return { status: limited ? 'budget' : 'unavailable' };
+    }
     // Finite sampling cannot prove there is no reachable point in the disc.
     return { status: 'budget' };
+  }
+
+  /**
+   * Approximate resident bytes held by hierarchical routing caches: every
+   * per-profile ConnectivityCache's level and crossing entries (crossing cost
+   * via `crossingsBytes`, level records estimated at ~32 B each) plus the
+   * corridor LRU entries (corridor tile steps at ~32 B each). Diagnostic
+   * estimate only, not an exact heap measurement.
+   */
+  hierarchyBytes(): number {
+    let bytes = 0;
+    for (const cache of this.connectivity.values()) {
+      // ConnectivityCache does not expose its entry tables; read the runtime
+      // maps defensively so the estimate degrades gracefully if they change.
+      const internals = cache as unknown as {
+        levelEntries?: Map<string, { levels?: unknown[] }>;
+        crossingEntries?: Map<string, { crossings?: PortalCrossing[] }>;
+      };
+      const levelEntries = internals.levelEntries;
+      if (levelEntries && typeof levelEntries.values === 'function') {
+        for (const entry of levelEntries.values()) {
+          bytes += 64 + (entry?.levels?.length ?? 0) * 32;
+        }
+      }
+      const crossingEntries = internals.crossingEntries;
+      if (crossingEntries && typeof crossingEntries.values === 'function') {
+        for (const entry of crossingEntries.values()) {
+          bytes += 64 + crossingsBytes(entry?.crossings ?? []);
+        }
+      }
+    }
+    for (const corridor of this.corridorLru.values()) {
+      bytes += 64 + corridor.corridor.length * 32;
+    }
+    return bytes;
   }
 
   stats(): NavStats {
@@ -1489,7 +1671,13 @@ export class Nav {
       spans += tile.spans;
       bytes += tileBytes(tile);
     }
-    return { tiles: this.tiles.size, spans, buildMs: this.buildMs, bytes };
+    return {
+      tiles: this.tiles.size,
+      spans,
+      buildMs: this.buildMs,
+      bytes,
+      hierarchyBytes: this.hierarchyBytes(),
+    };
   }
 
   dispose(): void {
