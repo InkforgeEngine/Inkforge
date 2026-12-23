@@ -192,8 +192,30 @@ located via `INK_RUNTIME_DIR`.
   deferred to `tick`. This is the supported mode for production callers that must never
   generate tiles synchronously.
 - `nav.pending()` reports un-integrated work (queued + in-flight); `stats()` reports
-  `mode` and `inFlight`. Studio's overlay drains via `tick` each frame with
-  `generation: 'auto'`; the authoritative server simulation will do the same in Phase 3.
+  `mode`, `inFlight`, `workerError` and `workerTileErrors`. Studio's overlay drains via
+  `tick` each frame with `generation: 'auto'`; the authoritative server simulation will do
+  the same in Phase 3.
+
+**Worker lifecycle.** A constructed Worker object is not a functioning worker, so the Nav
+runs a small state machine: `starting` until the snapshot acknowledgement arrives, `ready`
+thereafter. Failures are detected from worker `onerror`/`onmessageerror` events, structured
+error envelopes (tile errors carry the failing request's identity; a tile is retried once,
+then dropped with a counter, escalating to worker failure after > 4 tile errors), and a
+lazily evaluated liveness watchdog (`workerLivenessMs`, default 10 s — checked on `tick`
+and query entry, no timers, so nothing strands for any host that pumps ticks or queries).
+On failure the worker is terminated, in-flight capacity is released and entries requeue;
+bounded reconstruction retries (`workerRetries`, default 2) re-dispatch only after the new
+snapshot ack, with revision guards intact. When retries are exhausted, `generation: 'auto'`
+switches permanently to inline generation (the queue drains through drafts), while explicit
+`generation: 'worker'` exposes the failure — the queue is dropped, `stats().workerError` is
+set and queries short-circuit to `unavailable` rather than stalling. `dispose()` is
+idempotent and late worker messages publish nothing.
+
+**Ownership model.** Each `Nav` instance owns at most one worker, constructed through
+`NavOptions.workerFactory` (default: the Vite-bundled worker source on the client, the
+packaged `runtime/nav-worker.js` via `INK_RUNTIME_DIR` on the server), with a per-instance
+in-flight request cap of 16 and one worker termination on disposal. A shared server-wide
+worker pool across zones is a future integration consideration, not implemented.
 
 **Why workers for the server**: with multiple zones and NPC navigation active, inline
 slicing still consumes simulation-thread budget on every tick, scaling linearly with
@@ -314,7 +336,7 @@ bun run typecheck
 bun test tests/navigation.test.ts
 ```
 
-58 navigation tests cover: tile/dataset representation, multi-span columns, profile
+66 navigation tests cover: tile/dataset representation, multi-span columns, profile
 filtering (a 1.4 m ceiling admits a critter but not a human; a 1.2-unit opening admits a
 human but not a large agent), automatic stairs and bridge connectivity, slope limits, terrain
 holes, interior dimensions, query outcome semantics (partial/budget never claim arrival),
@@ -334,7 +356,12 @@ corridors, out-of-padding alternatives after failed corridor constraints, expand
 invalidation reach with moved-geometry bounds, and fully scheduled zero-budget
 generation — plus the generation-latency pass: worker-mode byte-identity, in-flight
 staleness discarding, priority and in-flight-cap dispatch, scheduled-only zero-sync
-worker queries, and inline/auto mode identity.
+worker queries, and inline/auto mode identity — plus the worker lifecycle pass: startup
+failure with inline fallback (auto) and exposed unavailability (worker mode), snapshot
+acknowledgement timeouts via the liveness watchdog, tile errors retried once then dropped
+without affecting other entries, worker termination with outstanding requests, bounded
+retry recovery with a replacement worker, stale responses never publishing, and clean
+mid-flight disposal — all through an injectable worker factory.
 
 ## Phase 1 → Phase 2 measurements
 
@@ -372,9 +399,10 @@ corridors), which the earlier "identical memory" comparison did not account for.
   column (observed up to ~26 ms on the densest tile); worker mode overshoots only on the
   one-time per-revision snapshot dispatch (~10 ms) and first-tile JIT warm-up.
 - Workers are opt-in (`generation: 'worker' | 'auto'`); the default remains inline until
-  host applications adopt them (Studio already opts in via `'auto'`). Forcing a worker
-  construction failure in tests is not feasible without monkeypatching, so the `'auto'`
-  fallback is exercised by mode-identity assertions only.
+  host applications adopt them (Studio already opts in via `'auto'`). Asynchronous worker
+  failure is fully recoverable (`'auto'` falls back inline permanently; `'worker'` exposes
+  the failure and short-circuits queries), and the lifecycle is regression-tested through
+  an injectable worker factory.
 - The hierarchy clusters spans by elevation, not internal connectivity, and its crossings
   omit step-approach exemptions — it is strictly an optimisation. Any corridor failure
   falls back to an unconstrained local search within the remaining budget, so corridor

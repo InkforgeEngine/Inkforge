@@ -111,6 +111,14 @@ export type WorkerTileResponse = {
 
 export type WorkerErrorMessage = {
   type: 'error';
+  /**
+   * Which inbound message kind failed. Snapshot errors mean the worker cannot
+   * generate geometry at all (fatal); tile errors carry the failing request
+   * identity (tx, tz) so the Nav can resolve the queue entry.
+   */
+  kind: 'snapshot' | 'tile';
+  tx?: number;
+  tz?: number;
   revision: number;
   message: string;
 };

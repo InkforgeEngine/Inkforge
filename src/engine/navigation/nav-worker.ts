@@ -8,6 +8,11 @@
  * - `tile` messages run a full tile build against the latest snapshot and the
  *   requested terrain slice, posting the packed typed arrays back transferred.
  *
+ * Both message kinds are wrapped in try/catch and report structured `error`
+ * envelopes (`kind`, `revision`; tile errors also carry the failing request's
+ * `tx`/`tz`) so the main thread can resolve the failed queue entry or react to
+ * a worker that cannot generate geometry at all.
+ *
  * The revision sent with each tile request is echoed on the result so callers
  * can discard stale work; the worker does not retain per-request state.
  */
@@ -37,9 +42,32 @@ type SnapshotState = {
 
 let snapshot: SnapshotState | undefined;
 
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
 function post(message: WorkerOutboundMessage, transfer?: ArrayBufferLike[]): void {
   if (transfer && transfer.length) scope.postMessage(message, { transfer });
   else scope.postMessage(message);
+}
+
+function postError(
+  kind: 'snapshot' | 'tile',
+  revision: number,
+  message: string,
+  tx?: number,
+  tz?: number,
+): void {
+  const envelope: WorkerOutboundMessage =
+    tx !== undefined && tz !== undefined
+      ? { type: 'error', kind, tx, tz, revision, message }
+      : { type: 'error', kind, revision, message };
+  try {
+    post(envelope);
+  } catch {
+    // Posting the error envelope itself failed; nothing left to report.
+  }
 }
 
 function handleSnapshot(snap: GeometrySnapshot): void {
@@ -70,9 +98,17 @@ function handleSnapshot(snap: GeometrySnapshot): void {
   });
 }
 
+function handleSnapshotMessage(snap: GeometrySnapshot): void {
+  try {
+    handleSnapshot(snap);
+  } catch (error) {
+    postError('snapshot', snap?.revision ?? -1, errorText(error));
+  }
+}
+
 function handleTile(revision: number, req: TileRequest): void {
   if (!snapshot) {
-    post({ type: 'error', revision, message: 'tile requested before geometry snapshot' });
+    postError('tile', revision, 'tile requested before geometry snapshot', req.tx, req.tz);
     return;
   }
   const raw: RawGeometrySource = {
@@ -94,13 +130,7 @@ function handleTile(revision: number, req: TileRequest): void {
     surfaces: snapshot.surfaces,
   };
   const t0 = performance.now();
-  let tile;
-  try {
-    tile = buildRawNavTile(raw, req.tx, req.tz);
-  } catch (error) {
-    post({ type: 'error', revision, message: String(error) });
-    return;
-  }
+  const tile = buildRawNavTile(raw, req.tx, req.tz);
   const workerMs = performance.now() - t0;
   const result: TileResult = {
     tx: tile.tx,
@@ -122,8 +152,28 @@ function handleTile(revision: number, req: TileRequest): void {
   ]);
 }
 
+function handleTileMessage(revision: number, req: TileRequest | undefined): void {
+  if (!req) {
+    postError('tile', revision, 'tile message without request');
+    return;
+  }
+  try {
+    handleTile(revision, req);
+  } catch (error) {
+    postError('tile', revision, errorText(error), req.tx, req.tz);
+  }
+}
+
 scope.onmessage = (event) => {
-  const msg = event.data;
-  if (msg.type === 'snapshot') handleSnapshot(msg.snapshot);
-  else if (msg.type === 'tile') handleTile(msg.revision, msg.request);
+  const msg = event?.data;
+  if (!msg) return;
+  try {
+    if (msg.type === 'snapshot') handleSnapshotMessage(msg.snapshot);
+    else if (msg.type === 'tile') handleTileMessage(msg.revision, msg.request);
+  } catch (error) {
+    // Last-resort envelope guard: both handlers catch internally, so reaching
+    // here means a malformed message. Report a snapshot-kind error (fatal to
+    // the geometry source) best-effort.
+    postError('snapshot', -1, errorText(error));
+  }
 };

@@ -66,4 +66,12 @@ export type NavStats = {
   mode: 'inline' | 'worker';
   /** Worker-mode requests currently in flight (awaiting results); always 0 in inline mode. */
   inFlight: number;
+  /**
+   * Terminal worker failure reason (retries exhausted). Present on the stats
+   * after generation fell back inline ('auto') or became unavailable ('worker');
+   * absent while the worker lifecycle is healthy.
+   */
+  workerError?: string;
+  /** Worker-mode tile entries dropped after their single retry also errored. */
+  workerTileErrors?: number;
 };

@@ -83,6 +83,20 @@ export type NavOptions = {
    * uses the worker when available and silently falls back to inline.
    */
   generation?: 'inline' | 'worker' | 'auto';
+  /**
+   * Constructs the navigation worker (default `createNavigationWorker`).
+   * Injectable for tests/diagnostics; returning undefined (or throwing) means
+   * no worker is available.
+   */
+  workerFactory?: () => Worker | undefined;
+  /**
+   * Worker liveness window in ms (default 10000): when outstanding snapshot
+   * acks or in-flight tile requests go unanswered longer than this, the worker
+   * is declared failed on the next lazy check (tick / query entry).
+   */
+  workerLivenessMs?: number;
+  /** Worker reconstruction attempts after a failure (default 2). */
+  workerRetries?: number;
 };
 
 /** Query-time axis-aligned obstruction. */
@@ -111,6 +125,8 @@ type QueueEntry = {
   revision: number;
   /** Worker mode: true while a tile request for this entry is in flight. */
   dispatched?: boolean;
+  /** Worker mode: true after this entry consumed its single tile-error retry. */
+  errorRetried?: boolean;
 };
 
 type BuildGate = {
@@ -298,6 +314,20 @@ class MinHeap {
 type WalkBudget = { used: number; cap: number };
 type SegmentOutcome = { status: 'ok' | 'fail' | 'cap'; end: Point };
 
+/** Best-effort text for an error/message event or thrown value. */
+function describeErrorEvent(event: unknown): string {
+  if (event instanceof Error) return event.message;
+  if (event && typeof event === 'object') {
+    const e = event as { message?: unknown; error?: unknown; type?: unknown };
+    if (typeof e.message === 'string' && e.message.length > 0) return e.message;
+    if (e.error !== undefined) {
+      return e.error instanceof Error ? e.error.message : String(e.error);
+    }
+    if (typeof e.type === 'string' && e.type.length > 0) return e.type;
+  }
+  return String(event);
+}
+
 export class Nav {
   private readonly source: NavGeometrySource;
   private readonly maxExpansions: number;
@@ -306,10 +336,32 @@ export class Nav {
   private readonly maxBuildMsPerQuery: number;
   private readonly corridorThreshold: number;
   private readonly maxTileBuilds: number;
-  private readonly mode: 'inline' | 'worker';
+  private mode: 'inline' | 'worker';
+  private readonly generation: 'inline' | 'worker' | 'auto';
+  private readonly workerFactory: () => Worker | undefined;
+  private readonly workerLivenessMs: number;
+  private readonly maxWorkerRetries: number;
   private worker: Worker | undefined;
+  /** Worker lifecycle state: 'starting' until the snapshot ack, 'ready' after, 'failed' terminal. */
+  private workerState: 'starting' | 'ready' | 'failed' = 'failed';
+  /** Reconstructions performed so far (against maxWorkerRetries). */
+  private workerRetryCount = 0;
+  /** Time of the last worker activity (construction, post, or any message). */
+  private lastWorkerMessageAt = 0;
   /** Geometry revision whose snapshot was last posted to the worker (-1 = none). */
   private workerSnapshotRevision = -1;
+  /** Highest snapshot revision the current worker acknowledged (-1 = none). */
+  private snapshotAckedRevision = -1;
+  /** True after recovery: entries only re-dispatch once the new snapshot is acked. */
+  private recoveryAwaitingSnapshotAck = false;
+  /** Terminal worker failure reason exposed on stats().workerError. */
+  private workerError: string | undefined;
+  /** Tile entries dropped after their single retry also errored. */
+  private workerTileErrors = 0;
+  /** Every tile error envelope received (systemic escalation threshold). */
+  private workerTileErrorTotal = 0;
+  /** Set by dispose(): late worker messages must never publish. */
+  private disposed = false;
   /** Worker-mode tile requests currently in flight (awaiting results). */
   private inFlight = 0;
   private readonly tiles = new Map<string, NavTile>();
@@ -345,21 +397,24 @@ export class Nav {
     this.corridorThreshold = Math.max(0, options?.corridorThreshold ?? 2);
     this.maxTileBuilds = Math.max(0, Math.floor(options?.maxTileBuilds ?? 24));
     const generation = options?.generation ?? 'inline';
+    this.generation = generation;
+    this.workerFactory = options?.workerFactory ?? createNavigationWorker;
+    this.workerLivenessMs = Math.max(0, options?.workerLivenessMs ?? 10_000);
+    this.maxWorkerRetries = Math.max(0, Math.floor(options?.workerRetries ?? 2));
     if (generation === 'inline') {
       this.mode = 'inline';
+      this.workerState = 'failed';
     } else {
-      const worker = createNavigationWorker();
+      const worker = this.createWorkerViaFactory();
       if (worker) {
         this.mode = 'worker';
-        this.worker = worker;
-        worker.onmessage = (event) => {
-          this.handleWorkerMessage(event.data as WorkerOutboundMessage);
-        };
+        this.attachWorker(worker);
       } else if (generation === 'worker') {
         throw new Error('Nav: worker generation requested but no navigation worker could be created');
       } else {
         // 'auto' with no constructible worker is indistinguishable from 'inline'.
         this.mode = 'inline';
+        this.workerState = 'failed';
       }
     }
   }
@@ -398,8 +453,166 @@ export class Nav {
   }
 
   // -------------------------------------------------------------------------
-  // Worker-mode generation (async jobs driven by the same queue)
+  // Worker-mode generation (async jobs driven by the same queue, with a
+  // lifecycle: 'starting' until the snapshot ack, 'ready' after, and a
+  // terminal 'failed' state that either falls back inline ('auto') or exposes
+  // unavailability ('worker')).
   // -------------------------------------------------------------------------
+
+  /** Construct a worker through the injected factory; never throws. */
+  private createWorkerViaFactory(): Worker | undefined {
+    try {
+      const worker = this.workerFactory();
+      return worker ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Attach a freshly constructed worker and install its lifecycle handlers. */
+  private attachWorker(worker: Worker): void {
+    this.worker = worker;
+    this.workerState = 'starting';
+    this.workerSnapshotRevision = -1;
+    this.snapshotAckedRevision = -1;
+    this.lastWorkerMessageAt = performance.now();
+    worker.onmessage = (event) => {
+      this.handleWorkerMessageFrom(worker, event.data as WorkerOutboundMessage);
+    };
+    worker.onerror = (event) => {
+      this.handleWorkerTransportFailure(worker, `worker error: ${describeErrorEvent(event)}`);
+    };
+    worker.onmessageerror = (event) => {
+      this.handleWorkerTransportFailure(worker, `worker messageerror: ${describeErrorEvent(event)}`);
+    };
+  }
+
+  /** Detach and terminate the current worker, releasing in-flight capacity. */
+  private terminateWorker(): void {
+    const worker = this.worker;
+    this.worker = undefined;
+    this.inFlight = 0;
+    if (!worker) return;
+    try {
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.onmessageerror = null;
+    } catch {
+      // Detaching handlers must not prevent termination.
+    }
+    try {
+      worker.terminate();
+    } catch {
+      // Termination must not fail disposal/recovery.
+    }
+  }
+
+  /**
+   * True when generation was 'worker' and retries are exhausted: the worker is
+   * permanently unavailable and queries must short-circuit honestly instead of
+   * queueing or stalling.
+   */
+  private workerUnavailable(): boolean {
+    return this.mode === 'worker' && this.generation === 'worker' && this.workerState === 'failed';
+  }
+
+  /**
+   * Recovery dispatch gate: after a worker reconstruction, requeued entries
+   * only go out once the snapshot for the current revision is acknowledged by
+   * the new worker (no cross-worker message interleaving; stale results were
+   * discarded by the old worker's termination and stay discarded by revision).
+   */
+  private workerDispatchBlocked(): boolean {
+    if (!this.recoveryAwaitingSnapshotAck) return false;
+    if (this.workerSnapshotRevision !== this._revision) return true;
+    return this.snapshotAckedRevision < this.workerSnapshotRevision;
+  }
+
+  private handleWorkerTransportFailure(worker: Worker, reason: string): void {
+    if (this.disposed || this.worker !== worker) return;
+    this.handleWorkerFailure(reason, true);
+  }
+
+  /**
+   * Lazy liveness watchdog (no timers): when outstanding snapshot acks or
+   * in-flight tile requests have gone unanswered longer than `workerLivenessMs`
+   * since the last worker activity, declare the worker failed. Evaluated on
+   * tick() and when a query enters gatedDispatch/corridorFor so a host that
+   * pumps ticks or queries never strands permanently.
+   */
+  private checkWorkerLiveness(allowSyncSnapshot = true): void {
+    if (this.disposed || this.mode !== 'worker') return;
+    if (!this.worker || this.workerState === 'failed') return;
+    const outstandingAck = this.workerSnapshotRevision > this.snapshotAckedRevision;
+    if (!outstandingAck && this.inFlight <= 0) return;
+    const now = performance.now();
+    if (now - this.lastWorkerMessageAt <= this.workerLivenessMs) return;
+    this.handleWorkerFailure(
+      `worker unresponsive for ${Math.round(now - this.lastWorkerMessageAt)} ms`,
+      allowSyncSnapshot,
+    );
+  }
+
+  /**
+   * Worker failure entry point. Terminates the worker, releases in-flight
+   * capacity and requeues dispatched entries; retries reconstruction through
+   * the factory while retries remain; otherwise enters the terminal state:
+   * 'auto' switches the ACTIVE mode to inline permanently, 'worker' drops the
+   * stranded queue and exposes the failure on stats().workerError.
+   */
+  private handleWorkerFailure(reason: string, allowSyncSnapshot = true): void {
+    if (this.disposed || this.mode !== 'worker') return;
+    if (this.workerState === 'failed' && !this.worker) return;
+    this.terminateWorker();
+    this.workerSnapshotRevision = -1;
+    this.snapshotAckedRevision = -1;
+    for (const entry of this.queue.values()) entry.dispatched = false;
+    if (this.workerRetryCount < this.maxWorkerRetries) {
+      this.workerRetryCount++;
+      const next = this.createWorkerViaFactory();
+      if (next) {
+        this.attachWorker(next);
+        this.recoveryAwaitingSnapshotAck = true;
+        if (allowSyncSnapshot) {
+          try {
+            const t0 = performance.now();
+            this.postWorkerSnapshot();
+            this.buildMs += performance.now() - t0;
+          } catch {
+            this.terminateWorker();
+            this.finalizeWorkerFailure(`${reason}; failed to post recovery snapshot`);
+          }
+        }
+        return;
+      }
+      // Construction failure during a retry counts as retry exhaustion.
+      this.finalizeWorkerFailure(`${reason}; worker reconstruction failed`);
+      return;
+    }
+    this.finalizeWorkerFailure(reason);
+  }
+
+  /** Terminal worker failure: expose the reason and settle the active mode. */
+  private finalizeWorkerFailure(reason: string): void {
+    this.workerState = 'failed';
+    this.workerError = reason;
+    this.recoveryAwaitingSnapshotAck = false;
+    this.workerSnapshotRevision = -1;
+    this.snapshotAckedRevision = -1;
+    this.inFlight = 0;
+    if (this.generation === 'worker') {
+      // Stop dispatching and drop stranded entries: nothing can strand.
+      this.queue.clear();
+      return;
+    }
+    // 'auto': switch the active generation to inline permanently (no flapping).
+    // Queue entries stay pending and drain through the incremental draft path.
+    this.mode = 'inline';
+    for (const entry of this.queue.values()) {
+      entry.dispatched = false;
+      entry.draft = undefined;
+    }
+  }
 
   /**
    * Extract and post the geometry snapshot for the current revision, ONCE per
@@ -423,6 +636,7 @@ export class Nav {
     };
     worker.postMessage(msg, { transfer: [snap.faces.buffer as ArrayBuffer] });
     this.workerSnapshotRevision = this._revision;
+    this.lastWorkerMessageAt = performance.now();
   }
 
   /** Post one queued tile to the worker (terrain slice extracted and transferred). */
@@ -438,6 +652,45 @@ export class Nav {
     entry.dispatched = true;
     entry.revision = this._revision;
     this.inFlight++;
+    this.lastWorkerMessageAt = performance.now();
+  }
+
+  /**
+   * Worker message integration entry point. Guards on disposal and worker
+   * identity so a late message from a terminated/old worker can never publish.
+   * Every message (ack, tile result, error envelope) refreshes the liveness
+   * clock.
+   */
+  private handleWorkerMessageFrom(worker: Worker, msg: WorkerOutboundMessage): void {
+    if (this.disposed || this.worker !== worker || !msg) return;
+    this.lastWorkerMessageAt = performance.now();
+    try {
+      if (msg.type === 'snapshot-ack') {
+        this.handleWorkerSnapshotAck(msg.revision);
+        return;
+      }
+      if (msg.type === 'error') {
+        this.handleWorkerError(msg);
+        return;
+      }
+      if (msg.type === 'tile') {
+        this.handleWorkerTileResult(msg);
+      }
+    } catch (error) {
+      this.handleWorkerFailure(`worker message handling failed: ${describeErrorEvent(error)}`, true);
+    }
+  }
+
+  private handleWorkerSnapshotAck(revision: number): void {
+    if (revision > this.snapshotAckedRevision) this.snapshotAckedRevision = revision;
+    if (this.workerState === 'starting') this.workerState = 'ready';
+    if (
+      this.recoveryAwaitingSnapshotAck &&
+      this.workerSnapshotRevision !== -1 &&
+      this.snapshotAckedRevision >= this.workerSnapshotRevision
+    ) {
+      this.recoveryAwaitingSnapshotAck = false;
+    }
   }
 
   /**
@@ -448,8 +701,8 @@ export class Nav {
    * revision result is repacked via `integrateTileResult`, published to the
    * tile cache and its entry cleared.
    */
-  private handleWorkerMessage(msg: WorkerOutboundMessage): void {
-    if (!this.worker || msg.type !== 'tile') return;
+  private handleWorkerTileResult(msg: Extract<WorkerOutboundMessage, { type: 'tile' }>): void {
+    if (!this.worker) return;
     const result = msg.result;
     const key = tileKey(result.tx, result.tz);
     if (this.inFlight > 0) this.inFlight--;
@@ -469,6 +722,67 @@ export class Nav {
     this.buildCount++;
   }
 
+  /** Handle a structured worker error envelope (snapshot fatal, tile scoped). */
+  private handleWorkerError(msg: Extract<WorkerOutboundMessage, { type: 'error' }>): void {
+    if (msg.kind === 'snapshot') {
+      // The worker cannot generate geometry without a snapshot.
+      this.handleWorkerFailure(`snapshot error: ${msg.message}`, true);
+      return;
+    }
+    if (msg.kind !== 'tile') {
+      this.handleWorkerFailure(`worker error: ${msg.message}`, true);
+      return;
+    }
+    if (msg.tx === undefined || msg.tz === undefined) {
+      this.workerTileErrorTotal++;
+      this.handleWorkerFailure(`tile error without identity: ${msg.message}`, true);
+      return;
+    }
+    this.handleWorkerTileError(msg.tx, msg.tz, msg.revision, msg.message);
+  }
+
+  /**
+   * Tile-level error: resolve the failed entry by identity (tx, tz), release
+   * its capacity and retry that entry ONCE; a second error drops it and counts
+   * it in `workerTileErrors`. Other entries are unaffected. Exceeding 4 total
+   * tile errors is escalated as a systemic worker problem.
+   */
+  private handleWorkerTileError(tx: number, tz: number, revision: number, _message: string): void {
+    this.workerTileErrorTotal++;
+    if (this.inFlight > 0) this.inFlight--;
+    const key = tileKey(tx, tz);
+    const entry = this.queue.get(key);
+    if (revision !== this._revision) {
+      if (entry && entry.dispatched && entry.revision === revision) entry.dispatched = false;
+      this.escalateTileErrors();
+      return;
+    }
+    if (!entry || !entry.dispatched || entry.revision !== revision) {
+      this.escalateTileErrors();
+      return;
+    }
+    entry.dispatched = false;
+    if (this.tiles.has(key)) {
+      this.queue.delete(key);
+      this.escalateTileErrors();
+      return;
+    }
+    if (!entry.errorRetried) {
+      entry.errorRetried = true;
+      this.escalateTileErrors();
+      return;
+    }
+    this.queue.delete(key);
+    this.workerTileErrors++;
+    this.escalateTileErrors();
+  }
+
+  private escalateTileErrors(): void {
+    if (this.workerTileErrorTotal > 4) {
+      this.handleWorkerFailure(`systemic worker tile errors (${this.workerTileErrorTotal})`, true);
+    }
+  }
+
   /**
    * Worker-mode scheduler step: post the due geometry snapshot (once per
    * revision) and dispatch pending entries in priority order (ties nearest
@@ -481,7 +795,7 @@ export class Nav {
    * tiles dispatched). Never throws.
    */
   private tickWorker(budgetMs: number): number {
-    if (!this.worker || this.queue.size === 0) return 0;
+    if (!this.worker || this.workerState === 'failed' || this.queue.size === 0) return 0;
     const budget = Number.isFinite(budgetMs) ? Math.max(0, budgetMs) : 0;
     let advanced = 0;
     if (this.workerSnapshotRevision !== this._revision) {
@@ -495,6 +809,7 @@ export class Nav {
       }
       advanced++;
     }
+    if (this.workerDispatchBlocked()) return advanced;
     if (this.inFlight >= MAX_INFLIGHT_WORKER) return advanced;
     const entries = [...this.queue.values()];
     const dist = new Map<QueueEntry, number>();
@@ -530,6 +845,12 @@ export class Nav {
    * leaving the entry for tick() to dispatch.
    */
   private gatedDispatch(tx: number, tz: number, gate: BuildGate): NavTile | undefined {
+    this.checkWorkerLiveness(gate.usedMs < gate.maxMs);
+    if (this.mode !== 'worker') return undefined;
+    // Terminal worker failure ('worker' generation): short-circuit without
+    // queueing or marking the gate limited, so queries report 'unavailable'
+    // rather than stalling on 'budget'.
+    if (this.workerState === 'failed' || !this.worker) return undefined;
     if (gate.builds >= gate.maxTiles) {
       gate.tileLimited = true;
       return undefined;
@@ -552,6 +873,11 @@ export class Nav {
       this.buildMs += spent;
     }
     if (!entry.dispatched) {
+      if (this.workerDispatchBlocked()) {
+        gate.builds++;
+        gate.timeLimited = true;
+        return undefined;
+      }
       try {
         this.dispatchWorkerEntry(entry);
       } catch {
@@ -582,6 +908,7 @@ export class Nav {
   }
 
   private enqueue(tx: number, tz: number, priority: number): void {
+    if (this.workerUnavailable()) return;
     const key = tileKey(tx, tz);
     if (this.tiles.has(key)) return;
     this.queueEntry(tx, tz, priority);
@@ -671,6 +998,7 @@ export class Nav {
    * tile for any positive budget) and returned as 1. Budget <= 0 does nothing.
    */
   tick(budgetMs = 4): number {
+    this.checkWorkerLiveness(Number.isFinite(budgetMs) && budgetMs > 0);
     if (this.mode === 'worker') return this.tickWorker(budgetMs);
     if (this.queue.size === 0) return 0;
     const budget = Number.isFinite(budgetMs) ? Math.max(0, budgetMs) : 0;
@@ -771,7 +1099,11 @@ export class Nav {
     const key = tileKey(tx, tz);
     const existing = this.tiles.get(key);
     if (existing) return existing;
-    if (this.mode === 'worker') return this.gatedDispatch(tx, tz, gate);
+    if (this.mode === 'worker') {
+      const dispatched = this.gatedDispatch(tx, tz, gate);
+      if (this.mode === 'worker') return dispatched;
+      // 'auto' recovered to inline inside gatedDispatch: continue inline below.
+    }
     if (gate.builds >= gate.maxTiles) {
       gate.tileLimited = true;
       return undefined;
@@ -1067,8 +1399,10 @@ export class Nav {
       if (entry.draft && entry.revision !== this._revision) entry.draft = undefined;
       // Worker mode: in-flight results echo their request revision and
       // self-discard on arrival; entries become dispatchable against the new
-      // revision's snapshot.
+      // revision's snapshot. A new geometry revision also resets the per-entry
+      // tile-error retry allowance.
       if (entry.dispatched) entry.dispatched = false;
+      entry.errorRetried = false;
     }
     for (const cache of this.connectivity.values()) cache.sync(this._revision);
     this.corridorLru.clear();
@@ -1185,6 +1519,8 @@ export class Nav {
     const gate = this.makeGate(this.maxTilesPerQuery);
     this.focusX = from.x;
     this.focusZ = from.z;
+    this.checkWorkerLiveness(gate.usedMs < gate.maxMs);
+    if (this.workerUnavailable()) return { status: 'budget', corridor: [], levels: [] };
     const limited = () => gate.timeLimited || gate.tileLimited || gate.builds >= gate.maxTiles;
     const snapBudget = () => Math.min(CLOSEST_BUILD_BUDGET, Math.max(0, gate.maxTiles - gate.builds));
     const fromPt = this.snap(from, p, snapBudget(), gate);
@@ -1293,6 +1629,8 @@ export class Nav {
    * undefined.
    */
   closestPoint(point: Point, profileName?: string): Point | undefined {
+    this.checkWorkerLiveness(false);
+    if (this.workerUnavailable()) return undefined;
     const gate = this.makeGate(this.maxTilesPerQuery);
     return this.snap(point, profile(profileName), CLOSEST_BUILD_BUDGET, gate);
   }
@@ -1499,6 +1837,12 @@ export class Nav {
   }
 
   findPath(from: Point, to: Point, profileName?: string, opts?: { maxExpansions?: number }): PathResult {
+    // Lazy liveness check on query entry (deferred snapshot sync: a query
+    // never does synchronous generation work just because a worker died).
+    this.checkWorkerLiveness(false);
+    if (this.workerUnavailable()) {
+      return { status: 'unavailable', points: [], expansions: 0, tiles: 0 };
+    }
     const p = profile(profileName);
     const buildsStart = this.buildCount;
     const maxTiles = Math.max(0, this.maxTilesPerQuery);
@@ -1978,6 +2322,8 @@ export class Nav {
   }
 
   randomPointNear(point: Point, radius: number, profileName?: string): Point | undefined {
+    this.checkWorkerLiveness(false);
+    if (this.workerUnavailable()) return undefined;
     const p = profile(profileName);
     const r = Math.max(0, radius);
     const gate = this.makeGate(this.maxTilesPerQuery);
@@ -2005,6 +2351,8 @@ export class Nav {
     const p = profile(profileName);
     const r = Math.max(0, radius);
     const attempts = Math.max(0, opts?.attempts ?? 24);
+    this.checkWorkerLiveness(false);
+    if (this.workerUnavailable()) return { status: 'unavailable' };
     const gate = this.makeGate(this.maxTilesPerQuery);
     let sawCandidate = false;
     let inconclusive: PathStatus | undefined;
@@ -2071,7 +2419,7 @@ export class Nav {
       spans += tile.spans;
       bytes += tileBytes(tile);
     }
-    return {
+    const stats: NavStats = {
       tiles: this.tiles.size,
       spans,
       buildMs: this.buildMs,
@@ -2080,19 +2428,24 @@ export class Nav {
       mode: this.mode,
       inFlight: this.inFlight,
     };
+    if (this.workerError !== undefined) stats.workerError = this.workerError;
+    if (this.workerTileErrors > 0) stats.workerTileErrors = this.workerTileErrors;
+    return stats;
   }
 
   dispose(): void {
-    if (this.worker) {
-      try {
-        this.worker.onmessage = null;
-        this.worker.terminate();
-      } catch {
-        // Termination must not fail disposal.
-      }
-      this.worker = undefined;
-    }
+    if (this.disposed) return;
+    this.disposed = true;
+    this.terminateWorker();
+    this.workerState = 'failed';
+    this.workerError = undefined;
+    this.workerTileErrors = 0;
+    this.workerTileErrorTotal = 0;
+    this.workerRetryCount = 0;
+    this.recoveryAwaitingSnapshotAck = false;
     this.workerSnapshotRevision = -1;
+    this.snapshotAckedRevision = -1;
+    this.lastWorkerMessageAt = 0;
     this.inFlight = 0;
     for (const tile of this.tiles.values()) disposeTile(tile);
     this.tiles.clear();

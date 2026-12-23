@@ -2273,3 +2273,850 @@ test('inline remains the default and auto-fallback is silent', async () => {
     }
   }
 });
+
+// ---------------------------------------------------------------------------
+// Worker lifecycle hardening: FakeWorker injected via NavOptions.workerFactory.
+// ---------------------------------------------------------------------------
+
+import {
+  buildRawNavTile,
+  surfacesFromFaceSoup,
+  type NavGeometrySource,
+} from '../src/engine/navigation/geometry';
+import type {
+  TileRequest,
+  TileResult,
+  WorkerInboundMessage,
+  WorkerOutboundMessage,
+} from '../src/engine/navigation/worker-protocol';
+
+type FakeSnapshot = {
+  revision: number;
+  faces: Float32Array;
+  water: number;
+  surfaces: ReturnType<typeof surfacesFromFaceSoup>;
+};
+
+type FakeOptions = {
+  /** Ack received snapshots (default true). */
+  autoAck?: boolean;
+  /** Respond to tile requests (default true). */
+  autoTiles?: boolean;
+  /** Hold tile responses until flushTiles() (default false). */
+  holdTiles?: boolean;
+  /** Never auto-respond to anything (hung worker). */
+  stopResponding?: boolean;
+};
+
+/**
+ * Complete FakeWorker covering the Worker interface subset Nav uses:
+ * postMessage / onmessage / onerror / onmessageerror / terminate. Messages
+ * are delivered explicitly (or via queueMicrotask for auto modes) so tests
+ * drive every lifecycle transition deterministically.
+ */
+class FakeWorker {
+  posted: WorkerInboundMessage[] = [];
+  tilePosts: { tx: number; tz: number; revision: number }[] = [];
+  heldResponses: WorkerOutboundMessage[] = [];
+  terminateCount = 0;
+  terminated = false;
+  autoAck: boolean;
+  autoTiles: boolean;
+  holdTiles: boolean;
+  stopResponding: boolean;
+  errorTiles = new Set<string>();
+  snapshot: FakeSnapshot | undefined;
+  private _onmessage: ((event: MessageEvent) => void) | null = null;
+  private savedOnMessage: ((event: MessageEvent) => void) | null = null;
+  onerror: ((event: unknown) => unknown) | null = null;
+  onmessageerror: ((event: unknown) => unknown) | null = null;
+
+  constructor(opts: FakeOptions = {}) {
+    this.autoAck = opts.autoAck ?? true;
+    this.autoTiles = opts.autoTiles ?? true;
+    this.holdTiles = opts.holdTiles ?? false;
+    this.stopResponding = opts.stopResponding ?? false;
+  }
+
+  get onmessage(): ((event: MessageEvent) => void) | null {
+    return this._onmessage;
+  }
+  set onmessage(fn: ((event: MessageEvent) => void) | null) {
+    this._onmessage = fn;
+    if (fn) this.savedOnMessage = fn;
+  }
+
+  postMessage(msg: WorkerInboundMessage, _options?: { transfer?: unknown[] }): void {
+    this.posted.push(msg);
+    if (this.terminated) return;
+    if (msg.type === 'snapshot') {
+      const faces = msg.snapshot.faces;
+      let srf: ReturnType<typeof surfacesFromFaceSoup> | undefined;
+      try {
+        srf = surfacesFromFaceSoup(faces);
+      } catch {
+        srf = undefined;
+      }
+      if (srf) {
+        this.snapshot = {
+          revision: msg.snapshot.revision,
+          faces,
+          water: msg.snapshot.water,
+          surfaces: srf,
+        };
+      }
+      if (!this.stopResponding && this.autoAck && srf) {
+        const ack: WorkerOutboundMessage = {
+          type: 'snapshot-ack',
+          revision: msg.snapshot.revision,
+          triangles: faces.length / 9,
+          faces: srf.faces.length,
+          buildMs: 0,
+          bvhBuildMs: 0,
+        };
+        queueMicrotask(() => {
+          if (!this.terminated && !this.stopResponding) this.deliver(ack);
+        });
+      }
+      return;
+    }
+    if (msg.type === 'tile') {
+      const req = msg.request;
+      this.tilePosts.push({ tx: req.tx, tz: req.tz, revision: msg.revision });
+      if (this.stopResponding) return;
+      const key = req.tx + ',' + req.tz;
+      if (this.errorTiles.has(key)) {
+        const err: WorkerOutboundMessage = {
+          type: 'error',
+          kind: 'tile',
+          tx: req.tx,
+          tz: req.tz,
+          revision: msg.revision,
+          message: 'synthetic tile failure',
+        };
+        queueMicrotask(() => {
+          if (!this.terminated && !this.stopResponding) this.deliver(err);
+        });
+        return;
+      }
+      if (!this.autoTiles) return;
+      const result = this.computeResult(req, msg.revision);
+      if (!result) return;
+      const response: WorkerOutboundMessage = {
+        type: 'tile',
+        revision: msg.revision,
+        result,
+        workerMs: 0,
+      };
+      if (this.holdTiles) this.heldResponses.push(response);
+      else {
+        queueMicrotask(() => {
+          if (!this.terminated && !this.stopResponding) this.deliver(response);
+        });
+      }
+    }
+  }
+
+  private computeResult(req: TileRequest, revision: number): TileResult | undefined {
+    const snap = this.snapshot;
+    if (!snap) return undefined;
+    const raw = {
+      terrain: {
+        heights: req.heights,
+        width: req.heightWidth,
+        depth: req.heightDepth,
+        cell: req.cell,
+        originX: req.originX,
+        originZ: req.originZ,
+        water: snap.water,
+        holes: req.holes,
+        diagonal: req.diagonal,
+        gridWidth: req.gridWidth,
+        gridDepth: req.gridDepth,
+        gridEmpty: req.gridEmpty,
+      },
+      faces: snap.faces,
+      surfaces: snap.surfaces,
+    };
+    const tile = buildRawNavTile(raw, req.tx, req.tz);
+    return {
+      tx: tile.tx,
+      tz: tile.tz,
+      revision,
+      counts: tile.counts,
+      floors: tile.floors,
+      ceilings: tile.ceilings,
+      clearance: tile.clearance,
+      slopes: tile.slopes,
+      spans: tile.spans,
+    };
+  }
+
+  flushTiles(): void {
+    const list = this.heldResponses;
+    this.heldResponses = [];
+    for (const r of list) this.deliver(r);
+  }
+
+  /** Deliver an outbound message to the attached handler (even after detaching). */
+  deliver(msg: WorkerOutboundMessage): void {
+    const handler = this._onmessage ?? this.savedOnMessage;
+    if (handler) handler({ data: msg } as MessageEvent);
+  }
+
+  fireError(message: string): void {
+    this.onerror?.({ message } as ErrorEvent);
+  }
+
+  fireMessageError(message: string): void {
+    this.onmessageerror?.({ message } as unknown as MessageEvent);
+  }
+
+  terminate(): void {
+    this.terminated = true;
+    this.terminateCount++;
+  }
+}
+
+const asWorker = (fake: FakeWorker): Worker => fake as unknown as Worker;
+
+/** Construct a synthetic tile response from an inline reference tile. */
+function tileResponseFrom(tile: NavTile, revision: number): WorkerOutboundMessage {
+  return {
+    type: 'tile',
+    revision,
+    result: {
+      tx: tile.tx,
+      tz: tile.tz,
+      revision,
+      counts: tile.counts,
+      floors: tile.floors,
+      ceilings: tile.ceilings,
+      clearance: tile.clearance,
+      slopes: tile.slopes,
+      spans: tile.spans,
+    },
+    workerMs: 0,
+  };
+}
+
+/** Busy-wait past the injected liveness window without timer flakiness. */
+function waitPastLiveness(ms = 3): void {
+  const deadline = performance.now() + ms;
+  while (performance.now() < deadline) {
+    // spin deterministically past workerLivenessMs
+  }
+}
+
+/** Compare every published tile in the grid against inline buildNavTile refs. */
+function comparePublishedGrid(
+  nav: Nav,
+  source: NavGeometrySource,
+  tx0: number,
+  tx1: number,
+  tz0: number,
+  tz1: number,
+): number {
+  let compared = 0;
+  for (let tz = tz0; tz <= tz1; tz++) {
+    for (let tx = tx0; tx <= tx1; tx++) {
+      const tile = nav.tileAt(tx * NAV_TILE + NAV_TILE / 2, tz * NAV_TILE + NAV_TILE / 2);
+      if (!tile) continue;
+      expect(sameTileBytes(tile, buildNavTile(source, tx, tz))).toBe(true);
+      compared++;
+    }
+  }
+  return compared;
+}
+
+const yieldMicrotasks = () => new Promise<void>((r) => setTimeout(r, 0));
+
+test('worker startup failure falls back to inline generation in auto mode', () => {
+  const zone = flatZone('LifeAutoStartup', 64, 64);
+  const scene = sceneOf(zone);
+  const source = { zone, scene };
+  const fake = new FakeWorker({ autoAck: false, autoTiles: false });
+  let factoryCalls = 0;
+  let nav: Nav | undefined;
+  try {
+    nav = createNav(source, {
+      generation: 'auto',
+      maxExpansions: 12000,
+      maxTilesPerQuery: 64,
+      maxBuildMsPerQuery: 0,
+      workerFactory: () => {
+        factoryCalls++;
+        return factoryCalls === 1 ? asWorker(fake) : undefined;
+      },
+    });
+    expect(nav.stats().mode).toBe('worker');
+    const from = { x: 24.25, y: 0, z: 24.25 };
+    const to = { x: 40.25, y: 0, z: 40.25 };
+    const cold = nav.findPath(from, to, 'human');
+    expect(cold.status).toBe('budget');
+    expect(nav.pending()).toBeGreaterThan(0);
+    nav.tick(8);
+    expect(nav.stats().inFlight).toBeGreaterThan(0);
+
+    // Startup failure before any snapshot ack.
+    fake.fireError('startup-oom');
+    expect(nav.stats().mode).toBe('inline');
+    expect(nav.stats().inFlight).toBe(0);
+    expect(nav.pending()).toBeGreaterThan(0);
+    expect(fake.terminateCount).toBe(1);
+
+    // Synchronous incremental settle path (no awaits).
+    const ticks = drain(nav);
+    expect(ticks).toBeGreaterThan(0);
+    expect(nav.pending()).toBe(0);
+    const res = nav.findPath(from, to, 'human');
+    expect(res.status).toBe('complete');
+    expect(res.points.length).toBeGreaterThan(1);
+    for (let i = 1; i < res.points.length; i++)
+      expect(walkSegment(zone, scene, res.points[i - 1], res.points[i], HUMAN_PROFILE)).toBe(true);
+    expect(comparePublishedGrid(nav, source, 0, 2, 0, 2)).toBe(9);
+  } finally {
+    nav?.dispose();
+  }
+});
+
+test('worker startup failure in explicit worker mode exposes unavailable instead of stalling', () => {
+  const zone = flatZone('LifeWorkerStartup', 64, 64);
+  const scene = sceneOf(zone);
+  const source = { zone, scene };
+  const fakes: FakeWorker[] = [];
+  let factoryCalls = 0;
+  let nav: Nav | undefined;
+  try {
+    nav = createNav(source, {
+      generation: 'worker',
+      maxExpansions: 12000,
+      maxTilesPerQuery: 64,
+      maxBuildMsPerQuery: 0,
+      workerRetries: 2,
+      workerFactory: () => {
+        factoryCalls++;
+        const f = new FakeWorker({ autoAck: false, autoTiles: false });
+        fakes.push(f);
+        return asWorker(f);
+      },
+    });
+    const from = { x: 24.25, y: 0, z: 24.25 };
+    const to = { x: 40.25, y: 0, z: 40.25 };
+    const cold = nav.findPath(from, to, 'human');
+    expect(cold.status).toBe('budget');
+    expect(nav.pending()).toBeGreaterThan(0);
+    nav.tick(8);
+    expect(factoryCalls).toBe(1);
+    expect(nav.stats().inFlight).toBeGreaterThan(0);
+
+    // Failure 1: initial worker -> reconstruction attempt 1.
+    fakes[0].fireError('startup-oom');
+    expect(factoryCalls).toBe(2);
+    expect(fakes[0].terminateCount).toBe(1);
+    expect(nav.stats().mode).toBe('worker');
+    expect(nav.stats().workerError).toBeUndefined();
+    expect(nav.pending()).toBeGreaterThan(0);
+    expect(fakes[1].posted.some((m) => m.type === 'snapshot')).toBe(true);
+
+    // Failure 2: first replacement -> reconstruction attempt 2.
+    fakes[1].fireError('retry-1-oom');
+    expect(factoryCalls).toBe(3);
+    expect(fakes[1].terminateCount).toBe(1);
+    expect(nav.stats().mode).toBe('worker');
+    expect(nav.stats().workerError).toBeUndefined();
+    expect(nav.pending()).toBeGreaterThan(0);
+    expect(fakes[2].posted.some((m) => m.type === 'snapshot')).toBe(true);
+
+    // Failure 3: retries exhausted -> terminal worker failure.
+    fakes[2].fireError('retry-2-oom');
+    expect(factoryCalls - 1).toBe(2); // workerRetries-worth of reconstructions
+    expect(factoryCalls).toBe(3);
+    expect(fakes[2].terminateCount).toBe(1);
+    expect(nav.stats().mode).toBe('worker');
+    expect(nav.pending()).toBe(0);
+    expect(nav.stats().inFlight).toBe(0);
+    const err = nav.stats().workerError;
+    expect(typeof err).toBe('string');
+    expect((err ?? '').length).toBeGreaterThan(0);
+
+    const after = nav.findPath(from, to, 'human');
+    expect(after.status).toBe('unavailable');
+    expect(after.points).toEqual([]);
+    expect(nav.closestPoint(from, 'human')).toBeUndefined();
+    expect(nav.pending()).toBe(0);
+    nav.requestTilesAround(24.25, 24.25, 2, 1);
+    expect(nav.pending()).toBe(0);
+    nav.tick(8);
+    expect(nav.pending()).toBe(0);
+    expect(nav.stats().mode).toBe('worker');
+    expect(nav.tileAt(24.25, 24.25)).toBeUndefined();
+  } finally {
+    nav?.dispose();
+  }
+});
+
+test('snapshot acknowledgement timeout recovers via the liveness watchdog', () => {
+  // generation: 'auto' -> watchdog fallback to inline and exact completion.
+  {
+    const zone = flatZone('LifeAckTimeoutAuto', 64, 64);
+    const scene = sceneOf(zone);
+    const source = { zone, scene };
+    const fake = new FakeWorker({ autoAck: false, autoTiles: false });
+    let calls = 0;
+    let nav: Nav | undefined;
+    try {
+      nav = createNav(source, {
+        generation: 'auto',
+        maxExpansions: 12000,
+        maxTilesPerQuery: 64,
+        maxBuildMsPerQuery: 0,
+        workerLivenessMs: 1,
+        workerFactory: () => (calls++ === 0 ? asWorker(fake) : undefined),
+      });
+      expect(nav.stats().mode).toBe('worker');
+      const from = { x: 24.25, y: 0, z: 24.25 };
+      const to = { x: 40.25, y: 0, z: 40.25 };
+      expect(nav.findPath(from, to, 'human').status).toBe('budget');
+      nav.tick(8); // posts snapshot rev 0 + tiles; fake accepts snapshot but never acks
+      expect(fake.posted.filter((m) => m.type === 'snapshot').length).toBe(1);
+      expect(fake.snapshot).toBeDefined();
+      expect(fake.snapshot!.revision).toBe(0);
+      expect(nav.stats().inFlight).toBeGreaterThan(0);
+
+      waitPastLiveness(3);
+      nav.tick(8); // lazy liveness check declares failure -> auto inline
+      expect(nav.stats().mode).toBe('inline');
+      expect(nav.stats().inFlight).toBe(0);
+      expect(fake.terminateCount).toBe(1);
+      drain(nav);
+      expect(nav.pending()).toBe(0);
+      const res = nav.findPath(from, to, 'human');
+      expect(res.status).toBe('complete');
+      expect(res.points.length).toBeGreaterThan(1);
+      for (let i = 1; i < res.points.length; i++)
+        expect(walkSegment(zone, scene, res.points[i - 1], res.points[i], HUMAN_PROFILE)).toBe(true);
+      expect(comparePublishedGrid(nav, source, 0, 2, 0, 2)).toBe(9);
+    } finally {
+      nav?.dispose();
+    }
+  }
+
+  // generation: 'worker' -> same timeout exposes terminal unavailability.
+  {
+    const zone = flatZone('LifeAckTimeoutWorker', 64, 64);
+    const scene = sceneOf(zone);
+    const source = { zone, scene };
+    const fake = new FakeWorker({ autoAck: false, autoTiles: false });
+    let calls = 0;
+    let nav: Nav | undefined;
+    try {
+      nav = createNav(source, {
+        generation: 'worker',
+        maxExpansions: 12000,
+        maxTilesPerQuery: 64,
+        maxBuildMsPerQuery: 0,
+        workerLivenessMs: 1,
+        workerFactory: () => (calls++ === 0 ? asWorker(fake) : undefined),
+      });
+      const from = { x: 24.25, y: 0, z: 24.25 };
+      const to = { x: 40.25, y: 0, z: 40.25 };
+      expect(nav.findPath(from, to, 'human').status).toBe('budget');
+      nav.tick(8);
+      expect(fake.posted.filter((m) => m.type === 'snapshot').length).toBe(1);
+      expect(nav.stats().inFlight).toBeGreaterThan(0);
+
+      waitPastLiveness(3);
+      nav.tick(8); // declares failure; retries exhausted -> terminal
+      expect(nav.stats().mode).toBe('worker');
+      expect(nav.pending()).toBe(0);
+      expect(nav.stats().inFlight).toBe(0);
+      expect(typeof nav.stats().workerError).toBe('string');
+      expect(fake.terminateCount).toBe(1);
+      const res = nav.findPath(from, to, 'human');
+      expect(res.status).toBe('unavailable');
+      expect(res.points).toEqual([]);
+      expect(nav.closestPoint(from, 'human')).toBeUndefined();
+      expect(nav.pending()).toBe(0);
+    } finally {
+      nav?.dispose();
+    }
+  }
+});
+
+test('tile generation errors retry once then drop the entry without affecting others', async () => {
+  const zone = flatZone('LifeTileErrors', 64, 64);
+  const scene = sceneOf(zone);
+  const source = { zone, scene };
+  const fake = new FakeWorker({ autoAck: true, autoTiles: true });
+  // (3,3) is a remote prefetch tile, off the query route (rows 0..2).
+  fake.errorTiles.add('3,3');
+  let nav: Nav | undefined;
+  try {
+    nav = createNav(source, {
+      generation: 'worker',
+      maxExpansions: 12000,
+      maxTilesPerQuery: 64,
+      maxBuildMsPerQuery: 0,
+      workerFactory: () => asWorker(fake),
+    });
+    nav.requestTilesAround(56.25, 56.25, 0.5, 0); // queues only (3,3)
+    expect(nav.pending()).toBe(1);
+    const from = { x: 24.25, y: 0, z: 24.25 };
+    const to = { x: 40.25, y: 0, z: 40.25 };
+    expect(nav.findPath(from, to, 'human').status).toBe('budget');
+    expect(nav.pending()).toBeGreaterThan(1);
+
+    await workerDrain(nav);
+    expect(nav.pending()).toBe(0);
+    expect(nav.stats().inFlight).toBe(0);
+
+    const failedPosts = fake.tilePosts.filter((t) => t.tx === 3 && t.tz === 3);
+    expect(failedPosts.length).toBe(2); // initial dispatch + exactly one retry
+    expect(nav.stats().workerTileErrors).toBe(1);
+    expect(nav.stats().workerError).toBeUndefined();
+    expect(nav.stats().mode).toBe('worker');
+    expect(nav.tileAt(56.25, 56.25)).toBeUndefined();
+
+    // Surviving tiles published byte-identical and the route completes.
+    expect(comparePublishedGrid(nav, source, 0, 2, 0, 2)).toBe(9);
+    const warm = nav.findPath(from, to, 'human');
+    expect(warm.status).toBe('complete');
+    expect(warm.points.length).toBeGreaterThan(1);
+    for (let i = 1; i < warm.points.length; i++)
+      expect(walkSegment(zone, scene, warm.points[i - 1], warm.points[i], HUMAN_PROFILE)).toBe(true);
+  } finally {
+    nav?.dispose();
+  }
+});
+
+test('worker termination with outstanding requests releases capacity and recovers', async () => {
+  // generation: 'auto' -> liveness timeout releases capacity and recovers inline.
+  {
+    const zone = flatZone('LifeTermAuto', 64, 64);
+    const scene = sceneOf(zone);
+    const source = { zone, scene };
+    const fake = new FakeWorker({ autoAck: true, autoTiles: false });
+    let calls = 0;
+    let nav: Nav | undefined;
+    try {
+      nav = createNav(source, {
+        generation: 'auto',
+        maxExpansions: 12000,
+        maxTilesPerQuery: 64,
+        maxBuildMsPerQuery: 0,
+        workerLivenessMs: 1,
+        workerFactory: () => (calls++ === 0 ? asWorker(fake) : undefined),
+      });
+      const from = { x: 24.25, y: 0, z: 24.25 };
+      const to = { x: 40.25, y: 0, z: 40.25 };
+      expect(nav.findPath(from, to, 'human').status).toBe('budget');
+      nav.tick(8);
+      await yieldMicrotasks(); // snapshot ack arrives; tile requests stay unanswered
+      expect(fake.tilePosts.length).toBeGreaterThan(0);
+      expect(nav.stats().inFlight).toBeGreaterThan(0);
+
+      waitPastLiveness(3);
+      nav.tick(0); // zero-budget tick still evaluates liveness
+      expect(nav.stats().mode).toBe('inline');
+      expect(nav.stats().inFlight).toBe(0);
+      expect(nav.pending()).toBeGreaterThan(0);
+      expect(fake.terminateCount).toBe(1);
+      drain(nav);
+      expect(nav.pending()).toBe(0);
+      const res = nav.findPath(from, to, 'human');
+      expect(res.status).toBe('complete');
+      expect(res.points.length).toBeGreaterThan(1);
+      for (let i = 1; i < res.points.length; i++)
+        expect(walkSegment(zone, scene, res.points[i - 1], res.points[i], HUMAN_PROFILE)).toBe(true);
+      expect(comparePublishedGrid(nav, source, 0, 2, 0, 2)).toBe(9);
+    } finally {
+      nav?.dispose();
+    }
+  }
+
+  // generation: 'worker' -> liveness timeout exposes terminal unavailability.
+  {
+    const zone = flatZone('LifeTermWorker', 64, 64);
+    const scene = sceneOf(zone);
+    const source = { zone, scene };
+    const fake = new FakeWorker({ autoAck: true, autoTiles: false });
+    let calls = 0;
+    let nav: Nav | undefined;
+    try {
+      nav = createNav(source, {
+        generation: 'worker',
+        maxExpansions: 12000,
+        maxTilesPerQuery: 64,
+        maxBuildMsPerQuery: 0,
+        workerLivenessMs: 1,
+        workerFactory: () => (calls++ === 0 ? asWorker(fake) : undefined),
+      });
+      const from = { x: 24.25, y: 0, z: 24.25 };
+      const to = { x: 40.25, y: 0, z: 40.25 };
+      expect(nav.findPath(from, to, 'human').status).toBe('budget');
+      nav.tick(8);
+      await yieldMicrotasks();
+      expect(fake.tilePosts.length).toBeGreaterThan(0);
+      expect(nav.stats().inFlight).toBeGreaterThan(0);
+
+      waitPastLiveness(3);
+      nav.tick(0);
+      expect(nav.stats().mode).toBe('worker');
+      expect(nav.stats().inFlight).toBe(0);
+      expect(nav.pending()).toBe(0);
+      expect(typeof nav.stats().workerError).toBe('string');
+      expect(fake.terminateCount).toBe(1);
+      expect(nav.findPath(from, to, 'human').status).toBe('unavailable');
+      expect(nav.closestPoint(from, 'human')).toBeUndefined();
+      expect(nav.pending()).toBe(0);
+    } finally {
+      nav?.dispose();
+    }
+  }
+});
+
+test('bounded retries recover when a replacement worker succeeds', async () => {
+  const zone = flatZone('LifeRecovery', 64, 64);
+  const oldScene = sceneOf(zone);
+  const source = { zone, scene: oldScene };
+  const first = new FakeWorker({ autoAck: false, autoTiles: false });
+  const second = new FakeWorker({ autoAck: false, autoTiles: true });
+  let factoryCalls = 0;
+  let nav: Nav | undefined;
+  try {
+    nav = createNav(source, {
+      generation: 'worker',
+      maxExpansions: 12000,
+      maxTilesPerQuery: 64,
+      maxBuildMsPerQuery: 0,
+      workerLivenessMs: 10_000,
+      workerRetries: 2,
+      workerFactory: () => {
+        const n = factoryCalls++;
+        if (n === 0) return asWorker(first);
+        if (n === 1) return asWorker(second);
+        return undefined;
+      },
+    });
+    nav.requestTilesAround(24.25, 24.25, 10, 1);
+    const queued = nav.pending();
+    expect(queued).toBe(5);
+    nav.tick(8);
+    expect(first.posted.filter((m) => m.type === 'snapshot').length).toBe(1);
+    expect(first.tilePosts.length).toBe(5);
+    expect(nav.stats().inFlight).toBe(5);
+
+    // First worker fails asynchronously mid-generation with requests in flight.
+    first.fireError('mid-generation-crash');
+    expect(factoryCalls).toBe(2);
+    expect(first.terminateCount).toBe(1);
+    expect(second.terminated).toBe(false);
+    expect(nav.stats().mode).toBe('worker');
+    expect(nav.pending()).toBe(queued);
+    expect(nav.stats().inFlight).toBe(0);
+
+    // Replacement receives the snapshot; entries must NOT re-dispatch before ack.
+    expect(second.posted.filter((m) => m.type === 'snapshot').length).toBe(1);
+    expect(second.tilePosts.length).toBe(0);
+    nav.tick(8);
+    expect(second.tilePosts.length).toBe(0);
+    expect(second.posted.filter((m) => m.type === 'snapshot').length).toBe(1);
+
+    // Ack the replacement snapshot; entries re-dispatch only after it.
+    second.deliver({
+      type: 'snapshot-ack',
+      revision: 0,
+      triangles: 0,
+      faces: 0,
+      buildMs: 0,
+      bvhBuildMs: 0,
+    });
+    nav.tick(8);
+    expect(second.tilePosts.length).toBe(5);
+    expect(second.posted[0].type).toBe('snapshot');
+
+    await workerDrain(nav);
+    expect(nav.pending()).toBe(0);
+    expect(nav.stats().inFlight).toBe(0);
+    expect(nav.stats().mode).toBe('worker');
+    expect(nav.stats().workerError).toBeUndefined();
+    expect(nav.stats().workerTileErrors ?? 0).toBe(0);
+    expect(comparePublishedGrid(nav, source, 0, 2, 0, 2)).toBe(5);
+
+    const from = { x: 26.25, y: 0, z: 26.25 };
+    const to = { x: 30.25, y: 0, z: 26.25 };
+    const warm = nav.findPath(from, to, 'human');
+    expect(warm.status).toBe('complete');
+    expect(warm.points.length).toBeGreaterThan(1);
+    for (let i = 1; i < warm.points.length; i++)
+      expect(walkSegment(zone, oldScene, warm.points[i - 1], warm.points[i], HUMAN_PROFILE)).toBe(true);
+
+    // Revision safety after recovery: stale old-revision result from the
+    // terminated first worker publishes nothing; fresh revision publishes.
+    const oldRef11 = buildNavTile({ zone, scene: oldScene }, 1, 1);
+    addSolid(zone, 'wall-new', 20, 4, 20, 10, 4, 10); // x 15..25, z 15..25
+    const newScene = sceneOf(zone);
+    source.scene = newScene;
+    const newRef11 = buildNavTile({ zone, scene: newScene }, 1, 1);
+    expect(sameTileBytes(oldRef11, newRef11)).toBe(false);
+    nav.invalidateGeometry({ minX: 15, minZ: 15, maxX: 25, maxZ: 25 });
+    const rev1 = nav.revision;
+    expect(rev1).toBe(1);
+    nav.requestTilesAround(24.25, 24.25, 10, 1);
+    expect(nav.pending()).toBeGreaterThan(0);
+    second.holdTiles = true;
+    nav.tick(8); // posts snapshot rev 1 + dispatches rev-1 tiles (held)
+    const snapRevisions = second.posted
+      .filter((m): m is Extract<WorkerInboundMessage, { type: 'snapshot' }> => m.type === 'snapshot')
+      .map((m) => m.snapshot.revision);
+    expect(snapRevisions).toEqual([0, 1]);
+    expect(second.tilePosts.filter((t) => t.revision === rev1).length).toBeGreaterThan(0);
+
+    // Late old-revision deliver from the first (terminated) worker.
+    const tilesBeforeStale = nav.stats().tiles;
+    first.deliver(tileResponseFrom(oldRef11, 0));
+    expect(nav.tileAt(24.25, 24.25)).toBeUndefined();
+    expect(nav.stats().tiles).toBe(tilesBeforeStale);
+    expect(nav.pending()).toBeGreaterThan(0);
+
+    // Release the current-revision results.
+    second.flushTiles();
+    await yieldMicrotasks();
+    expect(nav.pending()).toBe(0);
+    expect(nav.stats().inFlight).toBe(0);
+    const published = nav.tileAt(24.25, 24.25);
+    expect(published).toBeDefined();
+    expect(sameTileBytes(published!, newRef11)).toBe(true);
+    expect(sameTileBytes(published!, oldRef11)).toBe(false);
+  } finally {
+    nav?.dispose();
+  }
+});
+
+test('stale worker responses never publish', async () => {
+  const zone = flatZone('LifeStaleResponse', 64, 64);
+  addSolid(zone, 'wall-old', 22, 3, 22, 4, 3, 4); // tile (1,1)
+  const oldScene = sceneOf(zone);
+  const source = { zone, scene: oldScene };
+  const oldRef = buildNavTile({ zone, scene: oldScene }, 1, 1);
+  const fake = new FakeWorker({ autoAck: false, autoTiles: false });
+  let nav: Nav | undefined;
+  try {
+    nav = createNav(source, {
+      generation: 'worker',
+      maxExpansions: 12000,
+      maxTilesPerQuery: 64,
+      maxBuildMsPerQuery: 0,
+      workerFactory: () => asWorker(fake),
+    });
+    nav.requestTilesAround(24.25, 24.25, 0.5, 1); // tile (1,1) only
+    expect(nav.pending()).toBe(1);
+    nav.tick(8);
+    expect(fake.tilePosts.length).toBe(1);
+    expect(fake.tilePosts[0]).toEqual({ tx: 1, tz: 1, revision: 0 });
+    fake.deliver({
+      type: 'snapshot-ack',
+      revision: 0,
+      triangles: 0,
+      faces: 0,
+      buildMs: 0,
+      bvhBuildMs: 0,
+    });
+    expect(nav.stats().inFlight).toBe(1);
+
+    // Geometry changes while the rev-0 request is outstanding.
+    zone.entities = zone.entities.filter((e) => e.name !== 'wall-old');
+    addSolid(zone, 'wall-new', 20, 4, 20, 10, 4, 10); // x 15..25, z 15..25
+    const newScene = sceneOf(zone);
+    source.scene = newScene;
+    const newRef = buildNavTile({ zone, scene: newScene }, 1, 1);
+    expect(sameTileBytes(oldRef, newRef)).toBe(false);
+    nav.invalidateGeometry({ minX: 15, minZ: 15, maxX: 25, maxZ: 25 });
+    expect(nav.revision).toBe(1);
+    expect(nav.stats().tiles).toBe(0);
+
+    // Stale rev-0 result carrying old-geometry bytes must not publish.
+    fake.deliver(tileResponseFrom(oldRef, 0));
+    expect(nav.stats().tiles).toBe(0);
+    expect(nav.tileAt(24.25, 24.25)).toBeUndefined();
+    expect(nav.pending()).toBe(1);
+
+    // Current revision: tick posts the rev-1 snapshot + re-dispatches; the fake
+    // computes the fresh result against the new snapshot.
+    fake.autoTiles = true;
+    nav.tick(8);
+    expect(nav.stats().inFlight).toBe(1);
+    await yieldMicrotasks();
+    expect(nav.pending()).toBe(0);
+    expect(nav.stats().inFlight).toBe(0);
+    expect(nav.stats().tiles).toBe(1);
+    const published = nav.tileAt(24.25, 24.25);
+    expect(published).toBeDefined();
+    expect(sameTileBytes(published!, newRef)).toBe(true);
+    expect(sameTileBytes(published!, oldRef)).toBe(false);
+    expect(fake.tilePosts.length).toBe(2);
+    expect(fake.tilePosts[1].revision).toBe(1);
+  } finally {
+    nav?.dispose();
+  }
+});
+
+test('disposal during in-flight generation terminates cleanly', async () => {
+  const zone = flatZone('LifeDispose', 64, 64);
+  const scene = sceneOf(zone);
+  const source = { zone, scene };
+  const fake = new FakeWorker({ autoAck: true, autoTiles: true, holdTiles: true });
+  let nav: Nav | undefined;
+  try {
+    nav = createNav(source, {
+      generation: 'worker',
+      maxExpansions: 12000,
+      maxTilesPerQuery: 64,
+      maxBuildMsPerQuery: 0,
+      workerFactory: () => asWorker(fake),
+    });
+    const from = { x: 24.25, y: 0, z: 24.25 };
+    const to = { x: 40.25, y: 0, z: 40.25 };
+    expect(nav.findPath(from, to, 'human').status).toBe('budget');
+    nav.tick(8);
+    await yieldMicrotasks(); // snapshot ack delivered; tile responses held in flight
+    expect(fake.tilePosts.length).toBeGreaterThan(0);
+    expect(nav.stats().inFlight).toBeGreaterThan(0);
+    expect(nav.pending()).toBeGreaterThan(0);
+    expect(fake.heldResponses.length).toBeGreaterThan(0);
+    const tilesBefore = nav.stats().tiles;
+    expect(tilesBefore).toBe(0);
+
+    nav.dispose();
+    expect(fake.terminateCount).toBe(1);
+    expect(fake.terminated).toBe(true);
+    expect(nav.pending()).toBe(0);
+    expect(nav.stats().inFlight).toBe(0);
+    expect(nav.stats().tiles).toBe(tilesBefore);
+
+    // Late deliveries after dispose publish nothing and do not requeue.
+    const held = [...fake.heldResponses];
+    for (const msg of held) fake.deliver(msg);
+    fake.deliver({
+      type: 'snapshot-ack',
+      revision: 0,
+      triangles: 0,
+      faces: 0,
+      buildMs: 0,
+      bvhBuildMs: 0,
+    });
+    fake.deliver({ type: 'error', kind: 'tile', tx: 0, tz: 0, revision: 0, message: 'late' });
+    expect(nav.stats().tiles).toBe(tilesBefore);
+    expect(nav.tileAt(24.25, 24.25)).toBeUndefined();
+    expect(nav.pending()).toBe(0);
+    expect(nav.stats().inFlight).toBe(0);
+
+    // Second dispose is safe and does not terminate again.
+    expect(() => nav!.dispose()).not.toThrow();
+    expect(fake.terminateCount).toBe(1);
+    expect(nav.pending()).toBe(0);
+  } finally {
+    nav?.dispose();
+  }
+});

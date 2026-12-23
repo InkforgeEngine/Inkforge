@@ -20,6 +20,7 @@ Server/build/
   runtime/
     glue.wasm         Wasmoon WebAssembly runtime
     scene.lua         Engine Lua bootstrap script
+    nav-worker.js     Bundled navigation tile-generation worker (loaded via INK_RUNTIME_DIR)
     lua/              Bundled Lua stdlib (engine/*, lib/*, core/*)
 
   worlds/
@@ -62,11 +63,11 @@ On Linux:
 4. Open the other desktop client with a different account. Press **E** beside the west signal to verify replicated state. Use **Esc → Online → Travel** to visit **mill** and **harbor** to travel between zones and server processes.
 5. Press **Ctrl+C** in the gateway terminal to shut down cleanly.
 
-| Listener | Role |
-| --- | --- |
+| Listener         | Role                                                                                                                              |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `127.0.0.1:7310` | Gateway HTTP API (`/register`, `/login`, `/me`, `/enter`, `/access`, `/worlds`, `/libraries`, `/health`) and `/control` WebSocket |
-| `127.0.0.1:7311` | West game server (`amberwind`, `mill`) |
-| `127.0.0.1:7312` | East game server (`harbor`) |
+| `127.0.0.1:7311` | West game server (`amberwind`, `mill`)                                                                                            |
+| `127.0.0.1:7312` | East game server (`harbor`)                                                                                                       |
 
 `GET /health` returns `{ realm, zones, version }`. HTTP `200` means all configured zones are online; HTTP `503` means at least one zone is unavailable (ready zones keep serving players).
 
@@ -132,7 +133,7 @@ gateway:
   nodeStartTimeoutMs: 45000
   nodeHeartbeatTimeoutMs: 10000
   shutdownTimeoutMs: 5000
-  corsOrigin: "*"
+  corsOrigin: '*'
 server:
   maxClients: 1024
   saveIntervalMs: 5000
@@ -147,45 +148,45 @@ logging:
 
 ### `paths`
 
-| Key | Type | Default | Description |
-| --- | --- | --- | --- |
-| `version` | integer | `1` | Schema version (must be `1`) |
-| `paths.realm` | string | `"realm.json"` | Path to the gateway's realm configuration file |
-| `paths.runtime` | string | `"runtime"` | Directory holding `glue.wasm` and `scene.lua` |
-| `paths.worlds` | string | `"worlds"` | Base directory for relative `zone.file` paths |
-| `paths.assets` | string | `"assets"` | Base directory for asset auto-discovery and relative `zone.packs` |
-| `paths.data` | string | `"data"` | Base directory for `accounts.sqlite` and `<world-id>/properties.sqlite` |
+| Key             | Type    | Default        | Description                                                             |
+| --------------- | ------- | -------------- | ----------------------------------------------------------------------- |
+| `version`       | integer | `1`            | Schema version (must be `1`)                                            |
+| `paths.realm`   | string  | `"realm.json"` | Path to the gateway's realm configuration file                          |
+| `paths.runtime` | string  | `"runtime"`    | Directory holding `glue.wasm` and `scene.lua`                           |
+| `paths.worlds`  | string  | `"worlds"`     | Base directory for relative `zone.file` paths                           |
+| `paths.assets`  | string  | `"assets"`     | Base directory for asset auto-discovery and relative `zone.packs`       |
+| `paths.data`    | string  | `"data"`       | Base directory for `accounts.sqlite` and `<world-id>/properties.sqlite` |
 
 ### `gateway`
 
-| Key | Range / Values | Default | Description |
-| --- | --- | --- | --- |
-| `sessionTTLSeconds` | `60..2592000` | `3600` | Bearer session lifetime after login or registration |
-| `ticketTTLSeconds` | `5..120` | `15` | Single-use server admission ticket lifetime |
-| `authRateLimitPerMinute` | `1..10000` | `30` | Max `/register` and `/login` requests per IP per minute |
-| `maxConcurrentHashes` | `1..64` | `4` | Max concurrent Argon2id password hashes |
-| `nodeStartTimeoutMs` | `5000..300000` | `45000` | Time allowed for a managed child server to report ready before restart |
-| `nodeHeartbeatTimeoutMs` | `3000..120000` | `10000` | Elapsed time without a node heartbeat before dropping the node |
-| `shutdownTimeoutMs` | `1000..60000` | `5000` | Grace period waiting for child servers to exit on shutdown |
-| `corsOrigin` | `"*"`, `""`, or `http(s)://origin` | `"*"` | Value for `Access-Control-Allow-Origin` (`""` omits header) |
+| Key                      | Range / Values                     | Default | Description                                                            |
+| ------------------------ | ---------------------------------- | ------- | ---------------------------------------------------------------------- |
+| `sessionTTLSeconds`      | `60..2592000`                      | `3600`  | Bearer session lifetime after login or registration                    |
+| `ticketTTLSeconds`       | `5..120`                           | `15`    | Single-use server admission ticket lifetime                            |
+| `authRateLimitPerMinute` | `1..10000`                         | `30`    | Max `/register` and `/login` requests per IP per minute                |
+| `maxConcurrentHashes`    | `1..64`                            | `4`     | Max concurrent Argon2id password hashes                                |
+| `nodeStartTimeoutMs`     | `5000..300000`                     | `45000` | Time allowed for a managed child server to report ready before restart |
+| `nodeHeartbeatTimeoutMs` | `3000..120000`                     | `10000` | Elapsed time without a node heartbeat before dropping the node         |
+| `shutdownTimeoutMs`      | `1000..60000`                      | `5000`  | Grace period waiting for child servers to exit on shutdown             |
+| `corsOrigin`             | `"*"`, `""`, or `http(s)://origin` | `"*"`   | Value for `Access-Control-Allow-Origin` (`""` omits header)            |
 
 ### `server`
 
-| Key | Range / Values | Default | Description |
-| --- | --- | --- | --- |
-| `maxClients` | `1..16384` | `1024` | Max simultaneous WebSocket connections per game server process |
-| `saveIntervalMs` | `1000..300000` | `5000` | Interval between periodic character state saves to the gateway |
-| `joinTimeoutMs` | `5000..600000` | `120000` | Max time allowed for a claimed player to finish downloading and send `Ready` |
-| `visibilityRadius` | `16..1024` | `120` | Spatial radius (world units) for remote player replication |
-| `luaTimeoutMs` | `10..5000` | `100` | Per-call Wasmoon execution timeout for server Lua scripts |
-| `backpressureLimitBytes` | `65536..67108864` | `2097152` | Per-socket WebSocket send backpressure cap before disconnecting |
-| `autoloadAssets` | boolean | `true` | Automatically discover all `.zip` and loose packs in `paths.assets` |
+| Key                      | Range / Values    | Default   | Description                                                                  |
+| ------------------------ | ----------------- | --------- | ---------------------------------------------------------------------------- |
+| `maxClients`             | `1..16384`        | `1024`    | Max simultaneous WebSocket connections per game server process               |
+| `saveIntervalMs`         | `1000..300000`    | `5000`    | Interval between periodic character state saves to the gateway               |
+| `joinTimeoutMs`          | `5000..600000`    | `120000`  | Max time allowed for a claimed player to finish downloading and send `Ready` |
+| `visibilityRadius`       | `16..1024`        | `120`     | Spatial radius (world units) for remote player replication                   |
+| `luaTimeoutMs`           | `10..5000`        | `100`     | Per-call Wasmoon execution timeout for server Lua scripts                    |
+| `backpressureLimitBytes` | `65536..67108864` | `2097152` | Per-socket WebSocket send backpressure cap before disconnecting              |
+| `autoloadAssets`         | boolean           | `true`    | Automatically discover all `.zip` and loose packs in `paths.assets`          |
 
 ### `logging`
 
-| Key | Values | Default | Description |
-| --- | --- | --- | --- |
-| `level` | `debug`, `info`, `warn`, `error` | `info` | Minimum log verbosity emitted by gateway and game servers |
+| Key     | Values                           | Default | Description                                               |
+| ------- | -------------------------------- | ------- | --------------------------------------------------------- |
+| `level` | `debug`, `info`, `warn`, `error` | `info`  | Minimum log verbosity emitted by gateway and game servers |
 
 ## `realm.json` and `node.json` reference
 
@@ -222,38 +223,38 @@ logging:
 
 ### Realm fields
 
-| Field | Description |
-| --- | --- |
-| `realm` | Persistent realm identifier used to scope roles, permissions, audit entries, and characters |
-| `host` | Gateway bind address (e.g., `127.0.0.1`, LAN IP, or `0.0.0.0`) |
-| `port` | Gateway listening TCP port |
-| `database` | SQLite database filename relative to `paths.data` (or absolute path, or `:memory:`) |
-| `start` | Zone ID where newly registered accounts spawn (must exist in `nodes[].zones`) |
-| `registration` | Allow `POST /register` to create new accounts (`true` / `false`) |
-| `nodes` | Array of game server node objects |
+| Field          | Description                                                                                 |
+| -------------- | ------------------------------------------------------------------------------------------- |
+| `realm`        | Persistent realm identifier used to scope roles, permissions, audit entries, and characters |
+| `host`         | Gateway bind address (e.g., `127.0.0.1`, LAN IP, or `0.0.0.0`)                              |
+| `port`         | Gateway listening TCP port                                                                  |
+| `database`     | SQLite database filename relative to `paths.data` (or absolute path, or `:memory:`)         |
+| `start`        | Zone ID where newly registered accounts spawn (must exist in `nodes[].zones`)               |
+| `registration` | Allow `POST /register` to create new accounts (`true` / `false`)                            |
+| `nodes`        | Array of game server node objects                                                           |
 
 ### Node fields
 
-| Field | Description |
-| --- | --- |
-| `id` | Unique node identifier (`[A-Za-z0-9_-]{1,64}`) |
-| `host` | Listening bind address for this game server |
-| `port` | Listening TCP port for this game server |
-| `endpoint` | Client-reachable HTTP(S) origin (WS/WSS URL is derived automatically from it) |
+| Field          | Description                                                                                                           |
+| -------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `id`           | Unique node identifier (`[A-Za-z0-9_-]{1,64}`)                                                                        |
+| `host`         | Listening bind address for this game server                                                                           |
+| `port`         | Listening TCP port for this game server                                                                               |
+| `endpoint`     | Client-reachable HTTP(S) origin (WS/WSS URL is derived automatically from it)                                         |
 | `remoteKeyEnv` | Optional env var name holding a shared secret (32–256 URL-safe chars). Omit for gateway-managed local child processes |
-| `zones` | Non-empty array of zone configs hosted by this node. Duplicate zone IDs fail startup |
+| `zones`        | Non-empty array of zone configs hosted by this node. Duplicate zone IDs fail startup                                  |
 
 ### Zone fields
 
-| Field | Description |
-| --- | --- |
-| `id` | Must match the internal zone ID stored inside `file` and `[a-zA-Z0-9_-]{1,64}` |
-| `file` | Authoritative `.inkforge` file path relative to `paths.worlds` (or absolute) |
-| `publicExits` | Transition keys players may trigger directly from the client **Online** menu |
-| `packs` | Optional explicit asset packs (`.zip` or folder paths relative to `paths.assets`) always exposed for this zone |
-| `dependencies` | Optional namespaced root resource IDs (`namespace:path`) resolved and imported into the zone |
-| `channels` | Map of channel name → allowed event names clients may send to the server |
-| `space` | Optional player-owned space config (`owner`, `collaborators`, `bounds`, `limits`, `prefabs`, `allowTerrain`, `allowScripts`) using the same remote authoring & maintenance lifecycle with restricted Lua |
+| Field          | Description                                                                                                                                                                                              |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`           | Must match the internal zone ID stored inside `file` and `[a-zA-Z0-9_-]{1,64}`                                                                                                                           |
+| `file`         | Authoritative `.inkforge` file path relative to `paths.worlds` (or absolute)                                                                                                                             |
+| `publicExits`  | Transition keys players may trigger directly from the client **Online** menu                                                                                                                             |
+| `packs`        | Optional explicit asset packs (`.zip` or folder paths relative to `paths.assets`) always exposed for this zone                                                                                           |
+| `dependencies` | Optional namespaced root resource IDs (`namespace:path`) resolved and imported into the zone                                                                                                             |
+| `channels`     | Map of channel name → allowed event names clients may send to the server                                                                                                                                 |
+| `space`        | Optional player-owned space config (`owner`, `collaborators`, `bounds`, `limits`, `prefabs`, `allowTerrain`, `allowScripts`) using the same remote authoring & maintenance lifecycle with restricted Lua |
 
 ## Remote world authoring & maintenance lifecycle
 
@@ -277,30 +278,30 @@ Each world has its own independent lifecycle state persisted in the gateway's `w
 
 ### Gateway & game server endpoints
 
-| Endpoint | Method | Purpose |
-| --- | --- | --- |
-| `/worlds` | `GET` | List worlds visible to the authenticated account with state, revision, counts, permissions, and space info |
-| `/worlds/:id/author` | `POST` | Issue a single-use authoring ticket for the hosting game server |
-| `/worlds/:id/maintenance` | `POST` | `{ op: "schedule", delaySeconds, reason }` / `{ op: "cancel" }` / `{ op: "enter", reason }` / `{ op: "online" }` / `{ op: "restart" }` (returns HTTP `422` with `diagnostics` on failed activation) |
-| `/author` | `WS` | Delta-based collaborative authoring (`apply`, `save`, `revert`) |
-| `/author/zone` | `GET` | Download authoritative `.inkforge` bytes (verified with `X-Inkforge-Hash`, cached in Studio's `DownloadCache`) |
-| `/author/resource?sha256=...` | `HEAD`/`GET`/`PUT` | Content-addressed binary asset and terrain blob storage (`data/<world-id>/blobs/`) |
+| Endpoint                      | Method             | Purpose                                                                                                                                                                                             |
+| ----------------------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/worlds`                     | `GET`              | List worlds visible to the authenticated account with state, revision, counts, permissions, and space info                                                                                          |
+| `/worlds/:id/author`          | `POST`             | Issue a single-use authoring ticket for the hosting game server                                                                                                                                     |
+| `/worlds/:id/maintenance`     | `POST`             | `{ op: "schedule", delaySeconds, reason }` / `{ op: "cancel" }` / `{ op: "enter", reason }` / `{ op: "online" }` / `{ op: "restart" }` (returns HTTP `422` with `diagnostics` on failed activation) |
+| `/author`                     | `WS`               | Delta-based collaborative authoring (`apply`, `save`, `revert`)                                                                                                                                     |
+| `/author/zone`                | `GET`              | Download authoritative `.inkforge` bytes (verified with `X-Inkforge-Hash`, cached in Studio's `DownloadCache`)                                                                                      |
+| `/author/resource?sha256=...` | `HEAD`/`GET`/`PUT` | Content-addressed binary asset and terrain blob storage (`data/<world-id>/blobs/`)                                                                                                                  |
 
 ### World-scoped permissions
 
 The `admin` role includes `world.*`. Grant narrower access per world (`world.<zoneId>.<action>`) or globally (`world.<action>`):
 
-| Permission | Grants |
-| --- | --- |
-| `world.list` | See worlds in the Remote Worlds browser |
-| `world.<id>.read` | Open world content in Studio |
-| `world.<id>.maintenance` | Schedule, cancel, or immediately enter maintenance |
-| `world.<id>.edit` | Edit entities, hierarchy, terrain, prefabs, and zone fields |
-| `world.<id>.resources` | Upload models, materials, textures, and blobs |
-| `world.<id>.scripts` | Edit client/restricted Lua scripts |
-| `world.<id>.scripts.server` | Author trusted `audience: "server"` Lua scripts |
-| `world.<id>.save` | Persist authored changes to `worlds/<file>` without ending maintenance |
-| `world.<id>.publish` | Validate and bring a saved world back online |
+| Permission                  | Grants                                                                 |
+| --------------------------- | ---------------------------------------------------------------------- |
+| `world.list`                | See worlds in the Remote Worlds browser                                |
+| `world.<id>.read`           | Open world content in Studio                                           |
+| `world.<id>.maintenance`    | Schedule, cancel, or immediately enter maintenance                     |
+| `world.<id>.edit`           | Edit entities, hierarchy, terrain, prefabs, and zone fields            |
+| `world.<id>.resources`      | Upload models, materials, textures, and blobs                          |
+| `world.<id>.scripts`        | Edit client/restricted Lua scripts                                     |
+| `world.<id>.scripts.server` | Author trusted `audience: "server"` Lua scripts                        |
+| `world.<id>.save`           | Persist authored changes to `worlds/<file>` without ending maintenance |
+| `world.<id>.publish`        | Validate and bring a saved world back online                           |
 
 ### Player-owned spaces
 
@@ -343,7 +344,7 @@ To set up a completely independent realm without relying on the sample deploymen
    version: 1
    paths:
      realm: realm.json
-     runtime: C:\Inkforge\Server\build\runtime   # or copy runtime/ into MyWorld/runtime/
+     runtime: C:\Inkforge\Server\build\runtime # or copy runtime/ into MyWorld/runtime/
      worlds: worlds
      assets: assets
      data: data
@@ -407,22 +408,22 @@ Inside `assets/`, you may place any mix of:
 
 ```yaml
 id: workshop:beacons
-revision: "1"
+revision: '1'
 requires:
-  - { id: engine:foundation, revision: "1" }
+  - { id: engine:foundation, revision: '1' }
 resources:
   - id: workshop:scripts/pulse
-    revision: "1"
+    revision: '1'
     kind: script
     file: pulse.lua
     dependencies: []
   - id: workshop:prefabs/beacon
-    revision: "1"
+    revision: '1'
     kind: prefab
     file: beacon.yaml
     dependencies:
-      - { id: engine:models/marker, revision: "1" }
-      - { id: workshop:scripts/pulse, revision: "1" }
+      - { id: engine:models/marker, revision: '1' }
+      - { id: workshop:scripts/pulse, revision: '1' }
 ```
 
 ### Discovery and selective exposure
@@ -487,11 +488,11 @@ A running gateway polls `access_versions` every second and pushes permission cha
 - Existing accounts automatically belong to `player`.
 - Resolution applies `player` → assigned roles (in assignment order) → per-account overrides. **Last matching layer wins**, including explicit `false`. Within one layer: exact key → longest wildcard prefix (`vale.housing.*`) → `*`. Missing permissions default to deny.
 
-| Default role | Permissions |
-| --- | --- |
-| `player` | `account.login`, `account.read`, `server.connect`, `server.move`, `server.interact`, `server.channels`, `server.travel` |
-| `gm` | `gm.inspect`, `gm.kick` |
-| `admin` | `account.*`, `server.*`, `gm.*`, `admin.*`, `world.*` (includes `admin.roles.read`, `admin.access.manage`, `admin.protected`) |
+| Default role | Permissions                                                                                                                   |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `player`     | `account.login`, `account.read`, `server.connect`, `server.move`, `server.interact`, `server.channels`, `server.travel`       |
+| `gm`         | `gm.inspect`, `gm.kick`                                                                                                       |
+| `admin`      | `account.*`, `server.*`, `gm.*`, `admin.*`, `world.*` (includes `admin.roles.read`, `admin.access.manage`, `admin.protected`) |
 
 ### Custom permissions via `access apply`
 
@@ -514,10 +515,10 @@ In-game management: open **Esc → Online → Account** for your effective permi
 
 ## Persistence, backup, restoration, and relocation
 
-| Data | Location | Scope |
-| --- | --- | --- |
-| Accounts, password hashes (Argon2id), characters (zone, position, yaw), roles, memberships, overrides, audit log | `data/accounts.sqlite` (configurable via `realm.json`'s `database`) | Realm-wide |
-| Declared Lua `ServerProperties` (keyed by stable world ID, entity, script slot and property name) | `data/<world-id>/properties.sqlite` | World-scoped |
+| Data                                                                                                             | Location                                                            | Scope        |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ------------ |
+| Accounts, password hashes (Argon2id), characters (zone, position, yaw), roles, memberships, overrides, audit log | `data/accounts.sqlite` (configurable via `realm.json`'s `database`) | Realm-wide   |
+| Declared Lua `ServerProperties` (keyed by stable world ID, entity, script slot and property name)                | `data/<world-id>/properties.sqlite`                                 | World-scoped |
 
 ### Backup
 
@@ -571,17 +572,17 @@ Net.Expose({
 
 Authenticated accounts with any `admin.*` or `gm.*` permission can open the maximised **Realm Administration** modal from the pause menu (`Esc → Realm Administration`) or **Online → Admin** — both while in-game and outside gameplay.
 
-| Tab | Capabilities |
-|---|---|
-| **Overview** | Live KPI summary, node health, recent audit log, quick realm-wide announcement |
-| **Accounts** | Searchable, sortable, paginated table; create/edit accounts, notes, disable/enable, role assignments, permission overrides, password resets, temporary/permanent bans, session revocation, offline character moves, deletion |
-| **Players** | Realm-wide live players across all nodes with vitals, position, and session duration; kick, ban, authoritative kill (fires `game.vitals.died` via Vitals), private message (chat whisper), goto, summon, and cross-node teleport |
-| **Roles & Permissions** | Create/edit/delete roles, wildcard and exact Allow/Deny rules, live updates, effective-permission account inspector |
-| **Gateway** | Runtime metrics, live settings (registration, log level, TTLs, rate limits, timeouts), realm broadcasts, graceful shutdown |
-| **Servers** | RCON node table (managed vs remote), runtime metrics, start/stop/restart for gateway-managed nodes, remote shutdown request, live node settings, node announcements, add/edit/remove configured nodes |
-| **Worlds & Dimensions** | Unified table of zones, dimensions, and pocket dimensions (including unloaded instances); maintenance lifecycle, open in Studio, unload idle pockets, manage pocket templates |
-| **Console & Logs** | Selectable Gateway or node target, live `WS /admin/stream` log feed, severity/search filter, pause/resume, copy & export `.log`, command input with history and built-in + Lua `Admin.RegisterCommand` execution |
-| **Audit** | Searchable, filterable, paginated history of administrative actions (no passwords, hashes, or session tokens stored) |
+| Tab                     | Capabilities                                                                                                                                                                                                                     |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Overview**            | Live KPI summary, node health, recent audit log, quick realm-wide announcement                                                                                                                                                   |
+| **Accounts**            | Searchable, sortable, paginated table; create/edit accounts, notes, disable/enable, role assignments, permission overrides, password resets, temporary/permanent bans, session revocation, offline character moves, deletion     |
+| **Players**             | Realm-wide live players across all nodes with vitals, position, and session duration; kick, ban, authoritative kill (fires `game.vitals.died` via Vitals), private message (chat whisper), goto, summon, and cross-node teleport |
+| **Roles & Permissions** | Create/edit/delete roles, wildcard and exact Allow/Deny rules, live updates, effective-permission account inspector                                                                                                              |
+| **Gateway**             | Runtime metrics, live settings (registration, log level, TTLs, rate limits, timeouts), realm broadcasts, graceful shutdown                                                                                                       |
+| **Servers**             | RCON node table (managed vs remote), runtime metrics, start/stop/restart for gateway-managed nodes, remote shutdown request, live node settings, node announcements, add/edit/remove configured nodes                            |
+| **Worlds & Dimensions** | Unified table of zones, dimensions, and pocket dimensions (including unloaded instances); maintenance lifecycle, open in Studio, unload idle pockets, manage pocket templates                                                    |
+| **Console & Logs**      | Selectable Gateway or node target, live `WS /admin/stream` log feed, severity/search filter, pause/resume, copy & export `.log`, command input with history and built-in + Lua `Admin.RegisterCommand` execution                 |
+| **Audit**               | Searchable, filterable, paginated history of administrative actions (no passwords, hashes, or session tokens stored)                                                                                                             |
 
 ### Granular Admin & GM Permissions
 
