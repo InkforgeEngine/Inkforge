@@ -1,6 +1,4 @@
-import { clearSight, settle } from '../surfaces';
-import { Vector3 } from 'three';
-import { advance, detour } from '../movement';
+import { clearSight } from '../surfaces';
 import type { Entity, SceneData } from '../scene';
 import type { Zone } from '../world';
 import type { NavDirector, NavEvent } from '../navigation/director';
@@ -15,45 +13,62 @@ import type {
   AiAgentConfig,
   DialoguePoolDefinition,
   NpcDialogueSpokenEvent,
-  NpcTaskKind,
   NpcTraits,
   SavedNpcState,
   SituationDefinition,
   Stimulus,
-  UtilityActionCandidate,
   Vec3,
 } from './types';
-import { evaluateUtility } from './utilityScorer';
+import {
+  effectiveAiDefinitions,
+  type ActionDefinition,
+  type AiActionStep,
+  type AiDefinitions,
+  type AiFactProviderDefinition,
+} from './definitions';
 import { resolveEntityAffordances } from './affordances';
+import {
+  resolveAgentConfiguration,
+  type ResolvedAiAgentConfig,
+} from './agentConfig';
+import {
+  applyActionWeight,
+  scoreAction,
+  type ConsiderationContext,
+  type ScoreBreakdown,
+} from './evaluation';
+import {
+  candidateTargetAffordances,
+  generateCandidates,
+  luaCandidateFromPayload,
+  type ActionCandidate,
+  type CandidateBudget,
+  type CandidateTarget,
+} from './candidates';
+import { claimSharedDecisionBudget, sharedDecisionBudgetStats } from './scheduler';
 
 const PERCEPTION_INTERVAL_SEC = 0.5;
-const DEFAULT_SPEC: Required<
-  Pick<
-    AiAgentConfig,
-    | 'enabled'
-    | 'role'
-    | 'dialogueRole'
-    | 'sightRadius'
-    | 'hearingRadius'
-    | 'moveSpeed'
-    | 'movementProfile'
-    | 'decisionCooldown'
-    | 'softmaxTemperature'
-    | 'conspicuous'
-    | 'useBuiltInLocomotion'
-  >
-> = {
-  enabled: true,
-  role: 'scout',
-  dialogueRole: 'any',
-  sightRadius: 18,
-  hearingRadius: 28,
-  moveSpeed: 3.6,
-  movementProfile: 'human',
-  decisionCooldown: 1.6,
-  softmaxTemperature: 13,
-  conspicuous: false,
-  useBuiltInLocomotion: true,
+
+export interface AiRuntimeLimits {
+  maxCandidatesPerAgent: number;
+  maxTargetsPerAction: number;
+  maxFactProviderCalls: number;
+  maxConsiderationTermsPerDecision: number;
+  maxDecisionEvaluationsPerTick: number;
+  maxStepTransitionsPerTick: number;
+  maxConcurrentLuaCallbacks: number;
+  maxLuaStartsPerTick: number;
+}
+
+export const DEFAULT_AI_LIMITS: AiRuntimeLimits = {
+  maxCandidatesPerAgent: 64,
+  maxTargetsPerAction: 8,
+  maxFactProviderCalls: 8,
+  maxConsiderationTermsPerDecision: 512,
+  maxDecisionEvaluationsPerTick: 4,
+  maxStepTransitionsPerTick: 32,
+  maxConcurrentLuaCallbacks: 8,
+  maxLuaStartsPerTick: 4,
 };
 
 function classifyRelationshipTier(value: number): string {
@@ -68,21 +83,163 @@ function classifyRelationshipTier(value: number): string {
   return 'deep_bond';
 }
 
+function stableSeed(text: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function deterministicRng(seedText: string): () => number {
+  let state = stableSeed(seedText) || 1;
+  return () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return ((state >>> 0) % 1_000_000) / 1_000_000;
+  };
+}
+
+export interface AiRejectedCandidate {
+  actionId: string;
+  targetKey: string;
+  reason: string;
+  details?: string;
+}
+
+export interface AiEvaluatedCandidateDiagnostic {
+  actionId: string;
+  targetKey: string;
+  label: string;
+  score: number;
+  rawScore: number;
+  weight: number;
+  targetEntityId?: string;
+  targetPoint?: Vec3;
+  source: 'authored' | 'lua';
+  breakdown?: ScoreBreakdown;
+}
+
+export interface AiDecisionDiagnostic {
+  at: number;
+  outcome: 'selected' | 'kept-active' | 'no-eligible' | 'deferred' | 'interrupted' | 'error';
+  reason?: string;
+  selected?: AiEvaluatedCandidateDiagnostic;
+  candidates: AiEvaluatedCandidateDiagnostic[];
+  rejected: AiRejectedCandidate[];
+  targetsConsidered: number;
+  targetsTruncated: boolean;
+  luaFactCalls: number;
+  budgetExhausted: boolean;
+  actionsEvaluated: number;
+}
+
+export interface AiAgentDiagnostics {
+  enabled: boolean;
+  config?: ResolvedAiAgentConfig['config'];
+  availableActions?: string[];
+  lastDecision?: AiDecisionDiagnostic;
+  lastResult?: { at: number; outcome: string; reason?: string; actionId?: string; stepIndex?: number };
+  active?: {
+    executionId: number;
+    actionId: string;
+    stepIndex: number;
+    stepKind?: string;
+    targetKey: string;
+  };
+  counters: {
+    decisions: number;
+    deferredDecisions: number;
+    candidatesEvaluated: number;
+    luaFactCalls: number;
+    actionsStarted: number;
+    actionsCompleted: number;
+    actionsFailed: number;
+    actionsInterrupted: number;
+  };
+}
+
+export interface StepRuntimeState {
+  kind: AiActionStep['kind'];
+  token: string;
+  started: boolean;
+  completed: boolean;
+  failedReason?: string;
+  navExpected?: Vec3;
+  navRetryAt?: number;
+  waitUntil?: number;
+  luaSettled?: boolean;
+  luaOk?: boolean;
+  luaError?: string;
+  animationDone?: boolean;
+}
+
+export interface ActiveAction {
+  executionId: number;
+  actionId: string;
+  label: string;
+  score: number;
+  rawScore: number;
+  target: CandidateTarget;
+  definition: ActionDefinition;
+  source: 'authored' | 'lua';
+  startedAt: number;
+  deadlineAt?: number;
+  stepIndex: number;
+  stepStartedAt: number;
+  step?: StepRuntimeState;
+  animationTokens: string[];
+  nextInterruptCheckAt: number;
+}
+
 export interface NpcAgent {
   entityId: string;
-  spec: AiAgentConfig;
+  /** Effective resolved config; includes runtime defaults, never authored copies. */
+  spec: AiAgentConfig & ResolvedAiAgentConfig['config'];
+  resolved: ResolvedAiAgentConfig;
   traits: NpcTraits;
   hpRatio: number;
   mind: NpcMind;
   situations: SituationEvaluator;
   perceptionCooldown: number;
-  decisionCooldown: number;
+  decisionDueAt: number;
+  actionCooldowns: Map<string, number>;
   nearbyThreats: number;
   nearbyAllies: number;
-  currentAction?: UtilityActionCandidate;
-  actionTimer: number;
-  stuckTimer: number;
+  currentAction?: ActiveAction;
   lastPos?: Vec3;
+  diagnostics?: AiAgentDiagnostics;
+  lastOutcome?: { at: number; outcome: string; reason?: string };
+}
+
+export interface LuaStepInvocation {
+  token: string;
+  module: string;
+  export: string;
+  args: Record<string, string | number | boolean>;
+  agentId: string;
+  actionId: string;
+  stepIndex: number;
+  executionId: number;
+  targetEntityId?: string;
+  targetPoint?: Vec3;
+  timeoutSec?: number;
+}
+
+export interface LuaFactInvocation {
+  module: string;
+  export: string;
+  timeoutSec?: number;
+  context: {
+    agentId: string;
+    actionId: string;
+    targetEntityId?: string;
+    targetPoint?: Vec3;
+    distance: number;
+    key: string;
+  };
 }
 
 export interface AiHostCallbacks {
@@ -94,16 +251,57 @@ export interface AiHostCallbacks {
   maxSlope: number;
   onSituationEntered: (entityId: string, situation: SituationDefinition) => void;
   onNpcSpeak: (evt: NpcDialogueSpokenEvent) => void;
-  onCollectCandidates: (entityId: string, agent: NpcAgent) => UtilityActionCandidate[];
-  onDecision: (
-    entityId: string,
-    agent: NpcAgent,
-    action: UtilityActionCandidate,
-  ) => UtilityActionCandidate | null;
-  onInteract: (actorEntityId: string, targetEntityId: string) => void;
+  /** Lua OnAiCandidates payloads, migrated to action identity candidates. */
+  onCollectCandidates: (entityId: string, agent: NpcAgent) => unknown[];
+  /** Lua OnAiDecision hook; returns the selected candidate payload or null. */
+  onDecision: (entityId: string, agent: NpcAgent, candidate: ActionCandidate) => unknown;
+  /** Existing interaction dispatch; false or string means failure. */
+  onInteract: (actorEntityId: string, targetEntityId: string, interaction?: string) => boolean | string | void;
   getArchetypeAi?: (archetypeId: string) => AiAgentConfig | undefined;
-  /** Per-zone navigation director; absent on non-authoritative sides. */
   getNavDirector?: () => NavDirector | undefined;
+  playAnimation?: (
+    entityId: string,
+    clip: string,
+    opts: { durationSec?: number; loop?: boolean },
+    token: string,
+  ) => boolean;
+  stopAnimation?: (entityId: string, token: string) => void;
+  invokeLuaStep?: (call: LuaStepInvocation) => { status: 'pending' | 'done' | 'failed' | 'cancelled'; error?: string };
+  cancelLuaStep?: (token: string, reason?: string) => void;
+  evaluateLuaFact?: (call: LuaFactInvocation) => { ok: boolean; value?: unknown; error?: string };
+  limits?: Partial<AiRuntimeLimits>;
+}
+
+interface DecisionWork {
+  targetsConsidered: number;
+  targetsTruncated: boolean;
+  budgetExhausted: boolean;
+  actionsEvaluated: number;
+  candidatesEvaluated: number;
+  considerationTermsEvaluated: number;
+  luaFactCalls: number;
+  factCache: Map<string, unknown>;
+  rejected: AiRejectedCandidate[];
+}
+
+function makeDiagnostics(enabled: boolean): AiAgentDiagnostics {
+  return {
+    enabled,
+    counters: {
+      decisions: 0,
+      deferredDecisions: 0,
+      candidatesEvaluated: 0,
+      luaFactCalls: 0,
+      actionsStarted: 0,
+      actionsCompleted: 0,
+      actionsFailed: 0,
+      actionsInterrupted: 0,
+    },
+  };
+}
+
+function clonePoint(p: Vec3 | undefined): Vec3 | undefined {
+  return p ? { x: p.x, y: p.y, z: p.z } : undefined;
 }
 
 /** Authoritative NPC & AI simulation manager running over Inkforge's heightfield and spatial grid. */
@@ -114,21 +312,37 @@ export class AiSimulationManager {
   private situations = new Map<string, SituationDefinition>();
   private dialoguePools = new Map<string, DialoguePoolDefinition>();
   private simTime = 0;
+  private nextExecutionId = 1;
+  private schedulerCursor = 0;
+  private limits: AiRuntimeLimits;
+  private pendingLua = new Map<string, { agentId: string; executionId: number; stepIndex: number }>();
+  private luaStartsThisTick = 0;
+  private luaDispatchDepth = 0;
+  private stepTransitionsThisTick = 0;
 
   constructor(private readonly host: AiHostCallbacks) {
-    this.dialogueDirector.onDialogueSpoken = (evt) => {
-      this.host.onNpcSpeak(evt);
+    this.limits = { ...DEFAULT_AI_LIMITS, ...(host.limits ?? {}) };
+    this.dialogueDirector.onDialogueSpoken = (evt) => this.host.onNpcSpeak(evt);
+  }
+
+  setLimits(partial: Partial<AiRuntimeLimits>): void {
+    this.limits = { ...this.limits, ...partial };
+  }
+
+  getLimits(): AiRuntimeLimits {
+    return { ...this.limits };
+  }
+
+  getSchedulerStats(): {
+    limits: AiRuntimeLimits;
+    shared: { used: number; max: number; windowMs: number };
+    pendingLuaCallbacks: number;
+  } {
+    return {
+      limits: { ...this.limits },
+      shared: sharedDecisionBudgetStats(),
+      pendingLuaCallbacks: this.pendingLua.size,
     };
-    // Defensive early registration when the host already exposes a director.
-    // Integration (Simulation) wires `director.onNavEvent -> ai.handleNavEvent`.
-    const director = this.host.getNavDirector?.();
-    if (director) {
-      const previous = director.onNavEvent;
-      director.onNavEvent = (entityId, event) => {
-        previous?.(entityId, event);
-        this.handleNavEvent(entityId, event);
-      };
-    }
   }
 
   loadZoneDefinitions(zone: Zone): void {
@@ -176,78 +390,71 @@ export class AiSimulationManager {
     return entity.id;
   }
 
-  private resolveFactionTag(entity: Entity): string | undefined {
-    for (const tag of entity.tags ?? []) {
-      if (tag.toLowerCase().startsWith('faction:')) return tag;
-    }
-    return undefined;
+  resolveEntityAi(entity: Entity, override?: Partial<AiAgentConfig>): ResolvedAiAgentConfig | undefined {
+    const archetype = entity.npc ? this.host.getArchetypeAi?.(entity.npc) : undefined;
+    const resolved = resolveAgentConfiguration(entity, this.host.getZone(), archetype, override);
+    return resolved.config.enabled ? resolved : undefined;
   }
 
-  resolveEntityAi(entity: Entity): AiAgentConfig | undefined {
-    const archAi = entity.npc ? this.host.getArchetypeAi?.(entity.npc) : undefined;
-    if (entity.ai?.enabled === false) return undefined;
-    if (!entity.ai?.enabled && !archAi?.enabled) return undefined;
-    const traitBiases = {
-      ...(archAi?.traitBiases ?? {}),
-      ...(entity.ai?.traitBiases ?? {}),
-    };
-    return {
-      ...DEFAULT_SPEC,
-      ...(archAi ?? {}),
-      ...(entity.ai ?? {}),
-      ...(Object.keys(traitBiases).length ? { traitBiases } : {}),
-      enabled: true,
-    };
-  }
-
-  enableAgent(entity: Entity, spec?: Partial<AiAgentConfig>, writeToEntity = true): NpcAgent {
-    const archAi = entity.npc ? this.host.getArchetypeAi?.(entity.npc) : undefined;
-    const traitBiases = {
-      ...(archAi?.traitBiases ?? {}),
-      ...(entity.ai?.traitBiases ?? {}),
-      ...(spec?.traitBiases ?? {}),
-    };
-    const merged: AiAgentConfig = {
-      ...DEFAULT_SPEC,
-      ...(archAi ?? {}),
-      ...(entity.ai ?? {}),
-      ...(spec ?? {}),
-      ...(Object.keys(traitBiases).length ? { traitBiases } : {}),
-      enabled: true,
-    };
-    if (writeToEntity) entity.ai = merged;
-
-    const existing = this.agents.get(entity.id);
+  private agentFromEntity(
+    entity: Entity,
+    resolved: ResolvedAiAgentConfig,
+    existing?: NpcAgent,
+  ): NpcAgent {
     if (existing) {
-      existing.spec = merged;
+      existing.resolved = resolved;
+      existing.spec = resolved.config;
       return existing;
     }
-
+    const rng = deterministicRng(entity.id);
+    const traits = rollNpcTraits(resolved.config.traitBiases, rng, resolved.config.variation);
     const phase = NpcMind.phaseFromId(entity.id);
     const ev = new SituationEvaluator();
-    ev.onSituationEntered = (actorId, sit) => {
-      this.host.onSituationEntered(actorId, sit);
-    };
-    const agent: NpcAgent = {
+    ev.onSituationEntered = (actorId, sit) => this.host.onSituationEntered(actorId, sit);
+    // Establish presence/memory only; never mutate authored entity configuration.
+    return {
       entityId: entity.id,
-      spec: merged,
-      traits: rollNpcTraits(merged.traitBiases),
+      spec: resolved.config,
+      resolved,
+      traits,
       hpRatio: 1,
       mind: new NpcMind(),
       situations: ev,
       perceptionCooldown: phase,
-      decisionCooldown: phase + (merged.decisionCooldown ?? DEFAULT_SPEC.decisionCooldown) * 0.5,
+      decisionDueAt: this.simTime + phase + Math.min(0.5, resolved.config.decisionCooldown * 0.5),
+      actionCooldowns: new Map(),
       nearbyThreats: 0,
       nearbyAllies: 0,
-      actionTimer: 0,
-      stuckTimer: 0,
+      diagnostics: undefined,
     };
+  }
+
+  enableAgent(entity: Entity, spec?: Partial<AiAgentConfig>, writeToEntity = false): NpcAgent {
+    const resolved = resolveAgentConfiguration(
+      entity,
+      this.host.getZone(),
+      entity.npc ? this.host.getArchetypeAi?.(entity.npc) : undefined,
+      { ...(spec ?? {}), enabled: true },
+    );
+    if (writeToEntity) {
+      entity.ai = { ...(entity.ai ?? {}), ...(spec ?? {}), enabled: true };
+    }
+    const existing = this.agents.get(entity.id);
+    const agent = this.agentFromEntity(entity, resolved, existing);
+    if (existing && existing.currentAction) {
+      const binding = resolved.actionBindings.find((b) => b.action === existing.currentAction!.actionId);
+      if (!binding || (binding.weight ?? 1) <= 0) {
+        this.finishAction(existing, 'cancelled', 'behaviour-changed');
+      }
+    }
     this.agents.set(entity.id, agent);
     return agent;
   }
 
   disableAgent(entity: Entity): void {
     if (entity.ai) entity.ai.enabled = false;
+    const agent = this.agents.get(entity.id);
+    if (agent) this.finishAction(agent, 'cancelled', 'disabled');
     this.host.getNavDirector?.()?.cancel(entity.id, 'ai');
     this.agents.delete(entity.id);
   }
@@ -256,80 +463,78 @@ export class AiSimulationManager {
     return this.agents.get(entityId);
   }
 
-  /**
-   * Handle a navigation director event for an agent.
-   * Integration wires `director.onNavEvent -> ai.handleNavEvent`.
-   */
-  handleNavEvent(entityId: string, event: NavEvent): void {
-    // Only the AI's own intents drive AI bookkeeping: a Lua-issued intent may
-    // never complete/fail/alter an AI task (and vice versa).
-    if (event.owner !== 'ai') return;
+  setDiagnostics(entityId: string, enabled: boolean): void {
     const agent = this.agents.get(entityId);
     if (!agent) return;
-    // Built-in locomotion disabled: the AI does not react to navigation events.
-    if ((agent.spec.useBuiltInLocomotion ?? true) === false) return;
-    switch (event.kind) {
-      case 'arrived': {
-        if (agent.currentAction?.task === 'ApproachEntity') {
-          const targetEntityId = agent.currentAction.targetEntityId;
-          const scene = this.host.getScene();
-          if (targetEntityId && scene.nodes.has(targetEntityId)) {
-            const selfPos = scene.nodes.has(entityId)
-              ? scene.position(entityId)
-              : (agent.lastPos ?? { x: 0, y: 0, z: 0 });
-            this.host.onInteract(entityId, targetEntityId);
-            this.emitStimulus('entity_interacted', {
-              tags: ['interaction'],
-              worldPos: selfPos,
-              radius: 14,
-              intensity: 0.45,
-              actorId: entityId,
-              targetId: targetEntityId,
-              entityId: targetEntityId,
-            });
-          }
-        }
-        agent.currentAction = { task: 'Idle', label: 'Idle', score: 0, durationSec: 0.8 };
-        agent.actionTimer = 0.8;
-        agent.stuckTimer = 0;
-        break;
-      }
-      case 'failed': {
-        agent.mind.emotion.frustration = Math.min(1, agent.mind.emotion.frustration + 0.15);
-        agent.currentAction = { task: 'Idle', label: 'Idle', score: 0, durationSec: 0.8 };
-        agent.actionTimer = 0.8;
-        agent.stuckTimer = 0;
-        break;
-      }
-      case 'replanned': {
-        agent.mind.emotion.frustration = Math.min(1, agent.mind.emotion.frustration + 0.05);
-        break;
-      }
-      case 'cancelled':
-      default:
-        break;
+    if (enabled) {
+      if (!agent.diagnostics) agent.diagnostics = makeDiagnostics(true);
+      else agent.diagnostics.enabled = true;
+    } else if (agent.diagnostics) {
+      agent.diagnostics.enabled = false;
     }
+  }
+
+  private diagnosticsSnapshot(agent: NpcAgent): AiAgentDiagnostics | undefined {
+    if (!agent.diagnostics?.enabled) return undefined;
+    const snapshot = structuredClone(agent.diagnostics);
+    snapshot.config = structuredClone(agent.resolved.config);
+    snapshot.availableActions = agent.resolved.actionBindings.map((binding) => binding.action);
+    const active = agent.currentAction;
+    if (active) {
+      snapshot.active = {
+        executionId: active.executionId,
+        actionId: active.actionId,
+        stepIndex: active.stepIndex,
+        stepKind: active.definition.steps[active.stepIndex]?.kind,
+        targetKey: active.target.key,
+      };
+    } else {
+      delete snapshot.active;
+    }
+    return snapshot;
+  }
+
+  getDiagnostics(entityId?: string): AiAgentDiagnostics | Record<string, AiAgentDiagnostics> | undefined {
+    if (entityId) {
+      const agent = this.agents.get(entityId);
+      return agent ? this.diagnosticsSnapshot(agent) : undefined;
+    }
+    const all: Record<string, AiAgentDiagnostics> = {};
+    for (const [id, agent] of this.agents) {
+      const snapshot = this.diagnosticsSnapshot(agent);
+      if (snapshot) all[id] = snapshot;
+    }
+    return all;
   }
 
   syncEntities(): void {
     const scene = this.host.getScene();
-    const director = this.host.getNavDirector?.();
     for (const entity of scene.nodes.values()) {
+      const existing = this.agents.get(entity.id);
+      // Engine defaults disable AI; entities with neither config nor archetype cannot resolve active.
+      if (entity.ai === undefined && entity.npc === undefined) {
+        if (existing) {
+          this.finishAction(existing, 'cancelled', 'disabled');
+          this.host.getNavDirector?.()?.cancel(entity.id, 'ai');
+          this.agents.delete(entity.id);
+        }
+        continue;
+      }
       const resolved = this.resolveEntityAi(entity);
       if (resolved) {
-        this.enableAgent(entity, resolved, !!entity.ai?.enabled);
-      } else if (this.agents.has(entity.id)) {
-        // Still present in the scene but no longer AI-eligible: only the AI's
-        // own intent is cancelled (a Lua-issued intent stays intact).
-        director?.cancel(entity.id, 'ai');
+        const agent = this.agentFromEntity(entity, resolved, existing);
+        this.agents.set(entity.id, agent);
+      } else if (existing) {
+        this.finishAction(existing, 'cancelled', 'disabled');
+        this.host.getNavDirector?.()?.cancel(entity.id, 'ai');
         this.agents.delete(entity.id);
       }
     }
     for (const id of [...this.agents.keys()]) {
       if (!scene.nodes.has(id)) {
-        // Entity removed from the scene: its record is torn down, so cancel
-        // any intent owner (AI or Lua).
-        director?.cancel(id);
+        const existing = this.agents.get(id)!;
+        this.finishAction(existing, 'cancelled', 'entity-destroyed');
+        this.host.getNavDirector?.()?.cancel(id);
         this.agents.delete(id);
       }
     }
@@ -341,11 +546,8 @@ export class AiSimulationManager {
       const entity = scene.nodes.get(entityId);
       const resolved = entity ? this.resolveEntityAi(entity) : undefined;
       if (!entity || !resolved) continue;
-      const agent = this.enableAgent(
-        entity,
-        { ...resolved, ...state.spec, enabled: true },
-        !!entity.ai?.enabled,
-      );
+      const agent = this.enableAgent(entity, undefined, false);
+      // Current authoritative content config wins; only persistent mind/traits/hp restore.
       if (state.traits) agent.traits = { ...state.traits };
       if (typeof state.hpRatio === 'number' && Number.isFinite(state.hpRatio)) {
         agent.hpRatio = Math.min(1, Math.max(0, state.hpRatio));
@@ -387,6 +589,13 @@ export class AiSimulationManager {
     return true;
   }
 
+  private resolveFactionTag(entity: Entity): string | undefined {
+    for (const tag of entity.tags ?? []) {
+      if (tag.toLowerCase().startsWith('faction:')) return tag;
+    }
+    return undefined;
+  }
+
   private isStimulusRelevant(agent: NpcAgent, selfPos: Vec3, s: Stimulus): boolean {
     if (
       s.actorId?.toLowerCase() === agent.entityId.toLowerCase() ||
@@ -395,8 +604,8 @@ export class AiSimulationManager {
       return true;
     }
     if (!s.worldPos) return false;
-    const sight = agent.spec.sightRadius ?? DEFAULT_SPEC.sightRadius;
-    const hear = agent.spec.hearingRadius ?? DEFAULT_SPEC.hearingRadius;
+    const sight = agent.spec.sightRadius;
+    const hear = agent.spec.hearingRadius;
     const dx = selfPos.x - s.worldPos.x;
     const dy = selfPos.y - s.worldPos.y;
     const dz = selfPos.z - s.worldPos.z;
@@ -418,6 +627,7 @@ export class AiSimulationManager {
     const bag = new FactBag();
     const zone = this.host.getZone();
     bag.set('self.hpRatio', agent.hpRatio);
+    bag.set('self.health', agent.hpRatio);
     bag.set('self.stress', agent.mind.emotion.stress);
     bag.set('self.excitement', agent.mind.emotion.excitement);
     bag.set('self.frustration', agent.mind.emotion.frustration);
@@ -425,15 +635,23 @@ export class AiSimulationManager {
     bag.set('self.courage', agent.traits.courage);
     bag.set('self.curiosity', agent.traits.curiosity);
     bag.set('self.greed', agent.traits.greed);
+    bag.set('self.industrious', agent.traits.industrious);
     bag.set('self.patience', agent.traits.patience);
     bag.set('self.teamwork', agent.traits.teamwork);
-    bag.set('self.role', agent.spec.role ?? DEFAULT_SPEC.role);
+    bag.set('self.role', agent.spec.role);
+    bag.set('self.behaviour', agent.spec.behaviour ?? '');
+    bag.set('self.personality', agent.spec.personality ?? '');
     bag.set('self.socialId', this.resolveSocialId(self, agent));
     bag.set('social.nearbyThreats', agent.nearbyThreats);
     bag.set('social.nearbyAllies', agent.nearbyAllies);
+    bag.set('self.hasAffordances', Object.keys(resolveEntityAffordances(zone, self).values).length > 0);
 
-    for (const sitId of agent.mind.situations.keys()) bag.addTag(`situation:${sitId}`);
+    for (const sit of agent.mind.situations.keys()) {
+      bag.set(`situation.${sit}`, true);
+      bag.addTag(`situation:${sit}`);
+    }
     for (const tag of self.tags ?? []) bag.addTag(tag);
+    bag.addTag('self');
 
     const sample = zone.terrain.sample(selfPos.x, selfPos.z);
     const waterDepth = zone.terrain.depthAt(selfPos.x, selfPos.z, zone.environment.water);
@@ -445,16 +663,16 @@ export class AiSimulationManager {
     bag.set('world.biome', surfaceId);
     bag.set('world.waterDepth', waterDepth);
     bag.set('world.submerged', waterDepth > 0.25);
+    bag.set('position.x', selfPos.x);
+    bag.set('position.y', selfPos.y);
+    bag.set('position.z', selfPos.z);
 
     if (focusName) {
       bag.set('focus.name', focusName);
       bag.set('focus.distance', focusDistance);
     }
-    if (focusTags) {
-      for (const tag of focusTags) bag.addTag(tag);
-    }
+    if (focusTags) for (const tag of focusTags) bag.addTag(tag);
 
-    // Project world GameKeys
     for (const key of this.host.getGameKeys().list()) {
       bag.set(`world.key.${key.name}.state`, key.state);
       if (key.state !== 'consumed' && key.value !== undefined) {
@@ -463,12 +681,10 @@ export class AiSimulationManager {
       }
     }
 
-    // Project realm-scoped PlayerData for a focused player (never ambient perception)
     if (focusActorId && focusActorId.trim()) {
       const pd = this.host.getPlayerData();
       const socialId = this.resolveSocialId(self, agent);
       bag.set('focus.actorId', focusActorId);
-
       const rels = pd.get(focusActorId, 'relationships', 'realm');
       const relMap =
         rels && typeof rels === 'object' && !Array.isArray(rels)
@@ -479,13 +695,11 @@ export class AiSimulationManager {
       bag.set('social.relationship', relVal);
       bag.set('social.relationshipTier', tier);
       bag.addTag(`relationship_tier:${tier}`);
-
       const faction = this.resolveFactionTag(self);
       if (faction) {
         const fVal = typeof relMap[faction] === 'number' ? (relMap[faction] as number) : 0;
         bag.set('social.factionRelationship', fVal);
       }
-
       const lore = pd.get(focusActorId, 'lore_keys', 'realm');
       if (lore && typeof lore === 'object' && !Array.isArray(lore)) {
         for (const [k, v] of Object.entries(lore as Record<string, unknown>)) {
@@ -495,7 +709,6 @@ export class AiSimulationManager {
           }
         }
       }
-
       const events = pd.get(focusActorId, 'world_events', 'realm');
       if (events && typeof events === 'object' && !Array.isArray(events)) {
         for (const [k, v] of Object.entries(events as Record<string, unknown>)) {
@@ -506,63 +719,47 @@ export class AiSimulationManager {
         }
       }
     }
-
     return bag;
   }
 
   private perceive(agent: NpcAgent, self: Entity, selfPos: Vec3): void {
     const dt = Math.max(0, this.simTime - agent.mind.lastPerceptionAt);
     agent.mind.lastPerceptionAt = this.simTime;
-
     const scene = this.host.getScene();
-    const sight = agent.spec.sightRadius ?? DEFAULT_SPEC.sightRadius;
-    const hear = agent.spec.hearingRadius ?? DEFAULT_SPEC.hearingRadius;
+    const sight = agent.spec.sightRadius;
+    const hear = agent.spec.hearingRadius;
     const sightSq = sight * sight;
     const queryRadius = Math.max(sight, hear);
-
     let nearbyThreats = 0;
     let nearbyAllies = 0;
-
     for (const otherId of scene.spatial.near(selfPos.x, selfPos.z, queryRadius)) {
       if (otherId === self.id) continue;
       const other = scene.nodes.get(otherId);
       if (!other || !scene.enabled.has(otherId)) continue;
       const otherPos = scene.position(otherId);
-      const distSq =
-        (selfPos.x - otherPos.x) ** 2 + (selfPos.y - otherPos.y) ** 2 + (selfPos.z - otherPos.z) ** 2;
+      const distSq = (selfPos.x - otherPos.x) ** 2 + (selfPos.y - otherPos.y) ** 2 + (selfPos.z - otherPos.z) ** 2;
       if (distSq > sightSq) continue;
-
       const conspicuous = Boolean(other.ai?.conspicuous);
       if (!conspicuous && !this.hasLineOfSight(selfPos, otherPos)) continue;
-
       agent.mind.noteEntity(other.id, other.prefab, otherPos, true, this.simTime);
       const tags = (other.tags ?? []).map((t) => t.toLowerCase());
       const danger = resolveEntityAffordances(this.host.getZone(), other).values.danger ?? 0;
-      if (other.ai?.enabled || tags.includes('npc') || tags.includes('player')) {
+      if (this.resolveEntityAi(other) || tags.includes('npc') || tags.includes('player')) {
         agent.mind.noteAcquaintance(other.id, other.name, this.simTime);
         if (tags.includes('hostile') || danger >= 0.5) nearbyThreats++;
         else nearbyAllies++;
-      } else if (danger >= 0.6) {
-        nearbyThreats++;
-      }
+      } else if (danger >= 0.6) nearbyThreats++;
     }
-
-    // Also perceive connected players within sight
     for (const pl of this.host.getPlayers()) {
-      const distSq =
-        (selfPos.x - pl.position.x) ** 2 +
-        (selfPos.y - pl.position.y) ** 2 +
-        (selfPos.z - pl.position.z) ** 2;
+      const distSq = (selfPos.x - pl.position.x) ** 2 + (selfPos.y - pl.position.y) ** 2 + (selfPos.z - pl.position.z) ** 2;
       if (distSq > sightSq) continue;
       if (!this.hasLineOfSight(selfPos, pl.position)) continue;
       agent.mind.noteEntity(pl.actorId, 'player', pl.position, true, this.simTime);
       agent.mind.noteAcquaintance(pl.actorId, pl.actorId, this.simTime);
       nearbyAllies++;
     }
-
     agent.nearbyThreats = nearbyThreats;
     agent.nearbyAllies = nearbyAllies;
-
     const stimuli = this.stimulusBus.readSince(agent.mind.lastConsumedStimulusId);
     for (const s of stimuli) {
       if (s.id > agent.mind.lastConsumedStimulusId) agent.mind.lastConsumedStimulusId = s.id;
@@ -571,25 +768,16 @@ export class AiSimulationManager {
       if (s.kind.toLowerCase() !== 'situation_entered' && s.kind.toLowerCase() !== 'situation_ended') {
         const important =
           s.intensity >= 0.35 ||
-          s.tags.some((t) =>
-            ['threat', 'danger', 'reward', 'discovery', 'secret', 'loss'].includes(t.toLowerCase()),
-          );
+          s.tags.some((t) => ['threat', 'danger', 'reward', 'discovery', 'secret', 'loss'].includes(t.toLowerCase()));
         if (important) {
-          agent.mind.addMemory({
-            at: s.at,
-            kind: s.kind,
-            salience: s.intensity,
-            entityId: s.entityId,
-            position: s.worldPos,
-            tags: s.tags,
-          });
+          agent.mind.addMemory({ at: s.at, kind: s.kind, salience: s.intensity, entityId: s.entityId, position: s.worldPos, tags: s.tags });
         }
       }
     }
-
-    const facts = this.buildFactBag(agent, self, selfPos);
-    agent.decisionCooldown = agent.situations.evaluate(
-      this.situations,
+    const facts = this.factBagForCandidate(agent, self, selfPos, undefined);
+    const catalog = this.situationsForAgent(agent);
+    const remaining = agent.situations.evaluate(
+      catalog,
       agent.mind,
       facts,
       this.stimulusBus,
@@ -597,305 +785,1153 @@ export class AiSimulationManager {
       selfPos,
       this.simTime,
       dt,
-      agent.decisionCooldown,
+      Math.max(0, agent.decisionDueAt - this.simTime),
     );
-
+    agent.decisionDueAt = this.simTime + remaining;
     decayEmotion(agent.mind.emotion, computeEmotionBaseline(agent.hpRatio), dt);
     agent.mind.recordPeaks();
     agent.mind.prune();
   }
 
-  private routes = new WeakMap<NpcAgent, { until: number; path: Vec3[] }>();
-
-  private profileNameFor(agent: NpcAgent): string {
-    return agent.spec.movementProfile?.trim() || DEFAULT_SPEC.movementProfile;
+  private situationsForAgent(agent: NpcAgent): ReadonlyMap<string, SituationDefinition> {
+    const listed = agent.resolved.behaviourDefinition?.situations;
+    if (!listed) return this.situations;
+    const out = new Map<string, SituationDefinition>();
+    for (const id of listed) {
+      const def = this.situations.get(id.toLowerCase());
+      if (def) out.set(id.toLowerCase(), def);
+    }
+    return out;
   }
 
-  /** Submit the navigation intent for a newly adopted task (once per decision). */
-  private submitIntent(agent: NpcAgent, selfPos: Vec3, action: UtilityActionCandidate): void {
-    // Built-in locomotion disabled: the AI never submits, replaces or cancels
-    // any navigation intent (Lua/other intents stay untouched; stepLocomotion
-    // clears any stale AI-owned intent).
-    if ((agent.spec.useBuiltInLocomotion ?? true) === false) return;
-    const director = this.host.getNavDirector?.();
-    if (!director) return;
-    const entityId = agent.entityId;
-    const profileName = this.profileNameFor(agent);
-    switch (action.task) {
-      case 'Idle':
-        director.cancel(entityId, 'ai');
-        return;
-      case 'Wander': {
-        const radius = 8 + Math.random() * 8;
-        // Reachability-proven sample around the agent's current standing point.
-        const sampled = director.samplePointNear(selfPos.x, selfPos.z, radius, profileName, selfPos.y);
-        const fallback = action.targetCoord
-          ? director.groundPoint(action.targetCoord.x, action.targetCoord.z, action.targetCoord.y)
-          : undefined;
-        const dest = sampled ?? fallback;
-        if (dest)
-          director.moveToPoint(entityId, dest.x, dest.y, dest.z, {
-            stopDistance: 0.7,
-            profileName,
-            owner: 'ai',
-          });
+  private factBagForCandidate(
+    agent: NpcAgent,
+    self: Entity,
+    selfPos: Vec3,
+    candidate: ActionCandidate | undefined,
+    work?: DecisionWork,
+  ): FactBag {
+    const target = candidate?.target;
+    const focusEntity = target?.entityId ? this.host.getScene().nodes.get(target.entityId) : undefined;
+    const focusPos =
+      focusEntity && this.host.getScene().enabled.has(focusEntity.id)
+        ? this.host.getScene().position(focusEntity.id)
+        : target?.point;
+    const focusDistance = focusPos
+      ? Math.hypot(selfPos.x - focusPos.x, selfPos.y - focusPos.y, selfPos.z - focusPos.z)
+      : target?.distance ?? 0;
+    const bag = this.buildFactBag(
+      agent,
+      self,
+      selfPos,
+      focusEntity && focusEntity.id !== self.id ? focusEntity.id : undefined,
+      target?.name ?? focusEntity?.name,
+      focusDistance,
+      focusEntity?.tags,
+    );
+    const selfAffordances = resolveEntityAffordances(this.host.getZone(), self).values;
+    bag.set('self.hasAffordances', Object.keys(selfAffordances).length > 0);
+    for (const [channel, value] of Object.entries(selfAffordances)) bag.set(`self.affordance.${channel}`, value);
+    if (target) {
+      const targetAffordances = candidateTargetAffordances({
+        selfId: self.id,
+        selfPos,
+        selfAffordances,
+        zone: this.host.getZone(),
+        scene: this.host.getScene(),
+        mind: agent.mind,
+        traits: agent.traits,
+        emotion: agent.mind.emotion,
+        hpRatio: agent.hpRatio,
+        now: this.simTime,
+        rng: Math.random,
+        definitions: this.host.getZone().ai ?? {},
+        maxTargetsPerAction: this.limits.maxTargetsPerAction,
+        targetAffordances: (entity) => resolveEntityAffordances(this.host.getZone(), entity).values,
+      }, target);
+      bag.set('target.hasAffordances', Object.keys(targetAffordances).length > 0);
+      bag.set('target.distance', focusDistance);
+      bag.set('target.key', target.key);
+      if (target.entityId) bag.set('target.id', target.entityId);
+      if (target.name) bag.set('target.name', target.name);
+      bag.set('target.interactive', Boolean(focusEntity && (focusEntity.interactive || focusEntity.scripts.length || focusEntity.interactions?.length || focusEntity.npc)));
+      for (const [channel, value] of Object.entries(targetAffordances)) bag.set(`target.affordance.${channel}`, value);
+      if (target.memory) {
+        bag.set('memory.salience', target.memory.salience);
+        bag.set('memory.age', this.simTime - target.memory.at);
+        bag.set('memory.kind', target.memory.kind);
+        for (const tag of target.memory.tags) bag.addTag(tag);
+      }
+      if (target.source === 'lua') bag.set('target.fromLua', true);
+      if (focusEntity) {
+        for (const tag of focusEntity.tags ?? []) bag.addTag(`target:${tag.toLowerCase()}`);
+      }
+    }
+    const definitions = effectiveAiDefinitions(this.host.getZone().ai);
+    bag.setResolver((key) => this.resolveLuaFact(agent, self, selfPos, candidate, key, definitions, work));
+    return bag;
+  }
+
+  private resolveLuaFact(
+    agent: NpcAgent,
+    self: Entity,
+    selfPos: Vec3,
+    candidate: ActionCandidate | undefined,
+    rawKey: string,
+    definitions: AiDefinitions,
+    work?: DecisionWork,
+  ): unknown {
+    const key = rawKey.toLowerCase();
+    if (!key.startsWith('lua.')) return undefined;
+    const providerKey = key.slice(4);
+    const providerEntry = Object.entries(definitions.factProviders ?? {}).find(
+      ([id]) => id.toLowerCase() === providerKey,
+    );
+    if (!providerEntry) return undefined;
+    const [providerId, provider] = providerEntry as [string, AiFactProviderDefinition];
+    if (!work) return undefined;
+    const cacheKey = `${self.id}|${candidate?.actionId ?? 'active'}|${candidate?.target.key ?? 'self'}|${providerId.toLowerCase()}`;
+    if (work.factCache.has(cacheKey)) return work.factCache.get(cacheKey);
+    if (work.luaFactCalls >= this.limits.maxFactProviderCalls) {
+      work.budgetExhausted = true;
+      return undefined;
+    }
+    work.luaFactCalls++;
+    if (agent.diagnostics?.enabled) agent.diagnostics.counters.luaFactCalls++;
+    const result = this.host.evaluateLuaFact?.({
+      module: provider.module,
+      export: provider.export,
+      timeoutSec: provider.timeoutSec,
+      context: {
+        agentId: self.id,
+        actionId: candidate?.actionId ?? '',
+        targetEntityId: candidate?.target.entityId,
+        targetPoint: clonePoint(candidate?.target.point),
+        distance: candidate?.target.distance ?? 0,
+        key: rawKey,
+      },
+    });
+    let value: unknown;
+    if (result?.ok) {
+      if (typeof result.value === 'boolean' || typeof result.value === 'string') value = result.value;
+      else if (typeof result.value === 'number' && Number.isFinite(result.value)) value = result.value;
+    }
+    work.factCache.set(cacheKey, value);
+    return value;
+  }
+
+  private evaluateCandidate(
+    agent: NpcAgent,
+    self: Entity,
+    selfPos: Vec3,
+    candidate: ActionCandidate,
+    definitions: AiDefinitions,
+    work: DecisionWork,
+  ): { accepted: true; score: number; rawScore: number; breakdown?: ScoreBreakdown } | { accepted: false; reason: string } {
+    if (candidate.definition.target.kind === 'entity') {
+      const range = candidate.definition.target.range;
+      if (candidate.target.distance > range + 1e-6) {
+        return { accepted: false, reason: 'target-out-of-range' };
+      }
+    }
+    work.actionsEvaluated++;
+    const bag = this.factBagForCandidate(agent, self, selfPos, candidate, work);
+    if (work.budgetExhausted) return { accepted: false, reason: 'workload-budget' };
+    if (candidate.definition.eligibility && !bag.evaluate(candidate.definition.eligibility)) {
+      return { accepted: false, reason: 'eligibility' };
+    }
+    const termCount = candidate.definition.scoring.considerations.reduce((sum, use) => {
+      if ('ref' in use) {
+        const def = definitions.considerations?.[use.ref];
+        return sum + (def?.terms.length ?? 0);
+      }
+      return sum + use.terms.length;
+    }, 0);
+    if (work.considerationTermsEvaluated + termCount > this.limits.maxConsiderationTermsPerDecision) {
+      work.budgetExhausted = true;
+      return { accepted: false, reason: 'workload-budget' };
+    }
+    work.considerationTermsEvaluated += termCount;
+    const selfAffordances = resolveEntityAffordances(this.host.getZone(), self).values;
+    const targetAffordances = candidateTargetAffordances({
+      selfId: self.id,
+      selfPos,
+      selfAffordances,
+      zone: this.host.getZone(),
+      scene: this.host.getScene(),
+      mind: agent.mind,
+      traits: agent.traits,
+      emotion: agent.mind.emotion,
+      hpRatio: agent.hpRatio,
+      now: this.simTime,
+      rng: Math.random,
+      definitions: this.host.getZone().ai ?? {},
+      maxTargetsPerAction: this.limits.maxTargetsPerAction,
+      targetAffordances: (entity) => resolveEntityAffordances(this.host.getZone(), entity).values,
+    }, candidate.target);
+    const ctx: ConsiderationContext = {
+      traits: agent.traits,
+      emotion: agent.mind.emotion,
+      hpRatio: agent.hpRatio,
+      distance: candidate.target.distance,
+      targetAffordances,
+      memory: candidate.target.memory,
+      facts: bag,
+      now: this.simTime,
+    };
+    const scored = scoreAction(candidate.definition, ctx, definitions, {
+      breakdown: agent.diagnostics?.enabled ?? false,
+    });
+    for (const err of scored.errors) {
+      if (agent.diagnostics?.enabled) work.rejected.push({ actionId: candidate.actionId, targetKey: candidate.target.key, reason: 'scoring', details: err });
+    }
+    if (work.budgetExhausted) return { accepted: false, reason: 'workload-budget' };
+    const rawScore = candidate.luaScoreOverride !== undefined ? candidate.luaScoreOverride : scored.rawScore;
+    const score = applyActionWeight(rawScore, candidate.bindingWeight);
+    if (!Number.isFinite(score)) return { accepted: false, reason: 'invalid-score' };
+    if (scored.breakdown) {
+      scored.breakdown.weight = candidate.bindingWeight;
+      scored.breakdown.score = score;
+    }
+    return { accepted: true, score, rawScore, breakdown: scored.breakdown };
+  }
+
+  private candidateToDiagnostic(candidate: ActionCandidate, score: number, raw: number, breakdown?: ScoreBreakdown): AiEvaluatedCandidateDiagnostic {
+    return {
+      actionId: candidate.actionId,
+      targetKey: candidate.target.key,
+      label: candidate.label,
+      score,
+      rawScore: raw,
+      weight: candidate.bindingWeight,
+      targetEntityId: candidate.target.entityId,
+      targetPoint: clonePoint(candidate.target.point),
+      source: candidate.source,
+      breakdown,
+    };
+  }
+
+  private chooseCandidate(agent: NpcAgent, eligible: { candidate: ActionCandidate; score: number; rawScore: number; breakdown?: ScoreBreakdown }[]): ActionCandidate | undefined {
+    if (!eligible.length) return undefined;
+    const sorted = [...eligible].sort((a, b) =>
+      b.score - a.score ||
+      a.candidate.actionId.localeCompare(b.candidate.actionId) ||
+      a.candidate.target.key.localeCompare(b.candidate.target.key),
+    );
+    if (sorted.length === 1) return sorted[0].candidate;
+    if (Math.abs(sorted[0].score - sorted[sorted.length - 1].score) <= 1e-9) {
+      return sorted[0].candidate;
+    }
+    const top = sorted.slice(0, Math.min(4, sorted.length));
+    const max = top[0].score;
+    const temp = Math.max(0.01, agent.spec.softmaxTemperature);
+    const weights = top.map((item) => Math.exp(Math.min(60, (item.score - max) / temp)));
+    const total = weights.reduce((sum, value) => sum + value, 0);
+    let roll = Math.random() * total;
+    for (let i = 0; i < top.length; i++) {
+      roll -= weights[i];
+      if (roll <= 0) return top[i].candidate;
+    }
+    return top[0].candidate;
+  }
+
+  private buildDecisionDiagnostic(
+    agent: NpcAgent,
+    work: DecisionWork,
+    outcome: AiDecisionDiagnostic['outcome'],
+    reason?: string,
+    selected?: {
+      actionId: string;
+      label: string;
+      target: CandidateTarget;
+      source: 'authored' | 'lua';
+      bindingWeight?: number;
+      score?: number;
+      rawScore?: number;
+    },
+    evaluated?: { candidate: ActionCandidate; score: number; rawScore: number; breakdown?: ScoreBreakdown }[],
+  ): AiDecisionDiagnostic {
+    const breakdownEnabled = agent.diagnostics?.enabled ?? false;
+    const selectedEvaluated = selected
+      ? evaluated?.find(
+          (item) =>
+            item.candidate.actionId === selected.actionId &&
+            item.candidate.target.key === selected.target.key,
+        )
+      : undefined;
+    const selectedDiag = selected && selected.score !== undefined
+      ? this.candidateToDiagnostic(
+          {
+            actionId: selected.actionId,
+            bindingWeight: selected.bindingWeight ?? 1,
+            label: selected.label,
+            target: selected.target,
+            definition: { target: { kind: 'self' }, scoring: { base: 0, considerations: [] }, steps: [] },
+            source: selected.source,
+          },
+          selected.score,
+          selected.rawScore ?? selected.score,
+          selectedEvaluated?.breakdown,
+        )
+      : undefined;
+    return {
+      at: this.simTime,
+      outcome,
+      reason,
+      selected: selectedDiag,
+      candidates: breakdownEnabled && evaluated
+        ? evaluated.map((item) => this.candidateToDiagnostic(item.candidate, item.score, item.rawScore, item.breakdown))
+        : [],
+      rejected: breakpointRejected(work),
+      targetsConsidered: work.targetsConsidered,
+      targetsTruncated: work.targetsTruncated,
+      luaFactCalls: work.luaFactCalls,
+      budgetExhausted: work.budgetExhausted,
+      actionsEvaluated: work.actionsEvaluated,
+    };
+  }
+
+  private recordDecision(agent: NpcAgent, diag: AiDecisionDiagnostic): void {
+    agent.lastOutcome = { at: this.simTime, outcome: diag.outcome, reason: diag.reason };
+    if (!agent.diagnostics?.enabled) return;
+    agent.diagnostics.counters.decisions++;
+    agent.diagnostics.lastDecision = diag;
+  }
+
+  private decideForAgent(agent: NpcAgent, self: Entity, selfPos: Vec3): void {
+    const definitions = effectiveAiDefinitions(this.host.getZone().ai);
+    const selfAffordances = resolveEntityAffordances(this.host.getZone(), self).values;
+    const work: DecisionWork = {
+      targetsConsidered: 0,
+      targetsTruncated: false,
+      budgetExhausted: false,
+      actionsEvaluated: 0,
+      candidatesEvaluated: 0,
+      considerationTermsEvaluated: 0,
+      luaFactCalls: 0,
+      factCache: new Map(),
+      rejected: [],
+    };
+    const active = agent.currentAction;
+    const policy = active?.definition.interruption;
+    const allowInterrupt = policy?.allowInterruption ?? false;
+    if (active && !allowInterrupt) {
+      agent.decisionDueAt = this.simTime + Math.max(0.25, policy?.reevaluateAfterSec ?? agent.spec.decisionCooldown);
+      return;
+    }
+    const ctxBase = {
+      selfId: self.id,
+      selfPos,
+      selfAffordances,
+      zone: this.host.getZone(),
+      scene: this.host.getScene(),
+      mind: agent.mind,
+      traits: agent.traits,
+      emotion: agent.mind.emotion,
+      hpRatio: agent.hpRatio,
+      now: this.simTime,
+      rng: Math.random,
+      definitions: this.host.getZone().ai ?? {},
+      maxTargetsPerAction: this.limits.maxTargetsPerAction,
+      targetAffordances: (entity: Entity) => resolveEntityAffordances(this.host.getZone(), entity).values,
+    };
+    const budget: CandidateBudget = {
+      targetsConsidered: work.targetsConsidered,
+      maxTargetsPerAction: this.limits.maxTargetsPerAction,
+      truncated: false,
+    };
+    const candidates = generateCandidates(agent.resolved.actionBindings, ctxBase, budget);
+    work.targetsConsidered = budget.targetsConsidered;
+    work.targetsTruncated = budget.truncated;
+    const luaPayloads = this.host.onCollectCandidates(self.id, agent) ?? [];
+    for (const payload of luaPayloads) {
+      const candidate = luaCandidateFromPayload(payload, ctxBase, budget, agent.resolved.actionBindings);
+      if (candidate) candidates.push(candidate);
+      else if (agent.diagnostics?.enabled) {
+        const rec =
+          payload && typeof payload === 'object'
+            ? (payload as Record<string, unknown>)
+            : undefined;
+        work.rejected.push({
+          actionId: typeof rec?.actionId === 'string' ? rec.actionId : '',
+          targetKey: 'lua',
+          reason: 'lua-candidate-invalid',
+        });
+      }
+    }
+    work.targetsConsidered = budget.targetsConsidered;
+    work.targetsTruncated = work.targetsTruncated || budget.truncated;
+
+    const evaluated: { candidate: ActionCandidate; score: number; rawScore: number; breakdown?: ScoreBreakdown }[] = [];
+    for (const candidate of candidates) {
+      if (work.candidatesEvaluated >= this.limits.maxCandidatesPerAgent) {
+        work.budgetExhausted = true;
+        break;
+      }
+      work.candidatesEvaluated++;
+      const cooldownUntil = agent.actionCooldowns.get(candidate.actionId) ?? 0;
+      if (cooldownUntil > this.simTime) {
+        if (agent.diagnostics?.enabled) work.rejected.push({ actionId: candidate.actionId, targetKey: candidate.target.key, reason: 'cooldown' });
+        continue;
+      }
+      const result = this.evaluateCandidate(agent, self, selfPos, candidate, definitions, work);
+      if (work.budgetExhausted) break;
+      if (!result.accepted) {
+        if (agent.diagnostics?.enabled) work.rejected.push({ actionId: candidate.actionId, targetKey: candidate.target.key, reason: result.reason });
+        continue;
+      }
+      evaluated.push({ candidate, score: result.score, rawScore: result.rawScore, breakdown: result.breakdown });
+      if (agent.diagnostics?.enabled) agent.diagnostics.counters.candidatesEvaluated++;
+    }
+    if ((work.budgetExhausted && evaluated.length === 0) || (work.targetsTruncated && evaluated.length === 0)) {
+      if (agent.diagnostics?.enabled) agent.diagnostics.counters.deferredDecisions++;
+      const diag = this.buildDecisionDiagnostic(
+        agent,
+        work,
+        'deferred',
+        work.budgetExhausted ? 'workload-budget' : 'target-search-truncated',
+        undefined,
+        evaluated,
+      );
+      this.recordDecision(agent, diag);
+      agent.decisionDueAt = this.simTime + 0.1;
+      return;
+    }
+
+    const chosen = this.chooseCandidate(agent, evaluated);
+    if (!chosen) {
+      const diag = this.buildDecisionDiagnostic(agent, work, 'no-eligible', 'no-eligible-candidates', undefined, evaluated);
+      this.recordDecision(agent, diag);
+      if (active) {
+        agent.decisionDueAt =
+          this.simTime + Math.max(0.15, policy?.reevaluateAfterSec ?? agent.spec.decisionCooldown);
+      } else {
+        agent.decisionDueAt = this.simTime + Math.max(0.2, agent.spec.decisionCooldown);
+      }
+      return;
+    }
+    const evaluatedChosen = evaluated.find((item) => item.candidate === chosen)!;
+    const rawFinal = this.host.onDecision(self.id, agent, chosen);
+    if (rawFinal === null || rawFinal === undefined) {
+      if (active) {
+        agent.decisionDueAt = this.simTime + Math.max(0.2, policy?.reevaluateAfterSec ?? agent.spec.decisionCooldown);
+        this.recordDecision(agent, this.buildDecisionDiagnostic(agent, work, 'kept-active', 'lua-cancelled', undefined, evaluated));
+      } else {
+        this.recordDecision(agent, this.buildDecisionDiagnostic(agent, work, 'no-eligible', 'lua-cancelled', undefined, evaluated));
+        agent.decisionDueAt = this.simTime + Math.max(0.2, agent.spec.decisionCooldown);
+      }
+      return;
+    }
+    let hooked = evaluatedChosen;
+    if (rawFinal && typeof rawFinal === 'object') {
+      const rec = rawFinal as Record<string, unknown>;
+      const hookActionId = typeof rec.actionId === 'string' ? rec.actionId : undefined;
+      const hookTargetKey = typeof rec.targetKey === 'string' ? rec.targetKey : undefined;
+      if (hookActionId) {
+        const matched = evaluated.find(
+          (item) =>
+            item.candidate.actionId === hookActionId &&
+            (!hookTargetKey || item.candidate.target.key === hookTargetKey),
+        );
+        if (matched) hooked = matched;
+      }
+    }
+    if (active) {
+      if (active.actionId === hooked.candidate.actionId && active.target.key === hooked.candidate.target.key) {
+        agent.decisionDueAt = this.simTime + Math.max(0.15, policy?.reevaluateAfterSec ?? agent.spec.decisionCooldown);
+        this.recordDecision(agent, this.buildDecisionDiagnostic(agent, work, 'kept-active', 'same-action', active, evaluated));
         return;
       }
-      case 'ApproachEntity':
-      case 'Socialize': {
-        if (action.targetEntityId) {
-          director.moveToEntity(entityId, action.targetEntityId, {
-            stopDistance: 1.8,
-            profileName,
-            owner: 'ai',
-          });
-        } else if (action.targetCoord) {
-          const g = director.groundPoint(
-            action.targetCoord.x,
-            action.targetCoord.z,
-            action.targetCoord.y,
-          );
-          director.moveToPoint(entityId, g.x, g.y, g.z, {
-            stopDistance: 1.8,
-            profileName,
-            owner: 'ai',
-          });
-        }
+      const threshold = policy?.switchThreshold ?? 0;
+      if (hooked.score < active.score + threshold) {
+        agent.decisionDueAt = this.simTime + Math.max(0.15, policy?.reevaluateAfterSec ?? agent.spec.decisionCooldown);
+        this.recordDecision(agent, this.buildDecisionDiagnostic(agent, work, 'kept-active', 'below-switch-threshold', active, evaluated));
         return;
       }
-      case 'InteractEntity':
-        director.cancel(entityId, 'ai');
-        return;
-      case 'InvestigateStimulus': {
-        const target = action.targetCoord;
-        if (target) {
-          const g = director.groundPoint(target.x, target.z, target.y);
-          director.moveToPoint(entityId, g.x, g.y, g.z, {
-            stopDistance: 0.7,
-            profileName,
-            owner: 'ai',
-          });
-        }
-        return;
-      }
-      case 'FleeDanger': {
-        // Legacy locomotion overrode the away-point with the threat's live position
-        // when targetEntityId was set, steering the NPC TOWARD the threat. The
-        // director intent deliberately uses the scorer's away-point targetCoord only.
-        const target = action.targetCoord;
-        if (target) {
-          const g = director.groundPoint(target.x, target.z, target.y);
-          director.moveToPoint(entityId, g.x, g.y, g.z, {
-            stopDistance: 0.7,
-            profileName,
-            owner: 'ai',
-          });
-        }
-        return;
-      }
+      this.finishAction(agent, 'interrupted', 'replaced');
+      this.startAction(agent, hooked.candidate, hooked.score, hooked.rawScore);
+      this.recordDecision(agent, this.buildDecisionDiagnostic(agent, work, 'interrupted', 'score-advantage', { ...hooked.candidate, score: hooked.score, rawScore: hooked.rawScore }, evaluated));
+      return;
+    }
+    this.startAction(agent, hooked.candidate, hooked.score, hooked.rawScore);
+    this.recordDecision(agent, this.buildDecisionDiagnostic(agent, work, 'selected', undefined, { ...hooked.candidate, score: hooked.score, rawScore: hooked.rawScore }, evaluated));
+  }
+
+  private buildFactBagForActive(agent: NpcAgent, self: Entity, selfPos: Vec3): FactBag {
+    const active = agent.currentAction;
+    if (!active) return this.factBagForCandidate(agent, self, selfPos, undefined);
+    return this.factBagForCandidate(
+      agent,
+      self,
+      selfPos,
+      {
+        actionId: active.actionId,
+        bindingWeight: 1,
+        label: active.label,
+        target: active.target,
+        definition: active.definition,
+        source: active.source,
+      },
+    );
+  }
+
+  private checkActiveInterruption(agent: NpcAgent, self: Entity, selfPos: Vec3): void {
+    const active = agent.currentAction;
+    if (!active) return;
+    if (this.simTime < active.nextInterruptCheckAt) return;
+    const policy = active.definition.interruption;
+    const cadence = Math.max(0.1, policy?.reevaluateAfterSec ?? 0.5);
+    active.nextInterruptCheckAt = this.simTime + cadence;
+    if (!policy?.cancelWhen) return;
+    const facts = this.buildFactBagForActive(agent, self, selfPos);
+    if (facts.evaluate(policy.cancelWhen)) {
+      this.finishAction(agent, 'interrupted', 'cancel-condition');
+      agent.decisionDueAt = this.simTime + 0.05;
     }
   }
 
-  private stepLocomotion(agent: NpcAgent, self: Entity, selfPos: Vec3, dt: number): void {
-    const graph = this.host.getScene();
-    const grounded = settle(this.host.getZone(), graph, selfPos, dt);
-    if (grounded !== selfPos && !self.parent) {
-      Object.assign(self.transform, grounded);
-      graph.refresh(self.id);
-      selfPos = grounded;
+  private startAction(agent: NpcAgent, candidate: ActionCandidate, score: number, rawScore: number): void {
+    const executionId = this.nextExecutionId++;
+    const action: ActiveAction = {
+      executionId,
+      actionId: candidate.actionId,
+      label: candidate.label,
+      score,
+      rawScore,
+      target: { ...candidate.target, point: { ...candidate.target.point } },
+      definition: candidate.definition,
+      source: candidate.source,
+      startedAt: this.simTime,
+      deadlineAt: candidate.definition.maxDurationSec !== undefined
+        ? this.simTime + candidate.definition.maxDurationSec
+        : undefined,
+      stepIndex: 0,
+      stepStartedAt: this.simTime,
+      animationTokens: [],
+      nextInterruptCheckAt: this.simTime + Math.max(0.1, candidate.definition.interruption?.reevaluateAfterSec ?? 0.5),
+    };
+    agent.currentAction = action;
+    const cadence =
+      candidate.definition.interruption?.allowInterruption === true
+        ? Math.max(
+            0.1,
+            candidate.definition.interruption.reevaluateAfterSec ?? agent.spec.decisionCooldown,
+          )
+        : Math.max(0.15, agent.spec.decisionCooldown);
+    agent.decisionDueAt = this.simTime + cadence;
+    if (agent.diagnostics?.enabled) agent.diagnostics.counters.actionsStarted++;
+  }
+
+  private stepToken(action: ActiveAction, stepIndex: number): string {
+    return `${action.executionId}:${stepIndex}`;
+  }
+
+  private resolveStepTarget(agent: NpcAgent, stepTarget: 'target' | 'targetPoint' | undefined): { entityId?: string; point?: Vec3 } {
+    const target = agent.currentAction?.target;
+    if (!target) return {};
+    if (stepTarget === 'targetPoint') return { point: clonePoint(target.point) };
+    if (target.entityId) {
+      const entity = this.host.getScene().nodes.get(target.entityId);
+      if (entity && this.host.getScene().enabled.has(target.entityId)) {
+        return { entityId: target.entityId, point: { ...this.host.getScene().position(target.entityId) } };
+      }
+      return { point: clonePoint(target.point) };
     }
+    return { point: clonePoint(target.point) };
+  }
+
+  private startStep(agent: NpcAgent, self: Entity, selfPos: Vec3): void {
     const action = agent.currentAction;
-    if (!action || action.task === 'Idle') return;
-    if ((agent.spec.useBuiltInLocomotion ?? true) === false) {
-      // Built-in locomotion disabled: only a stale AI-owned intent is cleared
-      // so it cannot linger; a Lua-issued intent stays untouched.
+    if (!action) return;
+    const step = action.definition.steps[action.stepIndex];
+    if (!step) {
+      this.finishAction(agent, 'completed');
+      return;
+    }
+    const token = this.stepToken(action, action.stepIndex);
+    if (action.step?.token === token) return;
+    action.stepStartedAt = this.simTime;
+    const runtime: StepRuntimeState = {
+      kind: step.kind,
+      token,
+      started: false,
+      completed: false,
+    };
+    action.step = runtime;
+    switch (step.kind) {
+      case 'wait':
+        runtime.waitUntil = this.simTime + step.seconds;
+        runtime.started = true;
+        return;
+      case 'face': {
+        const resolved = this.resolveStepTarget(agent, step.toward);
+        if (!resolved.point) {
+          runtime.failedReason = 'target-unavailable';
+          return;
+        }
+        const dx = resolved.point.x - selfPos.x;
+        const dz = resolved.point.z - selfPos.z;
+        if (Math.hypot(dx, dz) > 1e-9) {
+          self.transform.yaw = (Math.atan2(dx, dz) * 180) / Math.PI + (step.yawOffset ?? 0);
+          if (this.host.getScene().nodes.has(self.id)) this.host.getScene().changed.add(self.id);
+        }
+        runtime.started = true;
+        runtime.completed = true;
+        return;
+      }
+      default:
+        break;
+    }
+  }
+
+  private startNavigateStep(agent: NpcAgent, self: Entity, selfPos: Vec3, step: Extract<AiActionStep, { kind: 'navigate' }>, runtime: StepRuntimeState): void {
+    const action = agent.currentAction!;
+    if (!agent.spec.useBuiltInLocomotion) {
+      runtime.failedReason = 'locomotion-disabled';
+      return;
+    }
+    const director = this.host.getNavDirector?.();
+    if (!director) {
+      runtime.failedReason = 'navigation-unavailable';
+      return;
+    }
+    const target = this.resolveStepTarget(agent, step.to);
+    if (!target.point && !target.entityId) {
+      runtime.failedReason = 'target-unavailable';
+      return;
+    }
+    const stopDistance =
+      step.stopDistance ??
+      (target.entityId ? action.definition.target.kind === 'entity' && action.definition.target.stopDistance !== undefined ? action.definition.target.stopDistance : 1.8 : 0.7);
+    const opts = {
+      owner: 'ai' as const,
+      profileName: agent.spec.movementProfile,
+      stopDistance,
+      speed: agent.spec.moveSpeed,
+      token: runtime.token,
+    };
+    const ok = target.entityId
+      ? director.moveToEntity(self.id, target.entityId, opts)
+      : director.moveToPoint(self.id, target.point!.x, target.point!.y, target.point!.z, opts);
+    if (!ok) {
+      const state = director.state(self.id);
+      runtime.failedReason = state?.owner === 'lua' ? 'navigation-owned' : 'navigation-refused';
+      return;
+    }
+    runtime.navExpected = target.entityId && this.host.getScene().nodes.has(target.entityId)
+      ? { ...this.host.getScene().position(target.entityId) }
+      : clonePoint(target.point);
+    runtime.navRetryAt = undefined;
+  }
+
+  private startAnimationStep(agent: NpcAgent, self: Entity, step: Extract<AiActionStep, { kind: 'animate' }>, runtime: StepRuntimeState): void {
+    const action = agent.currentAction!;
+    if (!this.host.playAnimation) {
+      runtime.failedReason = 'animation-unavailable';
+      return;
+    }
+    const token = `${runtime.token}:anim`;
+    const ok = this.host.playAnimation(
+      self.id,
+      step.clip,
+      { durationSec: step.durationSec, loop: step.loop },
+      token,
+    );
+    if (!ok) {
+      runtime.failedReason = 'animation-unavailable';
+      return;
+    }
+    action.animationTokens.push(token);
+    if (step.loop || step.awaitCompletion === false) {
+      runtime.completed = true;
+      return;
+    }
+    runtime.animationDone = false;
+  }
+
+  private startInteractStep(agent: NpcAgent, self: Entity, step: Extract<AiActionStep, { kind: 'interact' }>, runtime: StepRuntimeState): void {
+    const target = agent.currentAction!.target;
+    if (!target.entityId) {
+      runtime.failedReason = 'target-unavailable';
+      return;
+    }
+    const scene = this.host.getScene();
+    if (!scene.nodes.has(target.entityId) || !scene.enabled.has(target.entityId)) {
+      runtime.failedReason = 'target-unavailable';
+      return;
+    }
+    const targetEntity = scene.nodes.get(target.entityId)!;
+    if (step.interaction !== undefined) {
+      const interactions = targetEntity.interactions ?? [];
+      if (interactions.length && !interactions.some((action) => action.id === step.interaction)) {
+        runtime.failedReason = 'unknown-interaction';
+        return;
+      }
+    } else if ((targetEntity.interactions?.length ?? 0) > 1) {
+      runtime.failedReason = 'ambiguous-interaction';
+      return;
+    }
+    const result = this.host.onInteract(self.id, target.entityId, step.interaction);
+    if (result === false) {
+      runtime.failedReason = 'interaction-rejected';
+      return;
+    }
+    if (typeof result === 'string') {
+      runtime.failedReason = result;
+      return;
+    }
+    runtime.completed = true;
+  }
+
+  private startLuaStep(agent: NpcAgent, self: Entity, step: Extract<AiActionStep, { kind: 'lua' }>, runtime: StepRuntimeState): void {
+    const action = agent.currentAction!;
+    if (
+      this.pendingLua.size >= this.limits.maxConcurrentLuaCallbacks ||
+      this.luaStartsThisTick >= this.limits.maxLuaStartsPerTick
+    ) {
+      runtime.started = false;
+      return;
+    }
+    const module = this.host.getZone().scripts[step.module];
+    if (
+      !module ||
+      module.kind !== 'module' ||
+      module.profile === 'restricted' ||
+      this.host.getZone().imports?.[step.module] ||
+      (module.audience !== 'shared' && module.audience !== 'server')
+    ) {
+      runtime.failedReason = 'invalid-callback-module';
+      return;
+    }
+    this.luaStartsThisTick++;
+    runtime.started = true;
+    this.pendingLua.set(runtime.token, {
+      agentId: agent.entityId,
+      executionId: action.executionId,
+      stepIndex: action.stepIndex,
+    });
+    this.luaDispatchDepth++;
+    let result: ReturnType<NonNullable<AiHostCallbacks['invokeLuaStep']>> | undefined;
+    try {
+      result = this.host.invokeLuaStep?.({
+        token: runtime.token,
+        module: step.module,
+        export: step.export,
+        args: step.args ?? {},
+        agentId: self.id,
+        actionId: action.actionId,
+        stepIndex: action.stepIndex,
+        executionId: action.executionId,
+        targetEntityId: action.target.entityId,
+        targetPoint: clonePoint(action.target.point),
+        timeoutSec: step.timeoutSec,
+      });
+    } finally {
+      this.luaDispatchDepth--;
+    }
+    if (!result) {
+      runtime.failedReason = 'lua-unavailable';
+      this.pendingLua.delete(runtime.token);
+      return;
+    }
+    if (result.status === 'pending') {
+      return;
+    }
+    this.pendingLua.delete(runtime.token);
+    if (result.status === 'done') {
+      runtime.luaSettled = true;
+      runtime.luaOk = true;
+      return;
+    }
+    if (result.status === 'cancelled') {
+      runtime.failedReason = 'lua-cancelled';
+      return;
+    }
+    runtime.failedReason = result.error || 'lua-failed';
+  }
+
+  private processStepProgress(agent: NpcAgent, self: Entity, selfPos: Vec3): void {
+    const action = agent.currentAction;
+    if (!action) return;
+    let transitions = 0;
+    while (action.stepIndex < action.definition.steps.length) {
+      if (this.stepTransitionsThisTick >= this.limits.maxStepTransitionsPerTick) {
+        agent.decisionDueAt = Math.min(agent.decisionDueAt, this.simTime + 0.02);
+        return;
+      }
+      const step = action.definition.steps[action.stepIndex];
+      if (!step) {
+        this.finishAction(agent, 'completed');
+        return;
+      }
+      if (action.step?.token !== this.stepToken(action, action.stepIndex)) {
+        this.startStep(agent, self, selfPos);
+        agent.decisionDueAt = Math.min(agent.decisionDueAt, this.simTime + 0.01);
+        if (!action.step) return;
+        if (action.step.failedReason) {
+          this.finishAction(agent, 'failed', action.step.failedReason);
+          return;
+        }
+        if (action.step.completed) {
+          this.stepTransitionsThisTick++;
+          transitions++;
+          action.stepIndex++;
+          action.step = undefined;
+          continue;
+        }
+      }
+      const runtime = action.step!;
+      if (runtime.failedReason) {
+        this.finishAction(agent, 'failed', runtime.failedReason);
+        return;
+      }
+      if (runtime.completed) {
+        this.stepTransitionsThisTick++;
+        transitions++;
+        action.stepIndex++;
+        action.step = undefined;
+        action.stepStartedAt = this.simTime;
+        continue;
+      }
+      if (step.kind === 'navigate') {
+        if (!runtime.started) {
+          runtime.started = true;
+          this.startNavigateStep(agent, self, selfPos, step, runtime);
+          if (runtime.failedReason) {
+            this.finishAction(agent, 'failed', runtime.failedReason);
+            return;
+          }
+        }
+        if (runtime.navExpected) return;
+        if (runtime.navRetryAt !== undefined && this.simTime >= runtime.navRetryAt) {
+          runtime.navRetryAt = undefined;
+          this.startNavigateStep(agent, self, selfPos, step, runtime);
+          if (runtime.failedReason) {
+            this.finishAction(agent, 'failed', runtime.failedReason);
+            return;
+          }
+        }
+        if (!runtime.completed) return;
+      }
+      if (step.kind === 'animate') {
+        if (runtime.animationDone) {
+          runtime.completed = true;
+        } else if (!runtime.started) {
+          runtime.started = true;
+          this.startAnimationStep(agent, self, step, runtime);
+          if (runtime.failedReason) {
+            this.finishAction(agent, 'failed', runtime.failedReason);
+            return;
+          }
+        }
+      } else if (step.kind === 'interact') {
+        if (!runtime.started) {
+          runtime.started = true;
+          this.startInteractStep(agent, self, step, runtime);
+          if (runtime.failedReason) {
+            this.finishAction(agent, 'failed', runtime.failedReason);
+            return;
+          }
+        }
+      } else if (step.kind === 'lua') {
+        if (!runtime.started) {
+          this.startLuaStep(agent, self, step, runtime);
+          if (runtime.failedReason) {
+            this.finishAction(agent, 'failed', runtime.failedReason);
+            return;
+          }
+        }
+        if (!runtime.started) return;
+        if (runtime.luaSettled) {
+          if (!runtime.luaOk) {
+            this.finishAction(agent, 'failed', runtime.luaError || 'lua-failed');
+            return;
+          }
+          runtime.completed = true;
+        }
+      } else if (step.kind === 'wait') {
+        if (runtime.waitUntil !== undefined && this.simTime >= runtime.waitUntil) {
+          runtime.completed = true;
+        }
+      }
+      if (runtime.completed) {
+        if (this.pendingLua.has(runtime.token)) this.pendingLua.delete(runtime.token);
+        this.stepTransitionsThisTick++;
+        transitions++;
+        action.stepIndex++;
+        action.step = undefined;
+        action.stepStartedAt = this.simTime;
+        continue;
+      }
+      // Timeout checks for active step
+      const stepTimeout = 'timeoutSec' in step ? step.timeoutSec : undefined;
+      if (stepTimeout !== undefined && this.simTime - action.stepStartedAt >= stepTimeout) {
+        if (step.kind === 'lua' && runtime.started) this.cancelPendingLua(runtime.token, 'timeout');
+        this.finishAction(agent, 'failed', 'timeout');
+        return;
+      }
+      return;
+    }
+    if (action.stepIndex >= action.definition.steps.length) {
+      this.finishAction(agent, 'completed');
+    }
+  }
+
+  private processActiveAction(agent: NpcAgent, self: Entity, selfPos: Vec3): void {
+    const action = agent.currentAction;
+    if (!action) return;
+    if (action.deadlineAt !== undefined && this.simTime >= action.deadlineAt) {
+      this.finishAction(agent, 'failed', 'timeout');
+      return;
+    }
+    if (action.target.source === 'entity' && action.target.entityId) {
+      const scene = this.host.getScene();
+      if (!scene.nodes.has(action.target.entityId) || !scene.enabled.has(action.target.entityId)) {
+        this.finishAction(agent, 'failed', 'target-lost');
+        return;
+      }
+    }
+    this.processStepProgress(agent, self, selfPos);
+  }
+
+  private cancelPendingLua(token: string, reason = 'cancelled'): void {
+    if (!this.pendingLua.has(token)) return;
+    this.pendingLua.delete(token);
+    try {
+      this.host.cancelLuaStep?.(token, reason);
+    } catch {
+      // A callback cleanup failure must not block action teardown.
+    }
+  }
+
+  private finishAction(agent: NpcAgent, outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted', reason?: string): void {
+    const action = agent.currentAction;
+    if (!action) return;
+    agent.currentAction = undefined;
+    const token = action.step?.token;
+    if (token) this.cancelPendingLua(token, reason ?? outcome);
+    this.host.getNavDirector?.()?.cancel(agent.entityId, 'ai');
+    for (const animationToken of action.animationTokens) {
+      try {
+        this.host.stopAnimation?.(agent.entityId, animationToken);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+    const cooldown = action.definition.cooldownSec;
+    if (cooldown !== undefined && cooldown > 0) {
+      agent.actionCooldowns.set(action.actionId, this.simTime + cooldown);
+    }
+    if (agent.diagnostics?.enabled) {
+      if (outcome === 'completed') agent.diagnostics.counters.actionsCompleted++;
+      else if (outcome === 'failed') agent.diagnostics.counters.actionsFailed++;
+      else if (outcome === 'interrupted') agent.diagnostics.counters.actionsInterrupted++;
+      agent.diagnostics.lastResult = {
+        at: this.simTime,
+        outcome,
+        reason,
+        actionId: action.actionId,
+        stepIndex: action.stepIndex,
+      };
+    }
+    agent.lastOutcome = { at: this.simTime, outcome, reason };
+    if (outcome === 'completed' || outcome === 'failed') {
+      agent.decisionDueAt = this.simTime + (outcome === 'failed' ? 0.25 : Math.min(0.25, agent.spec.decisionCooldown));
+    } else if (outcome === 'interrupted' || outcome === 'cancelled') {
+      agent.decisionDueAt = this.simTime + 0.05;
+    }
+  }
+
+  private onStepSettled(agent: NpcAgent): void {
+    const self = this.host.getScene().nodes.get(agent.entityId);
+    if (!self) return;
+    this.processActiveAction(agent, self, this.host.getScene().position(self.id));
+  }
+
+  handleNavEvent(entityId: string, event: NavEvent): void {
+    if (event.owner !== 'ai') return;
+    const agent = this.agents.get(entityId);
+    if (!agent) return;
+    const action = agent.currentAction;
+    const runtime = action?.step;
+    if (!action || !runtime || runtime.kind !== 'navigate' || !runtime.started || !runtime.navExpected) return;
+    if (event.token !== undefined && event.token !== runtime.token) return;
+    if (event.kind === 'replanned') {
+      if (event.destination) {
+        runtime.navExpected = {
+          x: event.destination.x,
+          y: event.destination.y,
+          z: event.destination.z,
+        };
+      }
+      return;
+    }
+    if (!action.target.entityId && event.destination && runtime.navExpected) {
+      const d = Math.hypot(
+        event.destination.x - runtime.navExpected.x,
+        event.destination.y - runtime.navExpected.y,
+        event.destination.z - runtime.navExpected.z,
+      );
+      if (d > 3.25) return;
+    }
+    switch (event.kind) {
+      case 'arrived':
+        runtime.navExpected = undefined;
+        runtime.completed = true;
+        this.onStepSettled(agent);
+        break;
+      case 'failed':
+        if (event.reason === 'budget') {
+          runtime.navExpected = undefined;
+          runtime.navRetryAt = this.simTime + 0.5;
+          return;
+        }
+        this.finishAction(agent, 'failed', event.reason ?? 'navigation-failed');
+        break;
+      case 'cancelled':
+        // Our own cancellation clears activeAction before calling director.cancel.
+        this.finishAction(agent, 'failed', 'navigation-cancelled');
+        break;
+    }
+  }
+
+  handleAnimationComplete(entityId: string, token?: string): void {
+    const agent = this.agents.get(entityId);
+    const action = agent?.currentAction;
+    const runtime = action?.step;
+    if (!agent || !action || !runtime || runtime.kind !== 'animate') return;
+    if (token && !action.animationTokens.includes(token)) return;
+    runtime.animationDone = true;
+    this.onStepSettled(agent);
+  }
+
+  handleLuaDone(token: string, ok: boolean, error?: string): void {
+    const pending = this.pendingLua.get(token);
+    if (!pending) return;
+    const agent = this.agents.get(pending.agentId);
+    const action = agent?.currentAction;
+    const runtime = action?.step;
+    if (!agent || !action || action.executionId !== pending.executionId || action.stepIndex !== pending.stepIndex || !runtime || runtime.token !== token) {
+      this.pendingLua.delete(token);
+      return;
+    }
+    runtime.luaSettled = true;
+    runtime.luaOk = ok;
+    if (!ok) runtime.luaError = error || 'lua-failed';
+    this.pendingLua.delete(token);
+    if (this.luaDispatchDepth === 0) this.onStepSettled(agent);
+  }
+
+  private tickAgentAction(agent: NpcAgent, self: Entity, selfPos: Vec3, dt: number): void {
+    this.checkActiveInterruption(agent, self, selfPos);
+    this.processActiveAction(agent, self, selfPos);
+    if (!agent.currentAction) return;
+    this.followNavigation(agent, self, dt);
+  }
+
+  private followNavigation(agent: NpcAgent, self: Entity, dt: number): void {
+    const action = agent.currentAction;
+    if (!action) return;
+    if (!agent.spec.useBuiltInLocomotion) {
       this.host.getNavDirector?.()?.cancel(agent.entityId, 'ai');
       return;
     }
-
     const director = this.host.getNavDirector?.();
-    if (director) {
-      const speed = agent.spec.moveSpeed ?? DEFAULT_SPEC.moveSpeed;
-      const moved = director.follow(agent.entityId, self, dt, speed);
-      if (moved) {
-        const p = graph.position(self.id);
-        agent.lastPos = { x: p.x, y: p.y, z: p.z };
-      }
-      return;
+    if (!director) return;
+    const state = director.state(agent.entityId);
+    if (!state || state.owner !== 'ai') return;
+    if (state.status !== 'moving' && state.status !== 'pending') return;
+    const moved = director.follow(agent.entityId, self, Math.max(0, dt), agent.spec.moveSpeed);
+    if (moved) {
+      const p = this.host.getScene().position(self.id);
+      agent.lastPos = { x: p.x, y: p.y, z: p.z };
     }
-
-    // Legacy steering fallback (used when no navigation director is available).
-    const scene = this.host.getScene();
-    const zone = this.host.getZone();
-    let target = action.targetCoord;
-    if (action.targetEntityId && scene.nodes.has(action.targetEntityId)) {
-      target = scene.position(action.targetEntityId);
-    }
-    if (!target) return;
-
-    const route = this.routes.get(agent);
-    if (
-      scene.solidRevision &&
-      (!clearSight(scene, selfPos, target, 1) || Math.abs(target.y - selfPos.y) > 1.8)
-    ) {
-      if (!route || route.until < this.simTime)
-        this.routes.set(agent, {
-          until: this.simTime + 1.5,
-          path: detour(zone, scene, selfPos, target),
-        });
-      const path = this.routes.get(agent)!.path;
-      while (path.length && Math.hypot(path[0].x - selfPos.x, path[0].z - selfPos.z) < 0.28)
-        path.shift();
-      if (path.length) target = path[0];
-    } else this.routes.delete(agent);
-    const dx = target.x - selfPos.x;
-    const dz = target.z - selfPos.z;
-    const dist = Math.hypot(dx, dz);
-    const stopDist = this.routes.get(agent)?.path.length ? 0 : action.targetEntityId ? 1.8 : 0.7;
-
-    if (
-      dist <= stopDist &&
-      Math.abs(target.y - selfPos.y) < 1.8 &&
-      clearSight(scene, selfPos, target, 1)
-    ) {
-      if (action.task === 'ApproachEntity' || action.task === 'InteractEntity') {
-        if (action.targetEntityId && scene.nodes.has(action.targetEntityId)) {
-          this.host.onInteract(self.id, action.targetEntityId);
-          this.emitStimulus('entity_interacted', {
-            tags: ['interaction'],
-            worldPos: selfPos,
-            radius: 14,
-            intensity: 0.45,
-            actorId: self.id,
-            targetId: action.targetEntityId,
-            entityId: action.targetEntityId,
-          });
-        }
-      }
-      agent.currentAction = { task: 'Idle', label: 'Idle', score: 0, durationSec: 0.8 };
-      agent.actionTimer = 0.8;
-      agent.stuckTimer = 0;
-      return;
-    }
-
-    const speed = agent.spec.moveSpeed ?? DEFAULT_SPEC.moveSpeed;
-    if (!dist) return;
-    const stepLen = Math.min(dist, speed * dt);
-    const next = advance(
-      zone,
-      scene,
-      selfPos,
-      (dx / dist) * stepLen,
-      (dz / dist) * stepLen,
-      this.host.maxSlope,
-    );
-    const moved = Math.hypot(next.x - selfPos.x, next.z - selfPos.z);
-    if (moved < speed * dt * 0.15) {
-      agent.stuckTimer += dt;
-      if (agent.stuckTimer >= 1.5) {
-        agent.mind.emotion.frustration = Math.min(1, agent.mind.emotion.frustration + 0.15);
-        agent.actionTimer = 0;
-        agent.stuckTimer = 0;
-      }
-      return;
-    }
-    agent.stuckTimer = 0;
-
-    const v = new Vector3(next.x, next.y, next.z);
-    if (self.parent) v.applyMatrix4(scene.world.get(self.parent)!.clone().invert());
-    self.transform.x = v.x;
-    self.transform.y = v.y;
-    self.transform.z = v.z;
-    self.transform.yaw = (Math.atan2(dx, dz) * 180) / Math.PI;
-    scene.refresh(self.id);
-    agent.lastPos = { x: next.x, y: next.y, z: next.z };
   }
 
   tick(dt: number): void {
     if (!Number.isFinite(dt) || dt <= 0) return;
-    this.simTime += dt;
+    const clamped = Math.min(dt, 0.25);
+    this.simTime += clamped;
+    this.luaStartsThisTick = 0;
+    this.stepTransitionsThisTick = 0;
     this.syncEntities();
     if (this.agents.size === 0) return;
-
     const scene = this.host.getScene();
-    const dialogueAgents: DialogueAgentContext[] = [];
-    const players = this.host.getPlayers();
-    const playerSet = new Set(players.map((p) => p.actorId.toLowerCase()));
-
     for (const agent of this.agents.values()) {
       const self = scene.nodes.get(agent.entityId);
-      if (!self || !scene.enabled.has(self.id)) continue;
+      if (!self || !scene.enabled.has(self.id)) {
+        this.finishAction(agent, 'cancelled', 'entity-disabled');
+        continue;
+      }
       const selfPos = scene.position(self.id);
-
-      agent.perceptionCooldown -= dt;
+      agent.perceptionCooldown -= clamped;
       if (agent.perceptionCooldown <= 0) {
         agent.perceptionCooldown = PERCEPTION_INTERVAL_SEC;
         this.perceive(agent, self, selfPos);
       }
+      this.tickAgentAction(agent, self, selfPos, clamped);
+    }
+    this.runScheduledDecisions(clamped);
+    for (const agent of this.agents.values()) {
+      const self = scene.nodes.get(agent.entityId);
+      if (!self || !agent.currentAction) continue;
+      this.followNavigation(agent, self, clamped);
+    }
+    this.runDialogue();
+  }
 
-      agent.decisionCooldown -= dt;
-      agent.actionTimer -= dt;
-      if (agent.decisionCooldown <= 0 && agent.actionTimer <= 0) {
-        const extra = this.host.onCollectCandidates(self.id, agent);
-        const chosen = evaluateUtility({
-          selfId: self.id,
-          position: selfPos,
-          spec: agent.spec,
-          traits: agent.traits,
-          hpRatio: agent.hpRatio,
-          mind: agent.mind,
-          resolveEntity: (id) => {
-            const e = scene.nodes.get(id);
-            if (!e || !scene.enabled.has(id)) return undefined;
-            return {
-              id,
-              name: e.name,
-              position: scene.position(id),
-              affordances: resolveEntityAffordances(this.host.getZone(), e).values,
-            };
-          },
-          extraCandidates: extra,
-        });
-        const finalAction = this.host.onDecision(self.id, agent, chosen);
-        if (finalAction) {
-          agent.currentAction = finalAction;
-          agent.actionTimer = Math.max(0.2, finalAction.durationSec ?? 2.5);
-          if (finalAction.task === 'InteractEntity' && finalAction.targetEntityId) {
-            this.host.onInteract(self.id, finalAction.targetEntityId);
-          }
-          this.submitIntent(agent, selfPos, finalAction);
-        } else {
-          agent.currentAction = undefined;
-          agent.actionTimer = 0.5;
-          this.host.getNavDirector?.()?.cancel(self.id, 'ai');
-        }
-        agent.decisionCooldown = agent.spec.decisionCooldown ?? DEFAULT_SPEC.decisionCooldown;
+  private runScheduledDecisions(_dt: number): void {
+    const scene = this.host.getScene();
+    const list = [...this.agents.values()].sort((a, b) => a.entityId.localeCompare(b.entityId));
+    if (!list.length) return;
+    let processed = 0;
+    let lastIndex = -1;
+    const start = this.schedulerCursor % list.length;
+    for (let offset = 0; offset < list.length; offset++) {
+      if (processed >= this.limits.maxDecisionEvaluationsPerTick) break;
+      const index = (start + offset) % list.length;
+      const agent = list[index];
+      if (agent.decisionDueAt > this.simTime) continue;
+      const self = scene.nodes.get(agent.entityId);
+      if (!self || !scene.enabled.has(self.id)) continue;
+      if (agent.currentAction && agent.currentAction.definition.interruption?.allowInterruption !== true) {
+        agent.decisionDueAt =
+          this.simTime + Math.max(0.25, agent.spec.decisionCooldown);
+        continue;
       }
+      if (!claimSharedDecisionBudget()) {
+        if (agent.diagnostics?.enabled) agent.diagnostics.counters.deferredDecisions++;
+        agent.lastOutcome = { at: this.simTime, outcome: 'deferred', reason: 'shared-scheduler-budget' };
+        break;
+      }
+      this.decideForAgent(agent, self, scene.position(self.id));
+      processed++;
+      lastIndex = index;
+    }
+    if (lastIndex >= 0) this.schedulerCursor = (lastIndex + 1) % list.length;
+  }
 
-      this.stepLocomotion(agent, self, selfPos, dt);
-
+  private runDialogue(): void {
+    const scene = this.host.getScene();
+    const players = this.host.getPlayers();
+    const playerSet = new Set(players.map((p) => p.actorId.toLowerCase()));
+    const dialogueAgents: DialogueAgentContext[] = [];
+    for (const agent of this.agents.values()) {
+      const self = scene.nodes.get(agent.entityId);
+      if (!self) continue;
       dialogueAgents.push({
         entityId: self.id,
         name: self.name,
         position: scene.position(self.id),
-        dialogueRole: agent.spec.dialogueRole ?? 'any',
-        sightRadius: agent.spec.sightRadius ?? DEFAULT_SPEC.sightRadius,
-        hearingRadius: agent.spec.hearingRadius ?? DEFAULT_SPEC.hearingRadius,
+        dialogueRole: agent.spec.dialogueRole,
+        sightRadius: agent.spec.sightRadius,
+        hearingRadius: agent.spec.hearingRadius,
         traits: agent.traits,
         mind: agent.mind,
         buildFacts: (focusActorId, focusName, focusDistance, focusTags) =>
-          this.buildFactBag(
-            agent,
-            self,
-            scene.position(self.id),
-            focusActorId,
-            focusName,
-            focusDistance,
-            focusTags,
-          ),
+          this.buildFactBag(agent, self, scene.position(self.id), focusActorId, focusName, focusDistance, focusTags),
       });
     }
-
     this.dialogueDirector.tick(
       dialogueAgents,
       this.dialoguePools,
@@ -916,32 +1952,60 @@ export class AiSimulationManager {
         emotion: NpcMind['emotion'];
         hpRatio: number;
         socialId: string;
-        task: NpcTaskKind | 'None';
+        actionId?: string;
         actionLabel: string;
+        actionStepIndex?: number;
+        actionStepCount?: number;
+        currentStepKind?: string;
+        behaviour?: string | null;
+        personality?: string | null;
         situations: string[];
         nearbyThreats: number;
         nearbyAllies: number;
+        outcome?: { outcome: string; reason?: string; at: number };
       }
     | undefined {
     const agent = this.agents.get(entityId);
     const self = this.host.getScene().nodes.get(entityId);
     if (!agent || !self) return undefined;
+    const active = agent.currentAction;
+    const step = active ? active.definition.steps[active.stepIndex] : undefined;
     return {
       traits: { ...agent.traits },
       emotion: { ...agent.mind.emotion },
       hpRatio: agent.hpRatio,
       socialId: this.resolveSocialId(self, agent),
-      task: agent.currentAction?.task ?? 'None',
-      actionLabel: agent.currentAction?.label ?? '',
+      actionId: active?.actionId,
+      actionLabel: active?.label ?? '',
+      actionStepIndex: active?.stepIndex,
+      actionStepCount: active?.definition.steps.length,
+      currentStepKind: step?.kind,
+      behaviour: agent.spec.behaviour,
+      personality: agent.spec.personality,
       situations: [...agent.mind.situations.keys()],
       nearbyThreats: agent.nearbyThreats,
       nearbyAllies: agent.nearbyAllies,
+      outcome: agent.lastOutcome,
     };
   }
 
   clear(): void {
     const director = this.host.getNavDirector?.();
-    if (director) for (const id of this.agents.keys()) director.cancel(id, 'ai');
+    for (const agent of this.agents.values()) {
+      const action = agent.currentAction;
+      if (!action) continue;
+      const token = action.step?.token;
+      if (token) this.cancelPendingLua(token, 'simulation-disposed');
+      for (const animationToken of action.animationTokens) {
+        try {
+          this.host.stopAnimation?.(agent.entityId, animationToken);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+      director?.cancel(agent.entityId, 'ai');
+    }
+    this.pendingLua.clear();
     this.agents.clear();
     this.stimulusBus.clear();
     this.dialogueDirector.clear();
@@ -949,4 +2013,8 @@ export class AiSimulationManager {
     this.dialoguePools.clear();
     this.simTime = 0;
   }
+}
+
+function breakpointRejected(work: DecisionWork): AiRejectedCandidate[] {
+  return work.rejected.slice(0, 64);
 }

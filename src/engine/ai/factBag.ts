@@ -1,28 +1,16 @@
 import type { AiConditionSpec } from './types';
 
-function tryAsNumber(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string' && value.trim() !== '') {
-    const n = Number(value);
-    if (Number.isFinite(n)) return n;
-  }
-  return undefined;
-}
-
-function tryAsBool(value: unknown): boolean | undefined {
-  if (typeof value === 'boolean') return value;
-  if (typeof value === 'string') {
-    const low = value.toLowerCase();
-    if (low === 'true') return true;
-    if (low === 'false') return false;
-  }
-  return undefined;
-}
-
 /** Flat case-insensitive key/value + tag bag evaluated by situation and dialogue conditions. */
 export class FactBag {
   private values = new Map<string, unknown>();
   private tags = new Set<string>();
+  private resolved = new Set<string>();
+  private resolver?: (key: string) => unknown;
+
+  /** Optional lazy resolver (used for cached Lua fact providers during a decision). */
+  setResolver(resolver: (key: string) => unknown): void {
+    this.resolver = resolver;
+  }
 
   set(key: string, value: unknown): void {
     this.values.set(key.toLowerCase(), value);
@@ -34,7 +22,14 @@ export class FactBag {
   }
 
   get(key: string): unknown {
-    return this.values.get(key.toLowerCase());
+    const clean = key.toLowerCase();
+    if (this.values.has(clean)) return this.values.get(clean);
+    if (!this.resolved.has(clean) && this.resolver) {
+      this.resolved.add(clean);
+      const value = this.resolver(key);
+      if (value !== undefined) this.values.set(clean, value);
+    }
+    return this.values.get(clean);
   }
 
   hasTag(tag: string): boolean {
@@ -42,7 +37,7 @@ export class FactBag {
   }
 
   getString(key: string, fallback = ''): string {
-    const v = this.values.get(key.toLowerCase());
+    const v = this.get(key);
     return v === undefined || v === null ? fallback : String(v);
   }
 
@@ -65,43 +60,45 @@ export class FactBag {
       return true;
     }
 
-    const actual = this.values.get(condition.fact.toLowerCase());
+    const actual = this.get(condition.fact);
     const op = (condition.op ?? '==').trim();
-
     if (op.toLowerCase() === 'exists') {
       return actual !== undefined && actual !== null;
     }
+    // Missing facts never satisfy comparisons (including numeric thresholds and !=).
+    if (actual === undefined || actual === null) return false;
 
-    const leftNum = tryAsNumber(actual);
-    const rightNum = tryAsNumber(condition.value);
-    if (leftNum !== undefined && rightNum !== undefined) {
-      switch (op) {
-        case '>':
-          return leftNum > rightNum;
-        case '>=':
-          return leftNum >= rightNum;
-        case '<':
-          return leftNum < rightNum;
-        case '<=':
-          return leftNum <= rightNum;
-        case '!=':
-        case '~=':
-          return Math.abs(leftNum - rightNum) > 1e-5;
-        default:
-          return Math.abs(leftNum - rightNum) <= 1e-5;
-      }
+    const expected = condition.value;
+    const equals =
+      typeof actual === 'number' && typeof expected === 'number'
+        ? Number.isFinite(actual) && Number.isFinite(expected) && Math.abs(actual - expected) <= 1e-9
+        : typeof actual === 'boolean' && typeof expected === 'boolean'
+          ? actual === expected
+          : typeof actual === 'string' && typeof expected === 'string'
+            ? actual.toLowerCase() === expected.toLowerCase()
+            : false;
+    if (op === '==' || op === '=') return equals;
+    if (op === '!=' || op === '~=') return !equals;
+    // Ordering comparisons require genuinely finite numbers on both sides; no coercion.
+    if (
+      typeof actual !== 'number' ||
+      !Number.isFinite(actual) ||
+      typeof expected !== 'number' ||
+      !Number.isFinite(expected)
+    ) {
+      return false;
     }
-
-    const leftBool = tryAsBool(actual);
-    const rightBool = tryAsBool(condition.value);
-    if (leftBool !== undefined && rightBool !== undefined) {
-      return op === '!=' || op === '~=' ? leftBool !== rightBool : leftBool === rightBool;
+    switch (op) {
+      case '>':
+        return actual > expected;
+      case '>=':
+        return actual >= expected;
+      case '<':
+        return actual < expected;
+      case '<=':
+        return actual <= expected;
+      default:
+        return false;
     }
-
-    const leftStr = actual === undefined || actual === null ? '' : String(actual).toLowerCase();
-    const rightStr =
-      condition.value === undefined || condition.value === null ? '' : String(condition.value).toLowerCase();
-    const eq = leftStr === rightStr;
-    return op === '!=' || op === '~=' ? !eq : eq;
   }
 }

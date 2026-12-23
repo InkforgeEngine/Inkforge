@@ -1467,6 +1467,164 @@ local function attach(id, name, source, props, restricted, ...)
     count = count + 1
 end
 
+local luaCallbackContexts = {}
+
+local function makeFactProviderEnv()
+    local env = {
+        assert = assert, error = error, ipairs = ipairs, pairs = pairs, next = next,
+        select = select, tonumber = tonumber, tostring = tostring, type = type,
+        pcall = pcall, xpcall = xpcall,
+        math = copy(math), table = copy(table), string = copy(string), utf8 = copy(utf8),
+    }
+    env.print = function() end
+    env.math.randomseed = nil
+    env.string.dump = nil
+    env.Json = { encode = jsonEncode, decode = jsonDecode }
+    env.json = { encode = jsonEncode, decode = jsonDecode }
+    env._G = env
+    return env
+end
+
+-- Fact providers run in a dedicated pure environment: no host, World, Clock, Net,
+-- require, metatables or timers. They cannot mutate authoritative simulation state.
+local function evalFactProvider(module, exportName, ctxJson, timeoutStr)
+    local key = normalizeModName(module)
+    local src = moduleSources[key]
+    if not src then return "error:fact provider module not found" end
+    if moduleRestricted[key] then return "error:fact provider module is restricted" end
+    local env = makeFactProviderEnv()
+    local chunk, err = load(src, "@fact:" .. key, "t", env)
+    if not chunk then return "error:" .. tostring(err) end
+    local ok, mod = pcall(chunk)
+    if not ok then return "error:" .. tostring(mod) end
+    if type(mod) ~= "table" then return "error:fact provider module must return a table" end
+    local fn = mod[exportName]
+    if type(fn) ~= "function" then return "error:fact provider export not found" end
+    local ctx = jsonDecode(ctxJson) or {}
+    local timeout = tonumber(timeoutStr) or 1
+    if timeout <= 0 then timeout = 1 end
+    local limit = math.max(1000, math.floor(50000 * math.min(1, timeout)))
+    local count = 0
+    if debugSetHook then
+        debugSetHook(function()
+            count = count + 1
+            if count > limit then error("fact provider instruction budget exceeded", 0) end
+        end, "", 1000)
+    end
+    local okCall, result = pcall(fn, ctx)
+    if debugSetHook then debugSetHook() end
+    if not okCall then return "error:" .. tostring(result) end
+    if result == nil then return "missing" end
+    local kind = type(result)
+    if kind ~= "boolean" and kind ~= "number" and kind ~= "string" then
+        return "error:fact provider must return a primitive value"
+    end
+    if kind == "number" and (result ~= result or result == math.huge or result == -math.huge) then
+        return "error:fact provider returned a non-finite number"
+    end
+    return "ok:" .. jsonEncode(result)
+end
+
+local function cancelLuaCallback(token, reason)
+    local rec = luaCallbackContexts[token]
+    if not rec then return false end
+    luaCallbackContexts[token] = nil
+    rec.settled = true
+    rec.cancelled = true
+    rec.cancelReason = tostring(reason or "cancelled")
+    local handlers = rec.cancelHandlers
+    rec.cancelHandlers = {}
+    for _, fn in ipairs(handlers) do
+        pcall(fn, rec.cancelReason)
+    end
+    return true
+end
+
+local function invokeActionLua(token, module, exportName, ctxJson, timeoutStr)
+    local key = normalizeModName(module)
+    local src = moduleSources[key]
+    if not src then return "failed:callback module not found" end
+    if moduleRestricted[key] then return "failed:callback module restricted" end
+    local env = getSystemEnv()
+    local okReq, mod = pcall(function() return env.require(module) end)
+    if not okReq then return "failed:" .. tostring(mod) end
+    if type(mod) ~= "table" or type(mod[exportName]) ~= "function" then
+        return "failed:callback export not found"
+    end
+    local ctxData = jsonDecode(ctxJson) or {}
+    local record = { settled = false, cancelled = false, deferred = false, cancelHandlers = {} }
+    luaCallbackContexts[token] = record
+    local function finish(ok, payload)
+        if record.settled then return false end
+        record.settled = true
+        luaCallbackContexts[token] = nil
+        host("ai_lua_done", token, ok == true, ok and "" or tostring(payload or "lua-failed"))
+        return true
+    end
+    local ctx = {
+        agentId = ctxData.agentId,
+        targetEntityId = ctxData.targetEntityId,
+        targetPoint = ctxData.targetPoint,
+        target = { entityId = ctxData.targetEntityId, point = ctxData.targetPoint },
+        actionId = ctxData.actionId,
+        stepIndex = ctxData.stepIndex,
+        executionId = ctxData.executionId,
+        args = type(ctxData.args) == "table" and ctxData.args or {},
+    }
+    function ctx:Done(value)
+        if record.settled then return false end
+        return finish(true, value)
+    end
+    function ctx:Fail(reason)
+        return finish(false, reason or "lua-failed")
+    end
+    function ctx:Defer()
+        if record.settled then return false end
+        record.deferred = true
+        return true
+    end
+    function ctx:IsCancelled()
+        return record.cancelled
+    end
+    function ctx:OnCancel(fn)
+        if type(fn) ~= "function" then return function() end end
+        if record.cancelled then
+            pcall(fn, record.cancelReason or "cancelled")
+            return function() end
+        end
+        table.insert(record.cancelHandlers, fn)
+        return function()
+            for i = #record.cancelHandlers, 1, -1 do
+                if record.cancelHandlers[i] == fn then table.remove(record.cancelHandlers, i); break end
+            end
+        end
+    end
+    local timeout = tonumber(timeoutStr) or 1
+    if timeout <= 0 then timeout = 1 end
+    local limit = math.max(5000, math.floor(50000 * math.min(1, timeout)))
+    local count = 0
+    if debugSetHook then
+        debugSetHook(function()
+            count = count + 1
+            if count > limit then error("Lua callback instruction budget exceeded", 0) end
+        end, "", 1000)
+    end
+    local okCall, result = pcall(mod[exportName], ctx)
+    if debugSetHook then debugSetHook() end
+    if not okCall then
+        if not record.settled then finish(false, result) end
+        return record.settled and not record.deferred and "done" or "failed:" .. tostring(result)
+    end
+    if record.settled then return "done" end
+    if record.deferred or (type(result) == "table" and result.defer == true) then return "pending" end
+    if result == false then
+        finish(false, "callback returned false")
+        return "failed:callback returned false"
+    end
+    finish(true, result)
+    return "done"
+end
+
 local function runWorldScript(name, source, kind, restricted)
     local i = { id = "__world__", name = name, timers = {}, enabled = true, restricted = restricted, connections = 0 }
     local env = makeEnv(i)
@@ -1705,9 +1863,19 @@ local commands = {
         moduleSources[key] = source
         moduleRestricted[key] = restricted == true
     end,
+    ai_lua_invoke = function(token, module, exportName, ctxJson, timeoutStr)
+        return invokeActionLua(tostring(token or ""), tostring(module or ""), tostring(exportName or ""), ctxJson, timeoutStr)
+    end,
+    ai_lua_cancel = function(token, reason)
+        return cancelLuaCallback(tostring(token or ""), reason or "cancelled")
+    end,
+    ai_fact_provider = function(module, exportName, ctxJson, timeoutStr)
+        return evalFactProvider(tostring(module or ""), tostring(exportName or ""), ctxJson, timeoutStr)
+    end,
     run_world_script = runWorldScript,
     world_ready = function(zoneId, zoneName) fireWorldHook("ready", false, zoneId, zoneName) end,
     world_unloading = function(zoneId)
+        for token in pairs(luaCallbackContexts) do cancelLuaCallback(token, "world_unloading") end
         fireWorldHook("unloading", true, zoneId)
         for _, sb in pairs(copy(sandboxes)) do sb:Destroy() end
         for _, ws in ipairs(worldScripts) do
@@ -1756,15 +1924,28 @@ local commands = {
                 local ctx = {
                     entity = i.obj.entity,
                     state = state,
-                    AddCandidate = function(_, task, label, score, opts)
+                    AddCandidate = function(_, actionId, label, score, opts)
+                        if type(actionId) == "table" then
+                            opts = actionId
+                            actionId = opts.actionId
+                            label = opts.label
+                            score = opts.score
+                        end
                         opts = opts or {}
+                        local point = nil
+                        if type(opts.targetPoint) == "table" then
+                            point = opts.targetPoint
+                        elseif type(opts.targetCoord) == "table" then
+                            point = opts.targetCoord
+                        elseif opts.x ~= nil then
+                            point = { x = opts.x, y = opts.y or 0, z = opts.z or 0 }
+                        end
                         extra[#extra + 1] = {
-                            task = task,
-                            label = label or task,
-                            score = tonumber(score) or 50,
+                            actionId = actionId,
+                            label = label or actionId,
+                            score = tonumber(score),
                             targetEntityId = opts.targetEntityId,
-                            targetCoord = opts.x and { x = opts.x, y = opts.y or 0, z = opts.z or 0 } or opts.targetCoord,
-                            durationSec = opts.duration or opts.durationSec,
+                            targetPoint = point,
                             reasonTags = opts.tags,
                         }
                     end,
@@ -1784,15 +1965,15 @@ local commands = {
                     entity = i.obj.entity,
                     action = action,
                     state = state,
-                    OverrideAction = function(_, task, label, opts)
+                    OverrideAction = function(_, actionId, label, opts)
                         opts = opts or {}
                         action = {
-                            task = task,
-                            label = label or task,
+                            actionId = actionId,
+                            label = label or actionId,
                             score = action.score or 100,
-                            targetEntityId = opts.targetEntityId,
-                            targetCoord = opts.x and { x = opts.x, y = opts.y or 0, z = opts.z or 0 } or opts.targetCoord,
-                            durationSec = opts.duration or opts.durationSec,
+                            targetKey = opts.targetKey or action.targetKey,
+                            targetEntityId = opts.targetEntityId or action.targetEntityId,
+                            targetPoint = opts.targetPoint or action.targetPoint,
                         }
                     end,
                     CancelAction = function() cancelled = true end,

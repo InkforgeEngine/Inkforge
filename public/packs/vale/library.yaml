@@ -1,6 +1,83 @@
 version: 1
 id: vale:shared/library
 name: Amberwind Vale Shared Content
+ai:
+  personalities:
+    stoic_guard:
+      name: Stoic Guard
+      traitBiases: { courage: 8, patience: 6 }
+      variation: 0.65
+    steadfast_mira:
+      name: Steadfast Mira
+      traitBiases: { patience: 10, teamwork: 6 }
+      variation: 0.35
+    patient_miller:
+      name: Patient Miller
+      traitBiases: { industrious: 8, patience: 8 }
+      variation: 0.45
+    cautious_merchant:
+      name: Cautious Merchant
+      traitBiases: { greed: 8, teamwork: 5 }
+      variation: 0.7
+    bold_wolf:
+      name: Bold Wolf
+      traitBiases: { courage: 10, curiosity: 5 }
+      variation: 0.8
+  behaviours:
+    vale_guard_patrol:
+      name: Vale Guard Patrol
+      defaultPersonality: stoic_guard
+      defaults: { decisionCooldown: 1.8, softmaxTemperature: 8 }
+      actions:
+        - { action: Idle }
+        - { action: Wander, weight: 1.2 }
+        - { action: FleeDanger, weight: 1.3 }
+        - { action: InvestigateStimulus }
+        - { action: ApproachEntity }
+        - { action: InteractEntity }
+        - { action: Socialize }
+    vale_watcher:
+      name: Vale Watcher
+      defaultPersonality: steadfast_mira
+      defaults: { decisionCooldown: 3.0 }
+      actions:
+        - { action: Idle }
+        - { action: InvestigateStimulus }
+        - { action: ApproachEntity }
+        - { action: InteractEntity }
+        - { action: Socialize }
+    vale_miller_work:
+      name: Miller Work
+      defaultPersonality: patient_miller
+      defaults: { decisionCooldown: 3.0 }
+      actions:
+        - { action: Idle }
+        - { action: InvestigateStimulus }
+        - { action: InteractEntity }
+    vale_merchant_travel:
+      name: Wandering Merchant
+      defaultPersonality: cautious_merchant
+      defaults: { decisionCooldown: 2.2 }
+      actions:
+        - { action: Idle }
+        - { action: Wander, weight: 1.4 }
+        - { action: FleeDanger, weight: 1.2 }
+        - { action: InvestigateStimulus }
+        - { action: ApproachEntity }
+        - { action: InteractEntity }
+        - { action: Socialize }
+    briar_wolf_prowl:
+      name: Briar Wolf Prowl
+      defaultPersonality: bold_wolf
+      defaults: { decisionCooldown: 1.2, softmaxTemperature: 6 }
+      actions:
+        - { action: Idle }
+        - { action: Wander, weight: 1.5 }
+        - { action: FleeDanger, weight: 0.7 }
+        - { action: InvestigateStimulus, weight: 1.2 }
+        - { action: ApproachEntity, weight: 1.6 }
+        - { action: InteractEntity }
+        - { action: Socialize, weight: 0.3 }
 factions:
   player:
     - briar
@@ -78,6 +155,7 @@ rpg: |
       tags: [vale, guard]
       ai:
         enabled: true
+        behaviour: vale_guard_patrol
         role: guard
         dialogueRole: guard
         sightRadius: 22
@@ -94,6 +172,7 @@ rpg: |
       tags: [vale, questgiver]
       ai:
         enabled: true
+        behaviour: vale_watcher
         role: guard
         dialogueRole: leader
         sightRadius: 20
@@ -110,6 +189,7 @@ rpg: |
       tags: [vale, villager]
       ai:
         enabled: true
+        behaviour: vale_miller_work
         role: villager
         dialogueRole: elder
         sightRadius: 16
@@ -128,6 +208,7 @@ rpg: |
       tags: [vale, merchant]
       ai:
         enabled: true
+        behaviour: vale_merchant_travel
         role: merchant
         dialogueRole: merchant
         sightRadius: 16
@@ -143,6 +224,7 @@ rpg: |
       tags: [enemy, beast, briar]
       ai:
         enabled: true
+        behaviour: briar_wolf_prowl
         role: beast
         dialogueRole: none
         sightRadius: 18

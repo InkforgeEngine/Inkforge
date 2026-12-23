@@ -281,7 +281,7 @@ test('a wandering scout reaches its destination across generated terrain', async
       const pos = sim.scene.position(scout.id);
       maxDisplacement = Math.max(maxDisplacement, Math.hypot(pos.x - start.x, pos.z - start.z));
       const snap = sim.ai.getAgentStateSnapshot(scout.id);
-      const label = `${snap?.task ?? 'none'}:${snap?.actionLabel ?? ''}`;
+      const label = `${snap?.actionId ?? 'none'}:${snap?.actionLabel ?? ''}`;
       if (actionSequence[actionSequence.length - 1] !== label) actionSequence.push(label);
       const state = director.state(scout.id);
       if (state?.destination) {
@@ -518,7 +518,7 @@ test('a fleeing NPC moves away from danger', async () => {
       sim.update(0.05);
       await yieldTurn();
       const snap = sim.ai.getAgentStateSnapshot(scout.id);
-      const task = snap?.task ?? 'None';
+      const task = snap?.actionId ?? 'None';
       if (taskSequence[taskSequence.length - 1] !== task) taskSequence.push(task);
       const pos = sim.scene.position(scout.id);
       if (task === 'FleeDanger') {
@@ -1249,7 +1249,7 @@ test('useBuiltInLocomotion: false keeps AI decisions hands-off for submitted and
       for (let i = 0; i < 120; i++) {
         sim.update(0.05);
         await yieldTurn();
-        const task = sim.ai.getAgent(scout.id)?.currentAction?.task;
+        const task = sim.ai.getAgent(scout.id)?.currentAction?.actionId;
         if (task) {
           tasks.add(task);
           if (task !== 'Idle') sawNonIdle = true;
@@ -1294,7 +1294,7 @@ test('useBuiltInLocomotion: false keeps AI decisions hands-off for submitted and
       for (let i = 0; i < 120; i++) {
         sim.update(0.05);
         await yieldTurn();
-        const task = sim.ai.getAgent(scout.id)?.currentAction?.task;
+        const task = sim.ai.getAgent(scout.id)?.currentAction?.actionId;
         if (task && task !== 'Idle') sawNonIdle = true;
         const st = director.state(scout.id)!;
         expect(st.owner).toBe('lua');
@@ -1442,32 +1442,56 @@ test('owner gating: AI owns after Lua cancel and Lua-owned events never drive an
       };
       const agent = sim.ai.getAgent(scout.id)!;
       agent.currentAction = {
-        task: 'ApproachEntity',
+        executionId: 1,
+        actionId: 'ApproachEntity',
         label: 'Check Chest',
         score: 1,
-        targetEntityId: chest.id,
-        durationSec: 10,
+        rawScore: 1,
+        target: {
+          key: `ApproachEntity|entity:${chest.id}`,
+          entityId: chest.id,
+          point: { x: 24, y: 0, z: 20 },
+          distance: 4,
+          source: 'entity',
+        },
+        definition: {
+          target: { kind: 'self' },
+          scoring: { base: 1, considerations: [] },
+          steps: [{ kind: 'navigate', to: 'target' }, { kind: 'interact' }],
+        },
+        source: 'authored',
+        startedAt: 0,
+        stepIndex: 0,
+        stepStartedAt: 0,
+        animationTokens: [],
+        nextInterruptCheckAt: Number.POSITIVE_INFINITY,
+        step: {
+          kind: 'navigate',
+          token: '1:0',
+          started: true,
+          completed: false,
+          navExpected: { x: 24, y: 0, z: 20 },
+        },
       };
-      agent.decisionCooldown = 999;
-      agent.actionTimer = 999;
+      agent.decisionDueAt = Number.POSITIVE_INFINITY;
       const fire = director.onNavEvent!;
       const arrival = { x: 24, y: 0, z: 20 };
       const destination = { x: 24, y: 0, z: 20 };
       fire(scout.id, { kind: 'arrived', owner: 'lua', arrival, destination });
       fire(scout.id, { kind: 'failed', owner: 'lua', reason: 'unreachable', destination });
       fire(scout.id, { kind: 'replanned', owner: 'lua', destination });
-      expect(agent.currentAction?.task).toBe('ApproachEntity');
+      expect(agent.currentAction?.actionId).toBe('ApproachEntity');
       expect(interacts).toEqual([]);
-      // AI-owned arrival behaves normally: one interaction and a switch to Idle.
+      // AI-owned arrival completes navigate and dispatches the next authored interact step.
       fire(scout.id, { kind: 'arrived', owner: 'ai', arrival, destination });
       expect(interacts).toEqual([[scout.id, chest.id]]);
-      expect(agent.currentAction?.task).toBe('Idle');
+      expect(agent.currentAction).toBeUndefined();
       // Duplicate AI-owned arrival does not interact again.
       fire(scout.id, { kind: 'arrived', owner: 'ai', arrival, destination });
       expect(interacts).toHaveLength(1);
       console.log(
         `[npc-navigation] event-owner-gate: luaEventsAction=${'unchanged'} interacts=${JSON.stringify(interacts)} ` +
-          `finalTask=${agent.currentAction?.task}`,
+          `finalAction=${agent.currentAction?.actionId ?? 'none'}`,
       );
     } finally {
       sim.dispose();
