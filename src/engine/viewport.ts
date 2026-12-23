@@ -454,7 +454,7 @@ export class EngineViewport {
         .filter((id) => {
           if (!sim.scene.enabled.has(id)) return false;
           const n = sim.scene.nodes.get(id);
-          return Boolean(n && (n.npc || n.faction));
+          return Boolean(n && (n.npc || n.faction || sim.ai.getAgent(id)));
         })
         .sort((a, b) => {
           const pa = sim.scene.position(a);
@@ -629,7 +629,7 @@ export class EngineViewport {
       }
       const pickedId = this.visuals.pick(this.ray, true);
       const pickedEntity = pickedId ? s.sim.scene.nodes.get(pickedId) : undefined;
-      if (pickedEntity && (pickedEntity.npc || pickedEntity.faction)) {
+      if (pickedEntity && (pickedEntity.npc || pickedEntity.faction || s.sim.ai.getAgent(pickedEntity.id))) {
         s.setTarget(pickedId!);
       }
       if (s.selectedWeapon) {

@@ -2,6 +2,7 @@ import type { FactBag } from './factBag';
 import type {
   ActionDefinition,
   AiConsiderationInput,
+  AiConsiderationOperator,
   AiResponseCurve,
   ConsiderationDefinition,
   ConsiderationUse,
@@ -28,8 +29,11 @@ export interface ConsiderationContext {
 
 export interface TermBreakdown {
   input: string;
+  inputSpec?: AiConsiderationInput;
   raw?: number;
+  range?: [number, number];
   normalized: number;
+  curve?: AiResponseCurve;
   response: number;
   missing: boolean;
   invalid: boolean;
@@ -37,7 +41,12 @@ export interface TermBreakdown {
 
 export interface ConsiderationBreakdown {
   id?: string;
+  referenceId?: string;
+  /** Consideration definition weight, before any per-use multiplier. */
   weight: number;
+  /** Per-use multiplier for a reusable reference. */
+  useWeight?: number;
+  operator?: AiConsiderationOperator;
   terms: TermBreakdown[];
   combined: number;
   contribution: number;
@@ -157,8 +166,11 @@ export function evaluateConsiderationDefinition(
     responses.push(response);
     terms?.push({
       input: inputLabel(term.input),
+      inputSpec: structuredClone(term.input),
       raw: resolved.value,
+      range: [term.range[0], term.range[1]],
       normalized,
+      curve: structuredClone(term.curve),
       response,
       missing,
       invalid: resolved.invalid,
@@ -189,7 +201,10 @@ export function evaluateConsiderationDefinition(
   const breakdown = terms
     ? {
         id: options.id,
+        referenceId: options.id,
         weight,
+        useWeight: 1,
+        operator: definition.operator ?? (responses.length > 1 ? 'product' : undefined),
         terms,
         combined,
         contribution,
@@ -236,7 +251,12 @@ export function scoreAction(
       : 0;
     raw += contribution;
     if (considerations && result.breakdown) {
-      considerations.push({ ...result.breakdown, contribution });
+      considerations.push({
+        ...result.breakdown,
+        referenceId: resolved.id,
+        useWeight: multiplier,
+        contribution,
+      });
     }
   }
   if (!Number.isFinite(raw)) raw = 0;

@@ -12,6 +12,7 @@ import { StimulusBus, type EmitStimulusOptions } from './stimulusBus';
 import type {
   AiAgentConfig,
   DialoguePoolDefinition,
+  EmotionState,
   NpcDialogueSpokenEvent,
   NpcTraits,
   SavedNpcState,
@@ -159,25 +160,173 @@ export interface AiEvaluatedCandidateDiagnostic {
   label: string;
   score: number;
   rawScore: number;
+  baseScore?: number;
   weight: number;
   targetEntityId?: string;
   targetPoint?: Vec3;
   source: 'authored' | 'lua';
+  selected?: boolean;
+  selectionProbability?: number;
+  breakdown?: ScoreBreakdown;
+}
+
+export type AiCandidateEvaluationStatus =
+  | 'eligible'
+  | 'ineligible'
+  | 'skipped'
+  | 'not-evaluated';
+
+export interface AiCandidateOutcomeDiagnostic {
+  actionId: string;
+  targetKey: string;
+  label: string;
+  targetEntityId?: string;
+  targetPoint?: Vec3;
+  source: 'authored' | 'lua';
+  packageWeight: number;
+  status: AiCandidateEvaluationStatus;
+  reason?: string;
+  accepted: boolean;
+  baseScore?: number;
+  rawScore?: number;
+  score?: number;
+  selected?: boolean;
+  selectionProbability?: number;
   breakdown?: ScoreBreakdown;
 }
 
 export interface AiDecisionDiagnostic {
+  decisionId?: number;
   at: number;
   outcome: 'selected' | 'kept-active' | 'no-eligible' | 'deferred' | 'interrupted' | 'error';
   reason?: string;
   selected?: AiEvaluatedCandidateDiagnostic;
   candidates: AiEvaluatedCandidateDiagnostic[];
+  /** All generated candidates with their actual evaluation/rejection state. */
+  outcomes?: AiCandidateOutcomeDiagnostic[];
+  selectionPolicy?: 'single' | 'equal-scores' | 'softmax' | 'lua' | 'none';
+  selectionTemperature?: number;
   rejected: AiRejectedCandidate[];
   targetsConsidered: number;
   targetsTruncated: boolean;
   luaFactCalls: number;
   budgetExhausted: boolean;
   actionsEvaluated: number;
+}
+
+export interface AiNavigationDiagnostic {
+  status: string;
+  owner: string;
+  token?: string;
+  intentKind?: string;
+  destination?: Vec3;
+  targetEntityId?: string;
+  profileName: string;
+  path: Vec3[];
+  waypoint: number;
+  stopDistance: number;
+  failureReason?: string;
+  pendingSince?: number;
+  pendingForSec?: number;
+  replans: number;
+  requests: number;
+  lastSpeed?: number;
+}
+
+export interface AiExecutionStepDiagnostic {
+  index: number;
+  kind: string;
+  summary: string;
+  status: 'pending' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled';
+  startedAt?: number;
+  completedAt?: number;
+  reason?: string;
+  timeoutSec?: number;
+  targetEntityId?: string;
+}
+
+export interface AiExecutionDiagnostic {
+  executionId?: number;
+  actionId?: string;
+  label?: string;
+  targetKey?: string;
+  targetEntityId?: string;
+  targetPoint?: Vec3;
+  status: 'idle' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
+  reason?: string;
+  startedAt?: number;
+  elapsedSec?: number;
+  deadlineAt?: number;
+  stepIndex?: number;
+  stepStartedAt?: number;
+  stepCount?: number;
+  steps: AiExecutionStepDiagnostic[];
+  navigation?: AiNavigationDiagnostic;
+}
+
+export interface AiMindDiagnostic {
+  at: number;
+  traits: NpcTraits;
+  emotion: EmotionState;
+  hpRatio: number;
+  situations: {
+    id: string;
+    enteredAt: number;
+    exitCandidateAt?: number;
+    cooldownUntil?: number;
+  }[];
+  perceived: {
+    entityId: string;
+    name?: string;
+    lastPosition: Vec3;
+    lastSeenAt: number;
+    freshnessSec: number;
+    alive: boolean;
+    tags?: string[];
+  }[];
+  remembered: {
+    entityId: string;
+    name?: string;
+    lastPosition: Vec3;
+    lastSeenAt: number;
+    freshnessSec: number;
+    alive: boolean;
+  }[];
+  episodes: {
+    at: number;
+    kind: string;
+    salience: number;
+    entityId?: string;
+    position?: Vec3;
+    tags: string[];
+  }[];
+  acquaintances: {
+    entityId: string;
+    displayName: string;
+    familiarity: number;
+    trust: number;
+    sharedEvents: number;
+    lastSeenAt: number;
+  }[];
+  recentStimuli: {
+    id: number;
+    at: number;
+    kind: string;
+    intensity: number;
+    tags: string[];
+    worldPos?: Vec3;
+  }[];
+}
+
+export interface AiDiagnosticHistoryEntry {
+  id: number;
+  at: number;
+  kind: 'decision' | 'action-start' | 'action-result' | 'step';
+  summary: string;
+  actionId?: string;
+  executionId?: number;
+  decision?: AiDecisionDiagnostic;
+  execution?: AiExecutionDiagnostic;
 }
 
 export interface AiAgentDiagnostics {
@@ -193,6 +342,15 @@ export interface AiAgentDiagnostics {
     stepKind?: string;
     targetKey: string;
   };
+  history?: AiDiagnosticHistoryEntry[];
+  execution?: AiExecutionDiagnostic;
+  lastExecution?: AiExecutionDiagnostic;
+  navigation?: AiNavigationDiagnostic;
+  mind?: AiMindDiagnostic;
+  schedule?: AiAgentScheduleStats;
+  scheduler?: Omit<AiSchedulerStats, 'perAgent'>;
+  simTime?: number;
+  capturedAt?: number;
   counters: {
     decisions: number;
     deferredDecisions: number;
@@ -257,6 +415,7 @@ export interface NpcAgent {
   lastPos?: Vec3;
   diagnostics?: AiAgentDiagnostics;
   lastOutcome?: { at: number; outcome: string; reason?: string };
+  recentStimuli: Stimulus[];
 }
 
 export interface LuaStepInvocation {
@@ -367,11 +526,25 @@ interface DecisionWork {
   luaFactCalls: number;
   factCache: Map<string, unknown>;
   rejected: AiRejectedCandidate[];
+  outcomes?: AiCandidateOutcomeDiagnostic[];
+  outcomesTruncated?: boolean;
+  selection?: {
+    policy: 'single' | 'equal-scores' | 'softmax' | 'lua' | 'none';
+    temperature?: number;
+    probabilities?: Map<string, number>;
+  };
 }
+
+function candidateKey(actionId: string, targetKey: string): string {
+  return `${actionId}\u0000${targetKey}`;
+}
+
+const DIAGNOSTIC_HISTORY_LIMIT = 32;
 
 function makeDiagnostics(enabled: boolean): AiAgentDiagnostics {
   return {
     enabled,
+    history: [],
     counters: {
       decisions: 0,
       deferredDecisions: 0,
@@ -399,6 +572,8 @@ export class AiSimulationManager {
   private dialoguePools = new Map<string, DialoguePoolDefinition>();
   private simTime = 0;
   private nextExecutionId = 1;
+  private nextDecisionId = 1;
+  private nextDiagnosticId = 1;
   private schedulerCursor = 0;
   private limits: AiRuntimeLimits;
   private pendingLua = new Map<string, { agentId: string; executionId: number; stepIndex: number }>();
@@ -569,6 +744,7 @@ export class AiSimulationManager {
       nearbyThreats: 0,
       nearbyAllies: 0,
       diagnostics: undefined,
+      recentStimuli: [],
     };
   }
 
@@ -613,9 +789,234 @@ export class AiSimulationManager {
     if (enabled) {
       if (!agent.diagnostics) agent.diagnostics = makeDiagnostics(true);
       else agent.diagnostics.enabled = true;
-    } else if (agent.diagnostics) {
-      agent.diagnostics.enabled = false;
+    } else {
+      // Disabling releases bounded traces immediately instead of retaining stale history.
+      agent.diagnostics = undefined;
     }
+  }
+
+  /** Sorted list of active AI agents for the Studio diagnostic selector. */
+  listAgents(): { entityId: string; name: string; archetype?: string }[] {
+    const scene = this.host.getScene();
+    return [...this.agents.keys()]
+      .map((id) => {
+        const entity = scene.nodes.get(id);
+        return {
+          entityId: id,
+          name: entity?.name?.trim() || id,
+          ...(entity?.npc ? { archetype: entity.npc } : {}),
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name) || a.entityId.localeCompare(b.entityId));
+  }
+
+  private pushHistory(agent: NpcAgent, entry: Omit<AiDiagnosticHistoryEntry, 'id'>): void {
+    if (!agent.diagnostics?.enabled) return;
+    const history = (agent.diagnostics.history ??= []);
+    history.push({ ...entry, id: this.nextDiagnosticId++ });
+    while (history.length > DIAGNOSTIC_HISTORY_LIMIT) history.shift();
+  }
+
+  private navigationDiagnostic(entityId: string): AiNavigationDiagnostic | undefined {
+    const state = this.host.getNavDirector?.()?.state(entityId);
+    if (!state) return undefined;
+    return {
+      status: state.status,
+      owner: state.owner,
+      ...(state.token !== undefined ? { token: state.token } : {}),
+      ...(state.intentKind !== undefined ? { intentKind: state.intentKind } : {}),
+      ...(state.destination ? { destination: { ...state.destination } } : {}),
+      ...(state.targetEntityId ? { targetEntityId: state.targetEntityId } : {}),
+      profileName: state.profileName,
+      path: state.path.slice(0, 64).map((point) => ({ x: point.x, y: point.y, z: point.z })),
+      waypoint: state.waypoint,
+      stopDistance: state.stopDistance,
+      ...(state.failureReason ? { failureReason: state.failureReason } : {}),
+      ...(state.pendingSince !== undefined ? { pendingSince: state.pendingSince } : {}),
+      ...(state.pendingSince !== undefined
+        ? { pendingForSec: Math.max(0, this.simTime - state.pendingSince) }
+        : {}),
+      replans: state.replans,
+      requests: state.requests,
+      ...(state.lastSpeed !== undefined ? { lastSpeed: state.lastSpeed } : {}),
+    };
+  }
+
+  private mindDiagnostic(agent: NpcAgent): AiMindDiagnostic {
+    const scene = this.host.getScene();
+    const perceived: NonNullable<AiMindDiagnostic['perceived']> = [];
+    const remembered: NonNullable<AiMindDiagnostic['remembered']> = [];
+    const entries = [...agent.mind.entities.values()]
+      .sort((a, b) => b.lastSeenAt - a.lastSeenAt || a.entityId.localeCompare(b.entityId))
+      .slice(0, 24);
+    for (const entry of entries) {
+      const entity = scene.nodes.get(entry.entityId);
+      const freshnessSec = Math.max(0, this.simTime - entry.lastSeenAt);
+      if (freshnessSec <= 1.5 && entity && scene.enabled.has(entity.id)) {
+        perceived.push({
+          entityId: entry.entityId,
+          name: entity.name,
+          lastPosition: { ...entry.lastPosition },
+          lastSeenAt: entry.lastSeenAt,
+          freshnessSec,
+          alive: entry.isAlive,
+          tags: (entity.tags ?? []).slice(0, 12),
+        });
+      } else {
+        remembered.push({
+          entityId: entry.entityId,
+          name: entity?.name,
+          lastPosition: { ...entry.lastPosition },
+          lastSeenAt: entry.lastSeenAt,
+          freshnessSec,
+          alive: entry.isAlive,
+        });
+      }
+    }
+    return {
+      at: this.simTime,
+      traits: { ...agent.traits },
+      emotion: { ...agent.mind.emotion },
+      hpRatio: agent.hpRatio,
+      situations: [...agent.mind.situations.entries()].slice(0, 16).map(([id, state]) => ({
+        id,
+        enteredAt: state.enteredAt,
+        ...(state.exitCandidateAt !== undefined ? { exitCandidateAt: state.exitCandidateAt } : {}),
+        ...(agent.mind.situationCooldowns.has(id)
+          ? { cooldownUntil: agent.mind.situationCooldowns.get(id)! }
+          : {}),
+      })),
+      perceived,
+      remembered,
+      episodes: agent.mind.memories.slice(-16).map((entry) => ({
+        at: entry.at,
+        kind: entry.kind,
+        salience: entry.salience,
+        ...(entry.entityId ? { entityId: entry.entityId } : {}),
+        ...(entry.position ? { position: { ...entry.position } } : {}),
+        tags: entry.tags.slice(0, 12),
+      })),
+      acquaintances: [...agent.mind.acquaintances.values()].slice(-12).map((entry) => ({
+        entityId: entry.entityId,
+        displayName: entry.displayName,
+        familiarity: entry.familiarity,
+        trust: entry.trust,
+        sharedEvents: entry.sharedEvents,
+        lastSeenAt: entry.lastSeenAt,
+      })),
+      recentStimuli: agent.recentStimuli.slice(-8).map((stimulus) => ({
+        id: stimulus.id,
+        at: stimulus.at,
+        kind: stimulus.kind,
+        intensity: stimulus.intensity,
+        tags: [...stimulus.tags],
+        ...(stimulus.worldPos ? { worldPos: { ...stimulus.worldPos } } : {}),
+      })),
+    };
+  }
+
+  private stepSummary(step: AiActionStep): string {
+    switch (step.kind) {
+      case 'navigate':
+        return `Navigate ${step.to}${step.stopDistance !== undefined ? ` · stop ${step.stopDistance}` : ''}`;
+      case 'face':
+        return `Face ${step.toward}${step.yawOffset !== undefined ? ` · yaw ${step.yawOffset}°` : ''}`;
+      case 'animate':
+        return `Animate ${step.clip}${step.loop ? ' · loop' : ''}`;
+      case 'interact':
+        return `Interact${step.interaction ? ` · ${step.interaction}` : ''}`;
+      case 'wait':
+        return `Wait ${step.seconds}s`;
+      case 'lua':
+        return `Lua ${step.module} · ${step.export}`;
+    }
+  }
+
+  private executionDiagnostic(
+    agent: NpcAgent,
+    action?: ActiveAction,
+    final?: { outcome: string; reason?: string; at: number },
+  ): AiExecutionDiagnostic {
+    if (!action) {
+      return {
+        status: 'idle',
+        steps: [],
+      };
+    }
+    const outcomeStatus: AiExecutionDiagnostic['status'] =
+      final?.outcome === 'completed'
+        ? 'completed'
+        : final?.outcome === 'failed'
+          ? 'failed'
+          : final?.outcome === 'interrupted'
+            ? 'interrupted'
+            : final?.outcome === 'cancelled'
+              ? 'cancelled'
+              : 'running';
+    const runtime = action.step;
+    const currentStep = action.definition.steps[action.stepIndex];
+    const stepStatus = (index: number): AiExecutionStepDiagnostic['status'] => {
+      if (final) {
+        if (outcomeStatus === 'completed') return 'completed';
+        if (index < action.stepIndex) return 'completed';
+        if (index > action.stepIndex) return 'pending';
+        return outcomeStatus === 'failed'
+          ? 'failed'
+          : outcomeStatus === 'cancelled' || outcomeStatus === 'interrupted'
+            ? 'cancelled'
+            : 'completed';
+      }
+      if (index < action.stepIndex) return 'completed';
+      if (index > action.stepIndex) return 'pending';
+      if (!runtime) return 'pending';
+      if (runtime.failedReason) return 'failed';
+      if (runtime.completed) return 'completed';
+      if (!runtime.started) return 'pending';
+      if (runtime.kind === 'wait' || runtime.kind === 'lua' || runtime.kind === 'navigate') {
+        return 'waiting';
+      }
+      if (runtime.kind === 'animate' && runtime.animationDone === false) return 'running';
+      return 'running';
+    };
+    const navigation = this.navigationDiagnostic(agent.entityId);
+    const steps: AiExecutionStepDiagnostic[] = action.definition.steps.map((step, index) => ({
+      index,
+      kind: step.kind,
+      summary: this.stepSummary(step),
+      status: stepStatus(index),
+      ...(index === action.stepIndex ? { startedAt: action.stepStartedAt } : {}),
+      ...(final && index === action.stepIndex ? { completedAt: final.at } : {}),
+      ...(index === action.stepIndex && (runtime?.failedReason || final?.reason)
+        ? { reason: final?.reason ?? runtime?.failedReason }
+        : {}),
+      ...('timeoutSec' in step && step.timeoutSec !== undefined ? { timeoutSec: step.timeoutSec } : {}),
+      ...(action.target.entityId ? { targetEntityId: action.target.entityId } : {}),
+    }));
+    const waiting =
+      !final &&
+      runtime &&
+      runtime.started &&
+      !runtime.completed &&
+      (runtime.kind === 'wait' || runtime.kind === 'lua' || runtime.kind === 'navigate');
+    return {
+      executionId: action.executionId,
+      actionId: action.actionId,
+      label: action.label,
+      targetKey: action.target.key,
+      ...(action.target.entityId ? { targetEntityId: action.target.entityId } : {}),
+      ...(action.target.point ? { targetPoint: { ...action.target.point } } : {}),
+      status: final ? outcomeStatus : waiting ? 'waiting' : 'running',
+      ...(final?.reason ? { reason: final.reason } : {}),
+      startedAt: action.startedAt,
+      elapsedSec: Math.max(0, (final?.at ?? this.simTime) - action.startedAt),
+      ...(action.deadlineAt !== undefined ? { deadlineAt: action.deadlineAt } : {}),
+      stepIndex: final ? action.stepIndex : action.stepIndex,
+      stepStartedAt: action.stepStartedAt,
+      stepCount: action.definition.steps.length,
+      steps,
+      ...(navigation ? { navigation } : {}),
+      ...(currentStep && !final && runtime?.failedReason ? { reason: runtime.failedReason } : {}),
+    };
   }
 
   private diagnosticsSnapshot(agent: NpcAgent): AiAgentDiagnostics | undefined {
@@ -632,9 +1033,24 @@ export class AiSimulationManager {
         stepKind: active.definition.steps[active.stepIndex]?.kind,
         targetKey: active.target.key,
       };
+      snapshot.execution = this.executionDiagnostic(agent, active);
     } else {
       delete snapshot.active;
+      snapshot.execution = agent.diagnostics.lastExecution ?? { status: 'idle', steps: [] };
     }
+    snapshot.navigation = this.navigationDiagnostic(agent.entityId);
+    snapshot.mind = this.mindDiagnostic(agent);
+    snapshot.schedule = { ...this.scheduleStats(agent), decisionDueAt: agent.decisionDueAt };
+    const scheduler = this.getSchedulerStats();
+    snapshot.scheduler = {
+      limits: scheduler.limits,
+      shared: scheduler.shared,
+      pendingLuaCallbacks: scheduler.pendingLuaCallbacks,
+      updateAdmissions: scheduler.updateAdmissions,
+      decisions: scheduler.decisions,
+    };
+    snapshot.simTime = this.simTime;
+    snapshot.capturedAt = performance.now();
     return snapshot;
   }
 
@@ -911,6 +1327,14 @@ export class AiSimulationManager {
     for (const s of stimuli) {
       if (s.id > agent.mind.lastConsumedStimulusId) agent.mind.lastConsumedStimulusId = s.id;
       if (!this.isStimulusRelevant(agent, selfPos, s)) continue;
+      if (agent.diagnostics?.enabled) {
+        agent.recentStimuli.push({
+          ...s,
+          tags: [...s.tags],
+          ...(s.worldPos ? { worldPos: { ...s.worldPos } } : {}),
+        });
+        if (agent.recentStimuli.length > 8) agent.recentStimuli.shift();
+      }
       appraiseStimulus(agent.traits, agent.mind.emotion, s);
       if (s.kind.toLowerCase() !== 'situation_entered' && s.kind.toLowerCase() !== 'situation_ended') {
         const important =
@@ -1231,13 +1655,19 @@ export class AiSimulationManager {
     return { accepted: true, score, rawScore, breakdown: scored.breakdown };
   }
 
-  private candidateToDiagnostic(candidate: ActionCandidate, score: number, raw: number, breakdown?: ScoreBreakdown): AiEvaluatedCandidateDiagnostic {
+  private candidateToDiagnostic(
+    candidate: ActionCandidate,
+    score: number,
+    raw: number,
+    breakdown?: ScoreBreakdown,
+  ): AiEvaluatedCandidateDiagnostic {
     return {
       actionId: candidate.actionId,
       targetKey: candidate.target.key,
       label: candidate.label,
       score,
       rawScore: raw,
+      ...(breakdown ? { baseScore: breakdown.base } : {}),
       weight: candidate.bindingWeight,
       targetEntityId: candidate.target.entityId,
       targetPoint: clonePoint(candidate.target.point),
@@ -1246,28 +1676,52 @@ export class AiSimulationManager {
     };
   }
 
-  private chooseCandidate(agent: NpcAgent, eligible: { candidate: ActionCandidate; score: number; rawScore: number; breakdown?: ScoreBreakdown }[]): ActionCandidate | undefined {
-    if (!eligible.length) return undefined;
+  private chooseCandidate(
+    agent: NpcAgent,
+    eligible: { candidate: ActionCandidate; score: number; rawScore: number; breakdown?: ScoreBreakdown }[],
+    record: boolean,
+  ): {
+    candidate?: ActionCandidate;
+    probabilities?: Map<string, number>;
+    policy: NonNullable<AiDecisionDiagnostic['selectionPolicy']>;
+    temperature?: number;
+  } {
+    if (!eligible.length) return { policy: 'none', ...(record ? { probabilities: new Map() } : {}) };
     const sorted = [...eligible].sort((a, b) =>
       b.score - a.score ||
       a.candidate.actionId.localeCompare(b.candidate.actionId) ||
       a.candidate.target.key.localeCompare(b.candidate.target.key),
     );
-    if (sorted.length === 1) return sorted[0].candidate;
+    const probabilities = record ? new Map<string, number>() : undefined;
+    if (sorted.length === 1) {
+      if (probabilities) probabilities.set(candidateKey(sorted[0].candidate.actionId, sorted[0].candidate.target.key), 1);
+      return { candidate: sorted[0].candidate, probabilities, policy: 'single' };
+    }
     if (Math.abs(sorted[0].score - sorted[sorted.length - 1].score) <= 1e-9) {
-      return sorted[0].candidate;
+      if (probabilities) probabilities.set(candidateKey(sorted[0].candidate.actionId, sorted[0].candidate.target.key), 1);
+      return { candidate: sorted[0].candidate, probabilities, policy: 'equal-scores' };
     }
     const top = sorted.slice(0, Math.min(4, sorted.length));
     const max = top[0].score;
     const temp = Math.max(0.01, agent.spec.softmaxTemperature);
     const weights = top.map((item) => Math.exp(Math.min(60, (item.score - max) / temp)));
     const total = weights.reduce((sum, value) => sum + value, 0);
+    if (probabilities) {
+      for (let i = 0; i < top.length; i++) {
+        probabilities.set(
+          candidateKey(top[i].candidate.actionId, top[i].candidate.target.key),
+          total > 0 ? weights[i] / total : 0,
+        );
+      }
+    }
     let roll = Math.random() * total;
     for (let i = 0; i < top.length; i++) {
       roll -= weights[i];
-      if (roll <= 0) return top[i].candidate;
+      if (roll <= 0) {
+        return { candidate: top[i].candidate, probabilities, policy: 'softmax', temperature: temp };
+      }
     }
-    return top[0].candidate;
+    return { candidate: top[0].candidate, probabilities, policy: 'softmax', temperature: temp };
   }
 
   private buildDecisionDiagnostic(
@@ -1287,6 +1741,10 @@ export class AiSimulationManager {
     evaluated?: { candidate: ActionCandidate; score: number; rawScore: number; breakdown?: ScoreBreakdown }[],
   ): AiDecisionDiagnostic {
     const breakdownEnabled = agent.diagnostics?.enabled ?? false;
+    const selectedKey = selected
+      ? candidateKey(selected.actionId, selected.target.key)
+      : undefined;
+    const probabilities = work.selection?.probabilities;
     const selectedEvaluated = selected
       ? evaluated?.find(
           (item) =>
@@ -1295,28 +1753,64 @@ export class AiSimulationManager {
         )
       : undefined;
     const selectedDiag = selected && selected.score !== undefined
-      ? this.candidateToDiagnostic(
-          {
-            actionId: selected.actionId,
-            bindingWeight: selected.bindingWeight ?? 1,
-            label: selected.label,
-            target: selected.target,
-            definition: { target: { kind: 'self' }, scoring: { base: 0, considerations: [] }, steps: [] },
-            source: selected.source,
-          },
-          selected.score,
-          selected.rawScore ?? selected.score,
-          selectedEvaluated?.breakdown,
-        )
+      ? {
+          ...this.candidateToDiagnostic(
+            {
+              actionId: selected.actionId,
+              bindingWeight: selected.bindingWeight ?? 1,
+              label: selected.label,
+              target: selected.target,
+              definition: { target: { kind: 'self' }, scoring: { base: 0, considerations: [] }, steps: [] },
+              source: selected.source,
+            },
+            selected.score,
+            selected.rawScore ?? selected.score,
+            selectedEvaluated?.breakdown,
+          ),
+          selected: true,
+          ...(selectedKey && probabilities?.has(selectedKey)
+            ? { selectionProbability: probabilities.get(selectedKey) }
+            : {}),
+        }
+      : undefined;
+    const candidates =
+      breakdownEnabled && evaluated
+        ? evaluated.map((item) => {
+            const key = candidateKey(item.candidate.actionId, item.candidate.target.key);
+            return {
+              ...this.candidateToDiagnostic(item.candidate, item.score, item.rawScore, item.breakdown),
+              selected: selectedKey === key,
+              ...(probabilities?.has(key) ? { selectionProbability: probabilities.get(key) } : {}),
+            };
+          })
+        : [];
+    const outcomes = breakdownEnabled && work.outcomes
+      ? work.outcomes.map((item) => {
+          const key = candidateKey(item.actionId, item.targetKey);
+          return {
+            ...item,
+            selected: selectedKey === key,
+            ...(probabilities?.has(key) ? { selectionProbability: probabilities.get(key) } : {}),
+          };
+        })
       : undefined;
     return {
       at: this.simTime,
       outcome,
       reason,
       selected: selectedDiag,
-      candidates: breakdownEnabled && evaluated
-        ? evaluated.map((item) => this.candidateToDiagnostic(item.candidate, item.score, item.rawScore, item.breakdown))
-        : [],
+      candidates,
+      ...(outcomes ? { outcomes } : {}),
+      ...(work.selection
+        ? {
+            selectionPolicy: work.selection.policy,
+            ...(work.selection.temperature !== undefined
+              ? { selectionTemperature: work.selection.temperature }
+              : {}),
+          }
+        : outcome === 'no-eligible' || outcome === 'deferred'
+          ? { selectionPolicy: 'none' as const }
+          : {}),
       rejected: breakpointRejected(work),
       targetsConsidered: work.targetsConsidered,
       targetsTruncated: work.targetsTruncated,
@@ -1329,8 +1823,17 @@ export class AiSimulationManager {
   private recordDecision(agent: NpcAgent, diag: AiDecisionDiagnostic): void {
     agent.lastOutcome = { at: this.simTime, outcome: diag.outcome, reason: diag.reason };
     if (!agent.diagnostics?.enabled) return;
+    diag.decisionId = this.nextDecisionId++;
     agent.diagnostics.counters.decisions++;
     agent.diagnostics.lastDecision = diag;
+    const selectedLabel = diag.selected?.label || diag.selected?.actionId;
+    this.pushHistory(agent, {
+      at: this.simTime,
+      kind: 'decision',
+      summary: `${diag.outcome}${selectedLabel ? ` · ${selectedLabel}` : ''}${diag.reason ? ` (${diag.reason})` : ''}`,
+      ...(diag.selected ? { actionId: diag.selected.actionId } : {}),
+      decision: structuredClone(diag),
+    });
   }
 
   private decideForAgent(agent: NpcAgent, self: Entity, selfPos: Vec3): void {
@@ -1347,6 +1850,7 @@ export class AiSimulationManager {
       luaFactCalls: 0,
       factCache: new Map(),
       rejected: [],
+      ...(agent.diagnostics?.enabled ? { outcomes: [] } : {}),
     };
     const active = agent.currentAction;
     const policy = active?.definition.interruption;
@@ -1401,23 +1905,67 @@ export class AiSimulationManager {
     work.workloadTruncated = work.workloadTruncated || budget.workloadTruncated === true;
 
     const evaluated: { candidate: ActionCandidate; score: number; rawScore: number; breakdown?: ScoreBreakdown }[] = [];
-    for (const candidate of candidates) {
+    const recordOutcome = (
+      candidate: ActionCandidate,
+      status: AiCandidateOutcomeDiagnostic['status'],
+      accepted: boolean,
+      reason?: string,
+      score?: number,
+      rawScore?: number,
+      breakdown?: ScoreBreakdown,
+    ) => {
+      if (!work.outcomes || work.outcomes.length >= 96) {
+        if (work.outcomes) work.outcomesTruncated = true;
+        return;
+      }
+      work.outcomes.push({
+        actionId: candidate.actionId,
+        targetKey: candidate.target.key,
+        label: candidate.label,
+        targetEntityId: candidate.target.entityId,
+        targetPoint: clonePoint(candidate.target.point),
+        source: candidate.source,
+        packageWeight: candidate.bindingWeight,
+        status,
+        ...(reason ? { reason } : {}),
+        accepted,
+        ...(breakdown ? { baseScore: breakdown.base } : {}),
+        ...(rawScore !== undefined ? { rawScore } : {}),
+        ...(score !== undefined ? { score } : {}),
+        ...(breakdown ? { breakdown } : {}),
+      });
+    };
+    for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
+      const candidate = candidates[candidateIndex];
       if (work.candidatesEvaluated >= this.limits.maxCandidatesPerAgent) {
         work.budgetExhausted = true;
+        recordOutcome(candidate, 'not-evaluated', false, 'candidate-budget');
+        for (let rest = candidateIndex + 1; rest < candidates.length; rest++) {
+          recordOutcome(candidates[rest], 'not-evaluated', false, 'candidate-budget');
+        }
         break;
       }
       work.candidatesEvaluated++;
       const cooldownUntil = agent.actionCooldowns.get(candidate.actionId) ?? 0;
       if (cooldownUntil > this.simTime) {
         if (agent.diagnostics?.enabled) work.rejected.push({ actionId: candidate.actionId, targetKey: candidate.target.key, reason: 'cooldown' });
+        recordOutcome(candidate, 'skipped', false, 'cooldown');
         continue;
       }
       const result = this.evaluateCandidate(agent, self, selfPos, candidate, definitions, work);
-      if (work.budgetExhausted) break;
+      if (work.budgetExhausted) {
+        recordOutcome(candidate, 'not-evaluated', false, 'workload-budget');
+        if (agent.diagnostics?.enabled) {
+          work.rejected.push({ actionId: candidate.actionId, targetKey: candidate.target.key, reason: 'workload-budget' });
+        }
+        break;
+      }
       if (!result.accepted) {
         if (agent.diagnostics?.enabled) work.rejected.push({ actionId: candidate.actionId, targetKey: candidate.target.key, reason: result.reason });
+        recordOutcome(candidate, 'ineligible', false, result.reason);
         continue;
       }
+      recordOutcome(candidate, 'eligible', true, undefined, result.score, result.rawScore, result.breakdown);
       evaluated.push({ candidate, score: result.score, rawScore: result.rawScore, breakdown: result.breakdown });
       if (agent.diagnostics?.enabled) agent.diagnostics.counters.candidatesEvaluated++;
     }
@@ -1437,7 +1985,13 @@ export class AiSimulationManager {
       return;
     }
 
-    const chosen = this.chooseCandidate(agent, evaluated);
+    const selection = this.chooseCandidate(agent, evaluated, Boolean(work.outcomes));
+    work.selection = {
+      policy: selection.policy,
+      ...(selection.temperature !== undefined ? { temperature: selection.temperature } : {}),
+      ...(selection.probabilities ? { probabilities: selection.probabilities } : {}),
+    };
+    const chosen = selection.candidate;
     if (!chosen) {
       const diag = this.buildDecisionDiagnostic(
         agent,
@@ -1459,6 +2013,7 @@ export class AiSimulationManager {
     const evaluatedChosen = evaluated.find((item) => item.candidate === chosen)!;
     const rawFinal = this.host.onDecision(self.id, agent, chosen);
     if (rawFinal === null || rawFinal === undefined) {
+      if (work.selection) work.selection.policy = 'lua';
       if (active) {
         agent.decisionDueAt = this.simTime + Math.max(0.2, policy?.reevaluateAfterSec ?? agent.spec.decisionCooldown);
         this.recordDecision(agent, this.buildDecisionDiagnostic(agent, work, 'kept-active', 'lua-cancelled', undefined, evaluated));
@@ -1482,6 +2037,7 @@ export class AiSimulationManager {
         if (matched) hooked = matched;
       }
     }
+    if (hooked !== evaluatedChosen && work.selection) work.selection.policy = 'lua';
     if (active) {
       if (active.actionId === hooked.candidate.actionId && active.target.key === hooked.candidate.target.key) {
         agent.decisionDueAt = this.simTime + Math.max(0.15, policy?.reevaluateAfterSec ?? agent.spec.decisionCooldown);
@@ -1565,7 +2121,17 @@ export class AiSimulationManager {
           )
         : Math.max(0.15, agent.spec.decisionCooldown);
     agent.decisionDueAt = this.simTime + cadence;
-    if (agent.diagnostics?.enabled) agent.diagnostics.counters.actionsStarted++;
+    if (agent.diagnostics?.enabled) {
+      agent.diagnostics.counters.actionsStarted++;
+      this.pushHistory(agent, {
+        at: this.simTime,
+        kind: 'action-start',
+        summary: `Start ${action.label || action.actionId} · target ${action.target.name || action.target.key}`,
+        actionId: action.actionId,
+        executionId: action.executionId,
+        execution: this.executionDiagnostic(agent, action),
+      });
+    }
   }
 
   private stepToken(action: ActiveAction, stepIndex: number): string {
@@ -1604,6 +2170,16 @@ export class AiSimulationManager {
       completed: false,
     };
     action.step = runtime;
+    if (agent.diagnostics?.enabled) {
+      this.pushHistory(agent, {
+        at: this.simTime,
+        kind: 'step',
+        summary: `Step ${action.stepIndex + 1}/${action.definition.steps.length} · ${this.stepSummary(step)}`,
+        actionId: action.actionId,
+        executionId: action.executionId,
+        execution: this.executionDiagnostic(agent, action),
+      });
+    }
     switch (step.kind) {
       case 'wait':
         runtime.waitUntil = this.simTime + step.seconds;
@@ -1953,6 +2529,9 @@ export class AiSimulationManager {
   private finishAction(agent: NpcAgent, outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted', reason?: string): void {
     const action = agent.currentAction;
     if (!action) return;
+    const finalExecution = agent.diagnostics?.enabled
+      ? this.executionDiagnostic(agent, action, { outcome, reason, at: this.simTime })
+      : undefined;
     agent.currentAction = undefined;
     const token = action.step?.token;
     if (token) this.cancelPendingLua(token, reason ?? outcome);
@@ -1979,6 +2558,17 @@ export class AiSimulationManager {
         actionId: action.actionId,
         stepIndex: action.stepIndex,
       };
+      if (finalExecution) {
+        agent.diagnostics.lastExecution = finalExecution;
+        this.pushHistory(agent, {
+          at: this.simTime,
+          kind: 'action-result',
+          summary: `${outcome} · ${action.label || action.actionId}${reason ? ` (${reason})` : ''}`,
+          actionId: action.actionId,
+          executionId: action.executionId,
+          execution: finalExecution,
+        });
+      }
     }
     agent.lastOutcome = { at: this.simTime, outcome, reason };
     if (outcome === 'completed' || outcome === 'failed') {

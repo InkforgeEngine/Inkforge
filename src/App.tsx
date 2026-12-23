@@ -16,6 +16,7 @@ import { startZone, ready, access, storage, resources, loadSettings, loadHotbars
 import getBridge, { resetBridge } from './scripting/runtime';
 import { VFS_FILES } from './scripting/vfs';
 import { Editor } from './editor/Editor';
+import { AiDiagnosticsPanel } from './editor/AiDiagnosticsPanel';
 import { saveSharedLibrary } from './editor/sharedLibraryClient';
 
 function Interface({ s, view }: { s: Session; view: EngineViewport }) {
@@ -85,6 +86,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
               <CharacterPanel s={s} view={view} />
               <InteractionPrompt s={s} view={view} />
               <Hotbar s={s} />
+              {s.mode === 'playtest' && <AiDiagnosticsPanel s={s} view={view} />}
             </>
           )}
           <div className="engine-ui">
