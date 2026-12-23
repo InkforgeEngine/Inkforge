@@ -4,17 +4,24 @@
  * Each tile is sampled on a NAV_CELL grid. For every column we collect vertical
  * boundary candidates (terrain surface + structural solids via downward ray
  * sweep), turn consecutive boundaries into spans, validate each floor with the
- * shared physical `support()` helper (slope-agnostic), measure horizontal
+ * shared physical `support()` semantics (slope-agnostic), measure horizontal
  * clearance with 8 rays plus terrain cliff probes, and pack everything into the
  * typed-array `NavTile` representation.
  *
- * Terrain-only zones (solidRevision === 0) never touch the structural raycaster,
- * keeping a 32×32 tile to one `Terrain.sample` + one `support` per column.
+ * The generation core is parameterized by RAW DATA (`RawGeometrySource`): a
+ * terrain height slice (with hole mask) plus eventually a flat triangle soup of
+ * the structural faces. The in-process draft/buildNavTile path is a thin
+ * adapter that snapshots the same raw view from `{ zone, scene }` per tile
+ * begin; the navigation worker runs the exact same core off-thread against
+ * transferred snapshots.
+ *
+ * Terrain-only zones (solidRevision === 0) never touch the structural
+ * raycaster, keeping a 32×32 tile to one terrain sample + one support probe per
+ * column.
  */
-import type { Box3, Vector3 } from 'three';
+import { BufferGeometry, Float32BufferAttribute, type Box3, type Vector3 } from 'three';
 import type { SceneData } from '../scene';
-import { surfaces, support, type Surfaces } from '../surfaces';
-import type { Terrain } from '../terrain';
+import { surfaces, Surfaces } from '../surfaces';
 import type { Zone } from '../world';
 import {
   CLEARANCE_BAND_HEIGHTS,
@@ -27,8 +34,51 @@ import {
   TILE_COLUMNS,
   type NavTile,
 } from './tile';
+import { extractTerrainSlice, type TerrainDiagonal } from './worker-protocol';
 
 export type NavGeometrySource = { zone: Zone; scene: SceneData };
+
+/**
+ * Raw terrain window consumed by the generation core.
+ *
+ * `heights` is the vertex slice with stride `(width + 1)` (width/depth are the
+ * SLICE grid dimensions in terrain cells). `originX/originZ` locate the slice
+ * origin in GLOBAL terrain cell indices: terrain diagonal selection (`flip`)
+ * and `sample` clamping use the global indices so the slice reproduces the
+ * global `Terrain` exactly. `gridWidth/gridDepth/gridEmpty` describe the full
+ * grid for `inside` bounds and vertex scans. `holes` is the per-cell HOLE mask
+ * (length width * depth) reproducing `Terrain.sample` material checks.
+ */
+export type RawTerrainSource = {
+  heights: Float32Array;
+  width: number;
+  depth: number;
+  cell: number;
+  /** Global vertex-column/row of heights[0] (slice origin), in cells. */
+  originX: number;
+  originZ: number;
+  water: number;
+  holes?: Uint8Array;
+  diagonal?: TerrainDiagonal;
+  gridWidth?: number;
+  gridDepth?: number;
+  gridEmpty?: boolean;
+};
+
+/**
+ * Raw geometry source for one tile.
+ * - `faces`: flat triangle soup (x,y,z per vertex) of the structural faces;
+ *   `undefined` = terrain-only (solidRevision === 0 equivalent).
+ * - `surfaces`: optional prebuilt `Surfaces` for `faces` (the in-process
+ *   adapter passes the cached `surfaces(scene)`; the worker builds one per
+ *   snapshot). When omitted and `faces` is present, the core lazily builds and
+ *   caches a `Surfaces` per faces array.
+ */
+export type RawGeometrySource = {
+  terrain: RawTerrainSource;
+  faces: Float32Array | undefined;
+  surfaces?: Surfaces;
+};
 
 const COLUMNS = TILE_COLUMNS * TILE_COLUMNS;
 const MAX_CANDIDATES = 40; // 32 structural sweep hits + 1 terrain, with slack
@@ -39,15 +89,13 @@ const PROBE_FLAT = 0.02; // deltas at or below this count as slope 0
 const MIN_SPAN_HEIGHT = 0.05;
 const MIN_CLEARANCE = 0.05;
 
-/** Per-column candidate scratch (reused; buildNavTile is synchronous). */
+/**
+ * Per-column candidate scratch. Only used transiently inside a single
+ * `stepNavTile` column; never holds cross-step state, so drafts cannot clobber
+ * each other via module scratch.
+ */
 const candY = new Float64Array(MAX_CANDIDATES);
 const candSlope = new Float64Array(MAX_CANDIDATES);
-
-/** Per-column span scratch: counts are capped, so the total is bounded. */
-const scratchFloor = new Float64Array(COLUMNS * MAX_COLUMN_SPANS);
-const scratchCeiling = new Float64Array(COLUMNS * MAX_COLUMN_SPANS);
-const scratchClearance = new Uint8Array(COLUMNS * MAX_COLUMN_SPANS * CLEARANCE_BANDS);
-const scratchSlope = new Uint8Array(COLUMNS * MAX_COLUMN_SPANS);
 
 /** Reused ray endpoints — `Surfaces.hit` copies them, nothing retains them. */
 const from = { x: 0, y: 0, z: 0 };
@@ -67,7 +115,10 @@ const INSIDE_STEP = 0.005;
 const UP = { x: 0, y: 1, z: 0 };
 const normalOut: { normal?: Vector3 } = {};
 
-/** Per-span band scratch (reused; buildNavTile is synchronous). */
+/**
+ * Per-span band scratch. Transient within one `measureClearanceBands` call
+ * (one span); no draft state lives here.
+ */
 const bandEye = new Float64Array(CLEARANCE_BANDS);
 const bandBest = new Float64Array(CLEARANCE_BANDS);
 const bandActive = new Uint8Array(CLEARANCE_BANDS);
@@ -75,19 +126,233 @@ const bandDone = new Uint8Array(CLEARANCE_BANDS);
 const bandCliff = new Uint8Array(CLEARANCE_BANDS);
 const bandStruct = new Uint8Array(CLEARANCE_BANDS);
 
+// --- raw terrain view (normalized once per tile begin) ---
+
+type RawTerrainView = {
+  heights: Float32Array;
+  width: number;
+  depth: number;
+  cell: number;
+  originX: number;
+  originZ: number;
+  water: number;
+  holes: Uint8Array | undefined;
+  diagonal: TerrainDiagonal;
+  gridWidth: number;
+  gridDepth: number;
+  gridEmpty: boolean;
+};
+
+type RawGeometryContext = {
+  terrain: RawTerrainView;
+  structural: boolean;
+  srf: Surfaces | undefined;
+};
+
+/** Reusable sample result: all callers read y/slope immediately. */
+const sampleOut = { y: 0, slope: 0 };
+
 /**
- * Per-column structural masks built once per tile from the face AABBs:
- * - colFootprint: some face box can intersect a vertical line through the column
- *   (allows skipping the structural downward sweep).
- * - colReachMinY/MaxY: vertical extent of every face box whose horizontal AABB
- *   is within CLEARANCE_LIMIT of the column (allows early-out when a probe
- *   height lies outside that extent, where no horizontal ray can hit anything).
+ * Incremental tile-generation draft. Owns all cross-step state: per-column
+ * span data for columns `[0, nextColumn)`, per-tile masks and bounds, and the
+ * sweep start height. Multiple drafts (and synchronous `buildNavTile` calls)
+ * can interleave freely: module-level scratch is only used transiently inside
+ * one column and never holds draft state.
  */
-const colFootprint = new Uint8Array(COLUMNS);
-const colReachMinY = new Float64Array(COLUMNS);
-const colReachMaxY = new Float64Array(COLUMNS);
-const tileReachBoxes: Box3[] = [];
-function prepareColumnMasks(srf: Surfaces, originX: number, originZ: number): void {
+export type NavTileDraft = {
+  tx: number;
+  tz: number;
+  /** Completed-column cursor: columns [0, nextColumn) hold span data. */
+  nextColumn: number;
+
+  // --- Internal draft-owned state (do not read or mutate externally). ---
+  originX: number;
+  originZ: number;
+  /** Sweep start height from terrain + structural bounds (begin-time). */
+  startY: number;
+  structural: boolean;
+  structuralMax: number;
+  /** Raw generation context captured at begin (terrain slice + surfaces). */
+  context: RawGeometryContext;
+  /**
+   * Per-column structural masks built once per tile from the face AABBs:
+   * - colFootprint: some face box can intersect a vertical line through the
+   *   column (allows skipping the structural downward sweep).
+   * - colReachMinY/MaxY: vertical extent of every face box whose horizontal
+   *   AABB is within CLEARANCE_LIMIT of the column.
+   */
+  colFootprint: Uint8Array;
+  colReachMinY: Float64Array;
+  colReachMaxY: Float64Array;
+  /** Face boxes within tile reach (used by the clearance ray-saving test). */
+  tileReachBoxes: Box3[];
+  // Unpacked per-column span payload (fixed stride per column).
+  counts: Uint8Array;
+  floors: Float64Array;
+  ceilings: Float64Array;
+  clearance: Uint8Array;
+  slopes: Uint8Array;
+};
+
+/** Cache of worker-side Surfaces built from a face soup array. */
+const faceSoupCache = new WeakMap<Float32Array, Surfaces>();
+
+/**
+ * Build a `Surfaces` structure (triangle faces ready for a lazy BVH) from a
+ * flat non-indexed triangle soup (x, y, z per vertex). Does not touch the main
+ * `surfaces.ts` cache; the BVH (`tree`) is still built lazily on first query.
+ */
+export function surfacesFromFaceSoup(faces: Float32Array): Surfaces {
+  const srf = new Surfaces();
+  if (!faces.length) return srf;
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute(faces, 3));
+  srf.add(geometry);
+  geometry.dispose();
+  return srf;
+}
+
+function faceSoupSurfaces(faces: Float32Array): Surfaces {
+  let srf = faceSoupCache.get(faces);
+  if (!srf) {
+    srf = surfacesFromFaceSoup(faces);
+    faceSoupCache.set(faces, srf);
+  }
+  return srf;
+}
+
+function resolveRawGeometry(source: RawGeometrySource): RawGeometryContext {
+  const raw = source.terrain;
+  const view: RawTerrainView = {
+    heights: raw.heights,
+    width: raw.width,
+    depth: raw.depth,
+    cell: raw.cell,
+    originX: raw.originX,
+    originZ: raw.originZ,
+    water: raw.water,
+    holes: raw.holes,
+    diagonal: raw.diagonal ?? 'alternating',
+    gridWidth: raw.gridWidth ?? raw.originX + raw.width,
+    gridDepth: raw.gridDepth ?? raw.originZ + raw.depth,
+    gridEmpty: raw.gridEmpty ?? raw.heights.length === 0,
+  };
+  const structural = source.faces !== undefined || source.surfaces !== undefined;
+  const srf =
+    source.surfaces ?? (source.faces !== undefined ? faceSoupSurfaces(source.faces) : undefined);
+  return { terrain: view, structural, srf };
+}
+
+/**
+ * Raw equivalent of `Terrain.sample` (only y/slope are consumed by the
+ * pipeline): identical grid mapping, global-index alternating diagonal, hole
+ * material check and slope formula.
+ */
+function sampleRaw(t: RawTerrainView, x: number, z: number): { y: number; slope: number } | undefined {
+  if (t.gridEmpty) return undefined;
+  const s = t.cell;
+  if (x < 0 || z < 0 || x > t.gridWidth * s || z > t.gridDepth * s) return undefined;
+  let i = Math.floor(x / s);
+  if (i > t.gridWidth - 1) i = t.gridWidth - 1;
+  let j = Math.floor(z / s);
+  if (j > t.gridDepth - 1) j = t.gridDepth - 1;
+  const li = i - t.originX;
+  const lj = j - t.originZ;
+  if (t.holes && t.holes[lj * t.width + li] === 1) return undefined;
+  const stride = t.width + 1;
+  const k = lj * stride + li;
+  const h = t.heights;
+  const a = h[k];
+  const b = h[k + 1];
+  const c = h[k + stride];
+  const d = h[k + stride + 1];
+  const u = x / s - i;
+  const v = z / s - j;
+  let dx = b - a;
+  let dz = c - a;
+  let base = a;
+  const flip = t.diagonal === 'backward' || (t.diagonal === 'alternating' && ((i + j) & 1) === 1);
+  if (flip) {
+    if (v > u) dx = d - c;
+    else dz = d - b;
+  } else if (u + v > 1) {
+    dx = d - c;
+    dz = d - b;
+    base = b + c - d;
+  }
+  const len = Math.hypot(dx, s, dz);
+  sampleOut.y = base + dx * u + dz * v;
+  sampleOut.slope = (Math.acos(s / len) * 180) / Math.PI;
+  return sampleOut;
+}
+
+/** Highest terrain vertex under this tile (interior zones without terrain use 64). */
+function maxTerrainYView(t: RawTerrainView, minX: number, minZ: number): number {
+  if (t.gridEmpty) return 64;
+  const s = t.cell;
+  const stride = t.width + 1;
+  const x0 = Math.max(0, Math.floor(minX / s));
+  const x1 = Math.min(t.gridWidth, Math.ceil((minX + NAV_TILE) / s));
+  const z0 = Math.max(0, Math.floor(minZ / s));
+  const z1 = Math.min(t.gridDepth, Math.ceil((minZ + NAV_TILE) / s));
+  let max = -Infinity;
+  for (let z = z0; z <= z1; z++)
+    for (let x = x0; x <= x1; x++) {
+      const h = t.heights[(z - t.originZ) * stride + (x - t.originX)];
+      if (h > max) max = h;
+    }
+  return Number.isFinite(max) ? max : 0;
+}
+
+/** Max heightfield vertex within `radius` of (cx, cz) — conservative cliff gate. */
+function maxTerrainNearView(t: RawTerrainView, cx: number, cz: number, radius: number): number {
+  const s = t.cell;
+  const stride = t.width + 1;
+  const x0 = Math.max(0, Math.floor((cx - radius) / s));
+  const x1 = Math.min(t.gridWidth, Math.ceil((cx + radius) / s));
+  const z0 = Math.max(0, Math.floor((cz - radius) / s));
+  const z1 = Math.min(t.gridDepth, Math.ceil((cz + radius) / s));
+  let max = -Infinity;
+  for (let z = z0; z <= z1; z++)
+    for (let x = x0; x <= x1; x++) {
+      const h = t.heights[(z - t.originZ) * stride + (x - t.originX)];
+      if (h > max) max = h;
+    }
+  return Number.isFinite(max) ? max : -Infinity;
+}
+
+/**
+ * Raw equivalent of `support(zone, scene, p, slope)`: terrain sample + surfaces
+ * downward floor hit with slope filter + water clamp.
+ */
+function supportRaw(
+  t: RawTerrainView,
+  srf: Surfaces | undefined,
+  p: { x: number; y: number; z: number },
+  slope: number,
+): number | undefined {
+  const land = sampleRaw(t, p.x, p.z);
+  const landY = land ? land.y : undefined;
+  const landSlope = land ? land.slope : undefined;
+  const floor = srf
+    ? srf.hit(
+        { x: p.x, y: p.y + 0.36, z: p.z },
+        { x: 0, y: -1, z: 0 },
+        Infinity,
+        Math.cos((slope * Math.PI) / 180),
+      )
+    : undefined;
+  const waterY = t.water - 0.65;
+  const y = landY !== undefined ? Math.max(landY, waterY) : undefined;
+  if (floor && (y === undefined || floor.y >= y)) return floor.y;
+  if (landY !== undefined && (landSlope! <= slope || landY <= waterY)) return y;
+  return undefined;
+}
+
+function prepareColumnMasks(draft: NavTileDraft, srf: Surfaces): void {
+  const { colFootprint, colReachMinY, colReachMaxY, tileReachBoxes } = draft;
+  const originX = draft.originX;
+  const originZ = draft.originZ;
   colFootprint.fill(0);
   colReachMinY.fill(Infinity);
   colReachMaxY.fill(-Infinity);
@@ -161,24 +426,6 @@ export function tileBounds(
   return { minX, minZ, maxX: minX + NAV_TILE, maxZ: minZ + NAV_TILE };
 }
 
-/** Highest terrain vertex under this tile (interior zones without terrain use 64). */
-function maxTerrainY(terrain: Terrain, minX: number, minZ: number): number {
-  if (terrain.grid.empty) return 64;
-  const s = terrain.grid.cell;
-  const stride = terrain.grid.width + 1;
-  const x0 = Math.max(0, Math.floor(minX / s));
-  const x1 = Math.min(terrain.grid.width, Math.ceil((minX + NAV_TILE) / s));
-  const z0 = Math.max(0, Math.floor(minZ / s));
-  const z1 = Math.min(terrain.grid.depth, Math.ceil((minZ + NAV_TILE) / s));
-  let max = -Infinity;
-  for (let z = z0; z <= z1; z++)
-    for (let x = x0; x <= x1; x++) {
-      const h = terrain.heights[z * stride + x];
-      if (h > max) max = h;
-    }
-  return Number.isFinite(max) ? max : 0;
-}
-
 /**
  * Collect vertical boundary candidates for one column into candY/candSlope.
  * Terrain contributes its surface (slope from the heightfield); structural
@@ -187,7 +434,7 @@ function maxTerrainY(terrain: Terrain, minX: number, minZ: number): number {
  * within 0.05. Returns the candidate count.
  */
 function collectCandidates(
-  terrain: Terrain,
+  terrain: RawTerrainView,
   srf: Surfaces | undefined,
   startY: number,
   cx: number,
@@ -195,7 +442,7 @@ function collectCandidates(
   sweep: boolean,
 ): number {
   let n = 0;
-  const land = terrain.sample(cx, cz);
+  const land = sampleRaw(terrain, cx, cz);
   if (land) {
     candY[0] = land.y;
     candSlope[0] = land.slope;
@@ -273,13 +520,20 @@ function structuralSlope(srf: Surfaces, cx: number, cz: number, y: number): numb
  * prove no closer obstacle can be hit before reusing a band-0 face distance;
  * false positives only cost a band ray.
  */
-function segmentBlocked(cx: number, cz: number, ex: number, ez: number, eyeY: number): boolean {
+function segmentBlocked(
+  cx: number,
+  cz: number,
+  ex: number,
+  ez: number,
+  eyeY: number,
+  boxes: Box3[],
+): boolean {
   const dx = ex - cx;
   const dz = ez - cz;
   const zeroX = Math.abs(dx) < 1e-12;
   const zeroZ = Math.abs(dz) < 1e-12;
-  for (let i = 0; i < tileReachBoxes.length; i++) {
-    const b = tileReachBoxes[i];
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i];
     if (b.min.y > eyeY || b.max.y < eyeY) continue;
     let tmin = 0;
     let tmax = 1;
@@ -331,7 +585,7 @@ function segmentBlocked(cx: number, cz: number, ex: number, ez: number, eyeY: nu
  */
 function measureClearanceBands(
   srf: Surfaces | undefined,
-  terrain: Terrain,
+  terrain: RawTerrainView,
   cx: number,
   cz: number,
   floor: number,
@@ -342,6 +596,7 @@ function measureClearanceBands(
   structCeil: number,
   out: Uint8Array,
   outBase: number,
+  boxes: Box3[],
 ): void {
   let anyActive = false;
   for (let b = 0; b < CLEARANCE_BANDS; b++) {
@@ -358,7 +613,7 @@ function measureClearanceBands(
       out[outBase + b] = 255;
       continue;
     }
-    const cliff = !terrain.grid.empty && terrainNearMax > eyeY + 0.1;
+    const cliff = !terrain.gridEmpty && terrainNearMax > eyeY + 0.1;
     const struct = !!srf && eyeY >= structMinY - 1e-6 && eyeY <= structMaxY + 1e-6;
     if (!cliff && !struct) {
       out[outBase + b] = 255;
@@ -416,7 +671,7 @@ function measureClearanceBands(
       if (bandCliff[0]) {
         for (let ci = 0; ci < CLIFF_FRACTIONS.length; ci++) {
           const t = CLIFF_FRACTIONS[ci] * dist;
-          const land = terrain.sample(cx + dir.x * t, cz + dir.z * t);
+          const land = sampleRaw(terrain, cx + dir.x * t, cz + dir.z * t);
           if (land && land.y > bandEye[0] + 0.1) {
             if (t < dist) dist = t;
             break;
@@ -472,7 +727,7 @@ function measureClearanceBands(
         const testLen = refDist - 1e-4;
         if (
           testLen > 0 &&
-          segmentBlocked(cx, cz, cx + dir.x * testLen, cz + dir.z * testLen, bandEye[b])
+          segmentBlocked(cx, cz, cx + dir.x * testLen, cz + dir.z * testLen, bandEye[b], boxes)
         )
           canReuse = false;
       }
@@ -498,7 +753,7 @@ function measureClearanceBands(
       if (bandCliff[b]) {
         for (let ci = 0; ci < CLIFF_FRACTIONS.length; ci++) {
           const t = CLIFF_FRACTIONS[ci] * dist;
-          const land = terrain.sample(cx + dir.x * t, cz + dir.z * t);
+          const land = sampleRaw(terrain, cx + dir.x * t, cz + dir.z * t);
           if (land && land.y > bandEye[b] + 0.1) {
             if (t < dist) dist = t;
             break;
@@ -514,50 +769,75 @@ function measureClearanceBands(
     if (bandActive[b]) out[outBase + b] = quantizeClearance(bandBest[b]);
 }
 
-/** Max heightfield vertex within `radius` of (cx, cz) — conservative cliff gate. */
-function terrainMaxNear(terrain: Terrain, cx: number, cz: number, radius: number): number {
-  const s = terrain.grid.cell;
-  const stride = terrain.grid.width + 1;
-  const x0 = Math.max(0, Math.floor((cx - radius) / s));
-  const x1 = Math.min(terrain.grid.width, Math.ceil((cx + radius) / s));
-  const z0 = Math.max(0, Math.floor((cz - radius) / s));
-  const z1 = Math.min(terrain.grid.depth, Math.ceil((cz + radius) / s));
-  let max = -Infinity;
-  for (let z = z0; z <= z1; z++)
-    for (let x = x0; x <= x1; x++) {
-      const h = terrain.heights[z * stride + x];
-      if (h > max) max = h;
-    }
-  return Number.isFinite(max) ? max : -Infinity;
-}
-
 function quantizeClearance(clearance: number): number {
   return clearance >= CLEARANCE_LIMIT ? 255 : Math.min(255, Math.floor(clearance / CLEARANCE_QUANTUM));
 }
 
-export function buildNavTile(source: NavGeometrySource, tx: number, tz: number): NavTile {
-  const { zone, scene } = source;
-  const terrain = zone.terrain;
+/**
+ * Begin a raw tile draft: per-tile setup only (terrain/structural max scan,
+ * sweep start height, clearance masks and reach boxes from the face AABBs).
+ * Column work happens in `stepRawNavTile`.
+ */
+export function beginRawNavTile(source: RawGeometrySource, tx: number, tz: number): NavTileDraft {
+  const context = resolveRawGeometry(source);
+  const { terrain, structural, srf } = context;
   const originX = tx * NAV_TILE;
   const originZ = tz * NAV_TILE;
-  const structural = scene.solidRevision > 0;
-  const srf = structural ? surfaces(scene) : undefined;
   // Sweep start must clear real structural geometry as well as terrain; the
   // surfaces bounds are already computed while building the face tree.
-  const terrainMax = maxTerrainY(terrain, originX, originZ);
+  const terrainMax = maxTerrainYView(terrain, originX, originZ);
   const structuralMax = srf ? srf.bounds.max.y : -Infinity;
   const startY = Math.min(512, Math.max(8, Math.max(terrainMax, structuralMax) + 4));
-  if (srf) prepareColumnMasks(srf, originX, originZ);
-  const counts = new Uint8Array(COLUMNS);
+  const draft: NavTileDraft = {
+    tx,
+    tz,
+    nextColumn: 0,
+    originX,
+    originZ,
+    startY,
+    structural,
+    structuralMax,
+    context,
+    colFootprint: new Uint8Array(COLUMNS),
+    colReachMinY: new Float64Array(COLUMNS),
+    colReachMaxY: new Float64Array(COLUMNS),
+    tileReachBoxes: [],
+    counts: new Uint8Array(COLUMNS),
+    floors: new Float64Array(COLUMNS * MAX_COLUMN_SPANS),
+    ceilings: new Float64Array(COLUMNS * MAX_COLUMN_SPANS),
+    clearance: new Uint8Array(COLUMNS * MAX_COLUMN_SPANS * CLEARANCE_BANDS),
+    slopes: new Uint8Array(COLUMNS * MAX_COLUMN_SPANS),
+  };
+  if (srf) prepareColumnMasks(draft, srf);
+  return draft;
+}
 
-  for (let col = 0; col < COLUMNS; col++) {
+/**
+ * Process up to `maxColumns` columns of a draft (candidates, sweep, spans,
+ * support validation, clearance bands). Returns the number of columns
+ * processed. Never consults the clock; the caller owns budget slicing. Each
+ * column's output depends only on its own inputs and the begin-time masks, so
+ * the result is independent of how columns are grouped across steps.
+ */
+function stepDraft(draft: NavTileDraft, maxColumns: number): number {
+  if (draft.nextColumn >= COLUMNS) return 0;
+  const limit = Number.isFinite(maxColumns)
+    ? Math.max(0, Math.floor(maxColumns))
+    : COLUMNS - draft.nextColumn;
+  if (limit <= 0) return 0;
+  const { terrain, srf } = draft.context;
+  const originX = draft.originX;
+  const originZ = draft.originZ;
+  let processed = 0;
+  while (processed < limit && draft.nextColumn < COLUMNS) {
+    const col = draft.nextColumn;
     const cx = originX + ((col % TILE_COLUMNS) + 0.5) * NAV_CELL;
     const cz = originZ + (Math.floor(col / TILE_COLUMNS) + 0.5) * NAV_CELL;
-    const sweep = srf !== undefined && colFootprint[col] !== 0;
-    const n = collectCandidates(terrain, srf, startY, cx, cz, sweep);
-    const terrainNearMax = terrain.grid.empty
+    const sweep = srf !== undefined && draft.colFootprint[col] !== 0;
+    const n = collectCandidates(terrain, srf, draft.startY, cx, cz, sweep);
+    const terrainNearMax = terrain.gridEmpty
       ? -Infinity
-      : terrainMaxNear(terrain, cx, cz, CLEARANCE_LIMIT + 2 * terrain.grid.cell);
+      : maxTerrainNearView(terrain, cx, cz, CLEARANCE_LIMIT + 2 * terrain.cell);
     let m = 0;
     // Candidates ascend, so stored spans ascend too; stopping at the cap keeps
     // the lowest MAX_COLUMN_SPANS floors (bridge decks etc.).
@@ -565,16 +845,17 @@ export function buildNavTile(source: NavGeometrySource, tx: number, tz: number):
       const floor = candY[k];
       const ceiling = k + 1 < n ? candY[k + 1] : floor + 64;
       if (ceiling - floor < MIN_SPAN_HEIGHT) continue;
-      // Standability check against the shared physical helper. Slope 90 keeps
-      // validation slope-agnostic; we store slope and let profiles filter.
+      // Standability check against the shared physical helper semantics.
+      // Slope 90 keeps validation slope-agnostic; we store slope and let
+      // profiles filter.
       probe.x = cx;
       probe.y = floor + 0.05;
       probe.z = cz;
-      const sup = support(zone, scene, probe, 90);
+      const sup = supportRaw(terrain, srf, probe, 90);
       if (sup === undefined || Math.abs(sup - floor) > 0.15) continue;
       const slot = col * MAX_COLUMN_SPANS + m;
-      scratchFloor[slot] = floor;
-      scratchCeiling[slot] = ceiling;
+      draft.floors[slot] = floor;
+      draft.ceilings[slot] = ceiling;
       const cbase = slot * CLEARANCE_BANDS;
       measureClearanceBands(
         srf,
@@ -584,19 +865,82 @@ export function buildNavTile(source: NavGeometrySource, tx: number, tz: number):
         floor,
         ceiling,
         terrainNearMax,
-        colReachMinY[col],
-        colReachMaxY[col],
-        structuralMax,
-        scratchClearance,
+        draft.colReachMinY[col],
+        draft.colReachMaxY[col],
+        draft.structuralMax,
+        draft.clearance,
         cbase,
+        draft.tileReachBoxes,
       );
       const slope = candSlope[k];
-      scratchSlope[slot] = slope <= 0 ? 0 : slope >= 90 ? 90 : Math.round(slope);
+      draft.slopes[slot] = slope <= 0 ? 0 : slope >= 90 ? 90 : Math.round(slope);
       m++;
     }
-    counts[col] = m;
+    draft.counts[col] = m;
+    draft.nextColumn++;
+    processed++;
   }
+  return processed;
+}
 
+export function stepRawNavTile(draft: NavTileDraft, maxColumns: number): number {
+  return stepDraft(draft, maxColumns);
+}
+
+/** In-process adapter: extract the raw snapshot (terrain slice + surfaces) for a tile. */
+function inProcessRawSource(source: NavGeometrySource, tx: number, tz: number): RawGeometrySource {
+  const { zone, scene } = source;
+  const slice = extractTerrainSlice(zone, tx, tz);
+  const structural = scene.solidRevision > 0;
+  return {
+    terrain: {
+      heights: slice.heights,
+      width: slice.heightWidth,
+      depth: slice.heightDepth,
+      cell: slice.cell,
+      originX: slice.originX,
+      originZ: slice.originZ,
+      water: zone.environment.water,
+      holes: slice.holes,
+      diagonal: slice.diagonal,
+      gridWidth: slice.gridWidth,
+      gridDepth: slice.gridDepth,
+      gridEmpty: slice.gridEmpty,
+    },
+    faces: undefined,
+    surfaces: structural ? surfaces(scene) : undefined,
+  };
+}
+
+/**
+ * Begin a tile draft: per-tile setup only (terrain/structural max scan, sweep
+ * start height, clearance masks and reach boxes from the face AABBs). Column
+ * work happens in `stepNavTile`.
+ */
+export function beginNavTile(source: NavGeometrySource, tx: number, tz: number): NavTileDraft {
+  return beginRawNavTile(inProcessRawSource(source, tx, tz), tx, tz);
+}
+
+export function stepNavTile(
+  draft: NavTileDraft,
+  _source: NavGeometrySource,
+  maxColumns: number,
+): number {
+  return stepDraft(draft, maxColumns);
+}
+
+export function draftDone(draft: NavTileDraft): boolean {
+  return draft.nextColumn >= COLUMNS;
+}
+
+/**
+ * Pack the final typed-array NavTile. Only valid when `draftDone(draft)`.
+ * Packing copies out of the draft, so the draft can be discarded afterwards.
+ */
+export function finishNavTile(draft: NavTileDraft): NavTile {
+  if (!draftDone(draft)) throw new Error('finishNavTile: draft is not complete');
+  const { tx, tz, originX, originZ } = draft;
+  const counts = draft.counts.slice();
   const offsets = new Uint32Array(COLUMNS + 1);
   let total = 0;
   for (let c = 0; c < COLUMNS; c++) {
@@ -614,12 +958,12 @@ export function buildNavTile(source: NavGeometrySource, tx: number, tz: number):
     const count = counts[c];
     for (let i = 0; i < count; i++) {
       const slot = c * MAX_COLUMN_SPANS + i;
-      floors[base + i] = scratchFloor[slot];
-      ceilings[base + i] = scratchCeiling[slot];
+      floors[base + i] = draft.floors[slot];
+      ceilings[base + i] = draft.ceilings[slot];
       const csrc = slot * CLEARANCE_BANDS;
       const cdst = (base + i) * CLEARANCE_BANDS;
-      for (let b = 0; b < CLEARANCE_BANDS; b++) clearance[cdst + b] = scratchClearance[csrc + b];
-      slopes[base + i] = scratchSlope[slot];
+      for (let b = 0; b < CLEARANCE_BANDS; b++) clearance[cdst + b] = draft.clearance[csrc + b];
+      slopes[base + i] = draft.slopes[slot];
     }
   }
 
@@ -636,4 +980,21 @@ export function buildNavTile(source: NavGeometrySource, tx: number, tz: number):
     counts,
     offsets,
   };
+}
+
+/**
+ * Synchronous atomic tile build: thin wrapper over the draft API
+ * (begin + step(Infinity) + finish). Byte-identical to the draft path.
+ */
+export function buildNavTile(source: NavGeometrySource, tx: number, tz: number): NavTile {
+  const draft = beginNavTile(source, tx, tz);
+  stepNavTile(draft, source, Infinity);
+  return finishNavTile(draft);
+}
+
+/** Synchronous atomic raw tile build (worker path). */
+export function buildRawNavTile(source: RawGeometrySource, tx: number, tz: number): NavTile {
+  const draft = beginRawNavTile(source, tx, tz);
+  stepDraft(draft, Infinity);
+  return finishNavTile(draft);
 }

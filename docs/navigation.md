@@ -166,24 +166,41 @@ while (result.status === 'budget' && nav.pending() > 0) {
 }
 ```
 
-- `nav.tick(budgetMs = 4)` builds queued tiles (highest priority first, ties nearest the
-  latest query focus) until the time budget is spent. **Tile generation is atomic, not
-  real-time**: a tick cannot preempt a tile mid-build, so a single tick overshoots by up to
-  one full tile build. There are no hard real-time bounds. Measured on the heavy structural
-  fixture (dense 8×8 cluster, 365 solids): a worst-case dense tile builds in ~85–103 ms, so
-  `tick(2)` on a freshly enqueued heavy queue costs ~70–130 ms per tick (one tile); on
-  terrain-only queues `tick(2)` costs ~2–3 ms (3–4 tiles). Callers with tight frame budgets
-  should keep heavy tiles drained ahead of time via background priority prefetch.
+**Generation modes** (`NavOptions.generation`):
+
+| Mode                 | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `'inline'` (default) | Incremental, resumable draft generation on the calling thread. Tiles are built column-by-column in time-checked slices: a heavy structural tile (~90 ms atomic) progresses in ~0.7 ms slices, so ticks and query gates overshoot by at most one slice plus one column (measured worst case on the dense fixture: `tick(4)` median 4.1 ms; an occasional slice/finish overshoot to ~15–26 ms was observed on the densest tile). Drafts are byte-identical to atomic builds regardless of slice boundaries.                                                                                                |
+| `'worker'`           | Off-thread generation from transferable geometry snapshots. One faces snapshot per geometry revision (~154 KB / 4,368 triangles on the heavy fixture; ~15 ms cold when the surface cache is unbuilt, ~0.16 ms warm) plus ~2.4 KB terrain slices per tile. The main thread only dispatches and integrates: measured **~0.05 ms per tile** (integration median 0.014 ms), and draining 24 heavy tiles costs **3.8 ms total main-thread work (~1.1% of wall)**. Results carry the geometry revision and stale results are discarded — invalidation during in-flight generation never publishes stale tiles. |
+| `'auto'`             | Worker when one can be constructed, silently falling back to inline.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+
+Both modes share the same generation core and produce byte-identical tiles. Worker
+construction: Vite bundles `nav-worker.ts` natively for the browser/desktop client
+(same pattern as the terrain generator worker); the authoritative server ships a
+pre-bundled `runtime/nav-worker.js` beside the executable, exactly like `glue.wasm`,
+located via `INK_RUNTIME_DIR`.
+
+- `nav.tick(budgetMs = 4)` dispatches (worker mode: posts the due snapshot, then queued
+  tiles in priority order under a 16 in-flight cap) or steps drafts (inline mode) within
+  the budget. Dispatch is not budget-bound (sub-0.1 ms); the snapshot and drafts are.
 - `nav.requestTilesAround(x, z, radius, priority?)` enqueues prefetch or diagnostic tiles
   without building.
 - `ensureTile` and `ensureAround` are explicitly **synchronous build primitives** that
   bypass the query budgets; bounded generation uses `requestTilesAround` + `tick`.
 - Setting `maxBuildMsPerQuery: 0` disables synchronous generation entirely — every query
-  path (snapping, local search, corridor, sampling) queues tiles and returns
-  `budget`/undefined, and the caller drains via `tick`. This is the supported mode for
-  production callers that must never generate tiles synchronously.
-- `nav.pending()` reports the queue depth. Studio's overlay drains ~2 ms per frame; the
-  authoritative server simulation will do the same in Phase 3.
+  path queues tiles and returns `budget`/undefined; in worker mode even the snapshot is
+  deferred to `tick`. This is the supported mode for production callers that must never
+  generate tiles synchronously.
+- `nav.pending()` reports un-integrated work (queued + in-flight); `stats()` reports
+  `mode` and `inFlight`. Studio's overlay drains via `tick` each frame with
+  `generation: 'auto'`; the authoritative server simulation will do the same in Phase 3.
+
+**Why workers for the server**: with multiple zones and NPC navigation active, inline
+slicing still consumes simulation-thread budget on every tick, scaling linearly with
+zones. Measured draining four heavy zones concurrently: inline occupies **99.85%** of
+the main thread versus **7.12%** with workers (~1.8% per zone) — identical tile bytes.
+Worker total wall time is somewhat longer (transfer + snapshot rebuild + first-tile JIT
+warm-up), which is the correct trade for predictable simulation latency.
 
 ## Hierarchical routing
 
@@ -297,7 +314,7 @@ bun run typecheck
 bun test tests/navigation.test.ts
 ```
 
-53 navigation tests cover: tile/dataset representation, multi-span columns, profile
+58 navigation tests cover: tile/dataset representation, multi-span columns, profile
 filtering (a 1.4 m ceiling admits a critter but not a human; a 1.2-unit opening admits a
 human but not a large agent), automatic stairs and bridge connectivity, slope limits, terrain
 holes, interior dimensions, query outcome semantics (partial/budget never claim arrival),
@@ -314,23 +331,28 @@ lifecycle, bounds-scoped invalidation, and hierarchy skipping on short routes �
 correction pass: per-crossing blocker isolation, cross-floor corridor cache separation
 (including poisoned-cache protection), step-exemption routes completing past blocked
 corridors, out-of-padding alternatives after failed corridor constraints, expanded
-invalidation reach with moved-geometry bounds, and fully scheduled zero-budget generation.
+invalidation reach with moved-geometry bounds, and fully scheduled zero-budget
+generation — plus the generation-latency pass: worker-mode byte-identity, in-flight
+staleness discarding, priority and in-flight-cap dispatch, scheduled-only zero-sync
+worker queries, and inline/auto mode identity.
 
 ## Phase 1 → Phase 2 measurements
 
 Identical fixtures, single Windows machine (Bun 1.4.4), Phase 1 measured at commit
 `4baa6f8` via a git worktree:
 
-| Measurement                          | Phase 1                     | Phase 2                                                                                                |
-| ------------------------------------ | --------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Flat 128² diagonal, cold synchronous | 38.5 ms, 231 exp, 30 tiles  | 121 ms via drain-retry, 231 exp, 64 tiles                                                              |
-| Flat 128² diagonal, warm             | 3.13 ms median              | 3.12 ms median                                                                                         |
-| Two-storey ascent, cold synchronous  | 101 ms, 215 exp             | 103 ms via drain-retry, 215 exp                                                                        |
-| Two-storey ascent, warm              | 16.0 ms median              | 16.4 ms median                                                                                         |
-| Structural tile build                | 6.4 ms median               | 7.4 ms median (single-run noise)                                                                       |
-| Worst-case dense structural tile     | —                           | ~85–103 ms (heavy fixture, atomic)                                                                     |
-| Memory, 128² fully built             | 1.11 MB tiles, 65,536 spans | 1.11 MB tiles + 0.82 MB hierarchy (total ≈ 1.96 MB after one corridor query; `stats().hierarchyBytes`) |
-| Per-tile synchronous batch           | 73 ms median                | `tick(2)`: ~2–3 ms median on terrain, ~70–130 ms when a heavy tile is due                              |
+| Measurement                           | Phase 1                     | Phase 2                                                                                                |
+| ------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Flat 128² diagonal, cold synchronous  | 38.5 ms, 231 exp, 30 tiles  | 121 ms via drain-retry, 231 exp, 64 tiles                                                              |
+| Flat 128² diagonal, warm              | 3.13 ms median              | 3.12 ms median                                                                                         |
+| Two-storey ascent, cold synchronous   | 101 ms, 215 exp             | 103 ms via drain-retry, 215 exp                                                                        |
+| Two-storey ascent, warm               | 16.0 ms median              | 16.4 ms median                                                                                         |
+| Structural tile build                 | 6.4 ms median               | 7.4 ms median (single-run noise)                                                                       |
+| Worst-case dense structural tile      | —                           | ~85–103 ms atomic (heavy fixture)                                                                      |
+| Memory, 128² fully built              | 1.11 MB tiles, 65,536 spans | 1.11 MB tiles + 0.82 MB hierarchy (total ≈ 1.96 MB after one corridor query; `stats().hierarchyBytes`) |
+| Inline `tick` (bounded slicing)       | —                           | `tick(4)` median 4.1 ms; dense-tile slice/finish overshoot to ~15–26 ms observed                       |
+| Worker main-thread per tile           | —                           | ~0.05 ms (integration median 0.014 ms); 24 heavy tiles = 3.8 ms total                                  |
+| Four heavy zones drained concurrently | —                           | inline 99.85% main-thread busy vs worker **7.12%**; identical tile bytes                               |
 
 Warm-path performance, memory and short-route behaviour are unchanged. The cost of bounded
 generation is cold long-distance latency: a first query that exceeds its 24 ms build budget
@@ -345,8 +367,14 @@ corridors), which the earlier "identical memory" comparison did not account for.
 - Cold long-distance queries pay a drain-retry round (see the measurements above); warm
   queries are unchanged. The build budget bounds tile _generation_, not total search wall
   time — an A* over already-built tiles still runs to its expansion cap.
-- Tile generation is atomic with no real-time bounds: a `tick` overshoots by up to one
-  full tile build, which on the worst-case dense structural fixture is ~85–103 ms.
+- Tile generation is incremental in inline mode (column slices) and fully off-thread in
+  worker mode; neither has real-time bounds. Inline slices overshoot by one slice plus one
+  column (observed up to ~26 ms on the densest tile); worker mode overshoots only on the
+  one-time per-revision snapshot dispatch (~10 ms) and first-tile JIT warm-up.
+- Workers are opt-in (`generation: 'worker' | 'auto'`); the default remains inline until
+  host applications adopt them (Studio already opts in via `'auto'`). Forcing a worker
+  construction failure in tests is not feasible without monkeypatching, so the `'auto'`
+  fallback is exercised by mode-identity assertions only.
 - The hierarchy clusters spans by elevation, not internal connectivity, and its crossings
   omit step-approach exemptions — it is strictly an optimisation. Any corridor failure
   falls back to an unconstrained local search within the remaining budget, so corridor

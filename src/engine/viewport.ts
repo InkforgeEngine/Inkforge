@@ -1159,7 +1159,7 @@ export class EngineViewport {
     // service revision.
     if (this.navZone !== s.zone || !this.nav) {
       this.nav?.dispose();
-      this.nav = createNav({ zone: s.zone, scene: s.scene });
+      this.nav = createNav({ zone: s.zone, scene: s.scene }, { generation: 'auto' });
       this.navZone = s.zone;
       this.navRev = s.history.revision;
       this.navConnectivity = undefined;

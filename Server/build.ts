@@ -8,7 +8,8 @@ import { DEFAULT_SERVER_SETTINGS, stringifyServerSettings } from './packages/sha
 process.chdir(import.meta.dir);
 const args = process.argv.slice(2);
 const resetSample = args.includes('--reset-sample');
-const target = args.find((a) => !a.startsWith('-')) ?? (process.platform === 'win32' ? 'windows' : 'linux');
+const target =
+  args.find((a) => !a.startsWith('-')) ?? (process.platform === 'win32' ? 'windows' : 'linux');
 if (!['windows', 'linux'].includes(target)) throw Error('Use windows or linux');
 
 const output = resolve(process.env.INK_OUTPUT_DIR ?? 'build');
@@ -38,6 +39,24 @@ async function copyTree(src: string, dst: string) {
 await copyFile('../src/scripting/lua/engine/scene.lua', join(runtimeDir, 'scene.lua'));
 await copyTree('../src/scripting/lua', join(runtimeDir, 'lua'));
 await copyFile('../node_modules/wasmoon/dist/glue.wasm', join(runtimeDir, 'glue.wasm'));
+
+// Always re-emit the bundled navigation worker beside the other runtime files
+// (the server resolves it from the runtime dir via INK_RUNTIME_DIR).
+{
+  const result = await Bun.build({
+    entrypoints: ['../src/engine/navigation/nav-worker.ts'],
+    target: 'bun',
+    format: 'esm',
+  });
+  if (!result.success) {
+    for (const log of result.logs) console.error(log);
+    throw Error('Navigation worker bundle failed');
+  }
+  const out = result.outputs.find((o) => o.path.endsWith('.js')) ?? result.outputs[0];
+  if (!out) throw Error('Navigation worker bundle produced no output');
+  await Bun.write(join(runtimeDir, 'nav-worker.js'), await out.text());
+  console.log('Bundled', join(runtimeDir, 'nav-worker.js'));
+}
 
 // Seed shared starter content pack into assets/vale (preserve operator edits on rebuild).
 const valeAssetDir = join(assetsDir, 'vale');

@@ -1789,3 +1789,487 @@ test('scheduled-only generation with zero synchronous budget', () => {
   expect(warmSnap!.y).toBeCloseTo(0, 3);
   navSnap.dispose();
 });
+
+// ---------------------------------------------------------------------------
+// Worker-mode tile generation (async integration via the event loop).
+// ---------------------------------------------------------------------------
+
+/** Async drain for worker-mode Navs: results arrive through the event loop. */
+async function workerDrain(nav: Nav, maxRounds = 5000): Promise<number> {
+  let rounds = 0;
+  while (nav.pending() > 0 && rounds++ < maxRounds) {
+    nav.tick(8);
+    await new Promise<void>((r) => setTimeout(r, 0));
+  }
+  // One more event-loop turn so trailing worker messages settle.
+  await new Promise<void>((r) => setTimeout(r, 0));
+  return rounds;
+}
+
+function sameBytes(a: ArrayBufferView, b: ArrayBufferView): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  const ua = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+  const ub = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+  for (let i = 0; i < ua.length; i++) if (ua[i] !== ub[i]) return false;
+  return true;
+}
+
+/** Byte-identity of two nav tiles: spans + every typed array equal. */
+function sameTileBytes(a: NavTile, b: NavTile): boolean {
+  return (
+    a.tx === b.tx &&
+    a.tz === b.tz &&
+    a.originX === b.originX &&
+    a.originZ === b.originZ &&
+    a.spans === b.spans &&
+    sameBytes(a.floors, b.floors) &&
+    sameBytes(a.ceilings, b.ceilings) &&
+    sameBytes(a.clearance, b.clearance) &&
+    sameBytes(a.slopes, b.slopes) &&
+    sameBytes(a.counts, b.counts) &&
+    sameBytes(a.offsets, b.offsets)
+  );
+}
+
+/** Heavy structural fixture: dense 8×8 cluster in tile (0,0) + spread solids. */
+function heavyWorkerZone(name: string): Zone {
+  const zone = flatZone(name, 128, 128);
+  let dense = 0;
+  for (let j = 0; j < 8; j++)
+    for (let i = 0; i < 8; i++) {
+      const height = 3 + ((i + j) % 3);
+      addSolid(zone, 'dense-' + dense++, 1 + 2 * i, height, 1 + 2 * j, 1.2, height, 1.2);
+    }
+  // Deterministic spread solids outside the fixed query corridor.
+  let seed = 0x1a2b3c4d;
+  const rnd = () => {
+    seed = (seed + 0x6d2b79f5) >>> 0;
+    let t = seed;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  let spread = 0;
+  while (spread < 40) {
+    const x = 44 + rnd() * 76;
+    const z = 44 + rnd() * 76;
+    const width = 1.5 + rnd() * 2;
+    const depth = 1.5 + rnd() * 2;
+    const height = 2 + rnd() * 4;
+    addSolid(zone, 'spread-' + spread++, x, height, z, width, height, depth);
+  }
+  return zone;
+}
+
+/** Dense pillar bands fixture whose structural tile builds exceed a 24 ms budget. */
+function pillarWorkerZone(name: string): Zone {
+  const zone = flatZone(name, 64, 64);
+  let k = 0;
+  for (let zi = 0; zi <= 11; zi++)
+    for (let x = 17; x <= 47; x += 0.5)
+      addSolid(zone, 'pillar-' + k++, x, 0.5, 17 + zi * 0.5, 0.35, 0.5, 0.35);
+  for (let zi = 0; zi <= 7; zi++)
+    for (let x = 17; x <= 47; x += 0.5)
+      addSolid(zone, 'pillar-' + k++, x, 0.5, 27.5 + zi * 0.5, 0.35, 0.5, 0.35);
+  return zone;
+}
+
+/** Test-only Worker wrapper recording protocol traffic (deterministic ordering). */
+function installWorkerRecorder(): {
+  constructed: number;
+  snapshotRevisions: number[];
+  tilePosts: { revision: number; tx: number; tz: number }[];
+  errors: string[];
+  restore(): void;
+} {
+  const RealWorker = globalThis.Worker;
+  const rec = {
+    constructed: 0,
+    snapshotRevisions: [] as number[],
+    tilePosts: [] as { revision: number; tx: number; tz: number }[],
+    errors: [] as string[],
+    restore: () => {},
+  };
+  class RecordingWorker {
+    private inner: Worker;
+    private handler: ((ev: MessageEvent) => unknown) | null = null;
+    private errorHandler: ((ev: unknown) => unknown) | null = null;
+
+    constructor(url: string | URL, options?: WorkerOptions) {
+      this.inner = new RealWorker(url, options);
+      rec.constructed++;
+      this.inner.onmessage = (ev: MessageEvent) => {
+        const data = ev.data as { type?: string; message?: string };
+        if (data?.type === 'error') rec.errors.push(String(data.message));
+        this.handler?.(ev);
+      };
+      this.inner.onerror = (ev: unknown) => {
+        rec.errors.push(String((ev as { message?: string })?.message ?? ev));
+        this.errorHandler?.(ev);
+      };
+    }
+
+    set onmessage(fn: ((ev: MessageEvent) => unknown) | null) {
+      this.handler = fn;
+    }
+    get onmessage() {
+      return this.handler;
+    }
+    set onerror(fn: ((ev: unknown) => unknown) | null) {
+      this.errorHandler = fn;
+    }
+    get onerror() {
+      return this.errorHandler;
+    }
+    postMessage(msg: unknown, options?: StructuredSerializeOptions) {
+      const m = msg as {
+        type?: string;
+        revision?: number;
+        snapshot?: { revision?: number };
+        request?: { tx?: number; tz?: number };
+      };
+      if (m?.type === 'snapshot') {
+        rec.snapshotRevisions.push(m.snapshot?.revision ?? -1);
+      } else if (m?.type === 'tile') {
+        rec.tilePosts.push({
+          revision: m.revision ?? -1,
+          tx: m.request?.tx ?? -1,
+          tz: m.request?.tz ?? -1,
+        });
+      }
+      this.inner.postMessage(msg as never, options as never);
+    }
+    terminate() {
+      this.inner.terminate();
+    }
+  }
+  (globalThis as unknown as { Worker: typeof Worker }).Worker =
+    RecordingWorker as unknown as typeof Worker;
+  rec.restore = () => {
+    (globalThis as unknown as { Worker: typeof Worker }).Worker = RealWorker;
+  };
+  return rec;
+}
+
+test('worker mode completes cold queries with byte-identical tiles', async () => {
+  const zone = heavyWorkerZone('WorkerHeavyCold');
+  const scene = sceneOf(zone);
+  const source = { zone, scene };
+  const nav = createNav(source, {
+    generation: 'worker',
+    maxExpansions: 12000,
+    maxTilesPerQuery: 64,
+    maxBuildMsPerQuery: 0,
+  });
+  try {
+    expect(nav.stats().mode).toBe('worker');
+    const from = { x: 4.25, y: 0, z: 20.25 };
+    const to = { x: 28.25, y: 0, z: 20.25 };
+    const cold = nav.findPath(from, to, 'human');
+    expect(cold.status).toBe('budget');
+    expect(cold.tiles).toBe(0);
+    expect(nav.stats().tiles).toBe(0);
+    expect(nav.pending()).toBeGreaterThan(0);
+    expect(nav.stats().inFlight).toBe(0);
+
+    await workerDrain(nav);
+    expect(nav.pending()).toBe(0);
+    expect(nav.stats().inFlight).toBe(0);
+
+    const warm = nav.findPath(from, to, 'human');
+    expect(warm.status).toBe('complete');
+    expect(warm.points.length).toBeGreaterThan(1);
+    for (let i = 1; i < warm.points.length; i++)
+      expect(walkSegment(zone, scene, warm.points[i - 1], warm.points[i], HUMAN_PROFILE)).toBe(true);
+
+    // Every published tile must be byte-identical to an inline buildNavTile of
+    // the same zone/scene (spans + all typed arrays equal).
+    let compared = 0;
+    for (let tz = 0; tz <= 3; tz++) {
+      for (let tx = -1; tx <= 3; tx++) {
+        const tile = nav.tileAt(tx * NAV_TILE + NAV_TILE / 2, tz * NAV_TILE + NAV_TILE / 2);
+        if (!tile) continue;
+        const ref = buildNavTile(source, tx, tz);
+        expect(sameTileBytes(tile, ref)).toBe(true);
+        compared++;
+      }
+    }
+    expect(compared).toBeGreaterThan(0);
+    const dense = nav.tileAt(8.25, 8.25);
+    expect(dense).toBeDefined();
+    expect(sameTileBytes(dense!, buildNavTile(source, 0, 0))).toBe(true);
+  } finally {
+    nav.dispose();
+  }
+});
+
+test('invalidation during in-flight worker generation never publishes stale tiles', async () => {
+  const zone = flatZone('WorkerStaleInvalidation', 64, 64);
+  addSolid(zone, 'wall-old', 22, 3, 22, 4, 3, 4); // x 20..24, z 20..24, tile (1,1)
+  const oldScene = sceneOf(zone);
+  const source = { zone, scene: oldScene };
+  const oldRefs = new Map<string, NavTile>();
+  for (let tz = 0; tz < 4; tz++)
+    for (let tx = 0; tx < 4; tx++)
+      oldRefs.set(tx + ',' + tz, buildNavTile({ zone, scene: oldScene }, tx, tz));
+
+  const rec = installWorkerRecorder();
+  let nav: Nav | undefined;
+  try {
+    nav = createNav(source, {
+      generation: 'worker',
+      maxExpansions: 12000,
+      maxTilesPerQuery: 64,
+      maxBuildMsPerQuery: 0,
+    });
+    expect(nav.stats().mode).toBe('worker');
+    nav.requestTilesAround(24.25, 24.25, 10, 1);
+    const queued = nav.pending();
+    expect(queued).toBeGreaterThan(0);
+    nav.tick(8); // snapshot rev 0 + dispatch in-flight tiles
+    expect(rec.snapshotRevisions).toEqual([0]);
+    expect(rec.tilePosts.length).toBe(queued);
+    expect(nav.stats().inFlight).toBe(queued);
+
+    // Mutate geometry BEFORE any event-loop turn: every rev-0 result is stale.
+    zone.entities = zone.entities.filter((e) => e.name !== 'wall-old');
+    addSolid(zone, 'wall-new', 20, 4, 20, 10, 4, 10); // x 15..25, z 15..25
+    const newScene = sceneOf(zone);
+    source.scene = newScene;
+    const newRefs = new Map<string, NavTile>();
+    for (let tz = 0; tz < 4; tz++)
+      for (let tx = 0; tx < 4; tx++)
+        newRefs.set(tx + ',' + tz, buildNavTile({ zone, scene: newScene }, tx, tz));
+    expect(sameTileBytes(oldRefs.get('1,1')!, newRefs.get('1,1')!)).toBe(false);
+
+    nav.invalidateGeometry({ minX: 15, minZ: 15, maxX: 25, maxZ: 25 });
+    expect(nav.revision).toBe(1);
+    expect(nav.stats().tiles).toBe(0);
+
+    let maxInFlight = 0;
+    let rounds = 0;
+    while (nav.pending() > 0 && rounds++ < 5000) {
+      nav.tick(8);
+      maxInFlight = Math.max(maxInFlight, nav.stats().inFlight);
+      await new Promise<void>((r) => setTimeout(r, 0));
+    }
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(nav.pending()).toBe(0);
+    expect(nav.stats().inFlight).toBe(0);
+    expect(maxInFlight).toBeLessThanOrEqual(16);
+    expect(rec.errors).toEqual([]);
+    // A second snapshot for the post-invalidation revision had to be posted:
+    // byte-identical new-geometry results are only possible against it.
+    expect(rec.snapshotRevisions).toEqual([0, 1]);
+
+    let compared = 0;
+    let affected = 0;
+    for (let tz = 0; tz < 4; tz++) {
+      for (let tx = 0; tx < 4; tx++) {
+        const tile = nav.tileAt(tx * NAV_TILE + NAV_TILE / 2, tz * NAV_TILE + NAV_TILE / 2);
+        if (!tile) continue;
+        const key = tx + ',' + tz;
+        const newRef = newRefs.get(key)!;
+        expect(sameTileBytes(tile, newRef)).toBe(true);
+        if (!sameTileBytes(oldRefs.get(key)!, newRef)) {
+          // Geometry changed for this tile: the stale old-geometry bytes must
+          // never have been published.
+          expect(sameTileBytes(tile, oldRefs.get(key)!)).toBe(false);
+          affected++;
+        }
+        compared++;
+      }
+    }
+    expect(compared).toBe(queued);
+    expect(affected).toBeGreaterThan(0);
+    const published = nav.tileAt(24.25, 24.25);
+    expect(published).toBeDefined();
+    expect(sameTileBytes(published!, newRefs.get('1,1')!)).toBe(true);
+    expect(sameTileBytes(published!, oldRefs.get('1,1')!)).toBe(false);
+  } finally {
+    nav?.dispose();
+    rec.restore();
+  }
+});
+
+test('worker dispatch follows priority and caps in-flight requests', async () => {
+  const zone = flatZone('WorkerPriorityCap', 128, 128);
+  const scene = sceneOf(zone);
+  const rec = installWorkerRecorder();
+  let nav: Nav | undefined;
+  try {
+    nav = createNav(
+      { zone, scene },
+      {
+        generation: 'worker',
+        maxExpansions: 12000,
+        maxTilesPerQuery: 64,
+        maxBuildMsPerQuery: 0,
+      },
+    );
+    // Low-priority prefetch batch: 24 explicit tiles in rows tz 5..7.
+    const lowKeys = new Set<string>();
+    for (let tz = 5; tz <= 7; tz++) {
+      for (let tx = 0; tx < 8; tx++) {
+        if (lowKeys.size >= 24) break;
+        nav.requestTilesAround(tx * NAV_TILE + NAV_TILE / 2, tz * NAV_TILE + NAV_TILE / 2, 0.5, 0);
+        lowKeys.add(tx + ',' + tz);
+      }
+    }
+    expect(nav.pending()).toBe(24);
+
+    // Cold query needing tiles around (32.25, 20.25) (rows 0..2, disjoint from
+    // the prefetch rows). Query-needed tiles queue at QUERY_PRIORITY.
+    const cold = nav.findPath({ x: 32.25, y: 0, z: 20.25 }, { x: 40.25, y: 0, z: 28.25 }, 'human');
+    expect(cold.status).toBe('budget');
+    const queryTiles = nav.pending() - 24;
+    expect(queryTiles).toBeGreaterThan(0);
+    expect(queryTiles).toBeLessThan(16); // leaves room for prefetch in the first batch
+
+    nav.tick(8);
+    expect(rec.snapshotRevisions).toEqual([0]);
+    expect(nav.stats().inFlight).toBeLessThanOrEqual(16);
+    expect(nav.stats().inFlight).toBe(16);
+    expect(rec.tilePosts.length).toBe(16);
+
+    const isLow = (t: { tx: number; tz: number }) => lowKeys.has(t.tx + ',' + t.tz);
+    const firstBatch = rec.tilePosts.map((t) => ({
+      tx: t.tx,
+      tz: t.tz,
+      low: lowKeys.has(t.tx + ',' + t.tz),
+    }));
+    const firstLow = firstBatch.findIndex((t) => t.low);
+    const lastHigh = firstBatch.reduce((acc, t, i) => (t.low ? acc : i), -1);
+    expect(lastHigh).toBeGreaterThanOrEqual(0);
+    expect(firstLow).toBeGreaterThan(0);
+    expect(lastHigh).toBeLessThan(firstLow);
+    expect(firstBatch.filter((t) => !t.low).length).toBe(queryTiles);
+
+    // Drain: overall dispatch order keeps every query tile ahead of prefetch.
+    let maxInFlight = 0;
+    let rounds = 0;
+    while (nav.pending() > 0 && rounds++ < 5000) {
+      maxInFlight = Math.max(maxInFlight, nav.stats().inFlight);
+      nav.tick(8);
+      maxInFlight = Math.max(maxInFlight, nav.stats().inFlight);
+      await new Promise<void>((r) => setTimeout(r, 0));
+    }
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(nav.pending()).toBe(0);
+    expect(nav.stats().inFlight).toBe(0);
+    expect(maxInFlight).toBeLessThanOrEqual(16);
+    expect(rec.errors).toEqual([]);
+    expect(rec.tilePosts.length).toBe(queryTiles + 24);
+    const allHigh = rec.tilePosts.filter((t) => !isLow(t));
+    const allLow = rec.tilePosts.filter((t) => isLow(t));
+    expect(allHigh.length).toBe(queryTiles);
+    expect(allLow.length).toBe(24);
+    const lastAllHighIndex = rec.tilePosts.reduce((acc, t, i) => (isLow(t) ? acc : i), -1);
+    const firstAllLowIndex = rec.tilePosts.findIndex((t) => isLow(t));
+    expect(lastAllHighIndex).toBeLessThan(firstAllLowIndex);
+    expect(nav.stats().tiles).toBe(queryTiles + 24);
+    for (const t of rec.tilePosts) {
+      expect(nav.tileAt(t.tx * NAV_TILE + NAV_TILE / 2, t.tz * NAV_TILE + NAV_TILE / 2)).toBeDefined();
+    }
+  } finally {
+    nav?.dispose();
+    rec.restore();
+  }
+});
+
+test('scheduled-only worker generation performs zero synchronous work', async () => {
+  const zone = flatZone('WorkerZeroBudget', 32, 32);
+  const scene = sceneOf(zone);
+  const nav = createNav(
+    { zone, scene },
+    {
+      generation: 'worker',
+      maxExpansions: 12000,
+      maxTilesPerQuery: 64,
+      maxBuildMsPerQuery: 0,
+    },
+  );
+  try {
+    expect(nav.stats().mode).toBe('worker');
+    const from = { x: 8.25, y: 0, z: 8.25 };
+    const goal = { x: 24.25, y: 0, z: 24.25 };
+    const t0 = performance.now();
+    const cold = nav.findPath(from, goal, 'human');
+    const coldMs = performance.now() - t0;
+    expect(cold.status).toBe('budget');
+    expect(cold.tiles).toBe(0);
+    expect(coldMs).toBeLessThan(5);
+    expect(nav.stats().tiles).toBe(0);
+    expect(nav.pending()).toBeGreaterThan(0);
+    expect(nav.stats().inFlight).toBe(0);
+
+    await workerDrain(nav);
+    expect(nav.pending()).toBe(0);
+    expect(nav.stats().inFlight).toBe(0);
+    const warm = nav.findPath(from, goal, 'human');
+    expect(warm.status).toBe('complete');
+    expect(warm.points.length).toBeGreaterThan(1);
+  } finally {
+    nav.dispose();
+  }
+});
+
+test('inline remains the default and auto-fallback is silent', async () => {
+  // Default (no generation option): inline mode and the Phase 2 bounded
+  // incremental path — cold query returns budget, synchronous ticks drain, and
+  // the retried query completes with walk-verified waypoints.
+  {
+    const zone = pillarWorkerZone('WorkerModesInline');
+    const scene = sceneOf(zone);
+    const nav = createNav({ zone, scene }, { maxExpansions: 12000, maxTilesPerQuery: 64 });
+    try {
+      expect(nav.stats().mode).toBe('inline');
+      expect(nav.stats().inFlight).toBe(0);
+      const from = { x: 24.25, y: 0, z: 24.25 };
+      const to = { x: 36.25, y: 0, z: 24.25 };
+      const cold = nav.findPath(from, to, 'human');
+      expect(cold.status).toBe('budget');
+      expect(nav.pending()).toBeGreaterThan(0);
+      expect(drain(nav)).toBeGreaterThan(0);
+      expect(nav.pending()).toBe(0);
+      const res = nav.findPath(from, to, 'human');
+      expect(res.status).toBe('complete');
+      expect(res.points.length).toBeGreaterThan(1);
+      for (let i = 1; i < res.points.length; i++)
+        expect(walkSegment(zone, scene, res.points[i - 1], res.points[i], HUMAN_PROFILE)).toBe(true);
+    } finally {
+      nav.dispose();
+    }
+  }
+
+  // 'auto': starts the worker (constructible under bun test) and the same
+  // query completes only after the asynchronous drain. Forcing worker
+  // construction failure is not feasible without monkeypatching; the silent
+  // fallback branch is therefore not exercised here.
+  {
+    const zone = pillarWorkerZone('WorkerModesAuto');
+    const scene = sceneOf(zone);
+    const nav = createNav(
+      { zone, scene },
+      { generation: 'auto', maxExpansions: 12000, maxTilesPerQuery: 64 },
+    );
+    try {
+      expect(nav.stats().mode).toBe('worker');
+      const from = { x: 24.25, y: 0, z: 24.25 };
+      const to = { x: 36.25, y: 0, z: 24.25 };
+      const cold = nav.findPath(from, to, 'human');
+      expect(cold.status).toBe('budget');
+      expect(nav.stats().tiles).toBe(0);
+      await workerDrain(nav);
+      expect(nav.pending()).toBe(0);
+      expect(nav.stats().inFlight).toBe(0);
+      const res = nav.findPath(from, to, 'human');
+      expect(res.status).toBe('complete');
+      expect(res.points.length).toBeGreaterThan(1);
+      for (let i = 1; i < res.points.length; i++)
+        expect(walkSegment(zone, scene, res.points[i - 1], res.points[i], HUMAN_PROFILE)).toBe(true);
+    } finally {
+      nav.dispose();
+    }
+  }
+});

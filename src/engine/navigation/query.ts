@@ -30,7 +30,15 @@ import {
   tileKey,
   type NavTile,
 } from './tile';
-import { buildNavTile, type NavGeometrySource } from './geometry';
+import {
+  beginNavTile,
+  buildNavTile,
+  draftDone,
+  finishNavTile,
+  stepNavTile,
+  type NavGeometrySource,
+  type NavTileDraft,
+} from './geometry';
 import {
   ConnectivityCache,
   crossingsBytes,
@@ -39,6 +47,15 @@ import {
   type PortalCrossing,
   type TileAccessor,
 } from './portals';
+import {
+  createNavigationWorker,
+  extractFacesSnapshot,
+  extractTerrainSlice,
+  integrateTileResult,
+  makeTileRequest,
+  type WorkerInboundMessage,
+  type WorkerOutboundMessage,
+} from './worker-protocol';
 
 export type NavOptions = {
   /** Expansion cap for A* (default 8000). */
@@ -58,6 +75,14 @@ export type NavOptions = {
   corridorThreshold?: number;
   /** Tile builds allowed for one corridor search (default 24). */
   maxTileBuilds?: number;
+  /**
+   * Tile generation path (default 'inline'). 'inline' builds draft tiles
+   * incrementally on the calling thread (synchronous bounded generation);
+   * 'worker' runs each queued tile build asynchronously in the navigation
+   * worker and throws at construction when no worker can be created; 'auto'
+   * uses the worker when available and silently falls back to inline.
+   */
+  generation?: 'inline' | 'worker' | 'auto';
 };
 
 /** Query-time axis-aligned obstruction. */
@@ -73,7 +98,20 @@ export type BlockerBounds = {
 /** Bounds for invalidating a region of cached geometry. */
 export type GeometryBounds = { minX: number; minZ: number; maxX: number; maxZ: number };
 
-type QueueEntry = { tx: number; tz: number; priority: number };
+type QueueEntry = {
+  tx: number;
+  tz: number;
+  priority: number;
+  /**
+   * In-flight incremental generation draft, if begun. Drafts are owned per
+   * entry; a query or tick steps them in bounded column slices.
+   */
+  draft?: NavTileDraft;
+  /** Geometry revision at which `draft` was begun (current revision while none). */
+  revision: number;
+  /** Worker mode: true while a tile request for this entry is in flight. */
+  dispatched?: boolean;
+};
 
 type BuildGate = {
   maxMs: number;
@@ -85,6 +123,34 @@ type BuildGate = {
 };
 
 const QUERY_PRIORITY = 1000;
+/**
+ * Columns processed per synchronous draft slice. Chosen from heavy-fixture
+ * measurements (.local/nav-exp/incremental-scratch.ts) so the worst-case
+ * overshoot past a budget is one slice (plus the begin unit); never a whole
+ * heavy tile.
+ */
+const BUILD_SLICE_COLUMNS = 8;
+/**
+ * At most this many tile drafts may be in flight. When a third draft would
+ * begin, the LOWEST-priority in-flight draft (ties: farthest from focus) is
+ * discarded to make room: partial work is lost, but drafts carry no published
+ * state, the queue entry stays pending and generation resumes fresh later, so
+ * correctness is unaffected.
+ */
+const MAX_INFLIGHT_DRAFTS = 2;
+/**
+ * Worker mode: at most this many tile requests may be in flight at once.
+ * Results are small (~17 KB per tile), so 16 keeps the off-thread pipeline fed
+ * while bounding memory; entries beyond the cap wait in the queue.
+ */
+const MAX_INFLIGHT_WORKER = 16;
+/**
+ * Legacy sub-millisecond tick budgets: old tick() always completed at least
+ * the highest-priority tile for any positive budget, and callers/tests pass a
+ * tiny budget (e.g. 0.001 ms) to mean "build exactly one tile". Budgets below
+ * this threshold keep that one-tile semantics; normal budgets are sliced.
+ */
+const LEGACY_SUB_MS_TICK = 1;
 const CORRIDOR_CACHE_SIZE = 16;
 const CORRIDOR_PADDING_TILES = 1;
 /** Invalidation must also dispose tiles whose clearance sampling reaches into the changed bounds. */
@@ -240,6 +306,12 @@ export class Nav {
   private readonly maxBuildMsPerQuery: number;
   private readonly corridorThreshold: number;
   private readonly maxTileBuilds: number;
+  private readonly mode: 'inline' | 'worker';
+  private worker: Worker | undefined;
+  /** Geometry revision whose snapshot was last posted to the worker (-1 = none). */
+  private workerSnapshotRevision = -1;
+  /** Worker-mode tile requests currently in flight (awaiting results). */
+  private inFlight = 0;
   private readonly tiles = new Map<string, NavTile>();
   private buildMs = 0;
   /** Total tiles built over the lifetime of this Nav (internal budget accounting). */
@@ -272,6 +344,24 @@ export class Nav {
     this.maxBuildMsPerQuery = Math.max(0, options?.maxBuildMsPerQuery ?? 24);
     this.corridorThreshold = Math.max(0, options?.corridorThreshold ?? 2);
     this.maxTileBuilds = Math.max(0, Math.floor(options?.maxTileBuilds ?? 24));
+    const generation = options?.generation ?? 'inline';
+    if (generation === 'inline') {
+      this.mode = 'inline';
+    } else {
+      const worker = createNavigationWorker();
+      if (worker) {
+        this.mode = 'worker';
+        this.worker = worker;
+        worker.onmessage = (event) => {
+          this.handleWorkerMessage(event.data as WorkerOutboundMessage);
+        };
+      } else if (generation === 'worker') {
+        throw new Error('Nav: worker generation requested but no navigation worker could be created');
+      } else {
+        // 'auto' with no constructible worker is indistinguishable from 'inline'.
+        this.mode = 'inline';
+      }
+    }
   }
 
   /** Geometry revision (bumped by invalidateGeometry). */
@@ -308,18 +398,250 @@ export class Nav {
   }
 
   // -------------------------------------------------------------------------
+  // Worker-mode generation (async jobs driven by the same queue)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Extract and post the geometry snapshot for the current revision, ONCE per
+   * geometry revision (lazily on the first dispatch after construction or an
+   * invalidation). Cold cost includes `surfaces(scene)` construction (~15 ms)
+   * which the inline path also pays on its first tile; warm cost is ~0.16 ms.
+   * The worker replaces its geometry on receipt (message order guarantees the
+   * snapshot precedes any tile dispatched at the same revision).
+   */
+  private postWorkerSnapshot(): void {
+    const worker = this.worker;
+    if (!worker) return;
+    const snap = extractFacesSnapshot(this.source.scene);
+    const msg: WorkerInboundMessage = {
+      type: 'snapshot',
+      snapshot: {
+        revision: this._revision,
+        faces: snap.faces,
+        water: this.source.zone.environment.water,
+      },
+    };
+    worker.postMessage(msg, { transfer: [snap.faces.buffer as ArrayBuffer] });
+    this.workerSnapshotRevision = this._revision;
+  }
+
+  /** Post one queued tile to the worker (terrain slice extracted and transferred). */
+  private dispatchWorkerEntry(entry: QueueEntry): void {
+    const worker = this.worker;
+    if (!worker || entry.dispatched) return;
+    const slice = extractTerrainSlice(this.source.zone, entry.tx, entry.tz);
+    const request = makeTileRequest(this.source.zone, slice, entry.tx, entry.tz);
+    const msg: WorkerInboundMessage = { type: 'tile', revision: this._revision, request };
+    const transfer: ArrayBuffer[] = [request.heights.buffer as ArrayBuffer];
+    if (request.holes) transfer.push(request.holes.buffer as ArrayBuffer);
+    worker.postMessage(msg, { transfer });
+    entry.dispatched = true;
+    entry.revision = this._revision;
+    this.inFlight++;
+  }
+
+  /**
+   * Worker result integration. A result whose echoed revision is not the
+   * current geometry revision is STALE (geometry was invalidated while the
+   * worker built it): it is discarded and never published; the entry stays
+   * pending and will be re-dispatched against the new snapshot. A current
+   * revision result is repacked via `integrateTileResult`, published to the
+   * tile cache and its entry cleared.
+   */
+  private handleWorkerMessage(msg: WorkerOutboundMessage): void {
+    if (!this.worker || msg.type !== 'tile') return;
+    const result = msg.result;
+    const key = tileKey(result.tx, result.tz);
+    if (this.inFlight > 0) this.inFlight--;
+    const entry = this.queue.get(key);
+    if (msg.revision !== this._revision) {
+      if (entry && entry.dispatched && entry.revision === msg.revision) entry.dispatched = false;
+      return;
+    }
+    if (!entry || !entry.dispatched || entry.revision !== msg.revision) return;
+    entry.dispatched = false;
+    if (this.tiles.has(key)) {
+      this.queue.delete(key);
+      return;
+    }
+    this.tiles.set(key, integrateTileResult(result));
+    this.queue.delete(key);
+    this.buildCount++;
+  }
+
+  /**
+   * Worker-mode scheduler step: post the due geometry snapshot (once per
+   * revision) and dispatch pending entries in priority order (ties nearest
+   * the latest query focus) up to the in-flight cap. Dispatching itself is
+   * not budget-bound (~0.05 ms per post), so `budgetMs` only guards the
+   * one-time snapshot extraction; a tick with a due snapshot may therefore
+   * overshoot by that snapshot cost (cold ~15 ms, warm ~0.16 ms). Budget <= 0
+   * suppresses a due snapshot (and therefore dispatch) so a zero-budget tick
+   * stays free. Returns the number of entries advanced (snapshot posted +
+   * tiles dispatched). Never throws.
+   */
+  private tickWorker(budgetMs: number): number {
+    if (!this.worker || this.queue.size === 0) return 0;
+    const budget = Number.isFinite(budgetMs) ? Math.max(0, budgetMs) : 0;
+    let advanced = 0;
+    if (this.workerSnapshotRevision !== this._revision) {
+      if (budget <= 0) return 0;
+      try {
+        const t0 = performance.now();
+        this.postWorkerSnapshot();
+        this.buildMs += performance.now() - t0;
+      } catch {
+        return 0;
+      }
+      advanced++;
+    }
+    if (this.inFlight >= MAX_INFLIGHT_WORKER) return advanced;
+    const entries = [...this.queue.values()];
+    const dist = new Map<QueueEntry, number>();
+    for (const e of entries) dist.set(e, this.queueDistance(e));
+    entries.sort(
+      (a, b) => b.priority - a.priority || dist.get(a)! - dist.get(b)! || a.tx - b.tx || a.tz - b.tz,
+    );
+    for (const e of entries) {
+      if (this.inFlight >= MAX_INFLIGHT_WORKER) break;
+      if (e.dispatched) continue;
+      const key = tileKey(e.tx, e.tz);
+      const entry = this.queue.get(key);
+      if (!entry || entry.dispatched) continue;
+      try {
+        this.dispatchWorkerEntry(entry);
+        advanced++;
+      } catch {
+        // Never throw from the frame-loop scheduler: drop the failing entry.
+        this.queue.delete(key);
+      }
+    }
+    return advanced;
+  }
+
+  /**
+   * Worker-mode gated dispatch: queue the missing tile and post it to the
+   * worker (cheap). The tile is never available synchronously, so the caller
+   * treats it as unavailable exactly like an unfinished inline draft and hits
+   * the budget path; it integrates later through the event loop and the next
+   * query finds it cached. The one-time snapshot extraction goes through the
+   * gate budget: with no remaining budget neither snapshot nor dispatch is
+   * performed here (the zero-budget query does ZERO synchronous generation),
+   * leaving the entry for tick() to dispatch.
+   */
+  private gatedDispatch(tx: number, tz: number, gate: BuildGate): NavTile | undefined {
+    if (gate.builds >= gate.maxTiles) {
+      gate.tileLimited = true;
+      return undefined;
+    }
+    const entry = this.queueEntry(tx, tz, QUERY_PRIORITY);
+    if (this.workerSnapshotRevision !== this._revision) {
+      if (gate.usedMs >= gate.maxMs) {
+        gate.timeLimited = true;
+        return undefined;
+      }
+      const t0 = performance.now();
+      try {
+        this.postWorkerSnapshot();
+      } catch {
+        gate.timeLimited = true;
+        return undefined;
+      }
+      const spent = performance.now() - t0;
+      gate.usedMs += spent;
+      this.buildMs += spent;
+    }
+    if (!entry.dispatched) {
+      try {
+        this.dispatchWorkerEntry(entry);
+      } catch {
+        gate.timeLimited = true;
+        return undefined;
+      }
+    }
+    gate.builds++;
+    gate.timeLimited = true;
+    return undefined;
+  }
+
+  // -------------------------------------------------------------------------
   // Scheduled generation
   // -------------------------------------------------------------------------
+
+  /** Find or create the deduplicated queue entry, raising its priority if needed. */
+  private queueEntry(tx: number, tz: number, priority: number): QueueEntry {
+    const key = tileKey(tx, tz);
+    const existing = this.queue.get(key);
+    if (existing) {
+      if (priority > existing.priority) existing.priority = priority;
+      return existing;
+    }
+    const entry: QueueEntry = { tx, tz, priority, revision: this._revision };
+    this.queue.set(key, entry);
+    return entry;
+  }
 
   private enqueue(tx: number, tz: number, priority: number): void {
     const key = tileKey(tx, tz);
     if (this.tiles.has(key)) return;
-    const existing = this.queue.get(key);
-    if (existing) {
-      if (priority > existing.priority) existing.priority = priority;
-      return;
+    this.queueEntry(tx, tz, priority);
+  }
+
+  /**
+   * Begin the entry's draft if it has none, enforcing the in-flight cap: when
+   * a new draft would exceed MAX_INFLIGHT_DRAFTS, the lowest-priority in-flight
+   * draft (ties: farthest from focus) is discarded. Correctness is unaffected
+   * because drafts publish nothing; the evicted entry stays pending and
+   * rebuilds from current geometry when scheduled again.
+   */
+  private beginEntryDraft(entry: QueueEntry): void {
+    if (entry.draft) return;
+    let inflight = 0;
+    for (const e of this.queue.values()) if (e.draft) inflight++;
+    while (inflight >= MAX_INFLIGHT_DRAFTS) {
+      let victim: QueueEntry | undefined;
+      let victimDist = -Infinity;
+      for (const e of this.queue.values()) {
+        if (!e.draft || e === entry) continue;
+        const dist = this.queueDistance(e);
+        if (
+          !victim ||
+          e.priority < victim.priority ||
+          (e.priority === victim.priority &&
+            (dist > victimDist ||
+              (dist === victimDist && (e.tx < victim.tx || (e.tx === victim.tx && e.tz < victim.tz)))))
+        ) {
+          victim = e;
+          victimDist = dist;
+        }
+      }
+      if (!victim) break;
+      victim.draft = undefined;
+      inflight--;
     }
-    this.queue.set(key, { tx, tz, priority });
+    entry.draft = beginNavTile(this.source, entry.tx, entry.tz);
+    entry.revision = this._revision;
+  }
+
+  /**
+   * Publish a completed draft. Defensive final staleness guard: if the draft
+   * was begun at a different geometry revision than the current one, discard
+   * its result instead of publishing; the entry remains queued without a draft
+   * and will rebuild from current geometry later.
+   */
+  private finishEntryDraft(entry: QueueEntry): NavTile | undefined {
+    const draft = entry.draft;
+    if (!draft) return undefined;
+    if (entry.revision !== this._revision) {
+      entry.draft = undefined;
+      return undefined;
+    }
+    const key = tileKey(entry.tx, entry.tz);
+    const tile = finishNavTile(draft);
+    this.tiles.set(key, tile);
+    this.queue.delete(key);
+    this.buildCount++;
+    return tile;
   }
 
   /** Number of tiles waiting for scheduled generation. */
@@ -334,36 +656,85 @@ export class Nav {
   }
 
   /**
-   * Build queued tiles (highest priority first, then nearest to the latest
-   * query focus) until the time budget is spent. Never throws. Returns the
-   * number of tiles built.
+   * Advance queued tile generation (highest priority first, then nearest to
+   * the latest query focus) within the time budget. Each value is generated as
+   * an incremental draft stepped in column slices with the elapsed time checked
+   * after every slice, so a heavy tile never builds atomically here: the tick
+   * returns when the budget is spent, leaving the draft queued (it resumes on
+   * the next tick or query). If a tile completes with budget remaining, the
+   * next entry is started. Never throws. Returns the number of queue entries
+   * advanced (completed tiles plus drafts progressed), which is at least 1 for
+   * a non-empty queue and a positive budget.
+   *
+   * Sub-millisecond budgets (< 1 ms) preserve the legacy single-tile semantics:
+   * the highest-priority entry is completed (old tick always built at least one
+   * tile for any positive budget) and returned as 1. Budget <= 0 does nothing.
    */
   tick(budgetMs = 4): number {
+    if (this.mode === 'worker') return this.tickWorker(budgetMs);
     if (this.queue.size === 0) return 0;
     const budget = Number.isFinite(budgetMs) ? Math.max(0, budgetMs) : 0;
     if (budget <= 0) return 0;
+    const t0 = performance.now();
     const entries = [...this.queue.values()];
     const dist = new Map<QueueEntry, number>();
     for (const e of entries) dist.set(e, this.queueDistance(e));
     entries.sort(
       (a, b) => b.priority - a.priority || dist.get(a)! - dist.get(b)! || a.tx - b.tx || a.tz - b.tz,
     );
-    const t0 = performance.now();
-    let built = 0;
+    if (budget < LEGACY_SUB_MS_TICK) {
+      const e = entries[0];
+      const key = tileKey(e.tx, e.tz);
+      try {
+        const entry = this.queue.get(key);
+        if (!entry) return 0;
+        if (!entry.draft) this.beginEntryDraft(entry);
+        while (entry.draft && !draftDone(entry.draft)) {
+          stepNavTile(entry.draft, this.source, BUILD_SLICE_COLUMNS);
+        }
+        const tile = entry.draft ? this.finishEntryDraft(entry) : undefined;
+        this.buildMs += performance.now() - t0;
+        return tile ? 1 : 0;
+      } catch {
+        // Never throw from the frame-loop scheduler: drop the failing entry.
+        this.queue.delete(key);
+        return 0;
+      }
+    }
+    const deadline = t0 + budget;
+    let advanced = 0;
     for (const e of entries) {
       const key = tileKey(e.tx, e.tz);
       if (!this.queue.has(key)) continue;
-      const elapsed = performance.now() - t0;
-      if (built > 0 && elapsed >= budget) break;
+      if (performance.now() >= deadline) break;
       try {
-        this.buildTile(e.tx, e.tz);
-        built++;
+        const entry = this.queue.get(key);
+        if (!entry) continue;
+        if (!entry.draft) {
+          const b0 = performance.now();
+          this.beginEntryDraft(entry);
+          this.buildMs += performance.now() - b0;
+        }
+        let touched = true;
+        while (entry.draft && !draftDone(entry.draft) && performance.now() < deadline) {
+          const s0 = performance.now();
+          const n = stepNavTile(entry.draft, this.source, BUILD_SLICE_COLUMNS);
+          this.buildMs += performance.now() - s0;
+          if (n === 0) break;
+        }
+        if (entry.draft && draftDone(entry.draft)) {
+          const f0 = performance.now();
+          const tile = this.finishEntryDraft(entry);
+          this.buildMs += performance.now() - f0;
+          if (tile) touched = true;
+        }
+        if (touched) advanced++;
       } catch {
         // Never throw from the frame-loop scheduler: drop the failing entry.
         this.queue.delete(key);
       }
     }
-    return built;
+    return advanced;
   }
 
   /** Enqueue missing tiles intersecting the disc around (x, z). */
@@ -388,27 +759,46 @@ export class Nav {
 
   /**
    * Build a tile inside a query gate: respects the per-query tile count cap and
-   * the build-time budget. A timing-denied tile is enqueued at high priority so
-   * the scheduler completes it later; the query treats it as unavailable.
+   * the build-time budget. Generation is incremental: a missing tile's queued
+   * entry gets a draft (begun only when some budget remains) which is stepped
+   * in column slices until either the draft completes or the gate's remaining
+   * synchronous budget is spent. A completed tile is published and returned; an
+   * incomplete draft returns undefined (the query treats the tile as
+   * unavailable and hits its budget path) while the draft stays queued and
+   * progresses via tick or later queries. With a zero budget no draft is begun.
    */
   private gatedBuild(tx: number, tz: number, gate: BuildGate): NavTile | undefined {
     const key = tileKey(tx, tz);
     const existing = this.tiles.get(key);
     if (existing) return existing;
+    if (this.mode === 'worker') return this.gatedDispatch(tx, tz, gate);
     if (gate.builds >= gate.maxTiles) {
       gate.tileLimited = true;
       return undefined;
     }
     if (gate.usedMs >= gate.maxMs) {
       gate.timeLimited = true;
-      this.enqueue(tx, tz, QUERY_PRIORITY);
+      this.queueEntry(tx, tz, QUERY_PRIORITY);
       return undefined;
     }
+    const entry = this.queueEntry(tx, tz, QUERY_PRIORITY);
     const t0 = performance.now();
-    const tile = this.buildTile(tx, tz);
-    gate.usedMs += performance.now() - t0;
-    gate.builds++;
-    return tile;
+    const deadline = t0 + (gate.maxMs - gate.usedMs);
+    if (!entry.draft) this.beginEntryDraft(entry);
+    while (entry.draft && !draftDone(entry.draft) && performance.now() < deadline) {
+      stepNavTile(entry.draft, this.source, BUILD_SLICE_COLUMNS);
+    }
+    let tile: NavTile | undefined;
+    if (entry.draft && draftDone(entry.draft)) tile = this.finishEntryDraft(entry);
+    const spent = performance.now() - t0;
+    gate.usedMs += spent;
+    this.buildMs += spent;
+    if (tile) {
+      gate.builds++;
+      return tile;
+    }
+    gate.timeLimited = true;
+    return undefined;
   }
 
   /** Missing tiles intersecting a disc, nearest to the centre first. */
@@ -670,6 +1060,16 @@ export class Nav {
       }
     }
     this._revision++;
+    // Never publish stale geometry: every in-flight draft begun at an older
+    // revision is discarded. Its queue entry remains pending and rebuilds
+    // fresh from the current geometry when scheduled again.
+    for (const entry of this.queue.values()) {
+      if (entry.draft && entry.revision !== this._revision) entry.draft = undefined;
+      // Worker mode: in-flight results echo their request revision and
+      // self-discard on arrival; entries become dispatchable against the new
+      // revision's snapshot.
+      if (entry.dispatched) entry.dispatched = false;
+    }
     for (const cache of this.connectivity.values()) cache.sync(this._revision);
     this.corridorLru.clear();
   }
@@ -1677,12 +2077,27 @@ export class Nav {
       buildMs: this.buildMs,
       bytes,
       hierarchyBytes: this.hierarchyBytes(),
+      mode: this.mode,
+      inFlight: this.inFlight,
     };
   }
 
   dispose(): void {
+    if (this.worker) {
+      try {
+        this.worker.onmessage = null;
+        this.worker.terminate();
+      } catch {
+        // Termination must not fail disposal.
+      }
+      this.worker = undefined;
+    }
+    this.workerSnapshotRevision = -1;
+    this.inFlight = 0;
     for (const tile of this.tiles.values()) disposeTile(tile);
     this.tiles.clear();
+    // Discard all in-flight generation drafts and queued entries.
+    for (const entry of this.queue.values()) entry.draft = undefined;
     this.queue.clear();
     this.blockerMap.clear();
     this.blockerList = [];

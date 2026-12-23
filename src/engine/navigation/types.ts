@@ -62,4 +62,8 @@ export type NavStats = {
    * estimate only (not an exact heap measurement).
    */
   hierarchyBytes: number;
+  /** Tile generation path in use: 'inline' (main-thread drafts) or 'worker' (async off-thread jobs). */
+  mode: 'inline' | 'worker';
+  /** Worker-mode requests currently in flight (awaiting results); always 0 in inline mode. */
+  inFlight: number;
 };
