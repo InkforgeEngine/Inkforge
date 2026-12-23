@@ -27,7 +27,11 @@ import type { Zone, Destination } from './world';
 import type { Point } from './terrain';
 import { PlayerDataStore, type PlayerDataScope } from './gameplay/playerData';
 import { GameKeyStore } from './gameplay/gameKeys';
-import { AiSimulationManager } from './ai/simulation';
+import {
+  AiSimulationManager,
+  type LuaFactInvocation,
+  type LuaStepInvocation,
+} from './ai/simulation';
 import { resolveEntityAffordances } from './ai/affordances';
 import { NavDirector } from './navigation/director';
 import type { NavEvent } from './navigation/director';
@@ -37,7 +41,6 @@ import type {
   NpcDialogueSpokenEvent,
   SavedNpcState,
   SituationDefinition,
-  UtilityActionCandidate,
   Vec3,
 } from './ai/types';
 import { Vector3 } from 'three';
@@ -103,6 +106,8 @@ type ActiveAnim = {
   duration: number;
   loop: boolean;
   markers: { time: number; name: string; fired: boolean }[];
+  owner?: 'ai' | 'script';
+  token?: string;
 };
 
 export type ChatMessage = {
@@ -314,14 +319,22 @@ export class Simulation {
             },
           ),
         );
-        return safeJsonParse<UtilityActionCandidate[]>(raw) ?? [];
+        const parsed = safeJsonParse<unknown>(raw);
+        return Array.isArray(parsed) ? parsed : [];
       },
-      onDecision: (entityId, agent, action) => {
-        if (this.disposed) return action;
+      onDecision: (entityId, agent, candidate) => {
+        if (this.disposed) return candidate;
         const raw = this.dispatch(
           'ai_decision',
           entityId,
-          JSON.stringify(action),
+          JSON.stringify({
+            actionId: candidate.actionId,
+            label: candidate.label,
+            score: candidate.score ?? null,
+            targetEntityId: candidate.target.entityId,
+            targetPoint: candidate.target.point,
+            targetKey: candidate.target.key,
+          }),
           JSON.stringify(
             this.ai.getAgentStateSnapshot(entityId) ?? {
               traits: agent.traits,
@@ -330,11 +343,23 @@ export class Simulation {
           ),
         );
         if (raw === '__CANCEL__') return null;
-        return safeJsonParse<UtilityActionCandidate>(raw) ?? action;
+        const parsed = safeJsonParse<unknown>(raw);
+        return parsed && typeof parsed === 'object' ? parsed : candidate;
       },
-      onInteract: (actorEntityId, targetEntityId) => {
-        this.emit(targetEntityId, 'interacted', actorEntityId);
+      onInteract: (actorEntityId, targetEntityId, interaction) => {
+        return this.performActionInteraction(actorEntityId, targetEntityId, interaction);
       },
+      playAnimation: (entityId, clip, opts, token) => {
+        return this.startActionAnimation(entityId, clip, opts, token);
+      },
+      stopAnimation: (entityId, token) => {
+        this.stopActionAnimation(entityId, token);
+      },
+      invokeLuaStep: (call) => this.invokeActionLuaStep(call),
+      cancelLuaStep: (token, reason) => {
+        if (!this.disposed) this.dispatch('ai_lua_cancel', token, reason);
+      },
+      evaluateLuaFact: (call) => this.evaluateActionLuaFact(call),
       // Lazy: the director is constructed below (after the scene exists); read at
       // intent-submission time, not at manager construction.
       getNavDirector: () => this.navDirector,
@@ -1103,6 +1128,7 @@ export class Simulation {
             duration: duration > 0 ? duration : Math.max(0.05, ...markers.map((m) => m.time)) + 0.05,
             loop: opts.loop === true,
             markers,
+            owner: 'script',
           });
         } else {
           this.activeAnimations.delete(id);
@@ -1540,9 +1566,13 @@ export class Simulation {
         return true;
       }
       // ---- NPC / AI ----
+      case 'ai_lua_done':
+        if (typeof id !== 'string' || !id) return false;
+        this.ai.handleLuaDone(id, Boolean(a), typeof b === 'string' ? b : undefined);
+        return true;
       case 'ai_enable':
         if (e && this.isAuthoritative) {
-          this.ai.enableAgent(e, safeJsonParse(a));
+          this.ai.enableAgent(e, safeJsonParse(a), true);
           return true;
         }
         return false;
@@ -1771,6 +1801,211 @@ export class Simulation {
     return out;
   }
 
+  private tryCoreInteraction(
+    actorId: string,
+    targetId: string,
+    interaction?: string,
+  ): { status: 'missing' | 'ok' | 'rejected'; error?: string } {
+    if (!this.isAuthoritative) return { status: 'missing' };
+    if (typeof this.dispatch !== 'function') return { status: 'missing' };
+    const raw = this.dispatch(
+      'ai_interaction_try',
+      actorId,
+      targetId,
+      JSON.stringify(interaction !== undefined ? { actionId: interaction } : {}),
+    );
+    const text = String(raw ?? '');
+    if (text === 'ok') return { status: 'ok' };
+    if (text === 'missing' || text === '') return { status: 'missing' };
+    if (text.startsWith('rejected:')) {
+      return { status: 'rejected', error: text.slice(9) || 'interaction-rejected' };
+    }
+    return { status: 'rejected', error: text || 'interaction-rejected' };
+  }
+
+  /**
+   * Actor-aware authoritative interaction boundary shared by players and AI.
+   * Entity interaction identifiers are validated, core.Interaction access/reach and
+   * decision hooks are consulted when a spec exists, and the existing entity
+   * `interacted` dispatch is emitted once on success.
+   */
+  performActorInteraction(
+    actorEntityId: string | undefined,
+    actorId: string,
+    targetEntityId: string,
+    interaction?: string,
+    opts: {
+      actorPos?: { x: number; y: number; z: number };
+      emitStimulus?: boolean;
+      skipRangeCheck?: boolean;
+    } = {},
+  ): boolean | string {
+    if (this.disposed) return 'simulation-disposed';
+    const target = this.scene.nodes.get(targetEntityId);
+    if (!target || !this.scene.enabled.has(targetEntityId)) return 'target-unavailable';
+    let actorPos = opts.actorPos;
+    if (actorEntityId !== undefined) {
+      const actor = this.scene.nodes.get(actorEntityId);
+      if (!actor || !this.scene.enabled.has(actorEntityId)) return 'actor-unavailable';
+      actorPos = this.scene.position(actorEntityId);
+    }
+    if (!actorPos) return 'actor-unavailable';
+    const interactions = target.interactions ?? [];
+    let actionId = interaction;
+    if (actionId !== undefined) {
+      if (interactions.length && !interactions.some((item) => item.id === actionId)) {
+        return 'unknown-interaction';
+      }
+    } else if (interactions.length > 1) {
+      return 'ambiguous-interaction';
+    } else if (interactions.length === 1) {
+      actionId = interactions[0].id;
+    }
+    const targetPos = this.scene.position(targetEntityId);
+    if (this.scene.solidRevision && !clearSight(this.scene, actorPos, targetPos, 1)) {
+      return 'out-of-sight';
+    }
+    const core = this.tryCoreInteraction(actorId, targetEntityId, actionId);
+    if (core.status === 'rejected') return core.error || 'interaction-rejected';
+    if (core.status === 'missing' && !opts.skipRangeCheck) {
+      if (
+        Math.hypot(actorPos.x - targetPos.x, actorPos.y - targetPos.y, actorPos.z - targetPos.z) >
+        interactionRadius + 0.35
+      ) {
+        return 'out-of-range';
+      }
+    }
+    if (actionId !== undefined) this.emit(targetEntityId, 'interacted', actorId, actionId);
+    else this.emit(targetEntityId, 'interacted', actorId);
+    if (this.isAuthoritative && this.deployables.has(targetEntityId)) {
+      this.touchDeployable(targetEntityId);
+    }
+    if (opts.emitStimulus !== false) {
+      this.ai.emitStimulus('entity_interacted', {
+        tags: ['interaction'],
+        worldPos: targetPos,
+        radius: 14,
+        intensity: 0.45,
+        actorId,
+        targetId: targetEntityId,
+        entityId: targetEntityId,
+      });
+    }
+    return true;
+  }
+
+  private performActionInteraction(
+    actorEntityId: string,
+    targetEntityId: string,
+    interaction?: string,
+  ): boolean | string {
+    return this.performActorInteraction(
+      actorEntityId,
+      actorEntityId,
+      targetEntityId,
+      interaction,
+    );
+  }
+
+  private startActionAnimation(
+    entityId: string,
+    clip: string,
+    opts: { durationSec?: number; loop?: boolean },
+    token: string,
+  ): boolean {
+    const e = this.scene.nodes.get(entityId);
+    if (!e || !this.scene.enabled.has(entityId) || !clip.trim()) return false;
+    const current = this.activeAnimations.get(entityId);
+    if (current && current.owner !== 'ai') return false;
+    e.clip = clip;
+    this.scene.changed.add(entityId);
+    const duration =
+      typeof opts.durationSec === 'number' && Number.isFinite(opts.durationSec) && opts.durationSec > 0
+        ? opts.durationSec
+        : 0;
+    if (duration > 0) {
+      this.activeAnimations.set(entityId, {
+        clip,
+        elapsed: 0,
+        duration,
+        loop: opts.loop === true,
+        markers: [],
+        owner: 'ai',
+        token,
+      });
+    } else {
+      this.activeAnimations.delete(entityId);
+    }
+    return true;
+  }
+
+  private stopActionAnimation(entityId: string, token: string): void {
+    const active = this.activeAnimations.get(entityId);
+    if (!active || active.token !== token) return;
+    this.activeAnimations.delete(entityId);
+    const e = this.scene.nodes.get(entityId);
+    if (e && e.clip === active.clip) {
+      e.clip = undefined;
+      this.scene.changed.add(entityId);
+    }
+  }
+
+  private invokeActionLuaStep(
+    call: LuaStepInvocation,
+  ): { status: 'pending' | 'done' | 'failed' | 'cancelled'; error?: string } {
+    if (this.disposed) return { status: 'failed', error: 'simulation-disposed' };
+    try {
+      const raw = this.dispatch(
+        'ai_lua_invoke',
+        call.token,
+        call.module,
+        call.export,
+        JSON.stringify({
+          agentId: call.agentId,
+          targetEntityId: call.targetEntityId,
+          targetPoint: call.targetPoint,
+          actionId: call.actionId,
+          stepIndex: call.stepIndex,
+          executionId: call.executionId,
+          args: call.args,
+        }),
+        String(call.timeoutSec ?? 1),
+      );
+      if (raw === 'pending') return { status: 'pending' };
+      if (raw === 'done') return { status: 'done' };
+      if (raw === 'cancelled') return { status: 'cancelled' };
+      const text = String(raw ?? '');
+      if (text.startsWith('failed:')) return { status: 'failed', error: text.slice(7) || 'lua-failed' };
+      return { status: 'failed', error: text || 'lua-failed' };
+    } catch (error) {
+      return { status: 'failed', error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  private evaluateActionLuaFact(
+    call: LuaFactInvocation,
+  ): { ok: boolean; value?: unknown; error?: string } {
+    if (this.disposed) return { ok: false, error: 'simulation-disposed' };
+    try {
+      const raw = this.dispatch(
+        'ai_fact_provider',
+        call.module,
+        call.export,
+        JSON.stringify(call.context),
+        String(call.timeoutSec ?? 0.1),
+      );
+      const text = String(raw ?? '');
+      if (text === 'missing') return { ok: true, value: undefined };
+      if (text.startsWith('ok:')) {
+        return { ok: true, value: safeJsonParse<unknown>(text.slice(3)) };
+      }
+      if (text.startsWith('error:')) return { ok: false, error: text.slice(6) };
+      return { ok: false, error: 'invalid fact provider response' };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
   interact(id?: string, action?: string) {
     const p = this.player;
     const target =
@@ -1788,35 +2023,27 @@ export class Simulation {
           );
         })
         .sort((a, b) => this.distance(a) - this.distance(b))[0];
-    if (
-      target &&
-      (this.context.interact || this.scene.nodes.get(target)?.transfer || this.scene.solidRevision)
-    ) {
-      if (!this.scene.enabled.has(target)) return;
+    if (!target || !this.scene.enabled.has(target)) return;
+    const door = this.scene.nodes.get(target)?.transfer;
+    if (door && !this.context.network && (!action || action === 'travel')) {
       const q = this.scene.position(target);
       if (
         Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) > interactionRadius ||
         !clearSight(this.scene, p, q, 1)
       )
         return;
-      const door = this.scene.nodes.get(target)?.transfer;
-      if (door && !this.context.network && (!action || action === 'travel')) {
-        this.transfer = this.zone.transitions[door.key];
-        return;
-      }
-      this.context.interact?.(target, action);
+      this.transfer = this.zone.transitions[door.key];
+      return;
     }
-    if (target) {
-      if (this.isAuthoritative && this.deployables.has(target)) {
-        this.touchDeployable(target);
-      }
-      const actor = this.context.localActorId ?? 'player:local';
-      if (action !== undefined) {
-        this.emit(target, 'interacted', actor, action);
-      } else {
-        this.emit(target, 'interacted', actor);
-      }
-    }
+    const actor = this.context.localActorId ?? 'player:local';
+    const result = this.performActorInteraction(undefined, actor, target, action, {
+      actorPos: p,
+      // Explicit player target selection is validated by the caller/UI; preserve
+      // the established direct-interact semantics when no core spec is registered.
+      skipRangeCheck: id !== undefined && !this.context.interact,
+    });
+    if (result !== true) return;
+    this.context.interact?.(target, action);
   }
 
   private distance(id: string) {
@@ -2009,6 +2236,7 @@ export class Simulation {
             for (const m of anim.markers) m.fired = false;
           } else {
             this.activeAnimations.delete(id);
+            if (anim.owner === 'ai' && anim.token) this.ai.handleAnimationComplete(id, anim.token);
             this.dispatch('animation_complete', id, anim.clip);
           }
         }
@@ -2044,11 +2272,13 @@ export class Simulation {
     this.context.network?.tick();
     const start = performance.now();
     this.luaMS = 0;
+    this.ai.beginUpdate();
     this.elapsed += Math.min(0.25, dt);
     while (this.elapsed >= 1 / 60) {
       this.step(1 / 60);
       this.elapsed -= 1 / 60;
     }
+    this.ai.endUpdate();
     const luaStart = performance.now();
     this.dispatch('tick', false, dt);
     this.luaMS += performance.now() - luaStart;

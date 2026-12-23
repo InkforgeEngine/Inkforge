@@ -15,8 +15,13 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-export function rollNpcTraits(biases?: NpcTraitBiases, rng: () => number = Math.random): NpcTraits {
-  const bell = (spread: number) => Math.round((rng() + rng() - 1.0) * spread);
+export function rollNpcTraits(
+  biases?: NpcTraitBiases,
+  rng: () => number = Math.random,
+  variation = 1,
+): NpcTraits {
+  const spread = Number.isFinite(variation) ? clamp(variation, 0, 2) : 1;
+  const bell = (base: number) => (spread === 0 ? 0 : Math.round((rng() + rng() - 1.0) * base * spread));
   return {
     greed: clamp(48 + (biases?.greed ?? 0) + bell(28), 8, 98),
     curiosity: clamp(48 + (biases?.curiosity ?? 0) + bell(28), 8, 98),

@@ -96,29 +96,10 @@ export interface DialoguePoolDefinition {
   lines: DialogueLineDefinition[];
 }
 
-export type NpcTaskKind =
-  | 'Idle'
-  | 'Wander'
-  | 'ApproachEntity'
-  | 'InteractEntity'
-  | 'InvestigateStimulus'
-  | 'FleeDanger'
-  | 'Socialize';
-
 export interface Vec3 {
   x: number;
   y: number;
   z: number;
-}
-
-export interface UtilityActionCandidate {
-  task: NpcTaskKind;
-  label: string;
-  score: number;
-  targetEntityId?: string;
-  targetCoord?: Vec3;
-  durationSec?: number;
-  reasonTags?: string[];
 }
 
 export interface Stimulus {

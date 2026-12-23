@@ -18,6 +18,7 @@ export const AI_DEFINITION_COLLECTIONS = [
   'considerations',
   'situations',
   'dialoguePools',
+  'factProviders',
 ] as const;
 
 export type AiDefinitionCollection = (typeof AI_DEFINITION_COLLECTIONS)[number];
@@ -58,6 +59,13 @@ export type AiTargetSpec =
       tag?: string;
       minSalience?: number;
       distance?: number;
+    }
+  | {
+      kind: 'stimulus';
+      mode: 'toward' | 'away';
+      tag?: string;
+      minIntensity?: number;
+      distance?: number;
     };
 
 export type ActionStepTarget = 'target' | 'targetPoint';
@@ -86,6 +94,13 @@ export interface AiConsiderationTerm {
 }
 
 export type AiConsiderationOperator = 'sum' | 'product' | 'min' | 'max';
+
+export interface AiFactProviderDefinition {
+  module: string;
+  export: string;
+  /** Bounded execution time in seconds (max 0.2s; instruction hook and bridge timeout also apply). */
+  timeoutSec?: number;
+}
 
 export interface ConsiderationDefinition {
   name?: string;
@@ -206,6 +221,7 @@ export interface AiDefinitions {
   considerations?: Record<string, ConsiderationDefinition>;
   situations?: Record<string, AiSituationDefinition>;
   dialoguePools?: Record<string, AiDialoguePoolDefinition>;
+  factProviders?: Record<string, AiFactProviderDefinition>;
 }
 
 /** Engine-owned definitions are reserved and cannot be authored in a zone or library. */
@@ -220,6 +236,264 @@ export const ENGINE_AI_DEFINITIONS: AiDefinitions = {
     danger: { name: 'Danger' },
     interaction: { name: 'Interaction' },
     social: { name: 'Social' },
+  },
+  considerations: {
+    IdleCalm: {
+      terms: [{ input: { source: 'trait', trait: 'patience' }, range: [0, 100], curve: { type: 'linear' } }],
+      weight: 20,
+    },
+    IdleBoredom: {
+      terms: [{ input: { source: 'emotion', emotion: 'boredom' }, range: [0, 1], curve: { type: 'linear' } }],
+      weight: -24,
+    },
+    IdleStress: {
+      terms: [{ input: { source: 'emotion', emotion: 'stress' }, range: [0, 1], curve: { type: 'linear' } }],
+      weight: -20,
+    },
+    WanderCuriosity: {
+      terms: [{ input: { source: 'trait', trait: 'curiosity' }, range: [0, 100], curve: { type: 'linear' } }],
+      weight: 28,
+    },
+    WanderBoredom: {
+      terms: [{ input: { source: 'emotion', emotion: 'boredom' }, range: [0, 1], curve: { type: 'linear' } }],
+      weight: 26,
+    },
+    WanderStress: {
+      terms: [{ input: { source: 'emotion', emotion: 'stress' }, range: [0, 1], curve: { type: 'linear' } }],
+      weight: -10,
+    },
+    FleeStress: {
+      terms: [{ input: { source: 'emotion', emotion: 'stress' }, range: [0, 1], curve: { type: 'linear' } }],
+      weight: 58,
+    },
+    FleeCourage: {
+      terms: [{ input: { source: 'trait', trait: 'courage' }, range: [0, 100], curve: { type: 'linear' } }],
+      weight: -42,
+    },
+    FleeInjury: {
+      terms: [{ input: { source: 'health' }, range: [0, 1], curve: { type: 'inverse' } }],
+      weight: 35,
+    },
+    InvestigateCuriosity: {
+      terms: [{ input: { source: 'trait', trait: 'curiosity' }, range: [0, 100], curve: { type: 'linear' } }],
+      weight: 35,
+    },
+    InvestigateSalience: {
+      terms: [{ input: { source: 'memory', metric: 'salience' }, range: [0, 1], curve: { type: 'linear' } }],
+      weight: 24,
+    },
+    InvestigateStress: {
+      terms: [{ input: { source: 'emotion', emotion: 'stress' }, range: [0, 1], curve: { type: 'linear' } }],
+      weight: -15,
+    },
+    GreedReward: {
+      terms: [
+        { input: { source: 'affordance', channel: 'reward' }, range: [0, 1], curve: { type: 'linear' } },
+        { input: { source: 'trait', trait: 'greed' }, range: [0, 100], curve: { type: 'linear' } },
+      ],
+      operator: 'product',
+      weight: 55,
+    },
+    CuriosityPull: {
+      terms: [
+        { input: { source: 'affordance', channel: 'curiosity' }, range: [0, 1], curve: { type: 'linear' } },
+        { input: { source: 'trait', trait: 'curiosity' }, range: [0, 100], curve: { type: 'linear' } },
+      ],
+      operator: 'product',
+      weight: 50,
+    },
+    NoveltyPull: {
+      terms: [
+        { input: { source: 'affordance', channel: 'novelty' }, range: [0, 1], curve: { type: 'linear' } },
+        { input: { source: 'trait', trait: 'curiosity' }, range: [0, 100], curve: { type: 'linear' } },
+      ],
+      operator: 'product',
+      weight: 35,
+    },
+    IndustriousGather: {
+      terms: [
+        { input: { source: 'affordance', channel: 'gathering' }, range: [0, 1], curve: { type: 'linear' } },
+        { input: { source: 'trait', trait: 'industrious' }, range: [0, 100], curve: { type: 'linear' } },
+      ],
+      operator: 'product',
+      weight: 50,
+    },
+    ComfortHealth: {
+      terms: [
+        { input: { source: 'affordance', channel: 'comfort' }, range: [0, 1], curve: { type: 'linear' } },
+        { input: { source: 'health' }, range: [0, 1], curve: { type: 'inverse' } },
+      ],
+      operator: 'product',
+      weight: 45,
+    },
+    InteractionDraw: {
+      terms: [{ input: { source: 'affordance', channel: 'interaction' }, range: [0, 1], curve: { type: 'linear' } }],
+      weight: 22,
+    },
+    TeamworkSocial: {
+      terms: [
+        { input: { source: 'affordance', channel: 'social' }, range: [0, 1], curve: { type: 'linear' } },
+        { input: { source: 'trait', trait: 'teamwork' }, range: [0, 100], curve: { type: 'linear' } },
+      ],
+      operator: 'product',
+      weight: 42,
+    },
+    DangerCaution: {
+      terms: [
+        { input: { source: 'affordance', channel: 'danger' }, range: [0, 1], curve: { type: 'linear' } },
+        { input: { source: 'trait', trait: 'courage' }, range: [0, 100], curve: { type: 'inverse' } },
+      ],
+      operator: 'product',
+      weight: -48,
+    },
+    DistancePenalty: {
+      terms: [{ input: { source: 'distance' }, range: [0, 100], curve: { type: 'linear' } }],
+      weight: -65,
+    },
+  },
+  actions: {
+    Idle: {
+      name: 'Idle',
+      target: { kind: 'self' },
+      scoring: {
+        base: 18,
+        considerations: [{ ref: 'IdleCalm' }, { ref: 'IdleBoredom' }, { ref: 'IdleStress' }],
+      },
+      steps: [{ kind: 'wait', seconds: 1.2 }],
+      interruption: { allowInterruption: true, switchThreshold: 2, reevaluateAfterSec: 0.5 },
+    },
+    Wander: {
+      name: 'Wander',
+      target: { kind: 'pointAroundSelf', minRadius: 4, maxRadius: 14 },
+      scoring: {
+        base: 24,
+        considerations: [{ ref: 'WanderCuriosity' }, { ref: 'WanderBoredom' }, { ref: 'WanderStress' }],
+      },
+      steps: [{ kind: 'navigate', to: 'targetPoint' }],
+      interruption: { allowInterruption: true, switchThreshold: 2, reevaluateAfterSec: 0.25 },
+    },
+    FleeDanger: {
+      name: 'FleeDanger',
+      target: { kind: 'memory', mode: 'away', tag: 'threat', distance: 12 },
+      scoring: {
+        base: 58,
+        considerations: [{ ref: 'FleeStress' }, { ref: 'FleeCourage' }, { ref: 'FleeInjury' }],
+      },
+      steps: [{ kind: 'navigate', to: 'targetPoint' }],
+    },
+    InvestigateStimulus: {
+      name: 'InvestigateStimulus',
+      target: { kind: 'memory', mode: 'toward', minSalience: 0.4 },
+      scoring: {
+        base: 20,
+        considerations: [
+          { ref: 'InvestigateCuriosity' },
+          { ref: 'InvestigateSalience' },
+          { ref: 'InvestigateStress' },
+        ],
+      },
+      steps: [{ kind: 'navigate', to: 'targetPoint' }],
+    },
+    ApproachEntity: {
+      name: 'ApproachEntity',
+      target: { kind: 'entity', source: 'perceived', range: 26, stopDistance: 1.8 },
+      eligibility: {
+        all: [
+          { fact: 'target.hasAffordances', op: '==', value: true },
+          { not: { fact: 'target.affordance.social', op: '>=', value: 0.5 } },
+          { fact: 'target.distance', op: '>', value: 2.4 },
+        ],
+      },
+      scoring: {
+        base: 14,
+        considerations: [
+          { ref: 'GreedReward' },
+          { ref: 'CuriosityPull' },
+          { ref: 'NoveltyPull' },
+          { ref: 'IndustriousGather' },
+          { ref: 'ComfortHealth' },
+          { ref: 'InteractionDraw' },
+          { ref: 'TeamworkSocial' },
+          { ref: 'DangerCaution' },
+          { ref: 'DistancePenalty' },
+        ],
+      },
+      steps: [
+        { kind: 'navigate', to: 'target' },
+        { kind: 'face', toward: 'target' },
+        { kind: 'interact' },
+      ],
+    },
+    InteractEntity: {
+      name: 'InteractEntity',
+      target: { kind: 'entity', source: 'perceived', range: 2.4, stopDistance: 1.8 },
+      eligibility: {
+        all: [
+          { fact: 'target.hasAffordances', op: '==', value: true },
+          { not: { fact: 'target.affordance.social', op: '>=', value: 0.5 } },
+        ],
+      },
+      scoring: {
+        base: 14,
+        considerations: [
+          { ref: 'GreedReward' },
+          { ref: 'CuriosityPull' },
+          { ref: 'NoveltyPull' },
+          { ref: 'IndustriousGather' },
+          { ref: 'ComfortHealth' },
+          { ref: 'InteractionDraw' },
+          { ref: 'TeamworkSocial' },
+          { ref: 'DangerCaution' },
+          { ref: 'DistancePenalty' },
+        ],
+      },
+      steps: [
+        { kind: 'face', toward: 'target' },
+        { kind: 'interact' },
+      ],
+    },
+    Socialize: {
+      name: 'Socialize',
+      target: { kind: 'entity', source: 'perceived', range: 26, stopDistance: 1.8 },
+      eligibility: {
+        any: [
+          {
+            all: [
+              { fact: 'target.hasAffordances', op: '==', value: true },
+              { fact: 'target.affordance.social', op: '>=', value: 0.5 },
+            ],
+          },
+          { fact: 'target.fromLua', op: '==', value: true },
+        ],
+      },
+      scoring: {
+        base: 14,
+        considerations: [
+          { ref: 'TeamworkSocial' },
+          { ref: 'InteractionDraw' },
+          { ref: 'DistancePenalty' },
+        ],
+      },
+      steps: [
+        { kind: 'navigate', to: 'target' },
+        { kind: 'face', toward: 'target' },
+      ],
+    },
+  },
+  behaviours: {
+    Default: {
+      name: 'Default',
+      defaultPersonality: null,
+      actions: [
+        { action: 'Idle' },
+        { action: 'Wander' },
+        { action: 'FleeDanger' },
+        { action: 'InvestigateStimulus' },
+        { action: 'ApproachEntity' },
+        { action: 'InteractEntity' },
+        { action: 'Socialize' },
+      ],
+    },
   },
 };
 
@@ -608,6 +882,19 @@ function validateTargetSpec(value: unknown, path: string): void {
       if (value.minSalience !== undefined) normalisedNumber(value.minSalience, `${path}.minSalience`);
       if (value.distance !== undefined) finiteNumber(value.distance, `${path}.distance`, 0, 1000);
       return;
+    case 'stimulus':
+      assertKnownKeys(value, ['kind', 'mode', 'tag', 'minIntensity', 'distance'], path);
+      if (value.mode !== 'toward' && value.mode !== 'away') {
+        throw Error(`${path}.mode: expected toward or away`);
+      }
+      if (value.tag !== undefined && (typeof value.tag !== 'string' || !value.tag || value.tag.length > 128)) {
+        throw Error(`${path}.tag: invalid tag`);
+      }
+      if (value.minIntensity !== undefined) {
+        normalisedNumber(value.minIntensity, `${path}.minIntensity`);
+      }
+      if (value.distance !== undefined) finiteNumber(value.distance, `${path}.distance`, 0, 1000);
+      return;
     default:
       throw Error(`${path}.kind: unknown action target`);
   }
@@ -853,6 +1140,21 @@ function validateProfileDefinition(value: unknown, path: string): void {
   }
 }
 
+function validateFactProviderDefinition(value: unknown, path: string): void {
+  if (!isPlain(value)) throw Error(`${path}: expected a fact provider definition`);
+  assertKnownKeys(value, ['module', 'export', 'timeoutSec'], path);
+  if (typeof value.module !== 'string' || !value.module.trim() || value.module.length > 200) {
+    throw Error(`${path}.module: invalid Lua module ID`);
+  }
+  if (typeof value.export !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(value.export)) {
+    throw Error(`${path}.export: invalid Lua export name`);
+  }
+  if (value.timeoutSec !== undefined) {
+    const timeout = finiteNumber(value.timeoutSec, `${path}.timeoutSec`, 0, 0.2);
+    if (timeout <= 0) throw Error(`${path}.timeoutSec: expected a positive timeout (max 0.2s)`);
+  }
+}
+
 function validatePersonalityDefinition(value: unknown, path: string): void {
   if (!isPlain(value)) throw Error(`${path}: expected a personality profile definition`);
   assertKnownKeys(value, ['name', 'description', 'traitBiases', 'variation'], path);
@@ -899,6 +1201,9 @@ function validateRecord(
       return;
     case 'dialoguePools':
       validateDialoguePoolDefinition(value, path);
+      return;
+    case 'factProviders':
+      validateFactProviderDefinition(value, path);
       return;
   }
 }
@@ -1028,6 +1333,11 @@ export function validateAiReferences(
   for (const [id, consideration] of Object.entries(defs.considerations ?? {})) {
     validateConsiderationReferences(consideration, defs, `ai.considerations.${id}`);
   }
+  for (const [id, provider] of Object.entries(defs.factProviders ?? {})) {
+    if (scope.callbackModule && !scope.callbackModule(provider.module)) {
+      throw Error(`ai.factProviders.${id}.module: "${provider.module}" is not a callback module`);
+    }
+  }
   for (const [id, action] of Object.entries(defs.actions ?? {})) {
     action.scoring.considerations.forEach((use, index) => {
       const path = `ai.actions.${id}.scoring.considerations[${index}]`;
@@ -1071,7 +1381,28 @@ export function validateAiReferences(
   }
 }
 
-/** Overlay library/local AI definitions by collection and ID. Later layers win whole records. */
+const effectiveDefinitionsCache = new WeakMap<AiDefinitions, AiDefinitions>();
+
+/** Authoritative merged lookup including reserved engine-owned baseline definitions. */
+export function effectiveAiDefinitions(authored?: AiDefinitions): AiDefinitions {
+  if (authored) {
+    const cached = effectiveDefinitionsCache.get(authored);
+    if (cached) return cached;
+  }
+  const out: AiDefinitions = {};
+  for (const collection of AI_DEFINITION_COLLECTIONS) {
+    const base = ENGINE_AI_DEFINITIONS[collection];
+    const overlay = authored?.[collection];
+    if (!base && !overlay) continue;
+    (out as Record<string, unknown>)[collection] = {
+      ...(base ? structuredClone(base) : {}),
+      ...(overlay ? structuredClone(overlay) : {}),
+    };
+  }
+  if (authored) effectiveDefinitionsCache.set(authored, out);
+  return out;
+}
+
 export function mergeAiDefinitions(
   base: AiDefinitions | undefined,
   overlay: AiDefinitions | undefined,

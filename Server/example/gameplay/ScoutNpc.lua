@@ -34,7 +34,7 @@ function ScoutNpc:OnAiCandidates(ctx)
 end
 
 function ScoutNpc:OnAiDecision(ctx)
-  if ctx.action.task == "FleeDanger" and self.entity:HasTag("fearless") then
+  if ctx.action.actionId == "FleeDanger" and self.entity:HasTag("fearless") then
     ctx:OverrideAction("Idle", "Hold Ground", { duration = 2.0 })
   end
 end

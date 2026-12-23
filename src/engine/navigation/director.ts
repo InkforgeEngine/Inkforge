@@ -45,6 +45,8 @@ export type NavAgentState = {
   status: NavAgentStatus;
   /** Owner of the current intent (AI-owned intents are never self-driven). */
   owner: NavIntentOwner;
+  /** Optional caller-supplied execution identity echoed on events. */
+  token?: string;
   intentKind?: NavIntentKind;
   /** Requested destination for points (caller level preserved); grounded live target for entities. */
   destination?: { x: number; y: number; z: number };
@@ -74,6 +76,8 @@ export type NavEvent = {
   arrival?: { x: number; y: number; z: number };
   /** Owner of the intent this event refers to. */
   owner?: NavIntentOwner;
+  /** Optional caller-supplied execution identity for the intent. */
+  token?: string;
 };
 
 export type NavDirectorOptions = {
@@ -231,6 +235,7 @@ function cloneState(state: NavAgentState): NavAgentState {
     replans: state.replans,
     requests: state.requests,
   };
+  if (state.token !== undefined) out.token = state.token;
   if (state.intentKind !== undefined) out.intentKind = state.intentKind;
   if (state.destination !== undefined) out.destination = cloneDestination(state.destination)!;
   if (state.targetEntityId !== undefined) out.targetEntityId = state.targetEntityId;
@@ -405,7 +410,7 @@ export class NavDirector {
     x: number,
     y: number,
     z: number,
-    opts?: { profileName?: string; stopDistance?: number; speed?: number; owner?: NavIntentOwner },
+    opts?: { profileName?: string; stopDistance?: number; speed?: number; owner?: NavIntentOwner; token?: string },
   ): boolean {
     if (this.disposed) return false;
     if (!entityId || !Number.isFinite(x + y + z)) return false;
@@ -427,6 +432,7 @@ export class NavDirector {
       stopDistance,
       owner,
       opts?.speed,
+      opts?.token,
     );
     return true;
   }
@@ -435,7 +441,7 @@ export class NavDirector {
   moveToEntity(
     entityId: string,
     targetEntityId: string,
-    opts?: { profileName?: string; stopDistance?: number; speed?: number; owner?: NavIntentOwner },
+    opts?: { profileName?: string; stopDistance?: number; speed?: number; owner?: NavIntentOwner; token?: string },
   ): boolean {
     if (this.disposed || !entityId || !targetEntityId) return false;
     const owner: NavIntentOwner = opts?.owner ?? 'lua';
@@ -459,6 +465,7 @@ export class NavDirector {
       stopDistance,
       owner,
       opts?.speed,
+      opts?.token,
     );
     return true;
   }
@@ -945,6 +952,7 @@ export class NavDirector {
     stopDistance: number,
     owner: NavIntentOwner,
     speed?: number,
+    token?: string,
   ): void {
     this.cooldowns.delete(entityId);
     const state: NavAgentState = {
@@ -961,6 +969,7 @@ export class NavDirector {
       replans: 0,
       requests: 0,
     };
+    if (token) state.token = token;
     const intentSpeed = speed !== undefined && Number.isFinite(speed) && speed > 0 ? speed : undefined;
     if (intentSpeed !== undefined) state.lastSpeed = intentSpeed;
     if (targetEntityId !== undefined) state.targetEntityId = targetEntityId;
@@ -1055,6 +1064,7 @@ export class NavDirector {
     extra?: { reason?: string; arrival?: { x: number; y: number; z: number } },
   ): void {
     const event: NavEvent = { kind, owner: rec.state.owner };
+    if (rec.state.token) event.token = rec.state.token;
     if (extra?.reason !== undefined) event.reason = extra.reason;
     if (destination) event.destination = destination;
     if (extra?.arrival) event.arrival = extra.arrival;
