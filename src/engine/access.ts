@@ -6,6 +6,7 @@ export const grants = [
   'editor.save',
   'developer.console',
   'developer.debug',
+  'developer.ai.inspect',
   'developer.inspect',
   'developer.execute',
 ] as const;

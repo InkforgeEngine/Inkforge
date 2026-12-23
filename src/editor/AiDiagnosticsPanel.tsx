@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Activity, ChevronDown, ChevronRight, X } from 'lucide-react';
 import type { Session } from '../engine/session';
 import type { EngineViewport } from '../engine/viewport';
@@ -9,10 +9,47 @@ import type {
   AiDiagnosticHistoryEntry,
   AiExecutionDiagnostic,
 } from '../engine/ai/simulation';
+import type {
+  AiDiagnosticProvider,
+  AiDiagnosticProviderView,
+  AiDiagnosticSnapshot,
+  AiProcessSchedulerMetrics,
+} from '../engine/ai/diagnosticsContract';
+import { LocalAiDiagnosticProvider } from '../engine/ai/localDiagnosticsProvider';
+import { HostedAiDiagnosticProvider } from '../multiplayer/hostedDiagnosticsProvider';
 import type { ScoreBreakdown } from '../engine/ai/evaluation';
 import './playtestAi.css';
 
 type DiagTab = 'overview' | 'decisions' | 'execution' | 'mind' | 'scheduler';
+
+export function formatExecutionProgress(execution: AiExecutionDiagnostic | undefined): string {
+  if (!execution) return '—';
+  const total = execution.stepCount ?? execution.steps.length;
+  if (total <= 0) return execution.status === 'completed' ? 'Completed' : '—';
+  if (execution.status === 'completed') return `${total}/${total} · Completed`;
+  if (execution.stepIndex === undefined) return '—';
+  const current = Math.min(Math.max(1, execution.stepIndex + 1), total);
+  return `${current}/${total}`;
+}
+
+function Kv({
+  label,
+  value,
+  full,
+  title,
+}: {
+  label: string;
+  value: ReactNode;
+  full?: boolean;
+  title?: string;
+}) {
+  return (
+    <span className={full ? 'ai-diag-span-full' : undefined} title={title}>
+      <span className="ai-diag-kv-label">{label}</span>
+      <strong>{value}</strong>
+    </span>
+  );
+}
 
 function num(value: number | undefined, digits = 2): string {
   return value !== undefined && Number.isFinite(value) ? value.toFixed(digits) : '—';
@@ -36,15 +73,15 @@ function shortValue(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function decisionForSnapshot(snapshot: AiAgentDiagnostics | undefined, historyId: number | null): {
+function decisionForSnapshot(
+  snapshot: AiAgentDiagnostics | undefined,
+  pinnedHistory: AiDiagnosticHistoryEntry | null,
+): {
   decision?: AiDecisionDiagnostic;
   entry?: AiDiagnosticHistoryEntry;
 } {
+  if (pinnedHistory?.decision) return { decision: pinnedHistory.decision, entry: pinnedHistory };
   if (!snapshot) return {};
-  if (historyId !== null) {
-    const entry = snapshot.history?.find((item) => item.id === historyId);
-    if (entry) return { decision: entry.decision, entry };
-  }
   return { decision: snapshot.lastDecision };
 }
 
@@ -247,14 +284,14 @@ function DecisionView({
       </div>
       <div className="ai-diag-summary-grid">
         <span>Outcome <strong>{decision.outcome}</strong></span>
-        {decision.reason && <span>Reason <strong>{decision.reason}</strong></span>}
-        <span>Selection <strong>{decision.selectionPolicy ?? '—'}</strong></span>
-        {decision.selectionTemperature !== undefined && <span>Temperature <strong>{decision.selectionTemperature}</strong></span>}
-        <span>Targets considered <strong>{decision.targetsConsidered}</strong></span>
-        <span>Actions evaluated <strong>{decision.actionsEvaluated}</strong></span>
-        <span>Lua facts <strong>{decision.luaFactCalls}</strong></span>
-        <span>Targets truncated <strong>{decision.targetsTruncated ? 'yes' : 'no'}</strong></span>
-        <span>Workload deferred <strong>{decision.budgetExhausted ? 'yes' : 'no'}</strong></span>
+        {decision.reason && <Kv label="Reason" value={decision.reason} />}
+        <Kv label="Selection" value={decision.selectionPolicy ?? '—'} />
+        {decision.selectionTemperature !== undefined && <Kv label="Temperature" value={decision.selectionTemperature} />}
+        <Kv label="Targets considered" value={decision.targetsConsidered} />
+        <Kv label="Actions evaluated" value={decision.actionsEvaluated} />
+        <Kv label="Lua facts" value={decision.luaFactCalls} />
+        <Kv label="Targets truncated" value={decision.targetsTruncated ? 'yes' : 'no'} />
+        <Kv label="Workload deferred" value={decision.budgetExhausted ? 'yes' : 'no'} />
       </div>
       {selected && (
         <div className="ai-diag-selected-summary">
@@ -328,14 +365,14 @@ function ExecutionView({
         )}
       </div>
       <div className="ai-diag-summary-grid">
-        <span>Status <strong>{execution.status}</strong></span>
-        {execution.reason && <span>Reason <strong>{execution.reason}</strong></span>}
-        <span>Target <strong>{execution.targetEntityId || execution.targetKey || '—'}</strong></span>
-        {execution.targetPoint && <span>Point <strong>{pointText(execution.targetPoint)}</strong></span>}
-        <span>Step <strong>{execution.stepIndex !== undefined ? `${execution.stepIndex + 1}/${execution.stepCount ?? execution.steps.length}` : '—'}</strong></span>
-        <span>Elapsed <strong>{num(execution.elapsedSec, 2)}s</strong></span>
+        <Kv label="Status" value={execution.status} />
+        {execution.reason && <Kv label="Reason" value={execution.reason} />}
+        <Kv label="Target" value={execution.targetEntityId || execution.targetKey || '—'} full />
+        {execution.targetPoint && <Kv label="Point" value={pointText(execution.targetPoint)} />}
+        <Kv label="Step" value={formatExecutionProgress(execution)} />
+        <Kv label="Elapsed" value={`${num(execution.elapsedSec, 2)}s`} />
         {execution.deadlineAt !== undefined && (
-          <span>Timeout at <strong>{execution.deadlineAt.toFixed(2)}</strong></span>
+          <Kv label="Timeout at" value={execution.deadlineAt.toFixed(2)} />
         )}
       </div>
       <div className="ai-diag-subhead">
@@ -362,20 +399,20 @@ function ExecutionView({
         <div className="ai-diag-subsection">
           <h4>Navigation</h4>
           <div className="ai-diag-summary-grid">
-            <span>Status <strong>{navigation.status}</strong></span>
-            <span>Owner <strong>{navigation.owner}</strong></span>
-            {navigation.token && <span>Token <strong>{navigation.token}</strong></span>}
-            <span>Profile <strong>{navigation.profileName}</strong></span>
-            <span>Waypoint <strong>{navigation.waypoint}/{navigation.path.length}</strong></span>
-            <span>Stop distance <strong>{num(navigation.stopDistance, 2)}</strong></span>
-            <span>Requests <strong>{navigation.requests}</strong></span>
-            <span>Replans <strong>{navigation.replans}</strong></span>
-            {navigation.lastSpeed !== undefined && <span>Speed <strong>{num(navigation.lastSpeed, 2)}</strong></span>}
-            {navigation.destination && <span>Destination <strong>{pointText(navigation.destination)}</strong></span>}
-            {navigation.targetEntityId && <span>Target entity <strong>{navigation.targetEntityId}</strong></span>}
-            {navigation.failureReason && <span>Failure <strong>{navigation.failureReason}</strong></span>}
+            <Kv label="Status" value={navigation.status} />
+            <Kv label="Owner" value={navigation.owner} />
+            {navigation.token && <Kv label="Token" value={navigation.token} full />}
+            <Kv label="Profile" value={navigation.profileName} />
+            <Kv label="Waypoint" value={`${navigation.waypoint}/${navigation.path.length}`} />
+            <Kv label="Stop distance" value={num(navigation.stopDistance, 2)} />
+            <Kv label="Requests" value={navigation.requests} />
+            <Kv label="Replans" value={navigation.replans} />
+            {navigation.lastSpeed !== undefined && <Kv label="Speed" value={num(navigation.lastSpeed, 2)} />}
+            {navigation.destination && <Kv label="Destination" value={pointText(navigation.destination)} full />}
+            {navigation.targetEntityId && <Kv label="Target entity" value={navigation.targetEntityId} full />}
+            {navigation.failureReason && <Kv label="Failure" value={navigation.failureReason} full />}
             {navigation.pendingForSec !== undefined && (
-              <span>Pending for <strong>{num(navigation.pendingForSec, 2)}s</strong></span>
+              <Kv label="Pending for" value={`${num(navigation.pendingForSec, 2)}s`} />
             )}
           </div>
         </div>
@@ -398,15 +435,27 @@ function ExecutionView({
 function MindView({ snapshot }: { snapshot: AiAgentDiagnostics }) {
   const mind = snapshot.mind;
   if (!mind) return <p className="ai-diag-empty">No mind snapshot captured.</p>;
+  const traitEntries = Object.entries(mind.traits);
   return (
     <div className="ai-diag-section">
       <div className="ai-diag-summary-grid">
-        <span>Traits <strong>{Object.entries(mind.traits).map(([k, v]) => `${k} ${v}`).join(' · ')}</strong></span>
-        <span>HP <strong>{num(mind.hpRatio * 100, 0)}%</strong></span>
-        <span>Stress <strong>{num(mind.emotion.stress, 2)}</strong></span>
-        <span>Excitement <strong>{num(mind.emotion.excitement, 2)}</strong></span>
-        <span>Frustration <strong>{num(mind.emotion.frustration, 2)}</strong></span>
-        <span>Boredom <strong>{num(mind.emotion.boredom, 2)}</strong></span>
+        <span className="ai-diag-span-full">
+          <span className="ai-diag-kv-label">Traits</span>
+          <span className="ai-diag-trait-chips">
+            {traitEntries.length
+              ? traitEntries.map(([k, v]) => (
+                  <span className="ai-diag-trait-chip" key={k}>
+                    {k} <strong>{num(v, 2)}</strong>
+                  </span>
+                ))
+              : '—'}
+          </span>
+        </span>
+        <Kv label="HP" value={`${num(mind.hpRatio * 100, 0)}%`} />
+        <Kv label="Stress" value={num(mind.emotion.stress, 2)} />
+        <Kv label="Excitement" value={num(mind.emotion.excitement, 2)} />
+        <Kv label="Frustration" value={num(mind.emotion.frustration, 2)} />
+        <Kv label="Boredom" value={num(mind.emotion.boredom, 2)} />
       </div>
       <div className="ai-diag-subsection">
         <h4>Active situations ({mind.situations.length})</h4>
@@ -508,7 +557,13 @@ function MindView({ snapshot }: { snapshot: AiAgentDiagnostics }) {
   );
 }
 
-function SchedulerView({ snapshot }: { snapshot: AiAgentDiagnostics }) {
+function SchedulerView({
+  snapshot,
+  processScheduler,
+}: {
+  snapshot: AiAgentDiagnostics;
+  processScheduler?: AiProcessSchedulerMetrics;
+}) {
   const schedule = snapshot.schedule;
   const scheduler = snapshot.scheduler;
   const simTime = snapshot.simTime;
@@ -528,39 +583,83 @@ function SchedulerView({ snapshot }: { snapshot: AiAgentDiagnostics }) {
   return (
     <div className="ai-diag-section">
       <div className="ai-diag-summary-grid">
-        <span>Current state <strong>{stateLabel}</strong></span>
-        <span>Sim time <strong>{num(simTime, 2)}s</strong></span>
-        <span>Next decision due <strong>{sec(schedule?.decisionDueAt, simTime)}</strong></span>
-        <span>Waiting for admission <strong>{schedule?.waitingForAdmission ? 'yes' : 'no'}</strong></span>
+        <Kv label="Current state" value={stateLabel} full />
+        <Kv label="Sim time" value={`${num(simTime, 2)}s`} />
+        <Kv label="Next decision due" value={sec(schedule?.decisionDueAt, simTime)} />
+        <Kv label="Waiting admission" value={schedule?.waitingForAdmission ? 'yes' : 'no'} />
       </div>
       <div className="ai-diag-subsection">
         <h4>Per-agent scheduler metrics</h4>
         <div className="ai-diag-summary-grid">
-          <span>Decisions due <strong>{schedule?.due ?? 0}</strong></span>
-          <span>Admitted <strong>{schedule?.admitted ?? 0}</strong></span>
-          <span>Completed evaluations <strong>{schedule?.completed ?? 0}</strong></span>
-          <span>Skipped active locked <strong>{schedule?.skippedActiveLocked ?? 0}</strong></span>
-          <span>Deferred admissions <strong>{schedule?.deferredAdmissions ?? 0}</strong></span>
-          <span>Deferred evaluations <strong>{schedule?.deferredEvaluations ?? 0}</strong></span>
-          <span>Last decision cost <strong>{num(schedule?.lastDecisionMs, 2)} ms</strong></span>
-          <span>Last wait <strong>{num(schedule?.lastWaitMs, 2)} ms</strong></span>
-          <span>Max wait <strong>{num(schedule?.maxWaitMs, 2)} ms</strong></span>
-          <span>Last lateness <strong>{num(schedule?.lastLatenessMs, 2)} ms</strong></span>
-          <span>Since last decision <strong>{sec(schedule?.lastDecisionAt, simTime)}</strong></span>
+          <Kv
+            label="Decisions due"
+            value={schedule?.due ?? 0}
+            title="Distinct times this agent entered the scheduler waiting queue"
+          />
+          <Kv
+            label="Admitted"
+            value={schedule?.admitted ?? 0}
+            title="Times the scheduler granted a decision evaluation slot"
+          />
+          <Kv
+            label="Completed evaluations"
+            value={schedule?.completed ?? 0}
+            title="Admitted decision evaluations that finished (excludes workload-deferred runs)"
+          />
+          <Kv
+            label="Skipped (action locked)"
+            value={schedule?.skippedActiveLocked ?? 0}
+            title="Independent counter: due checks skipped while a non-interruptible action owned this agent"
+          />
+          <Kv
+            label="Deferred (admission)"
+            value={schedule?.deferredAdmissions ?? 0}
+            title="Due checks delayed because per-tick, per-update, or shared decision budget was full"
+          />
+          <Kv
+            label="Deferred (workload)"
+            value={schedule?.deferredEvaluations ?? 0}
+            title="Evaluations aborted mid-flight when candidate, consideration-term, or Lua budget ran out"
+          />
+          <Kv label="Last decision cost" value={`${num(schedule?.lastDecisionMs, 2)} ms`} />
+          <Kv label="Last wait" value={`${num(schedule?.lastWaitMs, 2)} ms`} />
+          <Kv label="Max wait" value={`${num(schedule?.maxWaitMs, 2)} ms`} />
+          <Kv label="Last lateness" value={`${num(schedule?.lastLatenessMs, 2)} ms`} />
+          <Kv label="Since last decision" value={sec(schedule?.lastDecisionAt, simTime)} />
         </div>
       </div>
       {scheduler && (
         <div className="ai-diag-subsection">
           <h4>Zone decisions</h4>
           <div className="ai-diag-summary-grid">
-            <span>Due <strong>{scheduler.decisions.due}</strong></span>
-            <span>Admitted <strong>{scheduler.decisions.admitted}</strong></span>
-            <span>Completed <strong>{scheduler.decisions.completed}</strong></span>
-            <span>Skipped active locked <strong>{scheduler.decisions.skippedActiveLocked}</strong></span>
-            <span>Deferred admissions <strong>{scheduler.decisions.deferredAdmissions}</strong></span>
-            <span>Deferred evaluations <strong>{scheduler.decisions.deferredEvaluations}</strong></span>
-            <span>Pending Lua callbacks <strong>{scheduler.pendingLuaCallbacks}</strong></span>
-            <span>Update admissions <strong>{scheduler.updateAdmissions}</strong></span>
+            <Kv label="Due" value={scheduler.decisions.due} />
+            <Kv label="Admitted" value={scheduler.decisions.admitted} />
+            <Kv label="Completed" value={scheduler.decisions.completed} />
+            <Kv
+              label="Skipped (locked)"
+              value={scheduler.decisions.skippedActiveLocked}
+              title="Due checks skipped while a non-interruptible action was running"
+            />
+            <Kv label="Deferred (admission)" value={scheduler.decisions.deferredAdmissions} />
+            <Kv label="Deferred (workload)" value={scheduler.decisions.deferredEvaluations} />
+            <Kv label="Pending Lua callbacks" value={scheduler.pendingLuaCallbacks} />
+            <Kv label="Update admissions" value={scheduler.updateAdmissions} />
+          </div>
+        </div>
+      )}
+      {processScheduler && (
+        <div className="ai-diag-subsection">
+          <h4>Server / process totals</h4>
+          <div className="ai-diag-summary-grid">
+            <Kv label="Zones" value={processScheduler.zones} />
+            <Kv label="Active agents" value={processScheduler.activeAgents} />
+            <Kv label="Completed" value={processScheduler.decisionsCompleted} />
+            <Kv label="Skipped (locked)" value={processScheduler.skippedActiveLocked} />
+            <Kv label="Deferred (admission)" value={processScheduler.deferredAdmissions} />
+            <Kv label="Deferred (workload)" value={processScheduler.deferredEvaluations} />
+            {processScheduler.lastTickDurationMs !== undefined && (
+              <Kv label="Last tick cost" value={`${num(processScheduler.lastTickDurationMs, 2)} ms`} />
+            )}
           </div>
         </div>
       )}
@@ -568,22 +667,22 @@ function SchedulerView({ snapshot }: { snapshot: AiAgentDiagnostics }) {
         <div className="ai-diag-subsection">
           <h4>Process-wide shared scheduler</h4>
           <div className="ai-diag-summary-grid">
-            <span>Shared window <strong>{num(scheduler.shared.windowMs, 1)} ms</strong></span>
-            <span>Decision tokens <strong>{num(scheduler.shared.countTokens, 1)} / {scheduler.shared.max}</strong></span>
-            <span>Work tokens <strong>{num(scheduler.shared.workTokens, 2)} / {num(scheduler.shared.workBudgetMs, 1)} ms</strong></span>
-            <span>Measured work <strong>{num(scheduler.shared.workMs, 2)} ms</strong></span>
-            <span>Shared admitted <strong>{scheduler.shared.admitted}</strong></span>
-            <span>Shared completed <strong>{scheduler.shared.completed}</strong></span>
+            <Kv label="Shared window" value={`${num(scheduler.shared.windowMs, 1)} ms`} />
+            <Kv label="Decision tokens" value={`${num(scheduler.shared.countTokens, 1)} / ${scheduler.shared.max}`} />
+            <Kv label="Work tokens" value={`${num(scheduler.shared.workTokens, 2)} / ${num(scheduler.shared.workBudgetMs, 1)} ms`} />
+            <Kv label="Measured work" value={`${num(scheduler.shared.workMs, 2)} ms`} />
+            <Kv label="Shared admitted" value={scheduler.shared.admitted} />
+            <Kv label="Shared completed" value={scheduler.shared.completed} />
           </div>
           <div className="ai-diag-summary-grid">
-            <span>Max candidates/agent <strong>{scheduler.limits.maxCandidatesPerAgent}</strong></span>
-            <span>Max targets/action <strong>{scheduler.limits.maxTargetsPerAction}</strong></span>
-            <span>Max fact calls/decision <strong>{scheduler.limits.maxFactProviderCalls}</strong></span>
-            <span>Max terms/decision <strong>{scheduler.limits.maxConsiderationTermsPerDecision}</strong></span>
-            <span>Max decisions/tick <strong>{scheduler.limits.maxDecisionEvaluationsPerTick}</strong></span>
-            <span>Max decisions/update <strong>{scheduler.limits.maxDecisionEvaluationsPerUpdate}</strong></span>
-            <span>Max step transitions/tick <strong>{scheduler.limits.maxStepTransitionsPerTick}</strong></span>
-            <span>Max Lua callbacks <strong>{scheduler.limits.maxConcurrentLuaCallbacks}</strong></span>
+            <Kv label="Max candidates/agent" value={scheduler.limits.maxCandidatesPerAgent} />
+            <Kv label="Max targets/action" value={scheduler.limits.maxTargetsPerAction} />
+            <Kv label="Max fact calls/decision" value={scheduler.limits.maxFactProviderCalls} />
+            <Kv label="Max terms/decision" value={scheduler.limits.maxConsiderationTermsPerDecision} />
+            <Kv label="Max decisions/tick" value={scheduler.limits.maxDecisionEvaluationsPerTick} />
+            <Kv label="Max decisions/update" value={scheduler.limits.maxDecisionEvaluationsPerUpdate} />
+            <Kv label="Max step transitions/tick" value={scheduler.limits.maxStepTransitionsPerTick} />
+            <Kv label="Max Lua callbacks" value={scheduler.limits.maxConcurrentLuaCallbacks} />
           </div>
         </div>
       )}
@@ -594,94 +693,169 @@ function SchedulerView({ snapshot }: { snapshot: AiAgentDiagnostics }) {
 export function AiDiagnosticsPanel({ s, view }: { s: Session; view: EngineViewport }) {
   useSyncExternalStore(s.subscribe, () => s.version);
   const [open, setOpen] = useState(false);
-  const [selectedId, setSelectedId] = useState('');
-  const [agents, setAgents] = useState<{ entityId: string; name: string; archetype?: string }[]>([]);
-  const [snapshot, setSnapshot] = useState<AiAgentDiagnostics | undefined>();
   const [tab, setTab] = useState<DiagTab>('overview');
-  const [historyId, setHistoryId] = useState<number | null>(null);
+  const [pinnedHistory, setPinnedHistory] = useState<AiDiagnosticHistoryEntry | null>(null);
+  const [providerView, setProviderView] = useState<AiDiagnosticProviderView | undefined>();
+  const providerRef = useRef<AiDiagnosticProvider | undefined>(undefined);
   const lastTargetRef = useRef(s.targetId);
-  const sim = s.sim;
-  const available = Boolean(sim?.isAuthoritative && s.access.can('developer.debug'));
 
-  // Opt-in capture: only the selected agent has detailed traces enabled.
+  const sim = s.sim;
+  const remote = s.remote;
+  const canLocal = Boolean(
+    sim?.isAuthoritative && (s.access.can('developer.ai.inspect') || s.access.can('developer.debug')),
+  );
+  const canHosted = Boolean(remote && remote.canInspectAi());
+  const sourceKind: 'local' | 'hosted' | undefined = canLocal
+    ? 'local'
+    : remote
+      ? 'hosted'
+      : undefined;
+  const available = canLocal || canHosted || (open && Boolean(remote));
+
+  // Create/dispose the unified diagnostic provider when the panel opens or authoritative source changes.
   useEffect(() => {
-    if (!open || !sim || !selectedId) return;
-    sim.ai.setDiagnostics(selectedId, true);
-    const read = () => {
-      const next = sim.ai.getDiagnostics(selectedId);
-      setSnapshot(next && typeof next === 'object' && 'enabled' in next ? (next as AiAgentDiagnostics) : undefined);
-    };
-    read();
-    let last = 0;
-    const stop = view.addRuntimeFrame(() => {
-      const now = performance.now();
-      if (now - last < 200) return;
-      last = now;
-      read();
-      const list = sim.ai.listAgents();
-      setAgents(list);
-      if (!list.some((agent) => agent.entityId === selectedId)) {
-        setSelectedId('');
-      }
+    if (!open) {
+      providerRef.current?.dispose();
+      providerRef.current = undefined;
+      setProviderView(undefined);
+      setPinnedHistory(null);
+      view.setDiagnosticNavOverlay(undefined);
+      return;
+    }
+
+    let provider: AiDiagnosticProvider | undefined;
+    if (canLocal && sim) {
+      provider = new LocalAiDiagnosticProvider({
+        sim,
+        zoneId: s.active?.id || s.zone?.id || 'local',
+        canInspect: true,
+        addFrame: (fn) => view.addRuntimeFrame(() => fn(0)),
+      });
+    } else if (remote) {
+      provider = new HostedAiDiagnosticProvider(remote);
+    }
+
+    if (!provider) {
+      setProviderView(undefined);
+      return;
+    }
+
+    providerRef.current = provider;
+    const stop = provider.subscribe((next) => {
+      setProviderView(next);
     });
+    if (s.targetId) {
+      provider.selectAgent(s.targetId);
+    }
+
     return () => {
       stop();
-      sim.ai.setDiagnostics(selectedId, false);
-      setSnapshot(undefined);
+      provider?.dispose();
+      if (providerRef.current === provider) providerRef.current = undefined;
+      view.setDiagnosticNavOverlay(undefined);
     };
-  }, [open, sim, selectedId, view]);
+  }, [open, canLocal, sim, remote, s.active?.id, s.zone?.id, view]);
 
-  // Refresh available agents when opening the panel and follow explicit viewport targeting changes.
+  // Follow explicit viewport targeting changes while the panel is open.
   useEffect(() => {
-    if (!available || !sim) return;
-    if (open) setAgents(sim.ai.listAgents());
     if (!open) {
       lastTargetRef.current = s.targetId;
       return;
     }
+    const provider = providerRef.current;
+    if (!provider) return;
     if (s.targetId !== lastTargetRef.current) {
       lastTargetRef.current = s.targetId;
-      if (s.targetId && sim.ai.getAgent(s.targetId)) {
-        setSelectedId(s.targetId);
-        setHistoryId(null);
+      if (s.targetId) {
+        provider.selectAgent(s.targetId);
+        setPinnedHistory(null);
       }
     }
-  }, [open, available, sim, s.targetId, s.version]);
+  }, [open, s.targetId, s.version]);
 
-  if (!available || !sim) return null;
+  // Keep the viewport navigation overlay synchronized with the inspected agent & hosted nav data.
+  useEffect(() => {
+    if (!open || !s.navDebug || !providerView?.selectedId) {
+      view.setDiagnosticNavOverlay(undefined);
+      return;
+    }
+    view.setDiagnosticNavOverlay({
+      entityId: providerView.selectedId,
+      navigation: providerView.snapshot?.agent.execution?.navigation ?? providerView.snapshot?.agent.navigation,
+      hosted: providerView.source.kind === 'hosted',
+    });
+  }, [open, s.navDebug, providerView?.selectedId, providerView?.snapshot, providerView?.source.kind, view]);
+
+  // Close diagnostics on Escape without exiting playtest.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpen(false);
+        setPinnedHistory(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
+
+  if (!available) return null;
+
+  const agents = providerView?.agents ?? [];
+  const selectedId = providerView?.selectedId ?? '';
+  const diagSnapshot: AiDiagnosticSnapshot | undefined = providerView?.snapshot;
+  const snapshot = diagSnapshot?.agent;
   const selectedAgent = agents.find((agent) => agent.entityId === selectedId);
-  const selectedEntity = selectedId ? sim.scene.nodes.get(selectedId) : undefined;
+  const selectedEntity = selectedId && sim ? sim.scene.nodes.get(selectedId) : undefined;
   const selectedName = selectedAgent?.name || selectedEntity?.name || selectedId;
   const history = snapshot?.history ?? [];
-  const selectedHistory = historyId !== null ? history.find((entry) => entry.id === historyId) : undefined;
-  const { decision, entry: decisionEntry } = decisionForSnapshot(snapshot, historyId);
-  const executionEntry = selectedHistory?.execution ? selectedHistory : undefined;
+  const { decision, entry: decisionEntry } = decisionForSnapshot(snapshot, pinnedHistory);
+  const executionEntry = pinnedHistory?.execution ? pinnedHistory : undefined;
   const historyContext =
-    selectedHistory &&
-    ((tab === 'decisions' && selectedHistory.decision) ||
-      (tab === 'execution' && selectedHistory.execution))
-      ? selectedHistory
+    pinnedHistory &&
+    ((tab === 'decisions' && pinnedHistory.decision) ||
+      (tab === 'execution' && pinnedHistory.execution))
+      ? pinnedHistory
       : undefined;
   const activeExecutionForOverlay = snapshot?.execution;
-  const agentPos = selectedId ? view.entityTopPosition(selectedId) ?? sim.scene.position(selectedId) : undefined;
+  const agentPos = selectedId
+    ? view.entityTopPosition(selectedId) ??
+      (sim?.scene.nodes.has(selectedId) ? sim.scene.position(selectedId) : selectedAgent?.position)
+    : undefined;
   const agentProjected = agentPos ? view.projectWorld(agentPos) : undefined;
   const targetId = activeExecutionForOverlay?.targetEntityId;
-  const targetEntity = targetId ? sim.scene.nodes.get(targetId) : undefined;
+  const targetEntity = targetId && sim ? sim.scene.nodes.get(targetId) : undefined;
   const targetPos =
     activeExecutionForOverlay?.targetPoint ??
-    (targetEntity ? view.entityTopPosition(targetId!) ?? sim.scene.position(targetId!) : undefined);
+    (targetId
+      ? view.entityTopPosition(targetId) ?? (sim?.scene.nodes.has(targetId) ? sim.scene.position(targetId) : undefined)
+      : undefined);
   const targetProjected = targetPos ? view.projectWorld(targetPos) : undefined;
 
+  const activeSource = providerView?.source ?? {
+    kind: sourceKind ?? 'local',
+    zoneId: remote?.zoneId || s.active?.id || s.zone?.id || '',
+  };
+  const statusKind = providerView?.state ?? 'idle';
+  const statusLabel =
+    statusKind === 'active'
+      ? 'Live'
+      : statusKind === 'connecting'
+        ? 'Connecting'
+        : statusKind === 'denied'
+          ? 'Permission denied'
+          : statusKind === 'disconnected'
+            ? 'Disconnected'
+            : statusKind === 'unavailable'
+              ? 'Unavailable'
+              : 'Idle';
+
   const toggleOpen = () => {
-    if (open) {
-      setOpen(false);
-      setSelectedId('');
-      setHistoryId(null);
-      setSnapshot(undefined);
-    } else {
-      setOpen(true);
-      if (s.targetId && sim.ai.getAgent(s.targetId)) setSelectedId(s.targetId);
-    }
+    setOpen((prev) => {
+      if (prev) setPinnedHistory(null);
+      return !prev;
+    });
   };
 
   return (
@@ -718,14 +892,29 @@ export function AiDiagnosticsPanel({ s, view }: { s: Session; view: EngineViewpo
         onClick={toggleOpen}
       >
         <Activity size={14} />
-        AI Diagnostics {open ? 'Close' : 'Open'}
+        AI Diagnostics
+        {sourceKind === 'hosted' && <span className="ai-diag-toggle-tag">Hosted</span>}
+        {open ? ' Close' : ' Open'}
       </button>
       {open && (
-        <aside className="ai-diag-panel" role="region" aria-label="AI playtest diagnostics">
+        <aside
+          className="ai-diag-panel"
+          role="region"
+          aria-label="AI diagnostics"
+          onPointerDown={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
+        >
           <header className="ai-diag-head">
             <div>
               <strong>AI diagnostics</strong>
-              <small>Selected-agent capture · updates at ~5 Hz · local authoritative playtest</small>
+              <div className="ai-diag-source-row">
+                <span className={`ai-diag-source-badge ${activeSource.kind}`}>
+                  {activeSource.kind === 'hosted' ? 'HOSTED SERVER' : 'LOCAL PLAYTEST'}
+                  {activeSource.zoneId ? ` · ${activeSource.zoneId}` : ''}
+                </span>
+                <span className={`ai-diag-status-pill ${statusKind}`}>{statusLabel}</span>
+              </div>
+              <small>Selected-agent capture · ~5 Hz updates{diagSnapshot?.truncated ? ' · bounded/truncated' : ''}</small>
             </div>
             <div className="ai-diag-head-actions">
               <label className="ai-diag-inline-check">
@@ -739,21 +928,36 @@ export function AiDiagnosticsPanel({ s, view }: { s: Session; view: EngineViewpo
                 />
                 Nav overlay
               </label>
+              <button
+                type="button"
+                className="ai-diag-icon-btn"
+                aria-label="Refresh agent list"
+                onClick={() => providerRef.current?.refreshAgents()}
+                title="Refresh AI agents"
+              >
+                ↻
+              </button>
               <button type="button" className="ai-diag-icon-btn" aria-label="Close diagnostics" onClick={toggleOpen}>
                 <X size={14} />
               </button>
             </div>
           </header>
+          {providerView?.statusMessage && (
+            <div className={`ai-diag-status-banner ${statusKind}`} role="status">
+              {providerView.statusMessage}
+            </div>
+          )}
           <div className="ai-diag-controls">
             <label>
               Inspector agent
               <select
                 aria-label="Diagnostic inspector agent"
                 value={selectedId}
+                disabled={statusKind === 'denied' || statusKind === 'disconnected'}
                 onChange={(event) => {
-                  setSelectedId(event.target.value);
-                  setHistoryId(null);
-                  setSnapshot(undefined);
+                  const nextId = event.target.value;
+                  setPinnedHistory(null);
+                  providerRef.current?.selectAgent(nextId || undefined);
                 }}
               >
                 <option value="">Select an AI-enabled entity…</option>
@@ -765,14 +969,13 @@ export function AiDiagnosticsPanel({ s, view }: { s: Session; view: EngineViewpo
                 ))}
               </select>
             </label>
-            {s.targetId && sim.ai.getAgent(s.targetId) && s.targetId !== selectedId && (
+            {s.targetId && agents.some((a) => a.entityId === s.targetId) && s.targetId !== selectedId && (
               <button
                 type="button"
                 className="ai-diag-small-btn"
                 onClick={() => {
-                  setSelectedId(s.targetId);
-                  setHistoryId(null);
-                  setSnapshot(undefined);
+                  setPinnedHistory(null);
+                  providerRef.current?.selectAgent(s.targetId);
                 }}
               >
                 Inspect selected target
@@ -782,8 +985,11 @@ export function AiDiagnosticsPanel({ s, view }: { s: Session; view: EngineViewpo
           {!selectedId ? (
             <div className="ai-diag-body">
               <p className="ai-diag-empty">
-                Select an AI-enabled entity from the list or target one in the viewport. Detailed capture is
-                disabled until an agent is selected.
+                {statusKind === 'denied'
+                  ? 'You do not have permission to inspect hosted AI diagnostics.'
+                  : statusKind === 'disconnected'
+                    ? 'Disconnected from the authoritative server.'
+                    : 'Select an AI-enabled entity from the list or target one in the viewport. Detailed capture is disabled until an agent is selected.'}
               </p>
             </div>
           ) : (
@@ -812,15 +1018,23 @@ export function AiDiagnosticsPanel({ s, view }: { s: Session; view: EngineViewpo
               </nav>
               {historyContext && (
                 <div className="ai-diag-history-banner">
-                  Viewing history · {historyContext.summary}
-                  <button type="button" className="ai-diag-small-btn" onClick={() => setHistoryId(null)}>
+                  Viewing history (pinned) · {historyContext.summary}
+                  <button type="button" className="ai-diag-small-btn" onClick={() => setPinnedHistory(null)}>
                     Follow live
                   </button>
                 </div>
               )}
               <div className="ai-diag-body">
                 {!snapshot ? (
-                  <p className="ai-diag-empty">Waiting for the next game update…</p>
+                  <p className="ai-diag-empty">
+                    {statusKind === 'denied'
+                      ? 'Permission revoked; diagnostic data cleared.'
+                      : statusKind === 'unavailable'
+                        ? providerView?.statusMessage || 'Diagnostic data unavailable.'
+                        : statusKind === 'disconnected'
+                          ? 'Disconnected from authoritative server.'
+                          : 'Waiting for authoritative diagnostic snapshot…'}
+                  </p>
                 ) : (
                   <>
                     {tab === 'overview' && (
@@ -838,40 +1052,40 @@ export function AiDiagnosticsPanel({ s, view }: { s: Session; view: EngineViewpo
                           </span>
                         </div>
                         <div className="ai-diag-summary-grid">
-                          <span>AI enabled <strong>{snapshot.config?.enabled ? 'yes' : 'no'}</strong></span>
-                          <span>Behaviour <strong>{snapshot.config?.behaviour ?? 'engine default'}</strong></span>
-                          <span>Personality <strong>{snapshot.config?.personality ?? 'default'}</strong></span>
-                          <span>Role <strong>{snapshot.config?.role ?? '—'}</strong></span>
-                          <span>Dialogue role <strong>{snapshot.config?.dialogueRole ?? '—'}</strong></span>
-                          <span>Social ID <strong>{snapshot.config?.socialId ?? '—'}</strong></span>
-                          <span>Sight / hearing <strong>{num(snapshot.config?.sightRadius, 1)} / {num(snapshot.config?.hearingRadius, 1)}</strong></span>
-                          <span>Move speed <strong>{num(snapshot.config?.moveSpeed, 2)}</strong></span>
-                          <span>Movement profile <strong>{snapshot.config?.movementProfile ?? '—'}</strong></span>
-                          <span>Decision cooldown <strong>{num(snapshot.config?.decisionCooldown, 2)}s</strong></span>
-                          <span>Softmax temp <strong>{num(snapshot.config?.softmaxTemperature, 2)}</strong></span>
-                          <span>Trait variation <strong>{num(snapshot.config?.variation, 2)}</strong></span>
-                          <span>Built-in locomotion <strong>{snapshot.config?.useBuiltInLocomotion === false ? 'no' : 'yes'}</strong></span>
-                          <span>Conspicuous <strong>{snapshot.config?.conspicuous ? 'yes' : 'no'}</strong></span>
+                          <Kv label="AI enabled" value={snapshot.config?.enabled ? 'yes' : 'no'} />
+                          <Kv label="Behaviour" value={snapshot.config?.behaviour ?? 'engine default'} />
+                          <Kv label="Personality" value={snapshot.config?.personality ?? 'default'} />
+                          <Kv label="Role" value={snapshot.config?.role ?? '—'} />
+                          <Kv label="Dialogue role" value={snapshot.config?.dialogueRole ?? '—'} />
+                          <Kv label="Social ID" value={snapshot.config?.socialId ?? '—'} full />
+                          <Kv label="Sight / hearing" value={`${num(snapshot.config?.sightRadius, 1)} / ${num(snapshot.config?.hearingRadius, 1)}`} />
+                          <Kv label="Move speed" value={num(snapshot.config?.moveSpeed, 2)} />
+                          <Kv label="Movement profile" value={snapshot.config?.movementProfile ?? '—'} />
+                          <Kv label="Decision cooldown" value={`${num(snapshot.config?.decisionCooldown, 2)}s`} />
+                          <Kv label="Softmax temp" value={num(snapshot.config?.softmaxTemperature, 2)} />
+                          <Kv label="Trait variation" value={num(snapshot.config?.variation, 2)} />
+                          <Kv label="Built-in locomotion" value={snapshot.config?.useBuiltInLocomotion === false ? 'no' : 'yes'} />
+                          <Kv label="Conspicuous" value={snapshot.config?.conspicuous ? 'yes' : 'no'} />
                         </div>
                         <div className="ai-diag-subsection">
                           <h4>Current action</h4>
                           <div className="ai-diag-summary-grid">
-                            <span>Action <strong>{snapshot.execution?.label || snapshot.execution?.actionId || 'none'}</strong></span>
-                            <span>Step <strong>{snapshot.execution?.stepIndex !== undefined ? `${snapshot.execution.stepIndex + 1}/${snapshot.execution.stepCount ?? snapshot.execution.steps.length}` : '—'}</strong></span>
-                            <span>Status <strong>{snapshot.execution?.status ?? 'idle'}</strong></span>
-                            <span>Execution <strong>{snapshot.execution?.executionId ?? '—'}</strong></span>
-                            {snapshot.execution?.reason && <span>Reason <strong>{snapshot.execution.reason}</strong></span>}
+                            <Kv label="Action" value={snapshot.execution?.label || snapshot.execution?.actionId || 'none'} />
+                            <Kv label="Step" value={formatExecutionProgress(snapshot.execution)} />
+                            <Kv label="Status" value={snapshot.execution?.status ?? 'idle'} />
+                            <Kv label="Execution" value={snapshot.execution?.executionId ?? '—'} />
+                            {snapshot.execution?.reason && <Kv label="Reason" value={snapshot.execution.reason} full />}
                           </div>
                         </div>
                         <div className="ai-diag-subsection">
                           <h4>Last decision</h4>
                           <div className="ai-diag-summary-grid">
-                            <span>Outcome <strong>{snapshot.lastDecision?.outcome ?? 'none'}</strong></span>
-                            <span>Selected <strong>{snapshot.lastDecision?.selected?.label || snapshot.lastDecision?.selected?.actionId || '—'}</strong></span>
-                            <span>Reason <strong>{snapshot.lastDecision?.reason ?? '—'}</strong></span>
-                            <span>At <strong>{sec(snapshot.lastDecision?.at, snapshot.simTime)}</strong></span>
-                            <span>Scheduler state <strong>{snapshot.schedule?.waitingForAdmission ? 'waiting for admission' : snapshot.execution?.status === 'running' || snapshot.execution?.status === 'waiting' ? 'executing' : 'scheduled'}</strong></span>
-                            <span>Decision cost <strong>{num(snapshot.schedule?.lastDecisionMs, 2)} ms</strong></span>
+                            <Kv label="Outcome" value={snapshot.lastDecision?.outcome ?? 'none'} />
+                            <Kv label="Selected" value={snapshot.lastDecision?.selected?.label || snapshot.lastDecision?.selected?.actionId || '—'} />
+                            <Kv label="Reason" value={snapshot.lastDecision?.reason ?? '—'} />
+                            <Kv label="At" value={sec(snapshot.lastDecision?.at, snapshot.simTime)} />
+                            <Kv label="Scheduler state" value={snapshot.schedule?.waitingForAdmission ? 'waiting for admission' : snapshot.execution?.status === 'running' || snapshot.execution?.status === 'waiting' ? 'executing' : 'scheduled'} />
+                            <Kv label="Decision cost" value={`${num(snapshot.schedule?.lastDecisionMs, 2)} ms`} />
                           </div>
                           {snapshot.lastDecision?.outcomes?.length ? (
                             <div className="ai-diag-mini-candidates">
@@ -914,9 +1128,9 @@ export function AiDiagnosticsPanel({ s, view }: { s: Session; view: EngineViewpo
                           <HistoryList
                             history={history}
                             snapTime={snapshot.simTime}
-                            activeHistoryId={historyId}
+                            activeHistoryId={pinnedHistory?.id ?? null}
                             onSelect={(entry) => {
-                              setHistoryId(entry.id);
+                              setPinnedHistory(structuredClone(entry));
                               if (entry.decision) setTab('decisions');
                               else if (entry.execution) setTab('execution');
                             }}
@@ -930,15 +1144,15 @@ export function AiDiagnosticsPanel({ s, view }: { s: Session; view: EngineViewpo
                           decision={decision}
                           snapshot={snapshot}
                           historyEntry={decisionEntry}
-                          onBackLive={() => setHistoryId(null)}
+                          onBackLive={() => setPinnedHistory(null)}
                         />
                         <div className="ai-diag-subsection">
                           <h4>Recent history</h4>
                           <HistoryList
                             history={history.filter((entry) => entry.decision)}
                             snapTime={snapshot.simTime}
-                            activeHistoryId={historyId}
-                            onSelect={(entry) => setHistoryId(entry.id)}
+                            activeHistoryId={pinnedHistory?.id ?? null}
+                            onSelect={(entry) => setPinnedHistory(structuredClone(entry))}
                           />
                         </div>
                       </>
@@ -948,21 +1162,26 @@ export function AiDiagnosticsPanel({ s, view }: { s: Session; view: EngineViewpo
                         <ExecutionView
                           snapshot={snapshot}
                           historyEntry={executionEntry}
-                          onBackLive={() => setHistoryId(null)}
+                          onBackLive={() => setPinnedHistory(null)}
                         />
                         <div className="ai-diag-subsection">
                           <h4>Execution history</h4>
                           <HistoryList
                             history={history.filter((entry) => entry.kind !== 'decision')}
                             snapTime={snapshot.simTime}
-                            activeHistoryId={historyId}
-                            onSelect={(entry) => setHistoryId(entry.id)}
+                            activeHistoryId={pinnedHistory?.id ?? null}
+                            onSelect={(entry) => setPinnedHistory(structuredClone(entry))}
                           />
                         </div>
                       </>
                     )}
                     {tab === 'mind' && <MindView snapshot={snapshot} />}
-                    {tab === 'scheduler' && <SchedulerView snapshot={snapshot} />}
+                    {tab === 'scheduler' && (
+                      <SchedulerView
+                        snapshot={snapshot}
+                        processScheduler={diagSnapshot?.processScheduler}
+                      />
+                    )}
                   </>
                 )}
               </div>

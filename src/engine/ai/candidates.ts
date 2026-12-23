@@ -81,7 +81,7 @@ function resolveEntityTargets(
   budget: CandidateBudget,
 ): CandidateTarget[] {
   const source = spec.source ?? 'perceived';
-  const items: { id: string; pos: Vec3; distance: number; name?: string }[] = [];
+  const items: { id: string; pos: Vec3; distance: number; name?: string; salient: boolean }[] = [];
   for (const mem of ctx.mind.entities.values()) {
     if (mem.entityId === ctx.selfId) continue;
     const entity = ctx.scene.nodes.get(mem.entityId);
@@ -94,9 +94,17 @@ function resolveEntityTargets(
     if (!pos) continue;
     const d = distance(ctx.selfPos, pos);
     if (d > spec.range) continue;
-    items.push({ id: mem.entityId, pos: { ...pos }, distance: d, name: entity?.name });
+    const salient =
+      (mem.salience ?? 0) > 0 ||
+      mem.prefabId === 'player' ||
+      ctx.mind.acquaintances.has(mem.entityId.toLowerCase());
+    items.push({ id: mem.entityId, pos: { ...pos }, distance: d, name: entity?.name, salient });
   }
-  items.sort((a, b) => a.distance - b.distance || a.id.localeCompare(b.id));
+  items.sort((a, b) => {
+    const salDiff = (b.salient ? 1 : 0) - (a.salient ? 1 : 0);
+    if (salDiff !== 0) return salDiff;
+    return a.distance - b.distance || a.id.localeCompare(b.id);
+  });
   const truncated = items.length > ctx.maxTargetsPerAction;
   if (truncated) budget.truncated = true;
   const selected = items.slice(0, ctx.maxTargetsPerAction);

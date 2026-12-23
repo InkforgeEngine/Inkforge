@@ -165,17 +165,28 @@ export class NpcMind {
     position: Vec3,
     isAlive: boolean,
     now: number,
+    salience?: number,
   ): EntityMemoryEntry {
     const key = entityId.toLowerCase();
     let mem = this.entities.get(key);
     if (!mem) {
-      mem = { entityId, prefabId, lastPosition: { ...position }, lastSeenAt: now, uses: 0, witnessed: 0, isAlive };
+      mem = {
+        entityId,
+        prefabId,
+        lastPosition: { ...position },
+        lastSeenAt: now,
+        uses: 0,
+        witnessed: 0,
+        isAlive,
+        ...(salience !== undefined ? { salience } : {}),
+      };
       this.entities.set(key, mem);
     } else {
       mem.lastPosition = { ...position };
       mem.lastSeenAt = now;
       mem.isAlive = isAlive;
       if (prefabId) mem.prefabId = prefabId;
+      if (salience !== undefined) mem.salience = salience;
     }
     this.pruneEntities();
     return mem;
@@ -254,7 +265,12 @@ export class NpcMind {
 
   private pruneEntities(): void {
     if (this.entities.size <= NpcMind.MaxEntityMemories) return;
-    const sorted = [...this.entities.entries()].sort((a, b) => a[1].lastSeenAt - b[1].lastSeenAt);
+    const sorted = [...this.entities.entries()].sort((a, b) => {
+      const aSal = (a[1].salience ?? 0) > 0 ? 1 : 0;
+      const bSal = (b[1].salience ?? 0) > 0 ? 1 : 0;
+      if (aSal !== bSal) return aSal - bSal;
+      return a[1].lastSeenAt - b[1].lastSeenAt;
+    });
     const excess = sorted.length - NpcMind.MaxEntityMemories;
     for (let i = 0; i < excess; i++) this.entities.delete(sorted[i][0]);
   }

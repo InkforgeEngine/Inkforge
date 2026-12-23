@@ -10,6 +10,7 @@ import { appraiseStimulus, computeEmotionBaseline, decayEmotion, NpcMind, rollNp
 import { SituationEvaluator } from './situations';
 import { StimulusBus, type EmitStimulusOptions } from './stimulusBus';
 import type {
+  AffordanceValues,
   AiAgentConfig,
   DialoguePoolDefinition,
   EmotionState,
@@ -204,6 +205,8 @@ export interface AiDecisionDiagnostic {
   candidates: AiEvaluatedCandidateDiagnostic[];
   /** All generated candidates with their actual evaluation/rejection state. */
   outcomes?: AiCandidateOutcomeDiagnostic[];
+  outcomesTruncated?: boolean;
+  candidatesTruncated?: boolean;
   selectionPolicy?: 'single' | 'equal-scores' | 'softmax' | 'lua' | 'none';
   selectionTemperature?: number;
   rejected: AiRejectedCandidate[];
@@ -223,6 +226,7 @@ export interface AiNavigationDiagnostic {
   targetEntityId?: string;
   profileName: string;
   path: Vec3[];
+  remainingPath?: Vec3[];
   waypoint: number;
   stopDistance: number;
   failureReason?: string;
@@ -540,6 +544,47 @@ function candidateKey(actionId: string, targetKey: string): string {
 }
 
 const DIAGNOSTIC_HISTORY_LIMIT = 32;
+const DEFAULT_DIAGNOSTIC_OBSERVER = '__default__';
+const BACKGROUND_PERCEPTION_LIMIT = 8;
+
+/**
+ * Generic relevance score derived strictly from authored metadata and affordances.
+ * Purely unannotated decorative props return 0 while any entity exposing affordances,
+ * AI config, interactability, scripting, triggers, transfers, NPC archetype, faction,
+ * or tags returns > 0. No entity names, vegetation types, or RPG classes are hardcoded.
+ */
+function computeEntityRelevance(
+  zone: Zone,
+  entity: Entity,
+  resolvedAi?: ResolvedAiAgentConfig,
+  precomputedAffordances?: AffordanceValues,
+): number {
+  let score = 0;
+  if (resolvedAi || entity.ai !== undefined) score += entity.ai?.conspicuous ? 3 : 2;
+  if (entity.npc) score += 2;
+  const affordances = precomputedAffordances ?? resolveEntityAffordances(zone, entity).values;
+  let hasAffordance = false;
+  for (const val of Object.values(affordances)) {
+    if (typeof val === 'number' && Math.abs(val) > 0) {
+      hasAffordance = true;
+      break;
+    }
+  }
+  if (hasAffordance) score += 2;
+  if (
+    entity.interactive ||
+    (entity.interactions?.length ?? 0) > 0 ||
+    (entity.scripts?.length ?? 0) > 0 ||
+    (entity.wires?.length ?? 0) > 0 ||
+    entity.trigger ||
+    entity.transfer
+  ) {
+    score += 1.5;
+  }
+  if (entity.faction) score += 1;
+  if ((entity.tags?.length ?? 0) > 0) score += 1;
+  return score;
+}
 
 function makeDiagnostics(enabled: boolean): AiAgentDiagnostics {
   return {
@@ -582,6 +627,7 @@ export class AiSimulationManager {
   private stepTransitionsThisTick = 0;
   private updateAdmissionsThisUpdate = 0;
   private scheduleByAgent = new Map<string, AiAgentScheduleStats>();
+  private diagnosticObservers = new Map<string, Set<string>>();
   private scheduleTotals = {
     due: 0,
     admitted: 0,
@@ -783,15 +829,57 @@ export class AiSimulationManager {
     return this.agents.get(entityId);
   }
 
-  setDiagnostics(entityId: string, enabled: boolean): void {
+  addDiagnosticObserver(entityId: string, observerId: string): boolean {
     const agent = this.agents.get(entityId);
-    if (!agent) return;
+    if (!agent) return false;
+    let observers = this.diagnosticObservers.get(entityId);
+    if (!observers) {
+      observers = new Set();
+      this.diagnosticObservers.set(entityId, observers);
+    }
+    observers.add(observerId);
+    if (!agent.diagnostics) agent.diagnostics = makeDiagnostics(true);
+    else agent.diagnostics.enabled = true;
+    return true;
+  }
+
+  removeDiagnosticObserver(entityId: string, observerId: string): void {
+    const observers = this.diagnosticObservers.get(entityId);
+    if (!observers) return;
+    observers.delete(observerId);
+    if (observers.size === 0) {
+      this.diagnosticObservers.delete(entityId);
+      const agent = this.agents.get(entityId);
+      if (agent) agent.diagnostics = undefined;
+    }
+  }
+
+  removeAllDiagnosticObservers(observerId: string): void {
+    for (const entityId of [...this.diagnosticObservers.keys()]) {
+      this.removeDiagnosticObserver(entityId, observerId);
+    }
+  }
+
+  clearAllDiagnosticObservers(): void {
+    for (const entityId of [...this.diagnosticObservers.keys()]) {
+      const agent = this.agents.get(entityId);
+      if (agent) agent.diagnostics = undefined;
+    }
+    this.diagnosticObservers.clear();
+  }
+
+  getDiagnosticObserverCount(entityId?: string): number {
+    if (entityId !== undefined) return this.diagnosticObservers.get(entityId)?.size ?? 0;
+    let total = 0;
+    for (const observers of this.diagnosticObservers.values()) total += observers.size;
+    return total;
+  }
+
+  setDiagnostics(entityId: string, enabled: boolean): void {
     if (enabled) {
-      if (!agent.diagnostics) agent.diagnostics = makeDiagnostics(true);
-      else agent.diagnostics.enabled = true;
+      this.addDiagnosticObserver(entityId, DEFAULT_DIAGNOSTIC_OBSERVER);
     } else {
-      // Disabling releases bounded traces immediately instead of retaining stale history.
-      agent.diagnostics = undefined;
+      this.removeDiagnosticObserver(entityId, DEFAULT_DIAGNOSTIC_OBSERVER);
     }
   }
 
@@ -829,6 +917,9 @@ export class AiSimulationManager {
       ...(state.targetEntityId ? { targetEntityId: state.targetEntityId } : {}),
       profileName: state.profileName,
       path: state.path.slice(0, 64).map((point) => ({ x: point.x, y: point.y, z: point.z })),
+      remainingPath: state.path
+        .slice(Math.max(0, state.waypoint), Math.max(0, state.waypoint) + 32)
+        .map((point) => ({ x: point.x, y: point.y, z: point.z })),
       waypoint: state.waypoint,
       stopDistance: state.stopDistance,
       ...(state.failureReason ? { failureReason: state.failureReason } : {}),
@@ -847,7 +938,12 @@ export class AiSimulationManager {
     const perceived: NonNullable<AiMindDiagnostic['perceived']> = [];
     const remembered: NonNullable<AiMindDiagnostic['remembered']> = [];
     const entries = [...agent.mind.entities.values()]
-      .sort((a, b) => b.lastSeenAt - a.lastSeenAt || a.entityId.localeCompare(b.entityId))
+      .sort((a, b) => {
+        const aSal = (a.salience ?? 0) > 0 ? 1 : 0;
+        const bSal = (b.salience ?? 0) > 0 ? 1 : 0;
+        if (aSal !== bSal) return bSal - aSal;
+        return b.lastSeenAt - a.lastSeenAt || a.entityId.localeCompare(b.entityId);
+      })
       .slice(0, 24);
     for (const entry of entries) {
       const entity = scene.nodes.get(entry.entityId);
@@ -979,13 +1075,18 @@ export class AiSimulationManager {
       return 'running';
     };
     const navigation = this.navigationDiagnostic(agent.entityId);
+    const lastStepIndex = Math.max(0, action.definition.steps.length - 1);
     const steps: AiExecutionStepDiagnostic[] = action.definition.steps.map((step, index) => ({
       index,
       kind: step.kind,
       summary: this.stepSummary(step),
       status: stepStatus(index),
       ...(index === action.stepIndex ? { startedAt: action.stepStartedAt } : {}),
-      ...(final && index === action.stepIndex ? { completedAt: final.at } : {}),
+      ...(final &&
+      ((outcomeStatus === 'completed' && index === lastStepIndex) ||
+        (outcomeStatus !== 'completed' && index === action.stepIndex))
+        ? { completedAt: final.at }
+        : {}),
       ...(index === action.stepIndex && (runtime?.failedReason || final?.reason)
         ? { reason: final?.reason ?? runtime?.failedReason }
         : {}),
@@ -1078,6 +1179,7 @@ export class AiSimulationManager {
           this.host.getNavDirector?.()?.cancel(entity.id, 'ai');
           this.agents.delete(entity.id);
           this.scheduleByAgent.delete(entity.id);
+          this.diagnosticObservers.delete(entity.id);
         }
         continue;
       }
@@ -1090,6 +1192,7 @@ export class AiSimulationManager {
         this.host.getNavDirector?.()?.cancel(entity.id, 'ai');
         this.agents.delete(entity.id);
         this.scheduleByAgent.delete(entity.id);
+        this.diagnosticObservers.delete(entity.id);
       }
     }
     for (const id of [...this.agents.keys()]) {
@@ -1099,6 +1202,7 @@ export class AiSimulationManager {
         this.host.getNavDirector?.()?.cancel(id);
         this.agents.delete(id);
         this.scheduleByAgent.delete(id);
+        this.diagnosticObservers.delete(id);
       }
     }
   }
@@ -1293,8 +1397,23 @@ export class AiSimulationManager {
     const hear = agent.spec.hearingRadius;
     const sightSq = sight * sight;
     const queryRadius = Math.max(sight, hear);
+    const zone = this.host.getZone();
     let nearbyThreats = 0;
     let nearbyAllies = 0;
+    const salientVisible: {
+      entity: Entity;
+      pos: Vec3;
+      distSq: number;
+      salience: number;
+      resolvedAi?: ResolvedAiAgentConfig;
+      danger: number;
+      tags: string[];
+    }[] = [];
+    const backgroundVisible: {
+      entity: Entity;
+      pos: Vec3;
+      distSq: number;
+    }[] = [];
     for (const otherId of scene.spatial.near(selfPos.x, selfPos.z, queryRadius)) {
       if (otherId === self.id) continue;
       const other = scene.nodes.get(otherId);
@@ -1304,22 +1423,59 @@ export class AiSimulationManager {
       if (distSq > sightSq) continue;
       const conspicuous = Boolean(other.ai?.conspicuous);
       if (!conspicuous && !this.hasLineOfSight(selfPos, otherPos)) continue;
-      agent.mind.noteEntity(other.id, other.prefab, otherPos, true, this.simTime);
-      const tags = (other.tags ?? []).map((t) => t.toLowerCase());
-      const danger = resolveEntityAffordances(this.host.getZone(), other).values.danger ?? 0;
-      if (this.resolveEntityAi(other) || tags.includes('npc') || tags.includes('player')) {
-        agent.mind.noteAcquaintance(other.id, other.name, this.simTime);
-        if (tags.includes('hostile') || danger >= 0.5) nearbyThreats++;
-        else nearbyAllies++;
-      } else if (danger >= 0.6) nearbyThreats++;
+      const resolvedAi = this.resolveEntityAi(other);
+      const affordances = resolveEntityAffordances(zone, other).values;
+      const salience = computeEntityRelevance(zone, other, resolvedAi, affordances);
+      const isAcquaintance = agent.mind.acquaintances.has(other.id.toLowerCase());
+      if (salience > 0 || isAcquaintance) {
+        salientVisible.push({
+          entity: other,
+          pos: otherPos,
+          distSq,
+          salience: Math.max(salience, 1),
+          resolvedAi,
+          danger: affordances.danger ?? 0,
+          tags: (other.tags ?? []).map((t) => t.toLowerCase()),
+        });
+      } else {
+        backgroundVisible.push({ entity: other, pos: otherPos, distSq });
+      }
     }
+    const visiblePlayers: { actorId: string; pos: Vec3 }[] = [];
     for (const pl of this.host.getPlayers()) {
       const distSq = (selfPos.x - pl.position.x) ** 2 + (selfPos.y - pl.position.y) ** 2 + (selfPos.z - pl.position.z) ** 2;
       if (distSq > sightSq) continue;
       if (!this.hasLineOfSight(selfPos, pl.position)) continue;
-      agent.mind.noteEntity(pl.actorId, 'player', pl.position, true, this.simTime);
+      visiblePlayers.push({ actorId: pl.actorId, pos: pl.position });
+    }
+    // Insert salient entities sorted by distance first so clutter can never evict meaningful targets.
+    salientVisible.sort((a, b) => a.distSq - b.distSq || a.entity.id.localeCompare(b.entity.id));
+    for (const item of salientVisible) {
+      agent.mind.noteEntity(item.entity.id, item.entity.prefab, item.pos, true, this.simTime, item.salience);
+      if (item.resolvedAi || item.tags.includes('npc') || item.tags.includes('player')) {
+        agent.mind.noteAcquaintance(item.entity.id, item.entity.name, this.simTime);
+        if (item.tags.includes('hostile') || item.danger >= 0.5) nearbyThreats++;
+        else nearbyAllies++;
+      } else if (item.danger >= 0.6) nearbyThreats++;
+    }
+    for (const pl of visiblePlayers) {
+      agent.mind.noteEntity(pl.actorId, 'player', pl.pos, true, this.simTime, 3);
       agent.mind.noteAcquaintance(pl.actorId, pl.actorId, this.simTime);
       nearbyAllies++;
+    }
+    // Bound unannotated background entities so decorative clutter cannot churn or fill entity memory.
+    const salientCount = salientVisible.length + visiblePlayers.length;
+    const backgroundAllowance = Math.max(
+      0,
+      Math.min(BACKGROUND_PERCEPTION_LIMIT, NpcMind.MaxEntityMemories - salientCount),
+    );
+    if (backgroundAllowance > 0 && backgroundVisible.length > 0) {
+      backgroundVisible.sort((a, b) => a.distSq - b.distSq || a.entity.id.localeCompare(b.entity.id));
+      const limit = Math.min(backgroundAllowance, backgroundVisible.length);
+      for (let i = 0; i < limit; i++) {
+        const bg = backgroundVisible[i];
+        agent.mind.noteEntity(bg.entity.id, bg.entity.prefab, bg.pos, true, this.simTime, 0);
+      }
     }
     agent.nearbyThreats = nearbyThreats;
     agent.nearbyAllies = nearbyAllies;
@@ -1836,7 +1992,7 @@ export class AiSimulationManager {
     });
   }
 
-  private decideForAgent(agent: NpcAgent, self: Entity, selfPos: Vec3): void {
+  private decideForAgent(agent: NpcAgent, self: Entity, selfPos: Vec3): boolean {
     const definitions = effectiveAiDefinitions(this.host.getZone().ai);
     const selfAffordances = resolveEntityAffordances(this.host.getZone(), self).values;
     const work: DecisionWork = {
@@ -1857,7 +2013,7 @@ export class AiSimulationManager {
     const allowInterrupt = policy?.allowInterruption ?? false;
     if (active && !allowInterrupt) {
       agent.decisionDueAt = this.simTime + Math.max(0.25, policy?.reevaluateAfterSec ?? agent.spec.decisionCooldown);
-      return;
+      return false;
     }
     const ctxBase = {
       selfId: self.id,
@@ -1982,7 +2138,7 @@ export class AiSimulationManager {
       this.recordDecision(agent, diag);
       // Keep any active action and retry soon; incomplete work never masquerades as no action.
       agent.decisionDueAt = this.simTime + 0.1;
-      return;
+      return false;
     }
 
     const selection = this.chooseCandidate(agent, evaluated, Boolean(work.outcomes));
@@ -2008,7 +2164,7 @@ export class AiSimulationManager {
       } else {
         agent.decisionDueAt = this.simTime + Math.max(0.2, agent.spec.decisionCooldown);
       }
-      return;
+      return true;
     }
     const evaluatedChosen = evaluated.find((item) => item.candidate === chosen)!;
     const rawFinal = this.host.onDecision(self.id, agent, chosen);
@@ -2021,7 +2177,7 @@ export class AiSimulationManager {
         this.recordDecision(agent, this.buildDecisionDiagnostic(agent, work, 'no-eligible', 'lua-cancelled', undefined, evaluated));
         agent.decisionDueAt = this.simTime + Math.max(0.2, agent.spec.decisionCooldown);
       }
-      return;
+      return true;
     }
     let hooked = evaluatedChosen;
     if (rawFinal && typeof rawFinal === 'object') {
@@ -2042,21 +2198,22 @@ export class AiSimulationManager {
       if (active.actionId === hooked.candidate.actionId && active.target.key === hooked.candidate.target.key) {
         agent.decisionDueAt = this.simTime + Math.max(0.15, policy?.reevaluateAfterSec ?? agent.spec.decisionCooldown);
         this.recordDecision(agent, this.buildDecisionDiagnostic(agent, work, 'kept-active', 'same-action', active, evaluated));
-        return;
+        return true;
       }
       const threshold = policy?.switchThreshold ?? 0;
       if (hooked.score < active.score + threshold) {
         agent.decisionDueAt = this.simTime + Math.max(0.15, policy?.reevaluateAfterSec ?? agent.spec.decisionCooldown);
         this.recordDecision(agent, this.buildDecisionDiagnostic(agent, work, 'kept-active', 'below-switch-threshold', active, evaluated));
-        return;
+        return true;
       }
       this.finishAction(agent, 'interrupted', 'replaced');
       this.startAction(agent, hooked.candidate, hooked.score, hooked.rawScore);
       this.recordDecision(agent, this.buildDecisionDiagnostic(agent, work, 'interrupted', 'score-advantage', { ...hooked.candidate, score: hooked.score, rawScore: hooked.rawScore }, evaluated));
-      return;
+      return true;
     }
     this.startAction(agent, hooked.candidate, hooked.score, hooked.rawScore);
     this.recordDecision(agent, this.buildDecisionDiagnostic(agent, work, 'selected', undefined, { ...hooked.candidate, score: hooked.score, rawScore: hooked.rawScore }, evaluated));
+    return true;
   }
 
   private buildFactBagForActive(agent: NpcAgent, self: Entity, selfPos: Vec3): FactBag {
@@ -2388,7 +2545,9 @@ export class AiSimulationManager {
       }
       if (action.step?.token !== this.stepToken(action, action.stepIndex)) {
         this.startStep(agent, self, selfPos);
-        agent.decisionDueAt = Math.min(agent.decisionDueAt, this.simTime + 0.01);
+        if (action.definition.interruption?.allowInterruption === true) {
+          agent.decisionDueAt = Math.min(agent.decisionDueAt, this.simTime + 0.01);
+        }
         if (!action.step) return;
         if (action.step.failedReason) {
           this.finishAction(agent, 'failed', action.step.failedReason);
@@ -2757,8 +2916,8 @@ export class AiSimulationManager {
         if (agent.diagnostics?.enabled) agent.diagnostics.counters.deferredAdmissions++;
         continue;
       }
-      const waitMs = stats.waitSince !== undefined ? Math.max(0, this.simTime - stats.waitSince) : 0;
-      const lateness = Math.max(0, this.simTime - agent.decisionDueAt);
+      const waitMs = stats.waitSince !== undefined ? Math.max(0, (this.simTime - stats.waitSince) * 1000) : 0;
+      const lateness = Math.max(0, (this.simTime - agent.decisionDueAt) * 1000);
       this.updateAdmissionsThisUpdate++;
       processed++;
       stats.waitingForAdmission = false;
@@ -2770,14 +2929,16 @@ export class AiSimulationManager {
       this.scheduleTotals.admitted++;
       nextCursor = (index + 1) % list.length;
       const decisionStart = performance.now();
-      this.decideForAgent(agent, self, scene.position(self.id));
+      const didComplete = this.decideForAgent(agent, self, scene.position(self.id));
       const decisionMs = Math.max(0, performance.now() - decisionStart);
       recordSharedDecisionWork(decisionMs);
-      stats.completed++;
+      if (didComplete) {
+        stats.completed++;
+        this.scheduleTotals.completed++;
+      }
       stats.lastDecisionAt = this.simTime;
       stats.lastDecisionMs = decisionMs;
       stats.decisionDueAt = agent.decisionDueAt;
-      this.scheduleTotals.completed++;
     }
     if (processed > 0) this.schedulerCursor = nextCursor;
   }
@@ -2879,6 +3040,7 @@ export class AiSimulationManager {
     this.pendingLua.clear();
     this.agents.clear();
     this.scheduleByAgent.clear();
+    this.diagnosticObservers.clear();
     this.updateAdmissionsThisUpdate = 0;
     for (const key of Object.keys(this.scheduleTotals) as (keyof typeof this.scheduleTotals)[]) {
       this.scheduleTotals[key] = 0;

@@ -85,6 +85,9 @@ export class Network {
       this.allowChannel('ink:dialogue', 'close');
       this.allowChannel('ink:journal', 'sync');
       this.allowChannel('ink:vitals', 'request_sync');
+      this.allowChannel('ink:ai_diag', 'list');
+      this.allowChannel('ink:ai_diag', 'subscribe');
+      this.allowChannel('ink:ai_diag', 'unsubscribe');
     }
   }
   bind(id: string, index: number) {

@@ -20,6 +20,9 @@ import { FactBag } from '../src/engine/ai/factBag';
 import { resolveEntityAffordances } from '../src/engine/ai/affordances';
 import type { AiAgentDiagnostics } from '../src/engine/ai/simulation';
 import type { SavedNpcState } from '../src/engine/ai/types';
+import { formatExecutionProgress } from '../src/editor/AiDiagnosticsPanel';
+import { LocalAiDiagnosticProvider } from '../src/engine/ai/localDiagnosticsProvider';
+import { generateCandidates } from '../src/engine/ai/candidates';
 
 const luaRoot = join(import.meta.dir, '../src/scripting/lua');
 const sceneLua = readFileSync(join(luaRoot, 'engine/scene.lua'), 'utf8');
@@ -444,4 +447,306 @@ test('M6 diagnostic selection changes release previous capture and dispose clear
     bridge.close();
   }
   expect(sim.ai.getDiagnostics()).toEqual({});
+});
+
+test('M6 completed execution step progress renders 3/3 and sets completedAt on final step without altering runner index', async () => {
+  const zone = flatZone('StepProgressZone');
+  zone.ai = defs({
+    actions: {
+      ThreeSteps: {
+        name: 'Three steps',
+        target: { kind: 'self' },
+        scoring: { base: 30, considerations: [] },
+        steps: [
+          { kind: 'wait', seconds: 0.05 },
+          { kind: 'wait', seconds: 0.05 },
+          { kind: 'wait', seconds: 0.05 },
+        ],
+      },
+    },
+    behaviours: { three: { actions: [{ action: 'ThreeSteps' }] } },
+  });
+  const e = entity('Runner', { x: 5, z: 5 });
+  e.ai = { enabled: true, behaviour: 'three', decisionCooldown: 0.5 };
+  zone.entities.push(e);
+  const { bridge, sim } = await createSim(zone);
+  try {
+    sim.ai.setDiagnostics(e.id, true);
+    let completedDiag: AiAgentDiagnostics | undefined;
+    for (let i = 0; i < 40; i++) {
+      sim.update(0.05);
+      await yieldTurn();
+      const d = diagnostic(sim, e.id);
+      if (d.lastExecution?.status === 'completed') {
+        completedDiag = d;
+        break;
+      }
+    }
+    expect(completedDiag).toBeDefined();
+    const exec = completedDiag!.lastExecution!;
+    expect(exec.status).toBe('completed');
+    expect(exec.stepCount).toBe(3);
+    // Runner internal stepIndex advances to 3 (=== stepCount) on completion.
+    expect(exec.stepIndex).toBe(3);
+    expect(exec.steps[2]?.completedAt).toBeDefined();
+    expect(formatExecutionProgress(exec)).toBe('3/3 · Completed');
+    expect(formatExecutionProgress(exec)).not.toContain('4/3');
+  } finally {
+    sim.dispose();
+    bridge.close();
+  }
+});
+
+test('M6 scheduler counters separate non-interruptible actions, workload deferrals, and millisecond units', async () => {
+  const zone = flatZone('SchedulerAccountingZone');
+  zone.ai = defs({
+    actions: {
+      LockedAction: {
+        name: 'Locked action',
+        target: { kind: 'self' },
+        scoring: { base: 30, considerations: [] },
+        steps: [{ kind: 'wait', seconds: 0.2 }, { kind: 'wait', seconds: 0.2 }],
+        interruption: { allowInterruption: false, reevaluateAfterSec: 1.0 },
+      },
+    },
+    behaviours: { locked: { actions: [{ action: 'LockedAction' }] } },
+  });
+  const e = entity('Locked Agent', { x: 5, z: 5 });
+  e.ai = { enabled: true, behaviour: 'locked', decisionCooldown: 0.6 };
+  zone.entities.push(e);
+  const { bridge, sim } = await createSim(zone);
+  try {
+    sim.ai.setDiagnostics(e.id, true);
+    await tick(sim, 16);
+    const d = diagnostic(sim, e.id);
+    expect(d.schedule?.completed).toBeGreaterThanOrEqual(1);
+    // Step transitions on a non-interruptible action must NOT pull decisionDueAt forward to cause 1:1 skippedActiveLocked.
+    expect(d.schedule?.skippedActiveLocked ?? 0).toBe(0);
+
+    // Workload-deferred decisions must NOT increment completed.
+    const completedBefore = d.schedule?.completed ?? 0;
+    sim.ai.setLimits({ maxCandidatesPerAgent: 0 });
+    await tick(sim, 12);
+    const after = diagnostic(sim, e.id);
+    if ((after.schedule?.deferredEvaluations ?? 0) > 0) {
+      expect(after.schedule?.completed ?? 0).toBe(completedBefore);
+    }
+
+    // Wait/lateness values are reported in milliseconds (not seconds).
+    const zone2 = flatZone('WaitMsZone');
+    zone2.ai = defs({
+      actions: {
+        Wait: { target: { kind: 'self' }, scoring: { base: 10, considerations: [] }, steps: [{ kind: 'wait', seconds: 0.1 }] },
+      },
+      behaviours: { w: { actions: [{ action: 'Wait' }] } },
+    });
+    const a1 = entity('A1', { x: 4, z: 4 });
+    const a2 = entity('A2', { x: 6, z: 4 });
+    a1.ai = { enabled: true, behaviour: 'w', decisionCooldown: 0.05 };
+    a2.ai = { enabled: true, behaviour: 'w', decisionCooldown: 0.05 };
+    zone2.entities.push(a1, a2);
+    const { bridge: b2, sim: s2 } = await createSim(zone2);
+    try {
+      s2.ai.setLimits({ maxDecisionEvaluationsPerTick: 1, maxDecisionEvaluationsPerUpdate: 1 });
+      s2.ai.setDiagnostics(a1.id, true);
+      s2.ai.setDiagnostics(a2.id, true);
+      // Force both agents due on the exact same tick so admission contention is deterministic.
+      s2.ai.getAgent(a1.id)!.decisionDueAt = 0;
+      s2.ai.getAgent(a2.id)!.decisionDueAt = 0;
+      await tick(s2, 10, 0.05);
+      const stats1 = diagnostic(s2, a1.id).schedule;
+      const stats2 = diagnostic(s2, a2.id).schedule;
+      const maxWait = Math.max(stats1?.maxWaitMs ?? 0, stats2?.maxWaitMs ?? 0);
+      // One agent waits at least 1 simulation substep (~33.3ms) when limited to 1 evaluation/tick.
+      expect(maxWait).toBeGreaterThanOrEqual(25);
+    } finally {
+      s2.dispose();
+      b2.close();
+    }
+  } finally {
+    sim.dispose();
+    bridge.close();
+  }
+});
+
+test('M6 polling, historical inspection, and reference-counted observers trigger zero extra AI work', async () => {
+  const zone = flatZone('ObserverZone');
+  zone.ai = defs({
+    actions: {
+      Wait: { target: { kind: 'self' }, scoring: { base: 15, considerations: [] }, steps: [{ kind: 'wait', seconds: 0.3 }] },
+    },
+    behaviours: { wait: { actions: [{ action: 'Wait' }] } },
+  });
+  const e = entity('Watched', { x: 5, z: 5 });
+  e.ai = { enabled: true, behaviour: 'wait', decisionCooldown: 0.2 };
+  zone.entities.push(e);
+  const { bridge, sim } = await createSim(zone);
+  try {
+    expect(sim.ai.addDiagnosticObserver(e.id, 'obs-1')).toBe(true);
+    expect(sim.ai.addDiagnosticObserver(e.id, 'obs-2')).toBe(true);
+    expect(sim.ai.getDiagnosticObserverCount(e.id)).toBe(2);
+
+    await tick(sim, 8);
+    const before = diagnostic(sim, e.id);
+    const decisionsBefore = before.counters.decisions;
+    const luaCallsBefore = before.counters.luaFactCalls;
+    const perceptionBefore = sim.ai.getAgent(e.id)!.mind.lastPerceptionAt;
+
+    // Poll repeatedly via provider and directly without advancing simulation.
+    const provider = new LocalAiDiagnosticProvider({ sim, zoneId: zone.id, observerId: 'obs-3' });
+    provider.selectAgent(e.id);
+    for (let i = 0; i < 20; i++) {
+      provider.pollNow();
+      sim.ai.getDiagnostics(e.id);
+      sim.ai.listAgents();
+    }
+    const after = diagnostic(sim, e.id);
+    expect(after.counters.decisions).toBe(decisionsBefore);
+    expect(after.counters.luaFactCalls).toBe(luaCallsBefore);
+    expect(sim.ai.getAgent(e.id)!.mind.lastPerceptionAt).toBe(perceptionBefore);
+
+    // Removing one observer keeps capture enabled while others remain.
+    provider.dispose();
+    sim.ai.removeDiagnosticObserver(e.id, 'obs-1');
+    expect(sim.ai.getDiagnosticObserverCount(e.id)).toBe(1);
+    expect(sim.ai.getDiagnostics(e.id)).toBeDefined();
+
+    // Removing the last observer disables and clears diagnostic capture.
+    sim.ai.removeDiagnosticObserver(e.id, 'obs-2');
+    expect(sim.ai.getDiagnosticObserverCount(e.id)).toBe(0);
+    expect(sim.ai.getDiagnostics(e.id)).toBeUndefined();
+  } finally {
+    sim.dispose();
+    bridge.close();
+  }
+});
+
+test('M6 perception clutter does not starve meaningful targets, gatherable vegetation, or LOS checks', async () => {
+  const zone = flatZone('ClutterPerceptionZone', 64, 64);
+  zone.ai = defs({
+    actions: {
+      InspectTarget: {
+        name: 'Inspect target',
+        target: { kind: 'entity', range: 18, source: 'perceived' },
+        eligibility: { fact: 'target.hasAffordances', op: '==', value: true },
+        scoring: { base: 10, considerations: [] },
+        steps: [{ kind: 'wait', seconds: 0.5 }],
+      },
+    },
+    behaviours: { inspector: { actions: [{ action: 'InspectTarget' }] } },
+  });
+
+  const observer = entity('Observer', { x: 20, z: 20 });
+  observer.ai = { enabled: true, behaviour: 'inspector', sightRadius: 18, decisionCooldown: 0.5 };
+  zone.entities.push(observer);
+
+  // Place 90 unannotated decorative props closer than the meaningful targets.
+  for (let i = 0; i < 90; i++) {
+    const angle = (i / 90) * Math.PI * 2;
+    const radius = 1.5 + (i % 4) * 0.5;
+    const prop = entity(`Daisy ${i}`, {
+      x: 20 + Math.cos(angle) * radius,
+      z: 20 + Math.sin(angle) * radius,
+    });
+    zone.entities.push(prop);
+  }
+
+  // Meaningful targets farther away than all 90 decorative props:
+  // 1) Another AI-enabled entity
+  const npcTarget = entity('Merchant', { x: 30, z: 20 });
+  npcTarget.ai = { enabled: true, role: 'merchant' };
+  // 2) An interactable entity
+  const shrine = entity('Waystone', { x: 20, z: 30 });
+  shrine.interactive = true;
+  // 3) Vegetation exposing a gathering affordance (must remain perceivable & eligible!)
+  const berryBush = entity('Wild Berry Bush', { x: 10, z: 20 });
+  berryBush.affordances = { gathering: 0.9, food: 0.6 };
+  // 4) Meaningful target behind a solid wall (physical LOS obstruction must remain independent!)
+  // Solid top face sits at y=4 so the height=4 box spans [0, 4] across the 1.4m eye ray.
+  const wall = entity('Solid Wall', { x: 20, y: 4, z: 14 });
+  wall.solid = { width: 10, height: 4, depth: 1, color: '#666666' };
+  const occludedTarget = entity('Hidden Chest', { x: 20, z: 10 });
+  occludedTarget.interactive = true;
+  occludedTarget.affordances = { reward: 1 };
+
+  zone.entities.push(npcTarget, shrine, berryBush, wall, occludedTarget);
+
+  const { bridge, sim } = await createSim(zone);
+  try {
+    sim.ai.setDiagnostics(observer.id, true);
+    await tick(sim, 14);
+    const agent = sim.ai.getAgent(observer.id)!;
+    expect(agent.mind.entities.size).toBeLessThanOrEqual(40);
+    // All 3 visible meaningful targets are retained despite 90 closer unannotated props.
+    expect(agent.mind.entities.has(npcTarget.id.toLowerCase())).toBe(true);
+    expect(agent.mind.entities.has(shrine.id.toLowerCase())).toBe(true);
+    expect(agent.mind.entities.has(berryBush.id.toLowerCase())).toBe(true);
+    // Physical obstruction remains independent of decision relevance.
+    expect(agent.mind.entities.has(occludedTarget.id.toLowerCase())).toBe(false);
+
+    // Candidate generation puts salient targets ahead of closer decorative props within maxTargetsPerAction=8.
+    const budget = { targetsConsidered: 0, maxTargetsPerAction: 8, truncated: false };
+    const candidates = generateCandidates(
+      agent.resolved.actionBindings,
+      {
+        selfId: observer.id,
+        selfPos: sim.scene.position(observer.id),
+        selfAffordances: {},
+        zone,
+        scene: sim.scene,
+        mind: agent.mind,
+        traits: agent.traits,
+        emotion: agent.mind.emotion,
+        hpRatio: agent.hpRatio,
+        now: 1,
+        rng: Math.random,
+        definitions: effectiveAiDefinitions(zone.ai),
+        maxTargetsPerAction: 8,
+        targetAffordances: (ent) => resolveEntityAffordances(zone, ent).values,
+      },
+      budget,
+    );
+    const candidateIds = new Set(candidates.map((c) => c.target.entityId));
+    expect(candidateIds.has(npcTarget.id)).toBe(true);
+    expect(candidateIds.has(shrine.id)).toBe(true);
+    expect(candidateIds.has(berryBush.id)).toBe(true);
+
+    // Diagnostic mind snapshot surfaces meaningful targets first.
+    const d = diagnostic(sim, observer.id);
+    const perceivedIds = new Set(d.mind?.perceived.map((p) => p.entityId));
+    expect(perceivedIds.has(berryBush.id)).toBe(true);
+    expect(perceivedIds.has(npcTarget.id)).toBe(true);
+    expect(perceivedIds.has(shrine.id)).toBe(true);
+  } finally {
+    sim.dispose();
+    bridge.close();
+  }
+});
+
+test('M6 ordinary unannotated entity remains perceivable and eligible when not crowded out', async () => {
+  const zone = flatZone('OrdinaryEntityZone', 32, 32);
+  zone.ai = defs({
+    actions: {
+      InspectAny: {
+        target: { kind: 'entity', range: 18, source: 'perceived' },
+        scoring: { base: 5, considerations: [] },
+        steps: [{ kind: 'wait', seconds: 0.2 }],
+      },
+    },
+    behaviours: { any: { actions: [{ action: 'InspectAny' }] } },
+  });
+  const observer = entity('Observer', { x: 10, z: 10 });
+  observer.ai = { enabled: true, behaviour: 'any', sightRadius: 18 };
+  const plainEntity = entity('Plain Crate', { x: 14, z: 10 });
+  zone.entities.push(observer, plainEntity);
+
+  const { bridge, sim } = await createSim(zone);
+  try {
+    await tick(sim, 14);
+    const agent = sim.ai.getAgent(observer.id)!;
+    expect(agent.mind.entities.has(plainEntity.id.toLowerCase())).toBe(true);
+  } finally {
+    sim.dispose();
+    bridge.close();
+  }
 });

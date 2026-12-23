@@ -38,6 +38,7 @@ import {
 } from '@inkforge/shared/protocol';
 import { nodePacket } from '@inkforge/shared/entity';
 import type { Grant, State, ZoneConfig } from '@inkforge/shared/deployment';
+import { AI_DIAG_CHANNEL } from '../../../src/engine/ai/diagnosticsContract';
 import type { Collection } from '../../../src/resources/catalog';
 import { prepare, type Content } from './content';
 
@@ -50,6 +51,8 @@ export type WorldLoadOptions = {
   settings?: ServerSettings['server'];
   logger?: Logger;
   maintenanceZones?: Set<string>;
+  onAiDiagnosticRequest?: (participant: Participant, event: string, data: Record<string, unknown>) => void;
+  onWorldUnloaded?: (zoneId: string, world: World) => void;
 };
 
 type Packet = Uint8Array<ArrayBuffer>;
@@ -67,6 +70,7 @@ export class Participant {
     readonly send: (data: Packet) => void,
     readonly travel: (state: State) => void,
     readonly sendControl: (data: string) => void = () => {},
+    readonly canSendDiagnostics: () => boolean = () => true,
   ) {
     const { state } = grant,
       z = world.content.zone;
@@ -141,6 +145,8 @@ export class World {
   private settings: ServerSettings['server'];
   private log: Logger;
   private maintenanceZones: Set<string>;
+  private onAiDiagnosticRequest?: (participant: Participant, event: string, data: Record<string, unknown>) => void;
+  private onWorldUnloaded?: (zoneId: string, world: World) => void;
   private runtimeDir!: string;
   private config!: ZoneConfig;
   content: Content;
@@ -150,6 +156,8 @@ export class World {
     this.settings = options.settings ?? DEFAULT_SERVER_SETTINGS.server;
     this.log = options.logger ?? createLogger('info');
     this.maintenanceZones = options.maintenanceZones ?? new Set();
+    this.onAiDiagnosticRequest = options.onAiDiagnosticRequest;
+    this.onWorldUnloaded = options.onWorldUnloaded;
   }
 
   get playerCount() {
@@ -230,6 +238,7 @@ export class World {
 
   /** Reload the world's runtime simulation with newly validated content while preserving surviving entity state. */
   async reload(newContent: Content) {
+    this.onWorldUnloaded?.(this.content.zone.id, this);
     this.saveNpcState();
     const oldSim = this.sim;
     const oldBridge = this.bridge;
@@ -475,6 +484,11 @@ export class World {
         }
         if (name === 'ink:journal' && event === 'sync') {
           this.sim.journalSync(sender);
+          return true;
+        }
+        if (name === AI_DIAG_CHANNEL) {
+          const participant = this.peers.get(sender);
+          if (participant) this.onAiDiagnosticRequest?.(participant, event, rec);
           return true;
         }
         return false;
@@ -909,6 +923,7 @@ export class World {
   }
   private departed = false;
   close() {
+    this.onWorldUnloaded?.(this.content.zone.id, this);
     this.saveNpcState();
     this.sim.dispose();
     this.bridge.close();

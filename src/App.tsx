@@ -35,6 +35,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
       }
       if (e.key === 'Escape' && s.mode === 'playtest') {
         if (s.dialogue || s.journalOpen || s.runtimePlacement) return;
+        if (document.querySelector('.ai-diag-panel')) return;
         if ((e.target as HTMLElement).closest('input,textarea,select,[contenteditable=true]')) return;
         s.modeTo('editor');
         return;
@@ -86,7 +87,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
               <CharacterPanel s={s} view={view} />
               <InteractionPrompt s={s} view={view} />
               <Hotbar s={s} />
-              {s.mode === 'playtest' && <AiDiagnosticsPanel s={s} view={view} />}
+              <AiDiagnosticsPanel s={s} view={view} />
             </>
           )}
           <div className="engine-ui">
