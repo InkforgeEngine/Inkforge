@@ -1,5 +1,14 @@
 import type { Verb, Sheet } from '../engine/gameplay/catalog';
-import { can, type Access, type AccessRequest } from '../../Server/packages/shared/permissions';
+import {
+  can,
+  canInspectHostedAi,
+  type Access,
+  type AccessRequest,
+} from '../../Server/packages/shared/permissions';
+import {
+  AI_DIAG_CHANNEL,
+  type AiDiagnosticServerMessage,
+} from '../engine/ai/diagnosticsContract';
 import { channel as encodeChannel, Network } from '../../Server/packages/shared/network';
 import type { MaintenanceRequest, WorldSummary } from '../../Server/packages/shared/authoring';
 import {
@@ -253,8 +262,48 @@ export class Multiplayer {
     at: number;
   };
   capabilities: Capabilities = { roles: [], effective: { permissions: {} } };
+  private diagListeners = new Set<
+    (
+      msg: AiDiagnosticServerMessage,
+    ) => void
+  >();
+  private diagEventListeners = new Set<
+    (kind: 'zone_changed' | 'access_changed' | 'disconnected') => void
+  >();
+  zoneId = '';
+  get realmName(): string | undefined {
+    return this.gateway.name;
+  }
+  get isReady(): boolean {
+    return this.ready;
+  }
   can(key: string) {
     return can(this.capabilities, key);
+  }
+  canInspectAi() {
+    return canInspectHostedAi(this.capabilities);
+  }
+  onAiDiagnostic(
+    fn: (msg: AiDiagnosticServerMessage) => void,
+    onEvent?: (kind: 'zone_changed' | 'access_changed' | 'disconnected') => void,
+  ): () => void {
+    this.diagListeners.add(fn);
+    if (onEvent) this.diagEventListeners.add(onEvent);
+    return () => {
+      this.diagListeners.delete(fn);
+      if (onEvent) this.diagEventListeners.delete(onEvent);
+    };
+  }
+  sendAiDiagnostic(
+    event: 'list' | 'subscribe' | 'unsubscribe',
+    data: Record<string, unknown>,
+  ) {
+    if (!this.ready || !this.canInspectAi() || !this.ws || this.ws.readyState !== 1) return;
+    if (this.ws.bufferedAmount >= 262144) return;
+    this.send(encodeChannel(AI_DIAG_CHANNEL, event, data));
+  }
+  private emitDiagEvent(kind: 'zone_changed' | 'access_changed' | 'disconnected') {
+    for (const listener of this.diagEventListeners) listener(kind);
   }
   manage(request: AccessRequest) {
     check(this.token, 'Sign in again to manage access');
@@ -316,6 +365,8 @@ export class Multiplayer {
             this.session.setHudConfig(c.config);
           } else if (c.op === 'chat') {
             this.session.handleChatMessage(c.message);
+          } else if (c.op === 'ai_diag') {
+            for (const listener of this.diagListeners) listener(c);
           } else if (c.op === 'zone')
             void this.load(ws, route.endpoint, c).catch((e) => {
               if (ws === this.ws) this.session.leave(String(e));
@@ -323,6 +374,7 @@ export class Multiplayer {
           else if (c.op === 'access') {
             this.capabilities = c.capabilities;
             if (this.session.realm) this.session.realm.capabilities = c.capabilities;
+            this.emitDiagEvent('access_changed');
             this.session.notify();
           } else if (c.op === 'notice') {
             this.notice = {
@@ -359,10 +411,13 @@ export class Multiplayer {
     check(w.version === version);
     this.notice = undefined;
     this.capabilities = w.capabilities;
+    const prevZone = this.zoneId;
+    this.zoneId = w.zone;
     if (this.session.realm) {
       this.session.realm.capabilities = w.capabilities;
       this.session.realm.zone = w.zone;
     }
+    if (prevZone && prevZone !== w.zone) this.emitDiagEvent('zone_changed');
     this.wait();
     const generation = ++this.generation;
     const zone = await downloadZone(
@@ -510,6 +565,9 @@ export class Multiplayer {
     this.generation++;
     this.ready = false;
     this.token = undefined;
+    this.emitDiagEvent('disconnected');
+    this.diagListeners.clear();
+    this.diagEventListeners.clear();
     const socket = this.ws;
     this.ws = undefined;
     socket?.close();

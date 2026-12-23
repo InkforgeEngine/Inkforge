@@ -1,5 +1,6 @@
 import { check, Op, Reader, Writer, type Field, type Scalar } from './protocol';
 import type { Entity } from '../../../src/engine/scene';
+import { AI_DIAG_CHANNEL } from '../../../src/engine/ai/diagnosticsContract';
 type Declaration = {
   ServerMethods?: Record<string, Field[]>;
   ClientMethods?: Record<string, Field[]>;
@@ -79,12 +80,23 @@ export class Network {
     private restore?: (id: string, slot: number, name: string) => Scalar | undefined,
     private onSystemChannel?: (name: string, event: string, sender: string, data: unknown) => boolean,
   ) {
+    if (side === 'server' && channels && Object.hasOwn(channels, AI_DIAG_CHANNEL)) {
+      throw Error(`Reserved system channel "${AI_DIAG_CHANNEL}" cannot be configured by authored content`);
+    }
+    // Clone zone channel declarations so internal system-channel registration never
+    // mutates configuration reused across world reloads.
+    this.channels = Object.fromEntries(
+      Object.entries(channels ?? {}).map(([name, events]) => [name, [...events]]),
+    );
     nodes.forEach((e, i) => this.bind(e.id, i + 1));
     if (side === 'server') {
-      this.allowChannel('ink:dialogue', 'choose');
-      this.allowChannel('ink:dialogue', 'close');
-      this.allowChannel('ink:journal', 'sync');
-      this.allowChannel('ink:vitals', 'request_sync');
+      this.allowSystemChannel('ink:dialogue', 'choose');
+      this.allowSystemChannel('ink:dialogue', 'close');
+      this.allowSystemChannel('ink:journal', 'sync');
+      this.allowSystemChannel('ink:vitals', 'request_sync');
+      this.allowSystemChannel(AI_DIAG_CHANNEL, 'list');
+      this.allowSystemChannel(AI_DIAG_CHANNEL, 'subscribe');
+      this.allowSystemChannel(AI_DIAG_CHANNEL, 'unsubscribe');
     }
   }
   bind(id: string, index: number) {
@@ -106,18 +118,29 @@ export class Network {
         this.dispatch('response', n, undefined, 'timeout');
       }
   }
-  allowChannel(name: string, event: string) {
+  private allowSystemChannel(name: string, event: string) {
     check(valid(name) && valid(event));
     if (!Object.hasOwn(this.channels, name)) this.channels[name] = [];
     if (!this.channels[name].includes(event)) this.channels[name].push(event);
+  }
+  allowChannel(name: string, event: string) {
+    check(name !== AI_DIAG_CHANNEL, `Reserved system channel "${AI_DIAG_CHANNEL}" is not available to authored scripts`);
+    this.allowSystemChannel(name, event);
   }
   host = (id: string, op: string, slot: number, name: string, ...args: any[]) => {
     const isWorld = id === WORLD_OWNER_ID;
     const index = isWorld ? 0 : this.ids.get(id)!;
     if (!isWorld) check(index);
     if (op === 'allow') {
+      check(name !== AI_DIAG_CHANNEL, `Reserved system channel "${AI_DIAG_CHANNEL}" is not available to authored scripts`);
       if (this.side === 'server') this.allowChannel(name, String(args[0]));
       return true;
+    }
+    if (
+      name === AI_DIAG_CHANNEL &&
+      (op === 'emit' || op === 'request' || op === 'reply')
+    ) {
+      check(false, `Reserved system channel "${AI_DIAG_CHANNEL}" is not available to authored scripts`);
     }
     if (op === 'expose') {
       check(!isWorld);

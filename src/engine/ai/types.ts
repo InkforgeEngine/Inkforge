@@ -136,6 +136,7 @@ export interface EntityMemoryEntry {
   uses: number;
   witnessed: number;
   isAlive: boolean;
+  salience?: number;
 }
 
 export interface EpisodicMemoryEntry {

@@ -20,7 +20,14 @@ export const initialRoles: Record<string, Permissions> = {
     'gm.teleport': true,
     'gm.summon': true,
   },
-  admin: { 'admin.*': true, 'gm.*': true, 'server.*': true, 'account.*': true, 'world.*': true },
+  admin: {
+    'admin.*': true,
+    'gm.*': true,
+    'server.*': true,
+    'account.*': true,
+    'world.*': true,
+    'developer.*': true,
+  },
 };
 export type WorldAction =
   | 'list'
@@ -137,9 +144,24 @@ const standardKeys = [
   'world.scripts.server',
   'world.save',
   'world.publish',
+  'developer.debug',
+  'developer.ai.inspect',
 ];
 export function can(access: Pick<Access, 'effective'>, key: string) {
   return validPermission(key) && match(access.effective.permissions, key) === true;
+}
+/**
+ * Check whether an account may inspect hosted authoritative AI diagnostics.
+ * Explicit `developer.ai.inspect: false` always wins even if `developer.debug` or `developer.*` is granted.
+ */
+export function canInspectHostedAi(access: Pick<Access, 'effective'>): boolean {
+  const perms = access.effective.permissions;
+  // Hosted diagnostics travel over the reserved game-server channel.
+  if (!can(access, 'server.channels')) return false;
+  if (Object.hasOwn(perms, 'developer.ai.inspect') && perms['developer.ai.inspect'] === false) {
+    return false;
+  }
+  return can(access, 'developer.ai.inspect') || can(access, 'developer.debug');
 }
 /** Evaluate a world-scoped permission, honoring space ownership and collaborator membership.
  * Space membership NEVER grants `scripts.server`.

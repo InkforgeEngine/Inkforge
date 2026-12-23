@@ -16,6 +16,7 @@ import { startZone, ready, access, storage, resources, loadSettings, loadHotbars
 import getBridge, { resetBridge } from './scripting/runtime';
 import { VFS_FILES } from './scripting/vfs';
 import { Editor } from './editor/Editor';
+import { AiDiagnosticsPanel } from './editor/AiDiagnosticsPanel';
 import { saveSharedLibrary } from './editor/sharedLibraryClient';
 
 function Interface({ s, view }: { s: Session; view: EngineViewport }) {
@@ -34,6 +35,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
       }
       if (e.key === 'Escape' && s.mode === 'playtest') {
         if (s.dialogue || s.journalOpen || s.runtimePlacement) return;
+        if (document.querySelector('.ai-diag-panel')) return;
         if ((e.target as HTMLElement).closest('input,textarea,select,[contenteditable=true]')) return;
         s.modeTo('editor');
         return;
@@ -85,6 +87,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
               <CharacterPanel s={s} view={view} />
               <InteractionPrompt s={s} view={view} />
               <Hotbar s={s} />
+              <AiDiagnosticsPanel s={s} view={view} />
             </>
           )}
           <div className="engine-ui">

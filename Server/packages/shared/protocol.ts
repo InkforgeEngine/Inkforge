@@ -9,6 +9,7 @@ import type {
 } from '../../../src/engine/simulation';
 import type { Point } from '../../../src/engine/terrain';
 import type { Ref } from '../../../src/resources/catalog';
+import type { AiDiagnosticServerMessage } from '../../../src/engine/ai/diagnosticsContract';
 import type { Access } from './permissions';
 export type Capabilities = Pick<Access, 'roles' | 'effective'>;
 export const version = 3;
@@ -41,6 +42,7 @@ export type Control =
   | { op: 'journal'; view: JournalView }
   | { op: 'hud'; config: HudConfig }
   | { op: 'chat'; message: ChatMessage }
+  | AiDiagnosticServerMessage
   | {
       op: 'notice';
       kind: 'maintenance' | 'info';

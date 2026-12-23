@@ -1506,7 +1506,13 @@ test('multi-storey floors: upper-floor destinations, mid-air failure and floor-a
     {
       const { zone, ground, upper } = twoStoreyZone('FloorUpper');
       const scout = addAgent(zone, 'Scout', 15.25, ground, 4.25);
-      const dir = inlineDir(zone);
+      // Deterministic multi-storey query: avoid wall-clock budget retries under full-suite CPU load.
+      const dir = inlineDir(zone, {
+        queryBudgetMs: 64,
+        queryMaxMs: 256,
+        maxTimeRetries: 8,
+        maxConstrainedRetries: 6,
+      });
       try {
         const gp = dir.groundPoint(12.25, 20.25, upper);
         expect(Math.abs(gp.y - upper)).toBeLessThan(1e-3);

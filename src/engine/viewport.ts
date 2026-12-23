@@ -46,6 +46,7 @@ import {
   type Nav,
 } from './navigation';
 import type { NavAgentState } from './navigation/director';
+import type { AiNavigationDiagnostic } from './ai/simulation';
 import type { Session } from './session';
 import type { Zone } from './world';
 
@@ -104,6 +105,11 @@ export class EngineViewport {
   private navSimSig = '';
   private navSimBase = '';
   private navSimBuild = 0;
+  private diagnosticNavOverlay?: {
+    entityId: string;
+    navigation?: AiNavigationDiagnostic;
+    hosted?: boolean;
+  };
   private navCorridorStatus = 'none';
   private navConnectivity?: ConnectivityCache;
   private navConnectivityProfile = '';
@@ -415,9 +421,22 @@ export class EngineViewport {
     this.up();
     if (this.session.sim) this.session.sim.goal = undefined;
   }
+  setDiagnosticNavOverlay(
+    data?: {
+      entityId: string;
+      navigation?: AiNavigationDiagnostic;
+      hosted?: boolean;
+    },
+  ) {
+    this.diagnosticNavOverlay = data;
+    this.navSimSig = '';
+    this.navSimBase = '';
+  }
   private key = (e: KeyboardEvent) => {
     if (document.querySelector('dialog[open]')) return;
-    const typing = (e.target as HTMLElement).closest('input,select,textarea,[contenteditable=true]');
+    const targetEl = e.target as HTMLElement;
+    const typing = targetEl.closest('input,select,textarea,[contenteditable=true]');
+    const inDiagPanel = Boolean(targetEl.closest('.ai-diag-panel'));
     if (!typing && !e.metaKey && !e.altKey && e.code === 'F9') {
       const s = this.session;
       if (e.ctrlKey || e.shiftKey) {
@@ -440,7 +459,7 @@ export class EngineViewport {
       }
       return;
     }
-    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (typing || inDiagPanel || e.ctrlKey || e.metaKey || e.altKey) return;
     const s = this.session;
     this.keys.add(e.code);
     if (e.repeat) return;
@@ -454,7 +473,7 @@ export class EngineViewport {
         .filter((id) => {
           if (!sim.scene.enabled.has(id)) return false;
           const n = sim.scene.nodes.get(id);
-          return Boolean(n && (n.npc || n.faction));
+          return Boolean(n && (n.npc || n.faction || sim.ai.getAgent(id)));
         })
         .sort((a, b) => {
           const pa = sim.scene.position(a);
@@ -629,7 +648,7 @@ export class EngineViewport {
       }
       const pickedId = this.visuals.pick(this.ray, true);
       const pickedEntity = pickedId ? s.sim.scene.nodes.get(pickedId) : undefined;
-      if (pickedEntity && (pickedEntity.npc || pickedEntity.faction)) {
+      if (pickedEntity && (pickedEntity.npc || pickedEntity.faction || s.sim.ai.getAgent(pickedEntity.id))) {
         s.setTarget(pickedId!);
       }
       if (s.selectedWeapon) {
@@ -1125,7 +1144,79 @@ export class EngineViewport {
       if (this.navOverlay.children.length) this.clearNavOverlay();
       this.clearNavSimSignature();
     };
-    if (!s.navDebug || !s.access.can('developer.debug')) {
+    const allowLocalDebug = s.access.can('developer.debug') || s.access.can('developer.ai.inspect');
+    const allowHostedDebug = Boolean(s.remote?.canInspectAi() && this.diagnosticNavOverlay?.hosted);
+    if (!s.sim?.isAuthoritative && allowHostedDebug) {
+      if (!s.navDebug || this.controls.dragging) {
+        clear();
+        return;
+      }
+      const nav = this.diagnosticNavOverlay?.navigation;
+      if (!nav) {
+        clear();
+        return;
+      }
+      const pts = nav.remainingPath && nav.remainingPath.length > 0 ? nav.remainingPath : nav.path;
+      const dest = nav.destination;
+      const sig = `hosted:${this.diagnosticNavOverlay?.entityId}:${nav.status}:${pts.length}:${nav.waypoint}:${dest ? `${dest.x.toFixed(1)},${dest.y.toFixed(1)},${dest.z.toFixed(1)}` : '-'}:${nav.failureReason ?? ''}`;
+      if (sig === this.navSimSig) return;
+      this.navSimSig = sig;
+      this.navSimBase = sig;
+      this.clearNavOverlay();
+      const color =
+        nav.status === 'moving'
+          ? 0x7dd968
+          : nav.status === 'pending'
+            ? 0xff9f43
+            : nav.status === 'failed'
+              ? 0xef4444
+              : 0x9ca3af;
+      const opacity = nav.status === 'moving' || nav.status === 'failed' ? 0.95 : nav.status === 'pending' ? 0.85 : 0.45;
+      const addLoop = (points: T.Vector3[], c: number, op: number, order: number) => {
+        const loop = new T.LineLoop(
+          new T.BufferGeometry().setFromPoints(points),
+          new T.LineBasicMaterial({ color: c, transparent: true, opacity: op, depthTest: false }),
+        );
+        loop.renderOrder = order;
+        this.navOverlay.add(loop);
+      };
+      const addDiamond = (cx: number, cy: number, cz: number, r: number, c: number, op: number, order: number) => {
+        addLoop(
+          [
+            new T.Vector3(cx + r, cy, cz),
+            new T.Vector3(cx, cy, cz + r),
+            new T.Vector3(cx - r, cy, cz),
+            new T.Vector3(cx, cy, cz - r),
+          ],
+          c,
+          op,
+          order,
+        );
+      };
+      if (pts.length >= 2) {
+        const line = new T.Line(
+          new T.BufferGeometry().setFromPoints(pts.map((p) => new T.Vector3(p.x, p.y + 0.15, p.z))),
+          new T.LineBasicMaterial({ color, transparent: true, opacity, depthTest: false }),
+        );
+        line.renderOrder = 11;
+        this.navOverlay.add(line);
+      }
+      if (pts.length > 0) {
+        const wp = pts[0];
+        addDiamond(wp.x, wp.y + 0.18, wp.z, 0.32, 0x5ad1ff, 1, 12);
+      }
+      if (dest) {
+        const ring: T.Vector3[] = [];
+        for (let i = 0; i < 16; i++) {
+          const a = (i * Math.PI) / 8;
+          ring.push(new T.Vector3(dest.x + Math.cos(a) * 0.35, dest.y + 0.15, dest.z + Math.sin(a) * 0.35));
+        }
+        addLoop(ring, color, opacity, 11);
+        if (nav.status === 'failed') addDiamond(dest.x, dest.y + 0.17, dest.z, 0.62, 0xef4444, 1, 12);
+      }
+      return;
+    }
+    if (!s.navDebug || !allowLocalDebug) {
       clear();
       return;
     }
@@ -1143,7 +1234,8 @@ export class EngineViewport {
       // Focus: the Tab-targeted entity when it has a director state, otherwise
       // the first active agents (bounded to 8 paths).
       const drawn: NavAgentState[] = [];
-      const focus = s.targetId ? director.state(s.targetId) : undefined;
+      const focusId = this.diagnosticNavOverlay?.entityId || s.targetId;
+      const focus = focusId ? director.state(focusId) : undefined;
       if (focus) {
         drawn.push(focus);
       } else {

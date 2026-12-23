@@ -1,5 +1,48 @@
 import type { AiConditionSpec } from './types';
 
+/** Compare one resolved fact using the runtime's exact missing/invalid semantics. */
+export function evaluateFactComparison(actual: unknown, condition: AiConditionSpec): boolean {
+  const op = (condition.op ?? '==').trim();
+  if (op.toLowerCase() === 'exists') {
+    return actual !== undefined && actual !== null;
+  }
+  // Missing facts never satisfy comparisons (including numeric thresholds and !=).
+  if (actual === undefined || actual === null) return false;
+
+  const expected = condition.value;
+  const equals =
+    typeof actual === 'number' && typeof expected === 'number'
+      ? Number.isFinite(actual) && Number.isFinite(expected) && Math.abs(actual - expected) <= 1e-9
+      : typeof actual === 'boolean' && typeof expected === 'boolean'
+        ? actual === expected
+        : typeof actual === 'string' && typeof expected === 'string'
+          ? actual.toLowerCase() === expected.toLowerCase()
+          : false;
+  if (op === '==' || op === '=') return equals;
+  if (op === '!=' || op === '~=') return !equals;
+  // Ordering comparisons require genuinely finite numbers on both sides; no coercion.
+  if (
+    typeof actual !== 'number' ||
+    !Number.isFinite(actual) ||
+    typeof expected !== 'number' ||
+    !Number.isFinite(expected)
+  ) {
+    return false;
+  }
+  switch (op) {
+    case '>':
+      return actual > expected;
+    case '>=':
+      return actual >= expected;
+    case '<':
+      return actual < expected;
+    case '<=':
+      return actual <= expected;
+    default:
+      return false;
+  }
+}
+
 /** Flat case-insensitive key/value + tag bag evaluated by situation and dialogue conditions. */
 export class FactBag {
   private values = new Map<string, unknown>();
@@ -82,45 +125,6 @@ export class FactBag {
       return true;
     }
 
-    const actual = this.get(condition.fact);
-    const op = (condition.op ?? '==').trim();
-    if (op.toLowerCase() === 'exists') {
-      return actual !== undefined && actual !== null;
-    }
-    // Missing facts never satisfy comparisons (including numeric thresholds and !=).
-    if (actual === undefined || actual === null) return false;
-
-    const expected = condition.value;
-    const equals =
-      typeof actual === 'number' && typeof expected === 'number'
-        ? Number.isFinite(actual) && Number.isFinite(expected) && Math.abs(actual - expected) <= 1e-9
-        : typeof actual === 'boolean' && typeof expected === 'boolean'
-          ? actual === expected
-          : typeof actual === 'string' && typeof expected === 'string'
-            ? actual.toLowerCase() === expected.toLowerCase()
-            : false;
-    if (op === '==' || op === '=') return equals;
-    if (op === '!=' || op === '~=') return !equals;
-    // Ordering comparisons require genuinely finite numbers on both sides; no coercion.
-    if (
-      typeof actual !== 'number' ||
-      !Number.isFinite(actual) ||
-      typeof expected !== 'number' ||
-      !Number.isFinite(expected)
-    ) {
-      return false;
-    }
-    switch (op) {
-      case '>':
-        return actual > expected;
-      case '>=':
-        return actual >= expected;
-      case '<':
-        return actual < expected;
-      case '<=':
-        return actual <= expected;
-      default:
-        return false;
-    }
+    return evaluateFactComparison(this.get(condition.fact), condition);
   }
 }

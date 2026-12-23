@@ -153,11 +153,25 @@ export async function ready(session: Session) {
     mode: access.mode,
     editor,
     storage,
-  })) as { testRealm?: string };
+  })) as {
+    testRealm?: string;
+    verifyAuth?: {
+      account?: string;
+      password?: string;
+      plainAccount?: string;
+      plainPassword?: string;
+    };
+  };
   if (verification?.testRealm) {
     try {
       const { exerciseRealm } = await import('../desktop/verifyRealm');
-      const result = await exerciseRealm(session, verification.testRealm, editor, downloads);
+      const result = await exerciseRealm(
+        session,
+        verification.testRealm,
+        editor,
+        downloads,
+        verification.verifyAuth,
+      );
       await client.run('multiplayerResult', result);
     } catch (error) {
       await client.run('multiplayerResult', { error: String(error) });

@@ -33,6 +33,7 @@ import { reference } from '../../../src/resources/catalog';
 import { discoverAssetDirectory } from '../../../src/resources/directory';
 import { AuthorRoom, type EditorSocket } from './author';
 import { ControlLink } from './control';
+import { HostedAiDiagnosticsManager } from './aiDiagnostics';
 import { Participant, World } from './world';
 
 const source = import.meta.path.endsWith('.ts') && !import.meta.path.includes('$bunfs');
@@ -125,6 +126,7 @@ if (sharedAssets.length) {
 const maintenanceZones = new Set<string>();
 const worlds = new Map<string, World>();
 const rooms = new Map<string, AuthorRoom>();
+const aiDiagnostics = new HostedAiDiagnosticsManager({ serverNode: config.id });
 
 for (const zone of config.zones) await mount(zone);
 const locks = new Map<string, Database>();
@@ -142,6 +144,8 @@ async function mount(zone: ZoneConfig) {
     settings: settings.server,
     logger: log,
     maintenanceZones,
+    onAiDiagnosticRequest: (p, event, data) => aiDiagnostics.handleRequest(p, event, data, worlds.values()),
+    onWorldUnloaded: (zoneId, w) => aiDiagnostics.onZoneUnloaded(zoneId, w),
   });
   worlds.set(zone.id, world);
   rooms.set(
@@ -257,6 +261,7 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
         [...clients].some((ws) => ws.data.player?.world === w)
       )
         return { ok: false };
+      aiDiagnostics.onZoneUnloaded(id, w);
       w.close();
       rooms.delete(id);
       worlds.delete(id);
@@ -575,6 +580,7 @@ const gateway = (gatewayRef = new ControlLink(
       return;
     }
     p.grant.access = nextAccess;
+    aiDiagnostics.onParticipantAccessChanged(p);
     ws.send(JSON.stringify({ op: 'access', capabilities: p.capabilities }));
   },
   handleNodeAction,
@@ -823,6 +829,7 @@ async function admit(ws: PlayPeer, ticket: string) {
       (ctrl) => {
         if (!d.closed && ws.readyState === 1) ws.send(ctrl);
       },
+      () => !d.closed && ws.readyState === 1 && ws.getBufferedAmount() < 65536,
     ));
     d.since = Date.now();
     playerConnectedAt.set(grant.account, d.since);
@@ -867,6 +874,7 @@ async function transfer(ws: PlayPeer, destination: State, adminOverride = false)
   }
   if (d.closed || d.player !== p || !p.ready) return;
   d.busy = true;
+  aiDiagnostics.onParticipantZoneChange(p);
   const playerData = p.world.detach(p);
   try {
     const route = (await gateway.call({
@@ -906,6 +914,7 @@ async function disconnect(ws: PlayPeer) {
   if (!p) return;
   leases.delete(p.grant.lease);
   playerConnectedAt.delete(p.grant.account);
+  aiDiagnostics.onParticipantDisconnect(p);
   const playerData = p.world.detach(p);
   try {
     await gateway.call({ op: 'release', lease: p.grant.lease, state: p.state, playerData });
@@ -929,6 +938,7 @@ loop = setInterval(() => {
   tickCount++;
   tickSumMs += tickElapsed;
   if (tickElapsed > tickMaxMs) tickMaxMs = tickElapsed;
+  aiDiagnostics.publish(Date.now(), worlds, tickElapsed);
   for (const ws of clients) {
     const d = ws.data,
       p = d.player;
@@ -955,6 +965,7 @@ async function shutdown(lost = false) {
   clearInterval(logFlusher);
   await Promise.all([...clients].map(disconnect));
   await http.stop(true);
+  aiDiagnostics.dispose(worlds.values());
   for (const w of worlds.values()) w.close();
   for (const lock of locks.values()) lock.close();
   gateway.close();
