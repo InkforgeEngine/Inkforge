@@ -438,6 +438,16 @@ test('remote entity and prefab mutations enforce AI permissions without blocking
   await expect(
     applyPrefab({ ...prefabNode, ai: undefined }),
   ).rejects.toThrow(/Requires script/);
+
+  zone.prefabs.trap.nodes.push({ ...entity('Second'), id: 'trap_second', ai: { ...baseAi } });
+  await expect(
+    applyAuthorDelta(
+      zone,
+      new SceneData(zone.entities),
+      { kind: 'prefabs', upsert: { trap: { name: 'Trap', nodes: [prefabNode] } } },
+      { permissions: noScripts, account: 'editor' },
+    ),
+  ).rejects.toThrow(/Requires script/);
 });
 
 test('AI merges and serialization preserve false, zero, null and absent fields and reject reserved overlays', async () => {

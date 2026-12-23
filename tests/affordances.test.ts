@@ -15,7 +15,7 @@ import {
   resolveAffordanceProfile,
   resolveEntityAffordances,
 } from '../src/engine/ai/affordances';
-import { validateZoneAi } from '../src/engine/ai/content';
+import { validateLibraryChange, validateZoneAi } from '../src/engine/ai/content';
 import { clientLibrary } from '../src/engine/gameplay/library';
 import { librariesFor, rememberLibraries, type GameLibrary } from '../src/engine/gameplay/library';
 import {
@@ -428,6 +428,43 @@ test('references in another resource scope block rename/delete with an explicit 
   } finally {
     dispose();
   }
+});
+
+test('shared library changes that invalidate another dependent zone are rejected', () => {
+  const libId = 'game:shared/dependent';
+  const lib: GameLibrary = {
+    version: 1,
+    id: libId,
+    rpg: '{}',
+    ai: {
+      channels: { warmth: { name: 'Warmth' } },
+      profiles: { campfire: { name: 'Campfire', values: { warmth: 0.8 } } },
+    },
+  };
+  const dependent = makeZoneBlank();
+  dependent.libraryRefs = [libId];
+  const entityNode = entity('Dependent Camp');
+  entityNode.affordanceProfile = 'campfire';
+  dependent.entities.push(entityNode);
+  expect(() =>
+    validateLibraryChange(lib, [{ id: 'dependent', zone: dependent, libraries: [lib] }]),
+  ).not.toThrow();
+  const unsafe: GameLibrary = {
+    ...lib,
+    ai: { channels: { warmth: { name: 'Warmth' } }, profiles: {} },
+  };
+  expect(() =>
+    validateLibraryChange(unsafe, [{ id: 'dependent', zone: dependent, libraries: [lib] }]),
+  ).toThrow(/invalidates dependent Zone "dependent".*unknown affordance profile/);
+  const unsafeChannel: GameLibrary = {
+    ...lib,
+    ai: { profiles: { campfire: { name: 'Campfire', values: { warmth: 0.8 } } } },
+  };
+  expect(() =>
+    validateLibraryChange(unsafeChannel, [
+      { id: 'dependent', zone: dependent, libraries: [lib] },
+    ]),
+  ).toThrow(/unknown affordance channel/);
 });
 
 test('shared AI definitions persist to the owning library without creating a local shadow', async () => {

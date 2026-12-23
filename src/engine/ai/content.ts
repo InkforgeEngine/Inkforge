@@ -1,4 +1,5 @@
 import { isCallbackModule } from '../callbackModule';
+import { applyLibraries, type GameLibrary } from '../gameplay/library';
 import type { Zone } from '../world';
 import {
   parseAiDefinitions,
@@ -27,6 +28,36 @@ function entityRef(entity: AiReferenceEntity): AiReferenceEntity {
  * Validate the effective AI content in a zone (with merged libraries) for authoritative use
  * or publication: structural checks first, then references within the resolved scope.
  */
+export interface AiLibraryDependentZone {
+  id: string;
+  zone: Zone;
+  /** All libraries currently referenced by the zone; the candidate replaces its previous entry. */
+  libraries: readonly GameLibrary[];
+}
+
+/**
+ * Validate a shared library revision against every dependent zone before publishing it.
+ * An unsafe rename/removal must be rejected rather than making another zone invalid.
+ */
+export function validateLibraryChange(
+  candidate: GameLibrary,
+  dependents: readonly AiLibraryDependentZone[],
+): void {
+  if (!candidate.id) throw Error('Shared library id is required for validation');
+  for (const dependent of dependents) {
+    const libraries = dependent.libraries.filter((lib) => lib.id !== candidate.id);
+    libraries.push(candidate);
+    const effective = applyLibraries(dependent.zone, libraries);
+    try {
+      validateZoneAi(effective);
+    } catch (error) {
+      throw Error(
+        `Library "${candidate.id}" update invalidates dependent Zone "${dependent.id}": ${(error as Error).message}`,
+      );
+    }
+  }
+}
+
 export function validateZoneAi(zone: Zone, options: AiContentValidationOptions = {}): void {
   const definitions = zone.ai === undefined ? undefined : parseAiDefinitions(zone.ai, 'zone.ai');
   zone.entities.forEach((entity, index) =>

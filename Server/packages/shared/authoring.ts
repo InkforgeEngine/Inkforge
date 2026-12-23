@@ -664,13 +664,17 @@ export async function applyAuthorDelta(
     case 'prefabs': {
       check(perms.edit, 'Missing world edit permission');
       const next = { ...zone.prefabs };
-      for (const k of delta.remove ?? []) delete next[k];
       let aiChanged = false;
+      for (const k of delta.remove ?? []) delete next[k];
       for (const [k, p] of Object.entries(delta.upsert ?? {})) {
         check(p && typeof p.name === 'string' && Array.isArray(p.nodes) && p.nodes.length > 0);
         validatePrefab(p);
         const previousNodes = new Map((zone.prefabs[k]?.nodes ?? []).map((node) => [node.id, node]));
+        const nextIds = new Set(p.nodes.map((node) => node.id));
         if (
+          [...previousNodes.values()].some(
+            (node) => node.ai !== undefined && !nextIds.has(node.id),
+          ) ||
           p.nodes.some((node) =>
             aiConfigurationChanged(previousNodes.get(node.id)?.ai, node.ai),
           )
