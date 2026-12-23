@@ -129,6 +129,78 @@ export function UploadFiles({
     </label>
   );
 }
+export function Entry({
+  value,
+  save,
+  type = 'text',
+  label,
+  min,
+  max,
+  step,
+  placeholder,
+}: {
+  value?: string | number;
+  save: (v: string) => void;
+  type?: string;
+  label: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  placeholder?: string;
+}) {
+  return (
+    <input
+      key={String(value ?? '')}
+      type={type}
+      aria-label={label}
+      placeholder={placeholder}
+      min={min}
+      max={max}
+      step={step}
+      defaultValue={value ?? ''}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.currentTarget.blur();
+      }}
+      onBlur={(e) => {
+        const next = e.target.value.trim();
+        if (next !== String(value ?? '')) save(next);
+      }}
+    />
+  );
+}
+export function DescriptionField({
+  value,
+  save,
+  label = 'Description',
+  placeholder = 'Describe this entry for players and designers…',
+  className = 'rpg-desc-field',
+}: {
+  value?: string;
+  save: (v: string) => void;
+  label?: string;
+  placeholder?: string;
+  className?: string;
+}) {
+  return (
+    <label className={className}>
+      {label}
+      <textarea
+        key={value ?? ''}
+        aria-label={label}
+        rows={3}
+        placeholder={placeholder}
+        defaultValue={value ?? ''}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) e.currentTarget.blur();
+        }}
+        onBlur={(e) => {
+          const next = e.target.value.trim();
+          if (next !== (value ?? '')) save(next);
+        }}
+      />
+    </label>
+  );
+}
 export function nameFor(title: string, original: string, dict: object) {
   const name = window.prompt(title, original)?.trim();
   if (!name || ['__proto__', 'prototype', 'constructor'].includes(name)) return;

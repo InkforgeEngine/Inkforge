@@ -1,23 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { stringify } from 'yaml';
-import {
-  ArrowDownAZ,
-  ArrowLeft,
-  ArrowUpAZ,
-  Bot,
-  ChevronLeft,
-  ChevronRight,
-  Copy,
-  FileCode2,
-  Image as ImageIcon,
-  Pencil,
-  Plus,
-  Search,
-  SlidersHorizontal,
-  Swords,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { Bot, FileCode2, Image as ImageIcon, Plus, Swords, X } from 'lucide-react';
 import {
   collectKnownStats,
   computeEffectiveProfile,
@@ -59,10 +42,21 @@ import {
 } from './ResourcePicker';
 import { formatSlot, LoadoutTable } from './RpgTable';
 import { AssignedList, RecordPreviewPane } from './RpgPreviews';
+import { DescriptionField, Entry } from './fields';
+import { CatalogTable } from './catalog/CatalogTable';
+import { useCatalogView } from './catalog/useCatalogView';
+import {
+  CatalogBulkBar,
+  CatalogPageHeader,
+  CatalogTabBar,
+  CatalogToolbar,
+} from './catalog/CatalogChrome';
+import { CatalogScopeBar } from './catalog/CatalogScopeBar';
+import { CatalogDialog, DeleteReferencesDialog, RenameIdDialog } from './catalog/CatalogDialogs';
+import { RecordEditorShell } from './catalog/RecordEditorShell';
 import './rpg.css';
 
 const PAGE_SIZE = 15;
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const TRAIT_KEYS = ['greed', 'curiosity', 'industrious', 'courage', 'patience', 'teamwork'] as const;
 
 type Page = Group | 'player' | 'dialogue' | 'narrative' | 'encounters';
@@ -110,6 +104,15 @@ const FILTER_CHIPS: Partial<Record<Group, { id: string; label: string }[]>> = {
   ],
 };
 
+const TABLE_COLUMN_COUNTS: Record<Group, number> = {
+  items: 5,
+  powers: 5,
+  effects: 5,
+  rarities: 4,
+  classes: 2,
+  npcs: 4,
+};
+
 const toYaml = (value: unknown) => stringify(value, { lineWidth: 100 });
 
 function slugifyId(name: string): string {
@@ -135,73 +138,7 @@ function summarizeStats(stats?: Record<string, number>, ranges?: Record<string, 
   return parts.join(', ') || '—';
 }
 
-function Entry({
-  value,
-  save,
-  type = 'text',
-  label,
-  min,
-  max,
-  step,
-  placeholder,
-}: {
-  value?: string | number;
-  save: (v: string) => void;
-  type?: string;
-  label: string;
-  min?: number;
-  max?: number;
-  step?: number;
-  placeholder?: string;
-}) {
-  return (
-    <input
-      key={String(value ?? '')}
-      type={type}
-      aria-label={label}
-      placeholder={placeholder}
-      min={min}
-      max={max}
-      step={step}
-      defaultValue={value ?? ''}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') e.currentTarget.blur();
-      }}
-      onBlur={(e) => {
-        const next = e.target.value.trim();
-        if (next !== String(value ?? '')) save(next);
-      }}
-    />
-  );
-}
 
-function DescriptionField({
-  value,
-  save,
-}: {
-  value?: string;
-  save: (v: string) => void;
-}) {
-  return (
-    <label className="rpg-desc-field">
-      Description
-      <textarea
-        key={value ?? ''}
-        aria-label="Description"
-        rows={3}
-        placeholder="Describe this entry for players and designers…"
-        defaultValue={value ?? ''}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) e.currentTarget.blur();
-        }}
-        onBlur={(e) => {
-          const next = e.target.value.trim();
-          if (next !== (value ?? '')) save(next);
-        }}
-      />
-    </label>
-  );
-}
 
 function DerivedPreview({
   title,
@@ -443,11 +380,7 @@ export function RpgEditor({
   const [page, setPage] = useState<Page>('items');
   const [editingId, setEditingId] = useState<string>('');
   const [npcSubTab, setNpcSubTab] = useState<'profile' | 'loadout' | 'ai' | 'scripting'>('profile');
-  const [query, setQuery] = useState('');
   const [chip, setChip] = useState('all');
-  const [sortDesc, setSortDesc] = useState(false);
-  const [tablePage, setTablePage] = useState(0);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState('');
 
   // Dialog states
@@ -483,6 +416,47 @@ export function RpgEditor({
   const rawDialogRef = useRef<HTMLDialogElement>(null);
   const [rawText, setRawText] = useState('');
 
+  const group: Group | undefined =
+    page === 'player' || page === 'dialogue' || page === 'narrative' || page === 'encounters'
+      ? undefined
+      : page;
+  const list: Record<string, Definition> = group ? catalog[group] : {};
+  const d: Definition | undefined =
+    page === 'player' ? catalog.player : editingId && Object.hasOwn(list, editingId) ? list[editingId] : undefined;
+  const filterCatalogRow = useCallback(
+    (_id: string, def: Definition) => {
+      if (chip === 'all') return true;
+      if (group === 'items') return itemTypeOf(def) === chip;
+      if (group === 'powers') return def.kind === chip;
+      if (group === 'effects') {
+        const hasRanges = !!def.ranges && Object.keys(def.ranges).length > 0;
+        return chip === 'rolled' ? hasRanges : !hasRanges;
+      }
+      return true;
+    },
+    [chip, group],
+  );
+  const getCatalogSearchText = useCallback(
+    (id: string, def: Definition, name: string) =>
+      [
+        name,
+        id,
+        def.description ?? '',
+        def.kind ?? '',
+        def.equipSlot ?? '',
+        def.script ?? '',
+        def.class ?? '',
+        def.ai?.role ?? '',
+      ].join(' '),
+    [],
+  );
+  const view = useCatalogView<Definition>({
+    records: list,
+    pageSize: PAGE_SIZE,
+    filter: filterCatalogRow,
+    getSearchText: getCatalogSearchText,
+  });
+
   // Jump directly into a specific record when navigated from Scene Inspector.
   useEffect(() => {
     if (!initialTarget) return;
@@ -501,8 +475,8 @@ export function RpgEditor({
       setPage(targetPage);
       setEditingId(targetId);
       setNpcSubTab('profile');
-      setSelectedIds(new Set());
-      setQuery('');
+      view.setSelectedIds(new Set());
+      view.setQuery('', false);
       setChip('all');
       setError('');
     }
@@ -522,14 +496,6 @@ export function RpgEditor({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [editingId, page]);
-
-  const group: Group | undefined =
-    page === 'player' || page === 'dialogue' || page === 'narrative' || page === 'encounters'
-      ? undefined
-      : page;
-  const list: Record<string, Definition> = group ? catalog[group] : {};
-  const d: Definition | undefined =
-    page === 'player' ? catalog.player : editingId && Object.hasOwn(list, editingId) ? list[editingId] : undefined;
 
   async function saveSharedLibrary(nextLib: GameLibrary) {
     setSharedLib(nextLib);
@@ -618,10 +584,9 @@ export function RpgEditor({
     setPage(next);
     setEditingId('');
     setNpcSubTab('profile');
-    setQuery('');
+    view.setQuery('');
     setChip('all');
-    setTablePage(0);
-    setSelectedIds(new Set());
+    view.setSelectedIds(new Set());
     setError('');
   }
 
@@ -629,55 +594,13 @@ export function RpgEditor({
     setPage(targetPage);
     setEditingId(targetPage === 'player' ? '' : targetId);
     setNpcSubTab('profile');
-    setQuery('');
+    view.setQuery('', false);
     setChip('all');
-    setSelectedIds(new Set());
+    view.setSelectedIds(new Set());
     setError('');
   }
 
-  const filteredRows = useMemo(() => {
-    if (!group) return [];
-    const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-    return Object.entries(list)
-      .filter(([, def]) => {
-        if (chip === 'all') return true;
-        if (group === 'items') return itemTypeOf(def) === chip;
-        if (group === 'powers') return def.kind === chip;
-        if (group === 'effects') {
-          const hasRanges = !!def.ranges && Object.keys(def.ranges).length > 0;
-          return chip === 'rolled' ? hasRanges : !hasRanges;
-        }
-        return true;
-      })
-      .map(([id, def]) => ({ id, def, name: def.name || id }))
-      .filter(({ id, def, name }) => {
-        if (!terms.length) return true;
-        const text = [
-          name,
-          id,
-          def.description ?? '',
-          def.kind ?? '',
-          def.equipSlot ?? '',
-          def.script ?? '',
-          def.class ?? '',
-          def.ai?.role ?? '',
-        ]
-          .join(' ')
-          .toLowerCase();
-        return terms.every((t) => text.includes(t));
-      })
-      .sort(
-        (a, b) =>
-          (sortDesc ? -1 : 1) * (collator.compare(a.name, b.name) || collator.compare(a.id, b.id)),
-      );
-  }, [group, list, query, chip, sortDesc]);
-
-  const lastPage = Math.max(0, Math.ceil(filteredRows.length / PAGE_SIZE) - 1);
-  const currentPage = Math.min(lastPage, tablePage);
-  const pageStart = currentPage * PAGE_SIZE;
-  const visibleRows = filteredRows.slice(pageStart, pageStart + PAGE_SIZE);
-  const pageCheckedCount = visibleRows.filter((r) => selectedIds.has(r.id)).length;
-  const editingIndex = editingId ? filteredRows.findIndex((r) => r.id === editingId) : -1;
+  const editingIndex = editingId ? view.rows.findIndex((r) => r.id === editingId) : -1;
 
   function openNewDialog() {
     if (!group) return;
@@ -730,7 +653,7 @@ export function RpgEditor({
     if (commitCatalog({ ...catalog, [group]: { ...list, [id]: initial } })) {
       newDialogRef.current?.close();
       setEditingId(id);
-      setSelectedIds(new Set());
+      view.setSelectedIds(new Set());
     }
   }
 
@@ -749,7 +672,7 @@ export function RpgEditor({
     }
     if (commitCatalog({ ...catalog, [group]: nextGroup })) {
       if (ids.length === 1 && editingId) setEditingId(created[0]);
-      else setSelectedIds(new Set(created));
+      else view.setSelectedIds(new Set(created));
     }
   }
 
@@ -778,7 +701,7 @@ export function RpgEditor({
         }
       }
       if (deleteIds.includes(editingId)) setEditingId('');
-      setSelectedIds((prev) => {
+      view.setSelectedIds((prev) => {
         const next = new Set(prev);
         for (const id of deleteIds) next.delete(id);
         return next;
@@ -808,9 +731,9 @@ export function RpgEditor({
   }
 
   function submitBulkEdit() {
-    if (!group || !selectedIds.size) return;
+    if (!group || !view.selectedIds.size) return;
     const nextGroup = { ...list };
-    for (const id of selectedIds) {
+    for (const id of view.selectedIds) {
       const cur = structuredClone(nextGroup[id]);
       if (!cur) continue;
       if (group === 'items') {
@@ -1092,6 +1015,35 @@ export function RpgEditor({
 
   const currentIconUrl = d ? resolveIconUrl(d.icon, zone.library.images) : undefined;
 
+  function createSharedLibrary(id: string) {
+    const nextRefs = attachedRefs.includes(id) ? attachedRefs : [...attachedRefs, id];
+    const empty: GameLibrary = { version: 1, id, name: id, rpg: '{}' };
+    void storage
+      .saveLibrary(id, empty)
+      .then(() => {
+        s.change('libraryRefs', nextRefs, 'editor.scripts');
+        setScope(id);
+        setSharedLib(empty);
+        s.toast('Created shared library ' + id);
+      })
+      .catch((e) => setError((e as Error).message));
+  }
+
+  const catalogTabs = (Object.keys(TAB_LABELS) as Page[]).map((p) => ({
+    id: p,
+    label: TAB_LABELS[p],
+    count:
+      p === 'player'
+        ? null
+        : p === 'dialogue'
+          ? Object.keys(activeConversations).length
+          : p === 'narrative'
+            ? Object.keys(activeNarrative).length
+            : p === 'encounters'
+              ? Object.keys(activeEncounters).length
+              : Object.keys(catalog[p]).length,
+  }));
+
   return (
     <div className="rpg-editor">
       <datalist id="rpg-known-stats">
@@ -1100,108 +1052,46 @@ export function RpgEditor({
         ))}
       </datalist>
 
-      <div className="rpg-scope-bar">
-        <span className="rpg-scope-label">Scope:</span>
-        <button
-          type="button"
-          className={activeScope === 'local' ? 'active' : ''}
-          onClick={() => {
-            setScope('local');
-            setEditingId('');
-          }}
-        >
-          This Zone (Local)
-        </button>
-        {attachedRefs.map((refId) => (
+      <CatalogScopeBar
+        activeScope={activeScope}
+        attachedRefs={attachedRefs}
+        sharedImpact={sharedImpact}
+        sharedBusy={sharedBusy}
+        sharedWarning={sharedWarning}
+        canCreate={s.access.can('editor.scripts')}
+        newLibraryDefaultId={`${zone.id}:shared/library`}
+        onScopeChange={(next) => {
+          setScope(next);
+          setEditingId('');
+        }}
+        onCreateLibrary={createSharedLibrary}
+      />
+
+      <CatalogTabBar
+        ariaLabel="RPG catalog sections"
+        brand={
+          <>
+            <Swords size={17} /> RPG
+          </>
+        }
+        tabs={catalogTabs}
+        active={page}
+        onSelect={(id) => switchTab(id as Page)}
+        trailing={
           <button
             type="button"
-            key={refId}
-            className={activeScope === refId ? 'active' : ''}
+            className="rpg-yaml-btn"
             onClick={() => {
-              setScope(refId);
-              setEditingId('');
+              setRawText(src);
+              setError('');
+              rawDialogRef.current?.showModal();
             }}
           >
-            {refId}
+            <FileCode2 size={15} />
+            YAML
           </button>
-        ))}
-        <button
-          type="button"
-          className="rpg-scope-new"
-          disabled={!s.access.can('editor.scripts')}
-          onClick={() => {
-            const raw = prompt('New shared library ID (e.g. game:shared/library):', `${zone.id}:shared/library`);
-            const id = raw?.trim();
-            if (!id) return;
-            const nextRefs = attachedRefs.includes(id) ? attachedRefs : [...attachedRefs, id];
-            const empty: GameLibrary = { version: 1, id, name: id, rpg: '{}' };
-            void storage
-              .saveLibrary(id, empty)
-              .then(() => {
-                s.change('libraryRefs', nextRefs, 'editor.scripts');
-                setScope(id);
-                setSharedLib(empty);
-                s.toast('Created shared library ' + id);
-              })
-              .catch((e) => setError((e as Error).message));
-          }}
-        >
-          <Plus size={12} /> New shared library
-        </button>
-        {activeScope !== 'local' && sharedImpact.length > 0 && (
-          <span
-            className="rpg-impact-badge"
-            title={sharedImpact.map((z) => `${z.id} (${z.state})`).join(', ')}
-          >
-            Used by {sharedImpact.length} zone{sharedImpact.length === 1 ? '' : 's'}
-          </span>
-        )}
-        {sharedBusy && <span className="rpg-impact-badge">Loading…</span>}
-      </div>
-      {sharedWarning && <p role="status" className="rpg-warn">{sharedWarning}</p>}
-
-      <div className="rpg-tabs" role="tablist" aria-label="RPG catalog sections">
-        <strong>
-          <Swords size={17} /> RPG
-        </strong>
-        {(Object.keys(TAB_LABELS) as Page[]).map((p) => {
-          const count =
-            p === 'player'
-              ? null
-              : p === 'dialogue'
-                ? Object.keys(activeConversations).length
-                : p === 'narrative'
-                  ? Object.keys(activeNarrative).length
-                  : p === 'encounters'
-                    ? Object.keys(activeEncounters).length
-                    : Object.keys(catalog[p]).length;
-          return (
-            <button
-              type="button"
-              key={p}
-              role="tab"
-              aria-selected={page === p}
-              aria-pressed={page === p}
-              onClick={() => switchTab(p)}
-            >
-              {TAB_LABELS[p]}
-              {count !== null && <span className="rpg-tab-count">{count}</span>}
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          className="rpg-yaml-btn"
-          onClick={() => {
-            setRawText(src);
-            setError('');
-            rawDialogRef.current?.showModal();
-          }}
-        >
-          <FileCode2 size={15} />
-          YAML
-        </button>
-      </div>
+        }
+      />
 
       <div className="rpg-workspace">
         {error && <p role="alert" className="rpg-alert">{error}</p>}
@@ -1288,297 +1178,139 @@ export function RpgEditor({
         {/* ---------- CATALOG TABLE BROWSER ---------- */}
         {group && !editingId && (
           <div className="rpg-page-body">
-            <div className="rpg-page-header">
-              <div>
-                <h2>
+            <CatalogPageHeader
+              title={
+                <>
                   {TAB_LABELS[group]}{' '}
                   <span className="rpg-count-pill">{Object.keys(list).length}</span>
-                </h2>
-              </div>
-              <button type="button" className="rpg-primary" onClick={openNewDialog}>
-                <Plus size={15} />
-                New {SINGULAR_LABELS[group]}
-              </button>
-            </div>
+                </>
+              }
+              actionLabel={`New ${SINGULAR_LABELS[group]}`}
+              onAction={openNewDialog}
+            />
 
-            <div className="rpg-toolbar">
-              <div className="rpg-search-box">
-                <Search size={15} />
-                <input
-                  type="search"
-                  aria-label={'Search ' + TAB_LABELS[group]}
-                  placeholder="Search catalog…"
-                  value={query}
-                  onChange={(e) => {
-                    setQuery(e.target.value);
-                    setTablePage(0);
-                  }}
-                />
-              </div>
-              {FILTER_CHIPS[group] && (
-                <div className="rpg-filter-chips" role="group" aria-label="Filter">
-                  {FILTER_CHIPS[group]!.map((c) => (
-                    <button
-                      type="button"
-                      key={c.id}
-                      aria-pressed={chip === c.id}
-                      onClick={() => {
-                        setChip(c.id);
-                        setTablePage(0);
-                      }}
-                    >
-                      {c.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+            <CatalogToolbar
+              searchLabel={'Search ' + TAB_LABELS[group]}
+              query={view.query}
+              onQueryChange={(value) => view.setQuery(value)}
+              filters={FILTER_CHIPS[group]}
+              activeFilter={chip}
+              onFilterChange={(id) => {
+                setChip(id);
+                view.setPage(0);
+              }}
+            />
 
-            {selectedIds.size > 0 && (
-              <div className="rpg-bulk-bar" role="region" aria-label="Bulk actions">
-                <strong>{selectedIds.size} selected</strong>
-                <button type="button" onClick={() => duplicateRecords([...selectedIds])}>
-                  <Copy size={14} /> Duplicate
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBulkPatch({});
-                    bulkDialogRef.current?.showModal();
-                  }}
-                >
-                  <SlidersHorizontal size={14} /> Bulk edit
-                </button>
-                <button
-                  type="button"
-                  className="danger"
-                  onClick={() => requestDelete([...selectedIds])}
-                >
-                  <Trash2 size={14} /> Delete
-                </button>
-                <button type="button" className="end" onClick={() => setSelectedIds(new Set())}>
-                  Clear
-                </button>
-              </div>
+            {view.selectedIds.size > 0 && (
+              <CatalogBulkBar
+                selectedCount={view.selectedIds.size}
+                onDuplicate={() => duplicateRecords([...view.selectedIds])}
+                onBulkEdit={() => {
+                  setBulkPatch({});
+                  bulkDialogRef.current?.showModal();
+                }}
+                onDelete={() => requestDelete([...view.selectedIds])}
+                onClear={() => view.setSelectedIds(new Set())}
+              />
             )}
 
-            <div className="rpg-catalog-card">
-              <div className="rpg-catalog-scroll">
-                <table className="rpg-catalog-table" aria-label={TAB_LABELS[group]}>
-                  <thead>
-                    <tr>
-                      <th className="col-check">
-                        <input
-                          type="checkbox"
-                          aria-label="Select this page"
-                          disabled={!visibleRows.length}
-                          checked={!!pageCheckedCount && pageCheckedCount === visibleRows.length}
-                          ref={(el) => {
-                            if (el) el.indeterminate = pageCheckedCount > 0 && pageCheckedCount < visibleRows.length;
-                          }}
-                          onChange={(e) => {
-                            const next = new Set(selectedIds);
-                            for (const r of visibleRows) {
-                              if (e.target.checked) next.add(r.id);
-                              else next.delete(r.id);
-                            }
-                            setSelectedIds(next);
-                          }}
-                        />
-                      </th>
-                      <th aria-sort={sortDesc ? 'descending' : 'ascending'}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSortDesc((v) => !v);
-                            setTablePage(0);
-                          }}
-                        >
-                          Name {sortDesc ? <ArrowUpAZ size={14} /> : <ArrowDownAZ size={14} />}
-                        </button>
-                      </th>
-                      {renderTableHeaders(group)}
-                      <th className="col-actions" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visibleRows.map(({ id, def, name }) => {
-                      const checked = selectedIds.has(id);
-                      const iconUrl = group === 'items' ? resolveIconUrl(def.icon, zone.library.images) : undefined;
-                      return (
-                        <tr
-                          key={id}
-                          data-checked={checked}
-                          onDoubleClick={() => {
-                            setEditingId(id);
-                            setError('');
-                          }}
-                        >
-                          <td className="col-check">
-                            <input
-                              type="checkbox"
-                              aria-label={'Select ' + name}
-                              checked={checked}
-                              onChange={(e) => {
-                                const next = new Set(selectedIds);
-                                if (e.target.checked) next.add(id);
-                                else next.delete(id);
-                                setSelectedIds(next);
-                              }}
-                            />
-                          </td>
-                          <td>
-                            <div className="rpg-item-cell">
-                              {group === 'items' && (
-                                <span className="rpg-icon-thumb">
-                                  {iconUrl ? <img alt="" src={iconUrl} /> : <Swords size={14} />}
-                                </span>
-                              )}
-                              {group === 'rarities' && (
-                                <span
-                                  className="rpg-swatch"
-                                  style={{ background: def.color ?? '#9aa4b2' }}
-                                />
-                              )}
-                              <div className="rpg-item-meta">
-                                <strong>{name}</strong>
-                                <small>{id}</small>
-                              </div>
-                            </div>
-                          </td>
-                          {renderTableCells(group, id, def)}
-                          <td className="col-actions">
-                            <button
-                              type="button"
-                              aria-label={'Edit ' + name}
-                              onClick={() => {
-                                setEditingId(id);
-                                setError('');
-                              }}
-                            >
-                              Edit
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {!visibleRows.length && (
-                      <tr>
-                        <td colSpan={8} className="rpg-empty-cell">
-                          {query || chip !== 'all'
-                            ? 'No records match your search or filter.'
-                            : `No ${TAB_LABELS[group].toLowerCase()} yet. Click "+ New ${SINGULAR_LABELS[group]}" to create one.`}
-                        </td>
-                      </tr>
+            <CatalogTable
+              ariaLabel={TAB_LABELS[group]}
+              rows={view.rows}
+              page={view.page}
+              pageSize={PAGE_SIZE}
+              onPageChange={view.setPage}
+              selectedIds={view.selectedIds}
+              onSelectedChange={view.setSelectedIds}
+              sortDesc={view.sortDesc}
+              onToggleSort={view.toggleSort}
+              renderHeaders={() => renderTableHeaders(group)}
+              renderName={({ id, def, name }) => {
+                const iconUrl =
+                  group === 'items' ? resolveIconUrl(def.icon, zone.library.images) : undefined;
+                return (
+                  <div className="rpg-item-cell">
+                    {group === 'items' && (
+                      <span className="rpg-icon-thumb">
+                        {iconUrl ? <img alt="" src={iconUrl} /> : <Swords size={14} />}
+                      </span>
                     )}
-                  </tbody>
-                </table>
-              </div>
-              <div className="rpg-pages">
-                <span>
-                  {filteredRows.length ? pageStart + 1 : 0}–{pageStart + visibleRows.length} of{' '}
-                  {filteredRows.length}
-                </span>
-                <span className="rpg-hint-inline">Double-click a row to edit</span>
-                <button
-                  type="button"
-                  disabled={!currentPage}
-                  aria-label="Previous page"
-                  onClick={() => setTablePage(currentPage - 1)}
-                >
-                  <ChevronLeft size={15} />
-                </button>
-                <span>
-                  {currentPage + 1} / {lastPage + 1}
-                </span>
-                <button
-                  type="button"
-                  disabled={currentPage >= lastPage}
-                  aria-label="Next page"
-                  onClick={() => setTablePage(currentPage + 1)}
-                >
-                  <ChevronRight size={15} />
-                </button>
-              </div>
-            </div>
+                    {group === 'rarities' && (
+                      <span
+                        className="rpg-swatch"
+                        style={{ background: def.color ?? '#9aa4b2' }}
+                      />
+                    )}
+                    <div className="rpg-item-meta">
+                      <strong>{name}</strong>
+                      <small>{id}</small>
+                    </div>
+                  </div>
+                );
+              }}
+              renderCells={({ id, def }) => renderTableCells(group, id, def)}
+              columnCount={TABLE_COLUMN_COUNTS[group]}
+              emptyMessage={
+                view.query || chip !== 'all'
+                  ? 'No records match your search or filter.'
+                  : `No ${TAB_LABELS[group].toLowerCase()} yet. Click "+ New ${SINGULAR_LABELS[group]}" to create one.`
+              }
+              onEdit={({ id }) => {
+                setEditingId(id);
+                setError('');
+              }}
+            />
           </div>
         )}
 
         {/* ---------- TWO-ZONE RECORD DETAIL VIEW (Flat Sheet + Live Preview) ---------- */}
         {group && editingId && d && (
-          <div className="rpg-page-body" key={`${group}:${editingId}`}>
-            <div className="rpg-detail-header">
-              <button
-                type="button"
-                className="rpg-back-btn"
-                onClick={() => {
-                  setEditingId('');
-                  setNpcSubTab('profile');
-                  setError('');
-                }}
-              >
-                <ArrowLeft size={15} />
-                Back to {TAB_LABELS[group]}
-              </button>
-              <div className="rpg-detail-title">
-                <h2>{d.name ?? editingId}</h2>
-                <button
-                  type="button"
-                  className="rpg-id-chip"
-                  title="Rename ID (updates all references)"
-                  onClick={() => {
-                    setRenameValue(editingId);
-                    setError('');
-                    renameDialogRef.current?.showModal();
-                  }}
-                >
-                  <code>{editingId}</code>
-                  <Pencil size={12} />
-                </button>
-              </div>
-              <div className="rpg-detail-actions">
-                {editingIndex >= 0 && (
-                  <div className="rpg-pager-mini">
-                    <button
-                      type="button"
-                      disabled={editingIndex <= 0}
-                      title="Previous record"
-                      onClick={() => {
-                        setEditingId(filteredRows[editingIndex - 1].id);
-                        setNpcSubTab('profile');
-                      }}
-                    >
-                      <ChevronLeft size={15} />
-                    </button>
-                    <span>
-                      {editingIndex + 1} / {filteredRows.length}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={editingIndex >= filteredRows.length - 1}
-                      title="Next record"
-                      onClick={() => {
-                        setEditingId(filteredRows[editingIndex + 1].id);
-                        setNpcSubTab('profile');
-                      }}
-                    >
-                      <ChevronRight size={15} />
-                    </button>
-                  </div>
-                )}
-                <button type="button" onClick={() => duplicateRecords([editingId])}>
-                  <Copy size={14} /> Duplicate
-                </button>
-                <button type="button" className="danger" onClick={() => requestDelete([editingId])}>
-                  <Trash2 size={14} /> Delete
-                </button>
-              </div>
-            </div>
-
-            <div className="rpg-sheet-layout">
-              {/* LEFT (~68%): ONE calm flat property sheet */}
-              <div className="rpg-sheet">
-                {group === 'npcs' ? (
+          <RecordEditorShell
+            key={`${group}:${editingId}`}
+            backLabel={TAB_LABELS[group]}
+            title={d.name ?? editingId}
+            id={editingId}
+            onBack={() => {
+              setEditingId('');
+              setNpcSubTab('profile');
+              setError('');
+            }}
+            onRenameId={() => {
+              setRenameValue(editingId);
+              setError('');
+              renameDialogRef.current?.showModal();
+            }}
+            pager={
+              editingIndex >= 0
+                ? {
+                    index: editingIndex,
+                    total: view.rows.length,
+                    onPrev: () => {
+                      setEditingId(view.rows[editingIndex - 1].id);
+                      setNpcSubTab('profile');
+                    },
+                    onNext: () => {
+                      setEditingId(view.rows[editingIndex + 1].id);
+                      setNpcSubTab('profile');
+                    },
+                  }
+                : undefined
+            }
+            onDuplicate={() => duplicateRecords([editingId])}
+            onDelete={() => requestDelete([editingId])}
+            preview={
+              <RecordPreviewPane
+                group={group}
+                editingId={editingId}
+                def={d}
+                catalog={catalog}
+                zoneImages={zone.library.images}
+                sceneEntities={zone.entities}
+                onJump={jumpTo}
+              />
+            }
+          >
+            {group === 'npcs' ? (
                   <>
                     <div className="rpg-subtabs" role="tablist" aria-label="NPC archetype sections">
                       <button
@@ -2364,26 +2096,22 @@ export function RpgEditor({
                     )}
                   </div>
                 )}
-              </div>
-
-              {/* RIGHT (~32%, sticky): ONE live WYSIWYG preview pane (zero form inputs) */}
-              <RecordPreviewPane
-                group={group}
-                editingId={editingId}
-                def={d}
-                catalog={catalog}
-                zoneImages={zone.library.images}
-                sceneEntities={zone.entities}
-                onJump={jumpTo}
-              />
-            </div>
-          </div>
+          </RecordEditorShell>
         )}
       </div>
 
       {/* ---------- NEW RECORD DIALOG ---------- */}
-      <dialog className="cache-dialog rpg-modal" ref={newDialogRef}>
-        <h2>New {group ? SINGULAR_LABELS[group] : 'record'}</h2>
+      <CatalogDialog
+        dialogRef={newDialogRef}
+        title={`New ${group ? SINGULAR_LABELS[group] : 'record'}`}
+        error={error}
+        confirmLabel="Create"
+        onConfirm={submitNew}
+        onCancel={() => {
+          setError('');
+          newDialogRef.current?.close();
+        }}
+      >
         <div className="rpg-modal-body">
           <label>
             Display name
@@ -2446,61 +2174,39 @@ export function RpgEditor({
             </label>
           )}
         </div>
-        {error && <p role="alert">{error}</p>}
-        <div className="rpg-modal-footer">
-          <button type="button" className="confirm" onClick={submitNew}>
-            Create
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setError('');
-              newDialogRef.current?.close();
-            }}
-          >
-            Cancel
-          </button>
-        </div>
-      </dialog>
+      </CatalogDialog>
 
       {/* ---------- RENAME ID DIALOG ---------- */}
-      <dialog className="cache-dialog rpg-modal" ref={renameDialogRef}>
-        <h2>Rename ID</h2>
-        <p>All references across the catalog{group === 'npcs' ? ' and scene entities' : ''} will be updated atomically.</p>
-        <div className="rpg-modal-body">
-          <label>
-            New ID
-            <input
-              autoFocus
-              type="text"
-              value={renameValue}
-              onChange={(e) => setRenameValue(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') submitRename();
-              }}
-            />
-          </label>
-        </div>
-        {error && <p role="alert">{error}</p>}
-        <div className="rpg-modal-footer">
-          <button type="button" className="confirm" onClick={submitRename}>
-            Rename
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setError('');
-              renameDialogRef.current?.close();
-            }}
-          >
-            Cancel
-          </button>
-        </div>
-      </dialog>
+      <RenameIdDialog
+        dialogRef={renameDialogRef}
+        value={renameValue}
+        onChange={setRenameValue}
+        onSubmit={submitRename}
+        error={error}
+        description={
+          <>
+            All references across the catalog{group === 'npcs' ? ' and scene entities' : ''} will be
+            updated atomically.
+          </>
+        }
+        onCancel={() => {
+          setError('');
+          renameDialogRef.current?.close();
+        }}
+      />
 
       {/* ---------- BULK EDIT DIALOG ---------- */}
-      <dialog className="cache-dialog rpg-modal" ref={bulkDialogRef}>
-        <h2>Bulk edit {selectedIds.size} {group ? TAB_LABELS[group].toLowerCase() : 'records'}</h2>
+      <CatalogDialog
+        dialogRef={bulkDialogRef}
+        title={`Bulk edit ${view.selectedIds.size} ${group ? TAB_LABELS[group].toLowerCase() : 'records'}`}
+        error={error}
+        confirmLabel={`Apply to ${view.selectedIds.size}`}
+        onConfirm={submitBulkEdit}
+        onCancel={() => {
+          setError('');
+          bulkDialogRef.current?.close();
+        }}
+      >
         <p>Only fields you change will be applied to selected records.</p>
         <div className="rpg-modal-body">
           {group === 'items' && (
@@ -2647,80 +2353,39 @@ export function RpgEditor({
             </>
           )}
         </div>
-        {error && <p role="alert">{error}</p>}
-        <div className="rpg-modal-footer">
-          <button type="button" className="confirm" onClick={submitBulkEdit}>
-            Apply to {selectedIds.size}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setError('');
-              bulkDialogRef.current?.close();
-            }}
-          >
-            Cancel
-          </button>
-        </div>
-      </dialog>
+      </CatalogDialog>
 
       {/* ---------- REFERENCE-AWARE DELETE DIALOG ---------- */}
-      <dialog className="cache-dialog rpg-modal" ref={deleteDialogRef}>
-        <h2>Delete {deleteIds.length === 1 ? deleteIds[0] : `${deleteIds.length} records`}?</h2>
-        {deleteRefs.length > 0 ? (
-          <>
-            <p>The following references will be cleaned up:</p>
-            <ul className="rpg-ref-list">
-              {deleteRefs.slice(0, 12).map((r) => (
-                <li key={r}>{r}</li>
-              ))}
-              {deleteRefs.length > 12 && <li>…and {deleteRefs.length - 12} more</li>}
-            </ul>
-          </>
-        ) : (
-          <p>Nothing else in this zone references {deleteIds.length === 1 ? 'this record' : 'these records'}.</p>
-        )}
-        <div className="rpg-modal-footer">
-          <button type="button" className="danger" onClick={confirmDelete}>
-            {deleteRefs.length > 0 ? 'Delete & clean references' : 'Delete'}
-          </button>
-          <button type="button" onClick={() => deleteDialogRef.current?.close()}>
-            Cancel
-          </button>
-        </div>
-      </dialog>
+      <DeleteReferencesDialog
+        dialogRef={deleteDialogRef}
+        deleteIds={deleteIds}
+        references={deleteRefs}
+        onConfirm={confirmDelete}
+        onCancel={() => deleteDialogRef.current?.close()}
+      />
 
       {/* ---------- RAW YAML DIALOG ---------- */}
-      <dialog className="cache-dialog rpg-yaml-modal" ref={rawDialogRef}>
-        <h2>RPG catalog · YAML</h2>
+      <CatalogDialog
+        dialogRef={rawDialogRef}
+        className="cache-dialog rpg-yaml-modal"
+        title="RPG catalog · YAML"
+        error={error}
+        confirmLabel="Apply YAML"
+        onConfirm={() => {
+          if (commitYaml(rawText)) rawDialogRef.current?.close();
+        }}
+        onCancel={() => {
+          setError('');
+          rawDialogRef.current?.close();
+        }}
+      >
         <textarea
           aria-label="RPG YAML"
           spellCheck={false}
           value={rawText}
           onChange={(e) => setRawText(e.target.value)}
         />
-        {error && <p role="alert">{error}</p>}
-        <div className="rpg-modal-footer">
-          <button
-            type="button"
-            className="confirm"
-            onClick={() => {
-              if (commitYaml(rawText)) rawDialogRef.current?.close();
-            }}
-          >
-            Apply YAML
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setError('');
-              rawDialogRef.current?.close();
-            }}
-          >
-            Cancel
-          </button>
-        </div>
-      </dialog>
+      </CatalogDialog>
     </div>
   );
 }
