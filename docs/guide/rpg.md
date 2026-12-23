@@ -20,7 +20,7 @@ At the top of **F2 → RPG**, switch between **This Zone (Local)** and any attac
 | Source | When it applies | When it stops |
 | --- | --- | --- |
 | **Class** | Base bonuses & shared powers | Actor changes class |
-| **NPC archetype** | Stats, powers, loadout, tags & AI defaults | Entity's archetype changes |
+| **NPC archetype** | Stats, powers, loadout, tags & AI defaults (references independent AI behaviours/personalities; see [AI authoring](/guide/ai)) | Entity's archetype changes |
 | **Equipment** | Fixed stats, rolled effects & granted powers | That exact item leaves its slot |
 | **Earned reward** | Granted by a tome or server script | A script revokes that source |
 | **Timed effect** | Active for its duration in seconds | Duration expires (reapplying refreshes) |

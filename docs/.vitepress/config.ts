@@ -27,6 +27,7 @@ const guideSidebar = [
     text: 'Author Your Game',
     items: [
       { text: 'RPG catalogs & hotbar', link: '/guide/rpg' },
+      { text: 'AI authoring & runtime', link: '/guide/ai' },
       { text: 'NPCs, dialogue & narrative', link: '/guide/npcs' }
     ]
   }

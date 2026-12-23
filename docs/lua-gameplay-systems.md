@@ -116,14 +116,18 @@ Runs untrusted or player-authored Lua in a coroutine with a clean capability-onl
 
 ## 4. NPC & AI Subsystem (`src/engine/ai/`)
 
-Attach optional `tags`, `affordances`, and `ai` components to any entity (authored via Studio's **Gameplay & AI** Inspector section or programmatically via Lua):
+AI is an independent entity capability. Any entity can enable `ai` without an RPG archetype, and any entity can expose affordances without AI. See [AI authoring & runtime](guide/ai.md) for the complete creator guide.
 
+- **Authored definition domain (`Zone.ai` / `GameLibrary.ai`):** reusable channels, affordance profiles, personalities, behaviours, actions, considerations, situations, dialogue pools and fact providers are authored in Studio's **AI** workspace and shared through local/shared resource scopes. Engine-owned `engine:*` definitions are read-only. See `src/engine/ai/definitions.ts`, `src/engine/ai/content.ts` and `src/engine/ai/affordances.ts`.
+- **Agent resolution:** engine defaults → behaviour defaults → RPG archetype AI → entity `ai` → explicit runtime overrides. Absent properties inherit; explicit `null` clears inherited references. Trait rolls are stable per entity and persisted in `npc_state`; viewing a personality preview never rerolls persisted traits.
 - **Bounded `NpcMind`:** capped entity memories (40), episodic memories (24, salience-evicted), acquaintances (12), recent dialogue lines (24), emotion state (`stress`, `excitement`, `frustration`, `boredom`), persisted per-world in `npc_state`.
-- **6-axis `NpcTraits`:** `greed`, `curiosity`, `industrious`, `courage`, `patience`, `teamwork` (0–100, rolled with optional `traitBiases`).
-- **Staggered perception (0.5 s):** scans `SceneData.spatial.near` + connected players with heightfield line-of-sight (unless `conspicuous = true`), consumes `StimulusBus`, builds `FactBag` (`self.*`, `world.*`, `social.*`, `world.key.*`, and focused-player realm `relationships`/`lore_keys`/`world_events`).
-- **Situations & Dialogue:** register via `zone.ai` or `AI.RegisterSituation` / `AI.RegisterDialoguePool`. Situations support `minDuration` hysteresis and cooldowns; dialogue pools support `stimulus:*`, `stimulus:tag:*`, `situation:*`, `idle`, cooldowns, anti-repeat, and `{speaker}`/`{target}`/`{biome}`/`{surface}`/`{zone}` tokens. NPC speech broadcasts on built-in channel `ink:npc`.
-- **Utility AI & Lua hooks:** scores perceived entity affordances + tasks + episodic memories via top-4 temperature-scaled softmax, calling entity hooks `OnAiCandidates(ctx)`, `OnAiDecision(ctx)`, `OnSituationEntered(ctx)`, and `OnNpcSpeak(ctx)`.
-- **Heightfield locomotion:** uses Inkforge's `advance()` movement/collision and updates `entity.transform` + `scene.refresh(id)`, automatically replicating movement to connected multiplayer clients.
+- **6-axis `NpcTraits`:** `greed`, `curiosity`, `industrious`, `courage`, `patience`, `teamwork` (0–100, with authored `traitBiases` and variation).
+- **Perception and facts:** bounded perception scans `SceneData.spatial.near` plus connected players with heightfield line-of-sight (unless `conspicuous = true`), prioritises relevant affordance/AI targets, consumes `StimulusBus`, and builds `FactBag` (`self.*`, `target.*`, `world.*`, `social.*`, `world.key.*`, and focused-player realm `relationships`/`lore_keys`/`world_events`). Entity targets apply inexpensive action-specific eligibility prefilters before the per-action target cap.
+- **Authored considerations and candidate selection:** actions declare targets, eligibility gates, normalized typed considerations (linear/inverse/threshold/power/smoothstep curves; sum/product/min/max composite operators), base score and ordered execution steps. Package weights scale final scores, and a package weight of `0` excludes an action. Selection uses top candidates and softmax temperature with deterministic tie handling.
+- **Execution runner:** action steps execute sequentially through existing engine capabilities (`navigate`, `face`, `animate`, `interact`, `wait`, `lua`). Navigation uses `NavDirector` and preserves AI/Lua ownership and `useBuiltInLocomotion`. Interruption policies support cancellation conditions, replacement thresholds and bounded reevaluation. Every execution and step has identity-checked completion/cancellation cleanup.
+- **Lua extension contracts:** pure read-only fact providers (`ai.factProviders`, no World/Net/Clock/require/host bridge, bounded instructions/time and return primitives) and authorized Lua action callbacks (`ctx:Done/Fail/Defer/OnCancel`) extend authored actions without engine changes. Legacy entity hooks remain available for compatibility but are not the primary behaviour model.
+- **Situations and dialogue:** definitions live in `ai.situations` / `ai.dialoguePools`; situations support `minDuration` hysteresis and cooldowns; dialogue pools support `stimulus:*`, `stimulus:tag:*`, `situation:*`, `idle`, cooldowns, anti-repeat and `{speaker}`/`{target}`/`{biome}`/`{surface}`/`{zone}` tokens. NPC speech broadcasts on built-in channel `ink:npc`.
+- **Diagnostics:** local Studio Playtest and hosted observer diagnostics share the same bounded snapshot contract and panel. Hosted capture is opt-in per selected agent, requires `developer.ai.inspect` (explicit deny wins) plus `server.channels`, and is blocked for ordinary accounts. The reserved `ink:ai_diag` channel cannot be configured or registered by authored Lua.
 
 ---
 
@@ -165,7 +169,7 @@ See practical runnable examples in [Server/example/gameplay/](../Server/example/
 - Two-stage `init` → `main` lifecycle with explicit world-ready / unloading teardown.
 - Authority-first single-codebase design (`ServerOnly`/`ClientOnly` + `core.Session`).
 - Hard-isolated capability sandbox (`Sandbox`) inspired by LunarRay's `ProgrammableBlock`.
-- Bounded Utility AI (`NpcTraits`, `NpcMind`, `NpcEmotion`, `StimulusBus`, `FactBag`, `SituationEvaluator`, `UtilityScorer`, `DialogueDirector`) adapted to Inkforge's heightfield and `Sectors` spatial grid.
+- Bounded authored AI runtime (`NpcTraits`, `NpcMind`, `StimulusBus`, `FactBag`, `SituationEvaluator`, authored consideration evaluator, ordered action runner and `DialogueDirector`) adapted to Inkforge's heightfield and `Sectors` spatial grid.
 - General-purpose narrative/storylet primitives (`lib.WorldEventManager`, `core.ActorMeta`, `core.WorldEvents`, `core.NpcBridge`, `lib.Predicates`, `lib.EventManager`).
 - Generic `PlayerData` (extended to **explicit dual-scope `'realm'` vs `'world'`**), `GameKeys`, `Conditions`, and opt-in `core.*` gameplay modules.
 
@@ -177,6 +181,6 @@ See practical runnable examples in [Server/example/gameplay/](../Server/example/
 
 **Genuine remaining limitations:**
 - Client-side NPC speech bubbles / HUD rendering for `ink:npc` channel are left for game UI scripts (the server broadcasts `{ speakerEntityId, speakerName, poolId, lineKey, tone, text }` on `ink:npc`).
-- Studio Inspector edits `tags`, `affordances`, and `ai` per entity, while AI situation/dialogue catalogs are currently authored via `zone.ai` or Lua `AI.RegisterSituation`/`AI.RegisterDialoguePool` (no dedicated visual dialogue-tree editor yet).
+- Studio's AI workspace authors behaviours, actions, considerations, affordance channels/profiles, personalities, situations and fact providers; the RPG Dialogue workspace remains the visual conversation/storylet editor. Entity tags, affordances and AI configuration are edited in the Scene Inspector with generic prefab override state.
 - Cross-actor `PlayerData.Transfer` operates within a single scope on the server hosting both actors; cross-server player-to-player escrow/mail requires an explicit Gateway transaction.
 - `WorldEvents`/`Stats`/`Vitals`/`Inventory` client sync channels send full section snapshots per update (sufficient for RPG-scale player state, not yet delta-compressed).

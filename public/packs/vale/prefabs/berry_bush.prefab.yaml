@@ -1,0 +1,22 @@
+name: Wild Berry Bush
+nodes:
+  - id: vale_berry_bush_root
+    name: Wild Berry Bush
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 0.8
+    mesh: flowers
+    collider: 0.4
+    affordanceProfile: vale_berry_patch
+    tags:
+      - forage
+      - berry
+      - vale
+    scripts: []
+    wires: []

@@ -1,6 +1,6 @@
 # NPCs, dialogue & narrative
 
-Inkforge provides reusable **NPC archetypes**, a **utility-based AI mind**, interactive **conversations** and a flexible **storylet/narrative event engine** — all without forcing a rigid quest template.
+Inkforge provides reusable **NPC archetypes**, an authored **AI runtime** (see [AI authoring & runtime](/guide/ai)), interactive **conversations** and a flexible **storylet/narrative event engine** — all without forcing a rigid quest template.
 
 ## Reusable NPC archetypes
 
@@ -21,32 +21,23 @@ Character.Join("npc:" .. entity.id, "vale_guard")
 
 NPC profiles and inventories live in **world** `PlayerData`, so they stay with the zone and never mix with player realm saves.
 
-## Personality, perception & hooks
+## Personality, perception & AI runtime
 
-AI-enabled NPCs maintain a bounded mind persisted per world:
+AI is an independent entity capability: an AI-enabled entity does not need an RPG archetype, and ordinary world entities expose affordances without needing AI. Reusable behaviours, actions, considerations, personalities, situations, custom affordance channels/profiles and pure Lua fact providers are authored in Studio's **AI** workspace and shared through the normal local/shared library scopes.
 
-- **Emotions** (`stress`, `excitement`, `frustration`, `boredom`) that shift from stimuli and outcomes.
-- **Perception** scanning nearby entities and players with line-of-sight checks every 0.5 s.
-- **Situations & barks** driven by `AI.RegisterSituation` and `AI.RegisterDialoguePool` with cooldowns, anti-repeat and `{speaker}`/`{target}`/`{zone}` tokens.
-- **Utility scoring** picking between entity affordances, tasks, episodic memories and custom Lua candidate actions.
+AI-enabled agents maintain a bounded mind persisted per world:
 
-Extend an NPC's decision-making directly inside its attached behaviour:
+- **Emotions** (`stress`, `excitement`, `frustration`, `boredom`) shift from stimuli, situations and action outcomes.
+- **Bounded perception** scans nearby entities and players, respects line-of-sight and keeps relevant targets ahead of unrelated decorative clutter; candidate generation also applies inexpensive action-specific eligibility prefilters.
+- **Situations** are authored with entry/exit conditions, priority, minimum duration, cooldown and enter/tick appraisal; behaviour packages select which situations belong to an agent.
+- **Behaviours and actions** compose reusable action references with package weights, operational defaults and ordered execution steps (`navigate`, `face`, `animate`, `interact`, `wait`, `lua`). Scoring combines typed considerations and composite operators without replacement behaviour trees.
+- **Lua extension** uses pure read-only fact providers (`ai.factProviders`) and execution callbacks for explicit gameplay-specific steps; see the complete contracts and sample content in [AI authoring & runtime](/guide/ai).
 
-```lua
-function Guard:OnAiCandidates(ctx)
-  return {
-    { id = "warn", score = 0.8, label = "Challenge stranger" }
-  }
-end
+The bundled Amberwind Vale shared library includes a complete sample forager setup: `warmth` and `nourishment` channels, `vale_campfire` / `vale_berry_patch` profiles, composite considerations including `ForageDrive`, Lua-backed `ForageBerries` / `CallOfVale` actions and ordinary AI-enabled **Vale Forager** / **Vale Herbalist** entities.
 
-function Guard:OnAiDecision(ctx)
-  if ctx.choice and ctx.choice.id == "warn" then
-    self.entity:FacePoint(ctx.target.x, ctx.target.z)
-  end
-end
-```
+Use the RPG archetype **AI & Personality** tab to provide default behaviour/personality references and AI settings for placed NPCs, then override them per entity in **Scene → Gameplay & AI**. Prefab instances preserve explicit overrides separately from runtime AI state.
 
-When vitals change, `Vitals.Damage` and `Vitals.Heal` keep AI health ratios in sync and emit `actor_damaged`, `combat_threat` and `actor_killed` stimuli automatically.
+When vitals change, `Vitals.Damage` and `Vitals.Heal` keep AI health ratios in sync and emit `actor_damaged`, `combat_threat` and `actor_killed` stimuli automatically. Local Studio Playtest and hosted multiplayer diagnostics are available from the shared **AI Diagnostics** panel; see [Hosted AI diagnostics](/guide/ai#diagnostics-local-and-hosted).
 
 ## Conversations & dialogue
 
