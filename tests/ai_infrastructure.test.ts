@@ -381,6 +381,10 @@ test('remote AI field delta requires server script permissions and preserves the
 
 test('remote entity and prefab mutations enforce AI permissions without blocking passive affordance edits', async () => {
   const zone = makeTestZone();
+  zone.ai = {
+    channels: { warmth: { name: 'Warmth' } },
+    behaviours: { smith: { actions: [] } },
+  };
   const baseAi = { enabled: true, behaviour: 'smith', moveSpeed: 3 };
   zone.entities[0].ai = { ...baseAi };
   zone.entities[0].affordances = { warmth: 0.4 };
@@ -433,6 +437,16 @@ test('remote entity and prefab mutations enforce AI permissions without blocking
   ).rejects.toThrow(/Requires script/);
   await expect(
     applyPrefab({ ...prefabNode, ai: undefined }),
+  ).rejects.toThrow(/Requires script/);
+
+  zone.prefabs.trap.nodes.push({ ...entity('Second'), id: 'trap_second', ai: { ...baseAi } });
+  await expect(
+    applyAuthorDelta(
+      zone,
+      new SceneData(zone.entities),
+      { kind: 'prefabs', upsert: { trap: { name: 'Trap', nodes: [prefabNode] } } },
+      { permissions: noScripts, account: 'editor' },
+    ),
   ).rejects.toThrow(/Requires script/);
 });
 

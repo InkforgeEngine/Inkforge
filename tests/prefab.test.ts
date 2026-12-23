@@ -593,6 +593,7 @@ test('shared source undo/redo persists in order and converges on the active libr
 
 test('authoritative overrides reject unsafe paths and allow passive affordance values without scripts', async () => {
   const zone = makeZoneBlank();
+  zone.ai = { channels: { warmth: { name: 'Warmth' }, light: { name: 'Light' } } };
   const { root, prefab } = campPrefab();
   zone.prefabs = { camp: prefab };
   const placed = instantiate(prefab, { x: 2, z: 2 }, 'camp');
@@ -681,6 +682,7 @@ test('shared-library prefab source resolves by effective scope, persists changes
 
 test('authoritative server validates and propagates prefab overrides with permission boundaries', async () => {
   const zone = makeZoneBlank();
+  zone.ai = { channels: { warmth: { name: 'Warmth' }, light: { name: 'Light' } } };
   const { root, child, prefab } = campPrefab();
   zone.prefabs = { camp: prefab };
   const a = instantiate(prefab, { x: 2, z: 2 }, 'camp');

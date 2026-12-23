@@ -4,6 +4,11 @@ import { SharedLibraryModal } from './SharedLibraryModal';
 import { effectiveZone } from '../engine/gameplay/library';
 import { useEffect, useRef, useState } from 'react';
 import {
+  AiEditor,
+  type AiWorkspaceTarget,
+} from './AiEditor';
+import {
+  Bot,
   Boxes,
   Box,
   Swords,
@@ -52,6 +57,7 @@ const tools: Record<Shelf, typeof Layers3> = {
   RPG: Swords,
   Zone: Globe2,
   Dimensions: Box,
+  AI: Bot,
 };
 
 const clampVal = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
@@ -66,6 +72,8 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
   const [activeScript, setActiveScript] = useState<string>('');
   const [activeMaterialId, setActiveMaterialId] = useState<string | undefined>();
   const [rpgTarget, setRpgTarget] = useState<{ page: string; id: string } | undefined>();
+  const [aiTarget, setAiTarget] = useState<AiWorkspaceTarget | undefined>();
+  const aiReturnSelection = useRef('');
   const [leftW, setLeftW] = useState(240);
   const [rightW, setRightW] = useState(256);
   const [dockH, setDockH] = useState(185);
@@ -92,7 +100,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
   // Sync `` ` `` console toggle in Editor mode with the docked Console tab.
   useEffect(() => {
     if (s.consoleOpen) {
-      if (pane === 'Lua' || pane === 'RPG' || pane === 'Materials') {
+      if (pane === 'Lua' || pane === 'RPG' || pane === 'Materials' || pane === 'AI') {
         s.shelf = 'Scene';
         s.notify();
       }
@@ -246,8 +254,32 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
     s.notify();
   };
 
+  const openAiRecord = (kind: 'channel' | 'profile', id: string) => {
+    aiReturnSelection.current = s.selected;
+    setAiTarget({ section: kind === 'profile' ? 'profiles' : 'channels', id });
+    s.finish();
+    s.placement = undefined;
+    s.shelf = 'AI';
+    s.notify();
+  };
+
+  const openSceneEntityFromAi = (id: string) => {
+    if (!s.scene.nodes.has(id)) return;
+    s.select(id);
+    view.focus();
+  };
+
+  const returnToSceneFromAi = () => {
+    const id = aiReturnSelection.current || s.selected;
+    if (id && s.scene.nodes.has(id)) s.select(id);
+    else {
+      s.shelf = 'Scene';
+      s.notify();
+    }
+  };
+
   const showInspector = pane === 'Scene' || pane === 'Lua';
-  const showDock = pane !== 'Lua' && pane !== 'RPG' && pane !== 'Materials';
+  const showDock = pane !== 'Lua' && pane !== 'RPG' && pane !== 'Materials' && pane !== 'AI';
   const hint = s.placement
     ? 'Click viewport to place   ·   R rotate   ·   Esc finish'
     : pane === 'Terrain'
@@ -258,7 +290,9 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
           ? 'RPG definitions   ·   Ctrl+S save   ·   Playtest to try the starting loadout'
           : pane === 'Lua'
             ? 'Ctrl+S apply & save   ·   Drag scripts onto entities or folders'
-            : 'Click select   ·   Double-click or F focus   ·   Drag assets into viewport';
+            : pane === 'AI'
+              ? 'Reusable affordance channels and profiles   ·   Ctrl+S save'
+              : 'Click select   ·   Double-click or F focus   ·   Drag assets into viewport';
 
   return (
     <div
@@ -373,7 +407,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
 
       <nav aria-label="Workspace">
         {(Object.keys(tools) as Shelf[]).map((k) => {
-          if (ra?.space?.pocket && ['Zone', 'RPG', 'Lua'].includes(k)) return null;
+          if (ra?.space?.pocket && ['Zone', 'RPG', 'Lua', 'AI'].includes(k)) return null;
           const Icon = tools[k];
           const hasDrafts = k === 'Lua' && s.drafts.size > 0;
           const isSelected =
@@ -391,6 +425,10 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
                     (!!ra &&
                       (!ra.permissions.edit || !ra.permissions['scripts.server'] || !!ra.space)))) ||
                 (k === 'Lua' && !s.access.can('editor.scripts')) ||
+                (k === 'AI' &&
+                  (!s.access.can('editor.scripts') ||
+                    (!!ra &&
+                      (!ra.permissions.edit || !ra.permissions['scripts.server'] || !!ra.space)))) ||
                 (k === 'Zone' && !!ra?.space) ||
                 (k === 'Terrain' &&
                   (z.terrain.grid.empty ||
@@ -412,6 +450,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
                 }
                 s.finish();
                 s.placement = undefined;
+                if (k === 'AI') setAiTarget(undefined);
                 s.shelf = k;
                 s.notify();
               }}
@@ -450,6 +489,17 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
             activeScript={activeScript}
             onSelectScript={setActiveScript}
             onOpenSharedLibs={() => setSharedOpen(true)}
+          />
+        </section>
+      ) : pane === 'AI' ? (
+        <section className="lua-ide-shell" aria-label="AI workspace">
+          <AiEditor
+            key={z.id}
+            s={s}
+            initialTarget={aiTarget}
+            onConsumeTarget={() => setAiTarget(undefined)}
+            onBackToScene={returnToSceneFromAi}
+            onOpenSceneEntity={openSceneEntityFromAi}
           />
         </section>
       ) : (
@@ -534,6 +584,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
             focus={view.focus}
             onOpenScript={openScriptInIDE}
             onOpenRpgNpc={(archId) => openRpgRecord('npcs', archId)}
+            onOpenAi={openAiRecord}
           />
         </aside>
       )}

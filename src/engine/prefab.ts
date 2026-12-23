@@ -200,14 +200,19 @@ function collectDiff(
   out: PrefabOverride[],
 ) {
   if (sameValue(before, after)) return;
-  if (isPlainObject(before) && isPlainObject(after)) {
+  if (isPlainObject(after) && (isPlainObject(before) || before === undefined)) {
+    const beforeObject = isPlainObject(before) ? before : {};
     const keys = new Set([
-      ...Object.keys(before).filter((k) => before[k] !== undefined),
+      ...Object.keys(beforeObject).filter((k) => beforeObject[k] !== undefined),
       ...Object.keys(after).filter((k) => after[k] !== undefined),
     ]);
+    if (keys.size === 0) {
+      out.push({ path: [...path], value: cloneValue(after) });
+      return;
+    }
     for (const key of keys) {
       if (BAD_KEYS.has(key)) continue;
-      collectDiff(before[key], after[key], [...path, key], out);
+      collectDiff(beforeObject[key], after[key], [...path, key], out);
     }
     return;
   }

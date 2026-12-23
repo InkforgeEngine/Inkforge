@@ -1,5 +1,11 @@
 import { validatePocket } from './pocket';
-import { parseAiDefinitions, validateAiEntityFields } from '../../../src/engine/ai/definitions';
+import {
+  mergeAiDefinitions,
+  parseAiDefinitions,
+  validateAiEntityFields,
+  validateAiReferences,
+} from '../../../src/engine/ai/definitions';
+import { librariesFor } from '../../../src/engine/gameplay/library';
 import { parseCatalog, validateBindings } from '../../../src/engine/gameplay/catalog';
 import type { Settings } from '../../../src/engine/generator';
 import { surfaceRole, type Library } from '../../../src/engine/materials';
@@ -397,6 +403,38 @@ function enforceSpaceLimits(zone: Zone, scene: SceneData, space: WorldSpaceConfi
   check(scripts <= limits.scripts, `Space script quota exceeded (${limits.scripts})`);
 }
 
+function validateAuthoringAiReferences(zone: Zone, patch: Partial<Zone> = {}) {
+  const attached = librariesFor(zone);
+  // Cross-library references are resolved when the effective content scope is assembled.
+  if (zone.libraryRefs?.length && !attached?.length) return;
+  const localAi = 'ai' in patch ? patch.ai : zone.ai;
+  let defs = localAi === undefined ? undefined : parseAiDefinitions(localAi, 'zone.ai');
+  for (const lib of attached ?? []) defs = mergeAiDefinitions(defs, lib.ai);
+  const entities = patch.entities ?? zone.entities;
+  const prefabs = patch.prefabs ?? zone.prefabs;
+  validateAiReferences(defs, {
+    entities: entities.map((entity) => ({
+      label: entity.id || entity.name,
+      ai: entity.ai,
+      affordances: entity.affordances,
+      affordanceProfile: entity.affordanceProfile,
+    })),
+    prefabs: Object.fromEntries(
+      Object.entries(prefabs).map(([id, prefab]) => [
+        id,
+        {
+          nodes: prefab.nodes.map((node) => ({
+            label: node.id || node.name,
+            ai: node.ai,
+            affordances: node.affordances,
+            affordanceProfile: node.affordanceProfile,
+          })),
+        },
+      ]),
+    ),
+  });
+}
+
 function validateLandmarks(zone: Zone, scene: SceneData, prevEntities: Entity[]) {
   const spawns = new Set<string>();
   const transfers = new Set<string>();
@@ -527,6 +565,7 @@ export async function applyAuthorDelta(
 
       const synced = { entities: next, spawns: zone.spawns, transitions: zone.transitions };
       syncLandmarks(synced, nextScene, prevEntities);
+      validateAuthoringAiReferences(zone, { entities: next });
       return {
         zone: { ...zone, entities: next, spawns: synced.spawns, transitions: synced.transitions },
         scene: nextScene,
@@ -593,6 +632,7 @@ export async function applyAuthorDelta(
         );
         const nextAi = delta.value as Zone['ai'];
         if (nextAi !== undefined) parseAiDefinitions(nextAi, 'ai');
+        validateAuthoringAiReferences(zone, { ai: nextAi });
         return { zone: { ...zone, ai: nextAi === undefined ? undefined : structuredClone(nextAi) }, scene };
       }
       if (delta.field === 'name') {
@@ -624,13 +664,17 @@ export async function applyAuthorDelta(
     case 'prefabs': {
       check(perms.edit, 'Missing world edit permission');
       const next = { ...zone.prefabs };
-      for (const k of delta.remove ?? []) delete next[k];
       let aiChanged = false;
+      for (const k of delta.remove ?? []) delete next[k];
       for (const [k, p] of Object.entries(delta.upsert ?? {})) {
         check(p && typeof p.name === 'string' && Array.isArray(p.nodes) && p.nodes.length > 0);
         validatePrefab(p);
         const previousNodes = new Map((zone.prefabs[k]?.nodes ?? []).map((node) => [node.id, node]));
+        const nextIds = new Set(p.nodes.map((node) => node.id));
         if (
+          [...previousNodes.values()].some(
+            (node) => node.ai !== undefined && !nextIds.has(node.id),
+          ) ||
           p.nodes.some((node) =>
             aiConfigurationChanged(previousNodes.get(node.id)?.ai, node.ai),
           )
@@ -659,6 +703,7 @@ export async function applyAuthorDelta(
         validateAiEntityFields(e, `entities.${index}`);
         validatePrefabOverrides(e, `entities.${e.id}`);
       });
+      validateAuthoringAiReferences(zone, { prefabs: working.prefabs, entities: working.entities });
       return { zone: working, scene: nextScene };
     }
 

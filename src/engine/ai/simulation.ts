@@ -24,6 +24,7 @@ import type {
   Vec3,
 } from './types';
 import { evaluateUtility } from './utilityScorer';
+import { resolveEntityAffordances } from './affordances';
 
 const PERCEPTION_INTERVAL_SEC = 0.5;
 const DEFAULT_SPEC: Required<
@@ -536,7 +537,7 @@ export class AiSimulationManager {
 
       agent.mind.noteEntity(other.id, other.prefab, otherPos, true, this.simTime);
       const tags = (other.tags ?? []).map((t) => t.toLowerCase());
-      const danger = other.affordances?.danger ?? 0;
+      const danger = resolveEntityAffordances(this.host.getZone(), other).values.danger ?? 0;
       if (other.ai?.enabled || tags.includes('npc') || tags.includes('player')) {
         agent.mind.noteAcquaintance(other.id, other.name, this.simTime);
         if (tags.includes('hostile') || danger >= 0.5) nearbyThreats++;
@@ -846,7 +847,12 @@ export class AiSimulationManager {
           resolveEntity: (id) => {
             const e = scene.nodes.get(id);
             if (!e || !scene.enabled.has(id)) return undefined;
-            return { id, name: e.name, position: scene.position(id), affordances: e.affordances };
+            return {
+              id,
+              name: e.name,
+              position: scene.position(id),
+              affordances: resolveEntityAffordances(this.host.getZone(), e).values,
+            };
           },
           extraCandidates: extra,
         });

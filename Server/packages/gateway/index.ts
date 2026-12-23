@@ -8,7 +8,8 @@ import { can, type Access } from '@inkforge/shared/permissions';
 import type { AccessEdit, AccessRequest } from '@inkforge/shared/permissions';
 import type { MaintenanceRequest } from '@inkforge/shared/authoring';
 import { discoverAssetDirectory } from '../../../src/resources/directory';
-import { parseLibrary } from '../../../src/engine/gameplay/library';
+import { parseLibrary, type GameLibrary } from '../../../src/engine/gameplay/library';
+import { validateLibraryChange } from '../../../src/engine/ai/content';
 import { decode } from '../../../src/engine/world';
 import {
   expandLocations,
@@ -411,6 +412,50 @@ const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
     const libMatch = path.match(/^\/libraries\/([^/]+)$/);
     if (!stopping && libMatch) {
       const libraryId = decodeURIComponent(libMatch[1]);
+      const loadLibraryAsset = async (id: string): Promise<GameLibrary | undefined> => {
+        const cols = await discoverAssetDirectory(env.assetsDir, { allowServer: true });
+        for (const col of cols) {
+          const entry = col.catalog.resources.find((r) => r.kind === 'library' && r.id === id);
+          if (!entry) continue;
+          const parsed = parseLibrary(await (await col.read(entry)).text());
+          return parsed.id ? parsed : { ...parsed, id };
+        }
+        return undefined;
+      };
+      const validateDependentZones = async (
+        candidate: GameLibrary,
+      ): Promise<{ id: string; state: string }[]> => {
+        const affected: { id: string; state: string }[] = [];
+        for (const z of realm.configuredZones()) {
+          const full = resolve(env.worldsDir, z.file);
+          if (!existsSync(full)) continue;
+          let zone;
+          try {
+            zone = await decode(new Blob([await Bun.file(full).arrayBuffer()]));
+          } catch {
+            continue;
+          }
+          const refs = zone.libraryRefs ?? [];
+          if (!refs.includes(libraryId)) continue;
+          const libraries: GameLibrary[] = [];
+          for (const ref of refs) {
+            if (ref === libraryId) {
+              libraries.push(candidate);
+              continue;
+            }
+            const library = await loadLibraryAsset(ref);
+            if (!library) {
+              throw Error(
+                `Unable to validate dependent Zone "${z.id}": referenced library "${ref}" unavailable`,
+              );
+            }
+            libraries.push(library);
+          }
+          validateLibraryChange(candidate, [{ id: z.id, zone, libraries }]);
+          affected.push({ id: z.id, state: z.state });
+        }
+        return affected;
+      };
       if (req.method === 'GET') {
         try {
           const reader = realm.requireLibraryAccess(bearer(req) ?? '', false);
@@ -441,7 +486,8 @@ const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
             return reply({ error: 'Missing library raw content' }, 400);
           }
           const parsed = parseLibrary(body.raw);
-          const affectedZones = await findAffectedZones(libraryId);
+          const candidate: GameLibrary = { ...parsed, version: 1, id: libraryId };
+          const affectedZones = await validateDependentZones(candidate);
           let target = await locateLibraryFile(libraryId);
           if (!target) {
             if (!/^[a-z][a-z0-9.-]*:[A-Za-z0-9_./-]{1,96}$/.test(libraryId) || libraryId.includes('..')) {
@@ -466,7 +512,7 @@ const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
             writeFileSync(join(dir, 'pack.yaml'), packYaml, 'utf8');
             target = { filePath: join(dir, 'library.json'), id: libraryId };
           }
-          writeFileSync(target.filePath, JSON.stringify(parsed, null, 2), 'utf8');
+          writeFileSync(target.filePath, JSON.stringify(candidate, null, 2), 'utf8');
           const onlineAffected = affectedZones.filter((z) => z.state === 'online').map((z) => z.id);
           return reply({
             ok: true,

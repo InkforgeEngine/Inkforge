@@ -54,6 +54,7 @@ import {
 import { CatalogScopeBar } from './catalog/CatalogScopeBar';
 import { CatalogDialog, DeleteReferencesDialog, RenameIdDialog } from './catalog/CatalogDialogs';
 import { RecordEditorShell } from './catalog/RecordEditorShell';
+import './catalog.css';
 import './rpg.css';
 
 const PAGE_SIZE = 15;
@@ -1046,7 +1047,7 @@ export function RpgEditor({
   }));
 
   return (
-    <div className="rpg-editor">
+    <div className="rpg-editor catalog-editor">
       <datalist id="rpg-known-stats">
         {knownStats.map((st) => (
           <option key={st} value={st} />

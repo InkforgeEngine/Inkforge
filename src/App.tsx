@@ -168,9 +168,8 @@ export default function App() {
               requestTimeoutMs: settingsManager.current.online.requestTimeoutMs,
               downloadTimeoutMs: settingsManager.current.online.downloadTimeoutMs,
             }),
-            persistSharedLibrary: (session, id, library) => {
-              void saveSharedLibrary(session, id, library).catch((err) => session.error(err));
-            },
+            persistSharedLibrary: (session, id, library) =>
+              saveSharedLibrary(session, id, library),
           },
         );
         view = new EngineViewport(canvas.current!, s, presentation(), initialSettings);
