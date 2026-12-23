@@ -51,6 +51,7 @@ import {
   detachPrefabSource,
   duplicatePrefabSource as clonePrefabSource,
   entityPatch,
+  formatPrefabDiagnostics,
   mappedParentFor,
   prefabSourceFor,
   recordEntityOverrides,
@@ -607,6 +608,23 @@ export class Session extends EventTarget {
   private restoreLocal?: () => void;
   remoteAuthor?: RemoteAuthorSession;
   private applyingRemote = false;
+  private sharedPersistQueue: Promise<void> = Promise.resolve();
+  private queueSharedPersist(id: string, library: GameLibrary) {
+    const persist = this.options.persistSharedLibrary;
+    if (!persist) return;
+    const snapshot = structuredClone(library);
+    this.sharedPersistQueue = this.sharedPersistQueue.then(async () => {
+      try {
+        await persist(this, id, snapshot);
+      } catch (err) {
+        this.error(err);
+      }
+    });
+  }
+  /** Wait for queued shared-library writes, including source-edit undo/redo writes. */
+  async flushSharedPersistence() {
+    await this.sharedPersistQueue;
+  }
   emitRemoteDelta(delta: AuthorDelta) {
     if (this.remoteAuthor && !this.applyingRemote) this.remoteAuthor.sendDelta(delta);
   }
@@ -843,9 +861,11 @@ export class Session extends EventTarget {
     this.finish();
     if (!this.applyDrafts()) return;
     if (this.remoteAuthor) {
+      await this.flushSharedPersistence();
       this.remoteAuthor.save();
       return;
     }
+    await this.flushSharedPersistence();
     const h = this.history,
       rev = h.revision;
     await this.store.save(this.zone);
@@ -1098,6 +1118,7 @@ export class Session extends EventTarget {
       this.zone.prefabs = nextPrefabs;
       this.zone.entities = detached.entities;
       this.scene = new SceneData(this.zone.entities);
+      if (detached.diagnostics.length) this.toast(formatPrefabDiagnostics(detached.diagnostics));
       if (this.remoteAuthor && !this.applyingRemote)
         this.emitRemoteDelta({ kind: 'prefabs', remove: [prefabId] });
     };
@@ -1209,15 +1230,9 @@ export class Session extends EventTarget {
     const prevLibs = librariesFor(ctx.originalZone);
     const prevLibsCopy = prevLibs ? prevLibs.slice() : undefined;
     const persist = (lib: GameLibrary) => {
-      if (!ctx.libraryId && !lib.id) return;
-      const id = ctx.libraryId ?? lib.id!;
-      try {
-        const pending = this.options.persistSharedLibrary?.(this, id, lib);
-        if (pending && typeof (pending as Promise<void>).catch === 'function')
-          void (pending as Promise<void>).catch((err) => this.error(err));
-      } catch (err) {
-        this.error(err);
-      }
+      const id = ctx.libraryId ?? lib.id;
+      if (!id) return;
+      this.queueSharedPersist(id, lib);
     };
     const emit = (prefab: Prefab) => {
       // Shared sources are saved through the library resource/revision endpoint. Sending a
@@ -1250,6 +1265,7 @@ export class Session extends EventTarget {
       const synced = syncPrefabInstances(z, ctx.prefabId, nextPrefab);
       z.entities = synced.entities;
       if (this.zone === z) this.scene = new SceneData(z.entities);
+      if (synced.diagnostics.length) this.toast(formatPrefabDiagnostics(synced.diagnostics));
       emit(nextPrefab);
     };
     const revert = () => {

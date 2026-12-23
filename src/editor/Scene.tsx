@@ -1070,17 +1070,20 @@ export function Inspector({
           />
         </label>
       </div>
-      <div className="axes">
-        {(['x', 'y', 'z'] as const).map((k) => (
-          <Num key={k} label={k.toUpperCase()} value={t[k]} set={(v) => update(k, v)} />
-        ))}
+      <div className={hasOverride(e, ['transform']) ? 'prefab-override-field' : ''}>
+        <div className="axes">
+          {(['x', 'y', 'z'] as const).map((k) => (
+            <Num key={k} label={k.toUpperCase()} value={t[k]} set={(v) => update(k, v)} />
+          ))}
+        </div>
+        <div className="axes">
+          {(['pitch', 'yaw', 'roll'] as const).map((k) => (
+            <Num key={k} label={k} value={t[k]} set={(v) => update(k, v)} />
+          ))}
+        </div>
+        <Num label="Scale" value={t.scale} min={0.001} set={(v) => update('scale', v)} />
+        <OverrideReset s={s} e={e} path={['transform']} label="transform" />
       </div>
-      <div className="axes">
-        {(['pitch', 'yaw', 'roll'] as const).map((k) => (
-          <Num key={k} label={k} value={t[k]} set={(v) => update(k, v)} />
-        ))}
-      </div>
-      <Num label="Scale" value={t.scale} min={0.001} set={(v) => update('scale', v)} />
       <button className="wide" onClick={snapToGround}>
         Snap to ground
       </button>
@@ -1144,16 +1147,22 @@ export function Inspector({
           Walkable box
         </button>
       )}
-      <ResourcePicker
-        compact
-        label="Mesh"
-        value={e.mesh}
-        placeholder="None"
-        items={assetPickerItems(s.zone.assets)}
-        onChange={(mesh) => tryEdit(() => s.edit({ mesh }))}
-      />
+      <div className={hasOverride(e, ['mesh']) ? 'prefab-override-field' : ''}>
+        <ResourcePicker
+          compact
+          label="Mesh"
+          value={e.mesh}
+          placeholder="None"
+          items={assetPickerItems(s.zone.assets)}
+          onChange={(mesh) => tryEdit(() => s.edit({ mesh }))}
+        />
+        <OverrideReset s={s} e={e} path={['mesh']} label="mesh" />
+      </div>
       {e.mesh && s.zone.assets[e.mesh]?.kind === 'yam' && (
-        <Field label="Clip" value={e.clip ?? ''} set={(clip) => tryEdit(() => s.edit({ clip }))} />
+        <div className={hasOverride(e, ['clip']) ? 'prefab-override-field' : ''}>
+          <Field label="Clip" value={e.clip ?? ''} set={(clip) => tryEdit(() => s.edit({ clip }))} />
+          <OverrideReset s={s} e={e} path={['clip']} label="clip" />
+        </div>
       )}
       {(['collider', 'trigger', 'light'] as const).map((k) => (
         <div key={k} className="row">

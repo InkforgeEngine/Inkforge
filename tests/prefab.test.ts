@@ -9,6 +9,7 @@ import { defaults } from '../src/engine/terrain';
 import { settings } from '../src/engine/generator';
 import {
   duplicateEntityBranch,
+  formatPrefabDiagnostics,
   prefabSourceFor,
   syncAllPrefabInstances,
   syncPrefabInstances,
@@ -109,6 +110,128 @@ async function editor(zone: Zone, options?: ConstructorParameters<typeof Session
     },
   };
 }
+
+test('nested source removal preserves detached hierarchy, instance children and diagnostics', () => {
+  const zone = makeZoneBlank();
+  const root = entity('Root');
+  const middle = entity('Middle', { x: 1 });
+  middle.parent = root.id;
+  const leaf = entity('Leaf', { x: 2 });
+  leaf.parent = middle.id;
+  const prefab: Prefab = { name: 'Nested', nodes: [root, middle, leaf] };
+  zone.prefabs.nested = prefab;
+  const placed = instantiate(prefab, { x: 3, y: 0, z: 4 }, 'nested');
+  zone.entities.push(...placed);
+  const [instanceRoot, instanceMiddle, instanceLeaf] = placed;
+  instanceMiddle.name = 'Middle Standalone';
+  instanceLeaf.name = 'Leaf Override';
+  instanceLeaf.prefabOverrides = [{ path: ['name'], value: 'Leaf Override' }];
+  const extra = entity('Instance Extra', { x: 0.5 });
+  extra.parent = instanceMiddle.id;
+  zone.entities.push(extra);
+  const before = new SceneData(zone.entities).world.get(extra.id)!.elements.slice(12, 15);
+  const removedSource: Prefab = { name: 'Nested', nodes: [{ ...root, name: 'Root Source' }] };
+  const result = syncPrefabInstances(zone, 'nested', removedSource);
+  expect(result.changed).toBe(true);
+  expect(result.diagnostics.map((d) => d.kind).sort()).toEqual(['detached', 'detached']);
+  expect(result.diagnostics.map((d) => d.reason)).toContain('children-preserved');
+  expect(result.diagnostics.map((d) => d.reason)).toContain('overrides-preserved');
+  expect(formatPrefabDiagnostics(result.diagnostics)).toContain('detached');
+  const after = new SceneData(result.entities);
+  const detachedMiddle = after.nodes.get(instanceMiddle.id)!;
+  const detachedLeaf = after.nodes.get(instanceLeaf.id)!;
+  expect(detachedMiddle.prefab).toBeUndefined();
+  expect(detachedMiddle.template).toBeUndefined();
+  expect(detachedMiddle.prefabOverrides).toBeUndefined();
+  expect(detachedLeaf.prefab).toBeUndefined();
+  expect(detachedLeaf.parent).toBe(detachedMiddle.id);
+  expect(detachedMiddle.parent).toBe(instanceRoot.id);
+  expect(after.nodes.get(extra.id)?.parent).toBe(detachedMiddle.id);
+  expect(after.world.get(extra.id)!.elements.slice(12, 15)).toEqual(before);
+  expect(after.nodes.get(instanceRoot.id)?.name).toBe('Root Source');
+
+  // Reparenting a surviving source node does not leave its removed parent dangling.
+  const zone2 = makeZoneBlank();
+  const root2 = entity('Root');
+  const middle2 = entity('Middle', { x: 1 });
+  middle2.parent = root2.id;
+  const leaf2 = entity('Leaf', { x: 2 });
+  leaf2.parent = middle2.id;
+  zone2.prefabs.nested = { name: 'Nested', nodes: [root2, middle2, leaf2] };
+  const placed2 = instantiate(zone2.prefabs.nested, { x: 2 }, 'nested');
+  zone2.entities.push(...placed2);
+  placed2[1].name = 'Keep Middle';
+  placed2[1].prefabOverrides = [{ path: ['name'], value: 'Keep Middle' }];
+  placed2[2].name = 'Keep Leaf';
+  placed2[2].prefabOverrides = [{ path: ['name'], value: 'Keep Leaf' }];
+  const next = syncPrefabInstances(zone2, 'nested', {
+    name: 'Nested',
+    nodes: [root2, { ...leaf2, parent: root2.id }],
+  });
+  const after2 = new SceneData(next.entities);
+  expect(after2.nodes.get(placed2[2].id)?.parent).toBe(placed2[0].id);
+  expect(after2.nodes.get(placed2[2].id)?.name).toBe('Keep Leaf');
+  expect(after2.nodes.get(placed2[1].id)?.parent).toBe(placed2[0].id);
+  expect(after2.nodes.get(placed2[1].id)?.template).toBeUndefined();
+});
+
+test('rotated and scaled instance placement survives source root and child updates', () => {
+  const zone = makeZoneBlank();
+  const root = entity('Root');
+  const child = entity('Child', { x: 1, z: 0 });
+  child.parent = root.id;
+  const prefab: Prefab = { name: 'Rotated', nodes: [root, child] };
+  zone.prefabs.rotated = prefab;
+  const a = instantiate(prefab, { x: 2, z: 3, yaw: 35, scale: 1.5 }, 'rotated');
+  const b = instantiate(
+    prefab,
+    { x: 8, y: 0.5, z: 7, pitch: 10, yaw: 90, roll: 5, scale: 2 },
+    'rotated',
+  );
+  zone.entities.push(...a, ...b);
+  const source: Prefab = {
+    name: 'Rotated',
+    nodes: [
+      { ...root, name: 'Moved Origin', transform: { ...root.transform, x: 9, yaw: 20, scale: 0.75 } },
+      { ...child, transform: { ...child.transform, x: 2 }, name: 'Propagated Child' },
+    ],
+  };
+  const result = syncPrefabInstances(zone, 'rotated', source);
+  const scene = new SceneData(result.entities);
+  for (const instance of [a, b]) {
+    expect(scene.nodes.get(instance[0].id)?.transform).toEqual(instance[0].transform);
+    expect(scene.nodes.get(instance[1].id)?.transform.x).toBe(2);
+    expect(scene.nodes.get(instance[1].id)?.name).toBe('Propagated Child');
+  }
+});
+
+test('Session constructed in editor mode and playtest transitions manage Simulation lifecycle', async () => {
+  const zone = makeZoneBlank();
+  const bridge = await host();
+  const access = new Modes(grants);
+  access.change('editor');
+  const s = new Session(
+    zone,
+    access,
+    bridge,
+    bootstrap,
+    { async save() {}, async load() { return zone; } },
+    () => {},
+  );
+  try {
+    expect(s.mode).toBe('editor');
+    expect(s.sim).toBeUndefined();
+    s.modeTo('playtest');
+    expect(s.mode).toBe('playtest');
+    expect(s.sim).toBeDefined();
+    s.modeTo('editor');
+    expect(s.mode).toBe('editor');
+    expect(s.sim).toBeUndefined();
+  } finally {
+    s.dispose();
+    bridge.close();
+  }
+});
 
 test('prefab source editing propagates nested changes and preserves placement, overrides and instance identity', async () => {
   const zone = makeZoneBlank();
@@ -428,6 +551,74 @@ test('detaching a shared library source preserves resolved instance fields deter
   expect(detached.prefabOverrides).toBeUndefined();
 });
 
+test('shared source undo/redo persists in order and converges on the active library revision', async () => {
+  const zone = makeZoneBlank();
+  const { root, prefab } = campPrefab();
+  const lib: GameLibrary = {
+    version: 1,
+    id: 'game:shared/ordered',
+    rpg: '{}',
+    prefabs: { ordered: prefab },
+  };
+  rememberLibraries(zone, [lib]);
+  zone.entities.push(...instantiate(prefab, { x: 1, z: 1 }, 'ordered'));
+  const writes: string[] = [];
+  const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+  let first = true;
+  const { s, dispose } = await editor(zone, {
+    persistSharedLibrary: async (_session, _id, library) => {
+      if (first) {
+        first = false;
+        await gate;
+      }
+      writes.push(library.prefabs!.ordered.nodes[0].name);
+    },
+  });
+  try {
+    s.openPrefabEdit('ordered');
+    s.select(root.id);
+    s.edit({ name: 'Ordered Source' });
+    s.commitPrefabEdit();
+    s.step();
+    s.step(true);
+    expect(writes).toEqual([]);
+    release();
+    await s.flushSharedPersistence();
+    expect(writes).toEqual(['Ordered Source', 'Camp Root', 'Ordered Source']);
+    expect(librariesFor(s.zone)?.[0].prefabs?.ordered.nodes[0].name).toBe('Ordered Source');
+  } finally {
+    dispose();
+  }
+});
+
+test('authoritative overrides reject unsafe paths and allow passive affordance values without scripts', async () => {
+  const zone = makeZoneBlank();
+  const { root, prefab } = campPrefab();
+  zone.prefabs = { camp: prefab };
+  const placed = instantiate(prefab, { x: 2, z: 2 }, 'camp');
+  zone.entities.push(...placed);
+  const scene = new SceneData(zone.entities);
+  const noScripts = { ...allPermissions, scripts: false };
+  const apply = (entityValue: Entity) =>
+    applyAuthorDelta(zone, scene, { kind: 'entities', upsert: [entityValue] }, {
+      permissions: noScripts,
+      account: 'editor',
+    });
+  await expect(
+    apply({ ...placed[0], prefabOverrides: [{ path: ['__proto__', 'polluted'], value: 1 }] }),
+  ).rejects.toThrow(/Invalid prefab override path/);
+  await expect(
+    apply({ ...placed[0], prefabOverrides: [{ path: ['template'], value: 'other' }] }),
+  ).rejects.toThrow(/Invalid prefab override path/);
+  const next = await apply({
+    ...placed[0],
+    prefabOverrides: [{ path: ['affordances', 'warmth'], value: 0.2 }],
+  });
+  expect(next.zone.entities.find((e) => e.id === placed[0].id)?.prefabOverrides).toEqual([
+    { path: ['affordances', 'warmth'], value: 0.2 },
+  ]);
+});
+
 test('shared-library prefab source resolves by effective scope, persists changes and supports undo/redo', async () => {
   const zone = makeZoneBlank();
   const { root, child, prefab } = campPrefab();
@@ -459,18 +650,22 @@ test('shared-library prefab source resolves by effective scope, persists changes
     s.select(root.id);
     s.edit({ name: 'Shared Source' });
     s.commitPrefabEdit();
+    await s.flushSharedPersistence();
     expect(persisted.at(-1)).toEqual({ id: 'game:shared/camp', name: 'Shared Source' });
     expect(Object.hasOwn(s.zone.prefabs, 'sharedCamp')).toBe(false);
     expect(librariesFor(s.zone)?.[0].prefabs?.sharedCamp.nodes[0].name).toBe('Shared Source');
     expect(s.zone.entities.find((e) => e.id === rootA.id)?.name).toBe('Shared A');
     expect(s.zone.entities.find((e) => e.id === rootB.id)?.name).toBe('Shared Source');
     s.step();
+    await s.flushSharedPersistence();
     expect(librariesFor(s.zone)?.[0].prefabs?.sharedCamp.nodes[0].name).toBe('Camp Root');
     expect(s.zone.entities.find((e) => e.id === rootB.id)?.name).toBe('Camp Root');
     expect(persisted.at(-1)).toEqual({ id: 'game:shared/camp', name: 'Camp Root' });
     s.step(true);
+    await s.flushSharedPersistence();
     expect(librariesFor(s.zone)?.[0].prefabs?.sharedCamp.nodes[0].name).toBe('Shared Source');
     expect(s.zone.entities.find((e) => e.id === rootB.id)?.name).toBe('Shared Source');
+    expect(persisted.at(-1)).toEqual({ id: 'game:shared/camp', name: 'Shared Source' });
 
     // Placing from a shared library resolves the effective source without creating a local prefab.
     s.placement = { prefab: prefabSourceFor(s.zone, 'sharedCamp')!.prefab, ref: 'sharedCamp' };

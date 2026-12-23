@@ -393,9 +393,44 @@ function actualRoot(group: Entity[]): Entity | undefined {
   return group.find((e) => !e.parent || !ids.has(e.parent)) ?? group[0];
 }
 
+export type PrefabSyncDiagnostic = {
+  kind: 'detached' | 'removed';
+  reason:
+    | 'overrides-preserved'
+    | 'children-preserved'
+    | 'source-node-removed'
+    | 'source-deleted'
+    | 'source-missing';
+  prefabId: string;
+  entityId: string;
+  template: string;
+  name: string;
+};
+
 export interface PrefabSyncResult {
   entities: Entity[];
   changed: boolean;
+  diagnostics: PrefabSyncDiagnostic[];
+}
+
+export function formatPrefabDiagnostics(diagnostics: readonly PrefabSyncDiagnostic[]): string {
+  if (!diagnostics.length) return '';
+  const detached = diagnostics.filter((d) => d.kind === 'detached');
+  const removed = diagnostics.filter((d) => d.kind === 'removed');
+  const parts: string[] = [];
+  if (detached.length) {
+    const reasons = new Set(detached.map((d) => d.reason));
+    const detail = reasons.has('source-deleted') || reasons.has('source-missing')
+      ? 'source unavailable'
+      : reasons.has('children-preserved') && !reasons.has('overrides-preserved')
+        ? 'instance children preserved; source node removed'
+        : reasons.has('children-preserved')
+          ? 'explicit overrides and instance children preserved; source node removed'
+          : 'explicit overrides preserved; source node removed';
+    parts.push(`${detached.length} detached (${detail})`);
+  }
+  if (removed.length) parts.push(`${removed.length} removed (source node no longer present)`);
+  return 'Prefab update: ' + parts.join(' · ');
 }
 
 /**
@@ -411,12 +446,13 @@ export function syncPrefabInstances(
 ): PrefabSyncResult {
   const rootTemplate = prefab.nodes[0]?.id;
   const groups = instanceGroups(zone, prefabId, rootTemplate);
-  if (!groups.length) return { entities: zone.entities, changed: false };
+  if (!groups.length) return { entities: zone.entities, changed: false, diagnostics: [] };
   const sourceByTemplate = new Map(prefab.nodes.map((n) => [n.id, n]));
   const original = zone.entities;
   const replace = new Map<string, Entity>();
   const inserted: Entity[] = [];
   const removed = new Set<string>();
+  const diagnostics: PrefabSyncDiagnostic[] = [];
   let changed = false;
 
   for (const group of groups) {
@@ -470,23 +506,51 @@ export function syncPrefabInstances(
     }
 
     const builtIds = new Set(built.map((e) => e.id));
+    const groupIds = new Set(group.nodes.map((e) => e.id));
+    const externalChildParents = new Set(
+      original
+        .filter((e) => e.parent && !groupIds.has(e.id))
+        .map((e) => e.parent!),
+    );
+    const removedCandidates = group.nodes.filter(
+      (old) =>
+        !(old.template && sourceByTemplate.has(old.template)) && !builtIds.has(old.id),
+    );
+    const preserve = new Set<string>();
+    for (const old of removedCandidates) {
+      if ((old.prefabOverrides?.length ?? 0) > 0 || externalChildParents.has(old.id)) {
+        preserve.add(old.id);
+      }
+    }
+    // Keep removed ancestors of detached nodes so local transforms retain their world placement.
+    for (const id of [...preserve]) {
+      let current = group.nodes.find((e) => e.id === id);
+      while (current?.parent) {
+        const parent = group.nodes.find((e) => e.id === current!.parent);
+        if (!parent || (parent.template && sourceByTemplate.has(parent.template))) break;
+        if (preserve.has(parent.id)) break;
+        preserve.add(parent.id);
+        current = parent;
+      }
+    }
     const willRemove = new Set(
-      group.nodes
-        .filter(
-          (old) =>
-            !(old.template && sourceByTemplate.has(old.template)) &&
-            !builtIds.has(old.id) &&
-            (old.prefabOverrides?.length ?? 0) === 0,
-        )
-        .map((old) => old.id),
+      removedCandidates.filter((old) => !preserve.has(old.id)).map((old) => old.id),
     );
     const detached: Entity[] = [];
     for (const old of group.nodes) {
       if (old.template && sourceByTemplate.has(old.template)) continue;
       if (builtIds.has(old.id)) continue;
-      const preserved = (old.prefabOverrides?.length ?? 0) > 0;
+      const preserved = preserve.has(old.id);
       if (!preserved) {
         removed.add(old.id);
+        diagnostics.push({
+          kind: 'removed',
+          reason: 'source-node-removed',
+          prefabId,
+          entityId: old.id,
+          template: old.template!,
+          name: old.name,
+        });
         changed = true;
         continue;
       }
@@ -504,14 +568,23 @@ export function syncPrefabInstances(
       detachedNode.parent = parent;
       replace.set(old.id, detachedNode);
       detached.push(detachedNode);
+      diagnostics.push({
+        kind: 'detached',
+        reason:
+          (old.prefabOverrides?.length ?? 0) > 0 ? 'overrides-preserved' : 'children-preserved',
+        prefabId,
+        entityId: old.id,
+        template: old.template!,
+        name: old.name,
+      });
       changed = true;
     }
-    // Ensure detached nodes were also not scheduled for removal.
+    // Detached nodes are replacements for current IDs, not removals.
     for (const node of detached) removed.delete(node.id);
     for (const node of built) if (node.parent && (removed.has(node.parent) || willRemove.has(node.parent))) node.parent = placement.parent;
   }
 
-  if (!changed) return { entities: original, changed: false };
+  if (!changed) return { entities: original, changed: false, diagnostics: [] };
   const next: Entity[] = [];
   const emitted = new Set<string>();
   for (const entity of original) {
@@ -531,44 +604,67 @@ export function syncPrefabInstances(
   // Replacements can share an old node ID; handle swapped IDs safely by dropping duplicates.
   const unique = new Map<string, Entity>();
   for (const entity of next) unique.set(entity.id, entity);
-  return { entities: [...unique.values()], changed: true };
+  return { entities: [...unique.values()], changed: true, diagnostics };
 }
 
 /** Detach any entity whose prefab source no longer resolves. */
 export function detachMissingPrefabInstances(zone: Zone): PrefabSyncResult {
   let changed = false;
+  const diagnostics: PrefabSyncDiagnostic[] = [];
   const entities = zone.entities.map((entity) => {
     if (!entity.prefab) return entity;
     const source = prefabSourceFor(zone, entity.prefab);
     if (source) return entity;
     changed = true;
+    diagnostics.push({
+      kind: 'detached',
+      reason: 'source-missing',
+      prefabId: entity.prefab,
+      entityId: entity.id,
+      template: entity.template ?? '',
+      name: entity.name,
+    });
     const next = cloneValue(entity);
     delete next.prefab;
     delete next.template;
     delete next.prefabOverrides;
     return next;
   });
-  return changed ? { entities, changed: true } : { entities: zone.entities, changed: false };
+  return changed
+    ? { entities, changed: true, diagnostics }
+    : { entities: zone.entities, changed: false, diagnostics: [] };
 }
 
 export function detachPrefabSource(zone: Zone, prefabId: string): PrefabSyncResult {
   let changed = false;
+  const diagnostics: PrefabSyncDiagnostic[] = [];
   const entities = zone.entities.map((entity) => {
     if (entity.prefab !== prefabId) return entity;
     changed = true;
+    diagnostics.push({
+      kind: 'detached',
+      reason: 'source-deleted',
+      prefabId,
+      entityId: entity.id,
+      template: entity.template ?? '',
+      name: entity.name,
+    });
     const next = cloneValue(entity);
     delete next.prefab;
     delete next.template;
     delete next.prefabOverrides;
     return next;
   });
-  return changed ? { entities, changed: true } : { entities: zone.entities, changed: false };
+  return changed
+    ? { entities, changed: true, diagnostics }
+    : { entities: zone.entities, changed: false, diagnostics: [] };
 }
 
 /** Re-resolve every prefab instance in a zone against its current effective source. */
 export function syncAllPrefabInstances(zone: Zone): PrefabSyncResult {
   let entities = zone.entities;
   let changed = false;
+  const diagnostics: PrefabSyncDiagnostic[] = [];
   const ids = [...new Set(entities.map((e) => e.prefab).filter((id): id is string => !!id))];
   const working = { ...zone, entities };
   for (const id of ids) {
@@ -578,14 +674,16 @@ export function syncAllPrefabInstances(zone: Zone): PrefabSyncResult {
     if (result.changed) {
       working.entities = result.entities;
       changed = true;
+      diagnostics.push(...result.diagnostics);
     }
   }
   const detached = detachMissingPrefabInstances(working);
   if (detached.changed) {
     working.entities = detached.entities;
     changed = true;
+    diagnostics.push(...detached.diagnostics);
   }
-  return { entities: working.entities, changed };
+  return { entities: working.entities, changed, diagnostics };
 }
 
 export function duplicateEntityBranch(zone: Zone, rootId: string, offsetX = 1): Entity[] {

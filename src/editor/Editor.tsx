@@ -464,7 +464,8 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
                   : `Shared library${s.prefabEdit.libraryId ? ' · ' + s.prefabEdit.libraryId : ''}`}
               </span>
               <small>
-                Changes update every instance while preserving explicit instance overrides.
+                Changes update instances while preserving explicit overrides. Root transform defines
+                the prefab local origin; placed instances keep their own transform.
               </small>
               <div className="row">
                 <button
