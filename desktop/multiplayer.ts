@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, copyFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Deployment } from '../Server/packages/shared/deployment';
@@ -7,6 +7,8 @@ import {
   stringifyServerSettings,
   type ServerSettings,
 } from '../Server/packages/shared/settings';
+import { decode, encode } from '../src/engine/world';
+import { entity } from '../src/engine/scene';
 
 const server = resolve(import.meta.dir, '../Server/build');
 const config: Deployment = await Bun.file(join(server, 'realm.json')).json();
@@ -36,12 +38,40 @@ config.pocketDimensions = {
 
 const prefix = join(tmpdir(), 'inkforge-native-');
 const temp = await mkdtemp(prefix);
+// Disposable copy of the sample worlds with a wandering NPC added to amberwind so
+// the packaged clients exercise authoritative NPC navigation replication.
+const worlds = join(temp, 'worlds');
+await mkdir(worlds, { recursive: true });
+for (const name of await readdir(join(server, 'worlds')))
+  await copyFile(join(server, 'worlds', name), join(worlds, name));
+const smokeWorld = await decode(Bun.file(join(worlds, 'amberwind.inkforge')));
+const start = smokeWorld.spawns.start;
+const npcX = start.x + 2;
+const npcZ = start.z - 11;
+const wanderer = entity('Wandering Scout', {
+  x: npcX,
+  y: smokeWorld.terrain.sample(npcX, npcZ)?.y ?? start.y,
+  z: npcZ,
+});
+wanderer.ai = {
+  enabled: true,
+  role: 'scout',
+  dialogueRole: 'any',
+  sightRadius: 18,
+  hearingRadius: 24,
+  moveSpeed: 2.5,
+  decisionCooldown: 0.5,
+  useBuiltInLocomotion: true,
+  traitBiases: { curiosity: 95, patience: 0 },
+};
+smokeWorld.entities.push(wanderer);
+await Bun.write(join(worlds, 'amberwind.inkforge'), encode(smokeWorld));
 const settings: ServerSettings = {
   ...structuredClone(DEFAULT_SERVER_SETTINGS),
   paths: {
     realm: 'realm.json',
     runtime: join(server, 'runtime'),
-    worlds: join(server, 'worlds'),
+    worlds,
     assets: join(server, 'assets'),
     data: join(temp, 'data'),
   },
@@ -88,6 +118,7 @@ async function client(studio: boolean) {
     !result?.peer ||
     !result.signal ||
     !result.pocket ||
+    !result.npc?.rendered ||
     result.resumed !== 'harbor' ||
     result.local !== 'amberwind'
   )

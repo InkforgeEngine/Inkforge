@@ -6,8 +6,8 @@ export async function exerciseRealm(s: Session, realm: string, studio: boolean, 
   const url = 'http://127.0.0.1:7310';
   const health = await (await fetch(url + '/health')).json();
   if (health.realm !== realm) throw Error('Expected a disposable sample realm');
-  async function wait(label: string, check: () => unknown) {
-    const end = performance.now() + 12000;
+  async function wait(label: string, check: () => unknown, timeoutMs = 12000) {
+    const end = performance.now() + timeoutMs;
     while (!check()) {
       const message = document.querySelector('.realm[open] [role="alert"]')?.textContent || s.message;
       if (message || performance.now() > end)
@@ -41,10 +41,12 @@ export async function exerciseRealm(s: Session, realm: string, studio: boolean, 
   async function login(action: string, zone: string) {
     await click('Multiplayer');
     const gateway = () => document.querySelector<HTMLSelectElement>('.realm[open] select[name=gateway]');
-    await wait('Local Vale', () => gateway()?.options.length);
-    const option = Array.from(gateway()!.options).find((entry) => entry.dataset.url === url);
-    if (!option) throw Error('Add the loopback sample to gateways.json for the test');
-    gateway()!.value = option.value;
+    // The select renders a "No gateways configured" placeholder option before the
+    // asynchronous gateway list loads, so options.length is truthy immediately.
+    // Wait for the real loopback option to appear.
+    const option = () => Array.from(gateway()?.options ?? []).find((entry) => entry.dataset.url === url);
+    await wait('Local Vale', option);
+    gateway()!.value = option()!.value;
     document.querySelector<HTMLInputElement>('.realm input[name=name]')!.value = name;
     document.querySelector<HTMLInputElement>('.realm input[name=password]')!.value = password;
     await click(action);
@@ -58,6 +60,65 @@ export async function exerciseRealm(s: Session, realm: string, studio: boolean, 
   await cache.clear();
   await login('Create account', 'amberwind');
   await wait('Other avatar', () => s.remote?.others.size === 1);
+
+  // Authoritative NPC movement: the disposable amberwind world includes a wandering
+  // scout. The server moves it through the navigation director and replicates the
+  // transform (Op.Node); verify the connected client receives it into the same scene
+  // graph the viewport renders and can project its moved position to screen space.
+  const npcName = 'Wandering Scout';
+  let npcId = '';
+  let npcStart: { x: number; y: number; z: number } | undefined;
+  const npcPosition = () => {
+    const scene = s.sim?.scene;
+    if (!scene) return undefined;
+    if (!npcId) {
+      for (const node of scene.nodes.values())
+        if (node.name === npcName) {
+          npcId = node.id;
+          break;
+        }
+    }
+    return npcId && scene.nodes.has(npcId) ? scene.position(npcId) : undefined;
+  };
+  await wait(
+    'Authoritative NPC present',
+    () => {
+      const p = npcPosition();
+      if (p) npcStart = { x: p.x, y: p.y, z: p.z };
+      return p;
+    },
+    20000,
+  );
+  let npcMoved: { x: number; y: number; z: number } | undefined;
+  await wait(
+    'Replicated NPC movement',
+    () => {
+      const p = npcPosition();
+      if (!p || !npcStart) return false;
+      if (Math.hypot(p.x - npcStart.x, p.z - npcStart.z) <= 0.5) return false;
+      npcMoved = { x: p.x, y: p.y, z: p.z };
+      return true;
+    },
+    30000,
+  );
+  const npcInRenderScene = s.graph.nodes.has(npcId);
+  if (!npcInRenderScene) throw Error('Moved NPC missing from the client render scene graph');
+  const projected = s.projectWorld?.(npcMoved!.x, npcMoved!.y + 0.9, npcMoved!.z);
+  if (!projected || !Number.isFinite(projected.x) || !Number.isFinite(projected.y))
+    throw Error('Moved NPC position did not project through the client viewport');
+  const canvas = document.querySelector('canvas');
+  const npc = {
+    name: npcName,
+    distance: Math.hypot(npcMoved!.x - npcStart!.x, npcMoved!.z - npcStart!.z),
+    rendered: true,
+    onScreen:
+      projected.visible &&
+      !!canvas &&
+      projected.x >= 0 &&
+      projected.x <= canvas.clientWidth &&
+      projected.y >= 0 &&
+      projected.y <= canvas.clientHeight,
+  };
   document
     .querySelector('canvas')!
     .dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', bubbles: true }));
@@ -121,6 +182,7 @@ export async function exerciseRealm(s: Session, realm: string, studio: boolean, 
     pocket,
     peer: true,
     signal: true,
+    npc,
     zones: ['amberwind', 'mill', 'harbor'],
     cached: count,
     resumed: 'harbor',
