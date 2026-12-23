@@ -71,6 +71,7 @@ Open **Studio** (`build/Studio x64/InkforgeEngine.exe`) to play and author world
 | Paint ore veins, grass covers and surface effects | [Terrain & materials](/guide/terrain) |
 | Build a dungeon or enable player-owned islands | [Dimensions & pocket spaces](/guide/dimensions) |
 | Create items, skills, NPCs, quests and hotbars | [RPG catalogs & hotbar](/guide/rpg) → [NPCs, dialogue & narrative](/guide/npcs) |
+| Author reusable AI behaviours, actions, scoring and affordances | [AI authoring & runtime](/guide/ai) |
 | Package models, textures and shared libraries | [Assets & packs](/guide/assets) |
 | Write Lua scripts, timers and chat commands | [Lua scripting](/lua/) |
 | Run a gateway and connect two desktop clients | [Multiplayer & hosting](/multiplayer/) |

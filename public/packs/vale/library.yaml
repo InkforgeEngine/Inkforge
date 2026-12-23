@@ -2,7 +2,43 @@ version: 1
 id: vale:shared/library
 name: Amberwind Vale Shared Content
 ai:
+  channels:
+    warmth:
+      name: Warmth
+      description: Radiant heat from a campfire or sheltered hearth.
+    nourishment:
+      name: Nourishment
+      description: Edible value offered by forage and provisions.
+  profiles:
+    vale_campfire:
+      name: Vale Campfire
+      description: A welcoming campfire with warmth, comfort and a little social pull.
+      values:
+        warmth: 0.95
+        comfort: 0.8
+        social: 0.55
+    vale_berry_patch:
+      name: Vale Berry Patch
+      description: Wild berries and herbs offering forage and nourishment.
+      values:
+        gathering: 0.86
+        nourishment: 0.82
+  factProviders:
+    vale_foraging_urge:
+      module: vale_ai_facts
+      export: foraging_urge
+      timeoutSec: 0.05
   personalities:
+    curious_forager:
+      name: Curious Forager
+      description: Notices useful plants and warm camps; steady when working.
+      traitBiases: { curiosity: 10, industrious: 6, patience: 2 }
+      variation: 0.6
+    deliberate_forager:
+      name: Deliberate Forager
+      description: Patient and cautious; less driven by novelty.
+      traitBiases: { patience: 8, greed: 4, courage: -4 }
+      variation: 0.4
     stoic_guard:
       name: Stoic Guard
       traitBiases: { courage: 8, patience: 6 }
@@ -23,7 +59,142 @@ ai:
       name: Bold Wolf
       traitBiases: { courage: 10, curiosity: 5 }
       variation: 0.8
+  considerations:
+    WarmthSeeking:
+      name: Warmth Seeking
+      description: Product of local warmth and missing health.
+      terms:
+        - input: { source: affordance, channel: warmth }
+          range: [0, 1]
+          curve: { type: linear }
+        - input: { source: health }
+          range: [0, 1]
+          curve: { type: inverse }
+      operator: product
+      weight: 46
+    ForageDrive:
+      name: Forage Drive
+      description: Product of nourishment, industriousness and the authored Lua foraging urge.
+      terms:
+        - input: { source: affordance, channel: nourishment }
+          range: [0, 1]
+          curve: { type: linear }
+        - input: { source: trait, trait: industrious }
+          range: [0, 100]
+          curve: { type: linear }
+        - input: { source: fact, key: lua.vale_foraging_urge }
+          range: [0, 1]
+          curve: { type: smoothstep }
+      operator: product
+      weight: 55
+    ForagingUrgePull:
+      name: Foraging Urge Pull
+      description: Single-input smooth Lua-fact consideration for a self-directed call action.
+      terms:
+        - input: { source: fact, key: lua.vale_foraging_urge }
+          range: [0, 1]
+          curve: { type: smoothstep }
+      weight: 18
+  actions:
+    SeekWarmth:
+      name: Seek Warmth
+      description: Approach a perceived warm camp opportunity.
+      target: { kind: entity, source: perceived, range: 24, stopDistance: 1.8 }
+      eligibility:
+        all:
+          - { fact: target.affordance.warmth, op: '>=', value: 0.5 }
+          - { fact: target.distance, op: '>', value: 1.8 }
+      scoring:
+        base: 12
+        considerations:
+          - { ref: WarmthSeeking }
+          - { ref: DistancePenalty }
+      steps:
+        - { kind: navigate, to: target }
+        - { kind: face, toward: target }
+        - { kind: wait, seconds: 0.8 }
+      interruption: { allowInterruption: true, switchThreshold: 2, reevaluateAfterSec: 0.4 }
+    RestAtCampfire:
+      name: Rest at Campfire
+      description: Navigate to a campfire and invoke its rest interaction.
+      target: { kind: entity, source: perceived, range: 22, stopDistance: 1.8 }
+      eligibility:
+        all:
+          - { fact: target.affordance.warmth, op: '>=', value: 0.5 }
+          - { fact: target.distance, op: '<=', value: 22 }
+      scoring:
+        base: 8
+        considerations:
+          - { ref: WarmthSeeking }
+          - { ref: DistancePenalty }
+      steps:
+        - { kind: navigate, to: target }
+        - { kind: face, toward: target }
+        - { kind: interact, interaction: rest }
+        - { kind: wait, seconds: 1.2 }
+      interruption: { allowInterruption: true, switchThreshold: 2, reevaluateAfterSec: 0.5 }
+    ForageBerries:
+      name: Forage Berries
+      description: Move to a food-bearing patch and complete its Lua forage callback.
+      target: { kind: entity, source: perceived, range: 26, stopDistance: 1.8 }
+      eligibility: { fact: target.affordance.gathering, op: '>=', value: 0.5 }
+      scoring:
+        base: 10
+        considerations:
+          - { ref: ForageDrive }
+          - { ref: DistancePenalty }
+      steps:
+        - { kind: navigate, to: target }
+        - { kind: face, toward: target }
+        - { kind: lua, module: vale_ai_actions, export: forage_berries, args: { note: sample_forage }, timeoutSec: 0.05 }
+        - { kind: wait, seconds: 0.4 }
+      interruption: { allowInterruption: true, switchThreshold: 2, reevaluateAfterSec: 0.5 }
+    CallOfVale:
+      name: Call of the Vale
+      description: Lua-fact-gated self action using a callback step.
+      target: { kind: self }
+      eligibility: { fact: lua.vale_foraging_urge, op: '>=', value: 0.55 }
+      scoring:
+        base: 4
+        considerations:
+          - { ref: ForagingUrgePull }
+      steps:
+        - { kind: lua, module: vale_ai_actions, export: call_of_vale, args: { note: sample_call }, timeoutSec: 0.05 }
+        - { kind: wait, seconds: 0.6 }
+      cooldownSec: 8
+  situations:
+    vale_comfortable:
+      name: Comfortable at Camp
+      priority: 25
+      minDuration: 1.2
+      cooldown: 6
+      when:
+        any:
+          - { fact: self.stress, op: '<=', value: 0.3 }
+          - { fact: self.boredom, op: '>=', value: 0.45 }
+      exit:
+        all:
+          - { fact: self.stress, op: '>=', value: 0.55 }
+          - { fact: self.boredom, op: '<', value: 0.45 }
+      appraisal:
+        enter: { boredom: -0.08, excitement: 0.05 }
+        tick: { stress: -0.01 }
   behaviours:
+    vale_forager:
+      name: Vale Forager
+      description: Restless environmental forager using custom channels, composite scoring, Lua facts and a situation.
+      defaultPersonality: curious_forager
+      defaults: { decisionCooldown: 2.2, softmaxTemperature: 9, sightRadius: 20, hearingRadius: 24, moveSpeed: 2.7 }
+      actions:
+        - { action: Idle }
+        - { action: Wander, weight: 1.1 }
+        - { action: ForageBerries, weight: 1.4 }
+        - { action: SeekWarmth, weight: 1.0 }
+        - { action: RestAtCampfire, weight: 0.9 }
+        - { action: CallOfVale, weight: 0.6 }
+        - { action: FleeDanger, weight: 1.2 }
+        - { action: InvestigateStimulus }
+      situations: [vale_comfortable]
     vale_guard_patrol:
       name: Vale Guard Patrol
       defaultPersonality: stoic_guard
@@ -115,6 +286,14 @@ scriptFiles:
     file: scripts/camp.lua
     kind: behaviour
     audience: server
+  vale_ai_facts:
+    file: scripts/ai_facts.lua
+    kind: module
+    audience: server
+  vale_ai_actions:
+    file: scripts/ai_actions.lua
+    kind: module
+    audience: server
   vale_camp_use:
     file: scripts/camp_use.lua
     kind: module
@@ -123,6 +302,7 @@ prefabFiles:
   briar_wolf: prefabs/briar_wolf.prefab.yaml
   campfire: prefabs/campfire.prefab.yaml
   tent: prefabs/tent.prefab.yaml
+  vale_berry_bush: prefabs/berry_bush.prefab.yaml
 rpg: |
   player:
     class: warden

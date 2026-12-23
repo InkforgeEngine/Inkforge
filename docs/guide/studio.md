@@ -15,7 +15,8 @@ Press <kbd>F2</kbd> inside Studio to open the full world editor around the live 
 - **Shared Libraries (top bar)** — click **Shared (N)** in the header from any workspace to attach, detach, or create `GameLibrary` packs shared across zones (models, prefabs, scripts, materials/palette, textures and RPG definitions). See [Assets & packs](/guide/assets#sharing-content-across-zones).
 - **Dimensions panel** — create exterior, interior or dungeon locations and manipulate dungeon sections/tunnels directly in 3D.
 - **RPG workspace** — database-first catalog editor for items, skills, effects, rarities, classes, NPC archetypes, starting loadout, dialogue, narrative and encounters.
-- **Lua IDE** — full-workspace multi-tab script editor with virtual folders, client/server toggle and property default hints.
+- **AI workspace** — catalog editor for reusable behaviours, actions, composite considerations, affordance channels/profiles, personalities, situations and Lua fact providers in local or shared scopes. Select entities in Scene to configure affordances, behaviour, personality and runtime overrides in the Inspector; see [AI authoring & runtime](/guide/ai).
+- **Lua IDE** — full-workspace multi-tab script editor with virtual folders, client/server toggle and property default hints; AI Lua steps and fact providers link directly to their owning modules.
 
 ## From blank terrain to a playable zone
 

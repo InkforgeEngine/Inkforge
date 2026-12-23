@@ -9,7 +9,7 @@ Inkforge is a **world-building, RPG authoring and multiplayer engine** built for
 - **Player app** — runs games offline or connected to a multiplayer realm. No editor tools are included.
 - **Studio app** — includes the exact same player runtime plus the full world editor (`F2`), script IDE, RPG catalog workspace, asset browser and dungeon editor.
 - **Gateway & game servers** — compiled Windows and Linux x64 binaries that handle accounts, permissions, realm-wide persistence, zone hosting, pocket dimensions and live RCON administration.
-- **Resource packs** — self-contained loose folders or `.zip` archives holding models, textures, composite materials, prefabs, Lua scripts and shared RPG libraries.
+- **Resource packs** — self-contained loose folders or `.zip` archives holding models, textures, composite materials, prefabs, Lua scripts and shared RPG/AI libraries.
 
 ## Built around a clear split
 

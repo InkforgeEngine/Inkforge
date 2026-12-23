@@ -14,6 +14,7 @@ nodes:
     mesh: beacon
     collider: 0.6
     light: '#ff9d42'
+    affordanceProfile: vale_campfire
     interactive: true
     interactions:
       - id: rest
