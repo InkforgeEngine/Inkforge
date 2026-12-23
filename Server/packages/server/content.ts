@@ -18,6 +18,7 @@ import {
   type GameLibrary,
 } from '../../../src/engine/gameplay/library';
 import { decode } from '../../../src/engine/world';
+import { syncAllPrefabInstances } from '../../../src/engine/prefab';
 import { clientZone, importContent } from '../../../src/resources/project';
 import { openAssetPack, orderCollections } from '../../../src/resources/directory';
 import { foundation } from '../../../src/resources/foundation';
@@ -294,6 +295,8 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   }
   const mergedZone = serverLibraries.length ? applyLibraries(zone, serverLibraries) : zone;
   if (serverLibraries.length) rememberLibraries(mergedZone, serverLibraries);
+  const syncedInstances = syncAllPrefabInstances(mergedZone);
+  if (syncedInstances.changed) mergedZone.entities = syncedInstances.entities;
   const publicExits = config.publicExits ?? [];
   for (const key of publicExits) {
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(key) || !Object.hasOwn(mergedZone.transitions, key)) {

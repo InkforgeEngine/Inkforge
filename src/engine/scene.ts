@@ -19,6 +19,13 @@ export type Script = {
 export type Attachment = { script: string; props: Properties };
 export type InteractionAction = { id: string; label: string };
 export type Wire = { signal: string; target: string; method: string };
+export type PrefabOverride = {
+  /** Property path relative to the prefab source node. Arrays and objects may be leaf values. */
+  path: string[];
+  value?: unknown;
+  /** Explicitly remove an inherited property until reset. */
+  remove?: boolean;
+};
 export type Transfer = {
   key: string;
   zone: string;
@@ -58,6 +65,8 @@ export interface Entity {
   wires: Wire[];
   prefab?: string;
   template?: string;
+  /** Explicit authored instance overrides; runtime state never writes this list. */
+  prefabOverrides?: PrefabOverride[];
   build?: { space: string; creator: string };
 }
 export type Prefab = { name: string; nodes: Entity[] };
@@ -231,6 +240,7 @@ export function instantiate(prefab: Prefab, at: Partial<Transform>, ref?: string
     if (ref) {
       e.template = e.id;
       e.prefab = ref;
+      e.prefabOverrides = [];
     }
     delete e.build;
     e.id = ids.get(e.id)!;

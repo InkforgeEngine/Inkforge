@@ -22,6 +22,11 @@ import {
 import { parseCatalog, sourceFor } from '../engine/gameplay/catalog';
 import { effectiveZone, librariesFor } from '../engine/gameplay/library';
 import { entity, instantiate, transform, uid, type Entity, type Properties } from '../engine/scene';
+import {
+  duplicateEntityBranch,
+  pathPrefix,
+  prefabSourceFor,
+} from '../engine/prefab';
 import type { Session } from '../engine/session';
 import { clamp } from '../engine/terrain';
 import { storage } from '../host';
@@ -42,11 +47,46 @@ const isFolder = (e: Entity) =>
   !e.trigger &&
   !e.scripts.length;
 
+function hasOverride(e: Entity, path: string[]) {
+  return (e.prefabOverrides ?? []).some(
+    (entry) => pathPrefix(entry.path, path) || pathPrefix(path, entry.path),
+  );
+}
+
+function OverrideReset({
+  s,
+  e,
+  path,
+  label,
+}: {
+  s: Session;
+  e: Entity;
+  path: string[];
+  label?: string;
+}) {
+  if (!hasOverride(e, path)) return null;
+  return (
+    <button
+      type="button"
+      className="prefab-reset"
+      title={`Reset ${path.join('.')} to inherited`}
+      onClick={() => {
+        try {
+          s.resetOverride(path);
+        } catch (err) {
+          s.error(err);
+        }
+      }}
+    >
+      Reset {label ?? 'override'}
+    </button>
+  );
+}
+
 export function duplicateSelected(s: Session) {
   const e = s.current;
   if (!e) return;
-  const p = s.prefab(e.name);
-  const nodes = instantiate(p, { x: p.nodes[0].transform.x + 1 });
+  const nodes = duplicateEntityBranch(s.zone, e.id, 1);
   const usedSpawns: Record<string, unknown> = { ...s.zone.spawns };
   const usedTransfers: Record<string, unknown> = { ...s.zone.transitions };
   for (const [i, n] of nodes.entries()) {
@@ -858,6 +898,8 @@ export function Inspector({
     }
   };
   const t = e.transform;
+  const prefabSource = e.prefab ? prefabSourceFor(s.zone, e.prefab) : undefined;
+  const overrides = e.prefabOverrides ?? [];
   const update = (key: keyof typeof t, value: number) =>
     tryEdit(() => s.edit({ transform: { ...t, [key]: value } }));
   const snapToGround = () => {
@@ -912,15 +954,72 @@ export function Inspector({
           </button>
         </div>
       </div>
-      <Field label="Name" value={e.name} set={(name) => tryEdit(() => s.edit({ name }))} />
-      <label>
-        Enabled
-        <input
-          type="checkbox"
-          checked={e.enabled}
-          onChange={(ev) => tryEdit(() => s.edit({ enabled: ev.target.checked }))}
-        />
-      </label>
+      {e.prefab && (
+        <div className="component-box prefab-source-panel">
+          <div className="row">
+            <PackagePlus />
+            <span>
+              Prefab source: <strong>{prefabSource?.prefab.name ?? e.prefab}</strong>
+            </span>
+          </div>
+          <small>
+            {prefabSource
+              ? `${prefabSource.owner === 'local' ? 'This Zone (Local)' : `Shared library${prefabSource.libraryId ? ' · ' + prefabSource.libraryId : ''}`} · template ${e.template}`
+              : 'Source unavailable'}
+          </small>
+          {prefabSource && (
+            <button
+              type="button"
+              className="wide"
+              onClick={() => tryEdit(() => s.openPrefabEdit(e.prefab!))}
+            >
+              Edit source prefab
+            </button>
+          )}
+          {overrides.length > 0 && (
+            <div className="prefab-overrides-list">
+              <div className="row">
+                <span>Instance overrides ({overrides.length})</span>
+                <button
+                  type="button"
+                  className="end prefab-reset"
+                  onClick={() => tryEdit(() => s.resetOverride([]))}
+                >
+                  Reset all
+                </button>
+              </div>
+              {overrides.map((entry, index) => (
+                <div className="row prefab-override-row" key={`${entry.path.join('.')}:${index}`}>
+                  <code>{entry.path.join('.')}</code>
+                  <button
+                    type="button"
+                    className="prefab-reset"
+                    title={`Reset ${entry.path.join('.')} to inherited`}
+                    onClick={() => tryEdit(() => s.resetOverride(entry.path))}
+                  >
+                    Reset
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      <div className={hasOverride(e, ['name']) ? 'prefab-override-field' : ''}>
+        <Field label="Name" value={e.name} set={(name) => tryEdit(() => s.edit({ name }))} />
+        <OverrideReset s={s} e={e} path={['name']} label="name" />
+      </div>
+      <div className={hasOverride(e, ['enabled']) ? 'prefab-override-field' : ''}>
+        <label>
+          Enabled
+          <input
+            type="checkbox"
+            checked={e.enabled}
+            onChange={(ev) => tryEdit(() => s.edit({ enabled: ev.target.checked }))}
+          />
+        </label>
+        <OverrideReset s={s} e={e} path={['enabled']} label="enabled" />
+      </div>
       <EntityPicker
         s={s}
         parent
@@ -945,6 +1044,7 @@ export function Inspector({
         Create prefab
       </button>
       <h3>Local transform</h3>
+      <OverrideReset s={s} e={e} path={['transform']} label="transform" />
       <div className="row">
         {(['translate', 'rotate'] as const).map((m) => (
           <button
@@ -1411,6 +1511,7 @@ export function Inspector({
         <div className="component-box">
           <div className="row">
             <span>Affordances</span>
+            <OverrideReset s={s} e={e} path={['affordances']} label="affordances" />
             <button
               type="button"
               className="end"
@@ -1475,6 +1576,7 @@ export function Inspector({
           <div className="row">
             <Bot />
             <span>{archetypeHasAi ? 'NPC AI overrides' : 'NPC AI'}</span>
+            <OverrideReset s={s} e={e} path={['ai']} label="AI" />
             <button
               type="button"
               className="end"

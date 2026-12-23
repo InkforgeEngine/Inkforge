@@ -7,6 +7,7 @@ import {
   type GameLibrary,
 } from '../engine/gameplay/library';
 import type { Session } from '../engine/session';
+import { SceneData } from '../engine/scene';
 import { hydrateZoneLibraries, storage } from '../host';
 
 export type SharedLibraryEntry = {
@@ -125,6 +126,7 @@ export async function attachLibrary(s: Session, id: string): Promise<void> {
   if (refs.includes(id)) return;
   s.change('libraryRefs', [...refs, id], 'editor.scripts');
   await hydrateZoneLibraries(s.zone, s.resources);
+  s.scene = new SceneData(s.zone.entities);
   s.notify();
 }
 
@@ -134,6 +136,7 @@ export async function detachLibrary(s: Session, id: string): Promise<void> {
   const next = refs.filter((r) => r !== id);
   s.change('libraryRefs', next.length ? next : undefined, 'editor.scripts');
   await hydrateZoneLibraries(s.zone, s.resources);
+  s.scene = new SceneData(s.zone.entities);
   s.notify();
 }
 

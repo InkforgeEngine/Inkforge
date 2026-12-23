@@ -1,6 +1,7 @@
 import { parse } from 'yaml';
 import { parseModel } from '../vendor/yam';
 import { hasAuthoritativeAiFields, stripAuthoritativeAiFields, validateAiEntityFields } from '../engine/ai/definitions';
+import { syncAllPrefabInstances } from '../engine/prefab';
 import { readMaterials, rectangle, type Surface } from '../engine/materials';
 import { SceneData, type Prefab, type Script } from '../engine/scene';
 import { decode, encode, type Zone, type Asset } from '../engine/world';
@@ -48,6 +49,8 @@ export async function loadZone(resources: Resources, id: string) {
     const libs = await loadLibraryRefs([resources], zone.libraryRefs, (msg) => console.warn(msg));
     if (libs.length) rememberLibraries(zone, libs);
   }
+  const synced = syncAllPrefabInstances(zone);
+  if (synced.changed) zone.entities = synced.entities;
   return zone;
 }
 /**
@@ -134,10 +137,20 @@ export function clientZone(zone: Zone) {
     Object.entries(zone.scripts).filter(([, s]) => s.audience !== 'server'),
   );
   const filter = (nodes: Zone['entities']) =>
-    nodes.map(({ transfer: _transfer, ...e }) => ({
-      ...stripAuthoritativeAiFields(e),
-      scripts: e.scripts.filter((a) => Object.hasOwn(scripts, a.script)),
-    }));
+    nodes.map(({ transfer: _transfer, ...e }) => {
+      const projected = {
+        ...stripAuthoritativeAiFields(e),
+        scripts: e.scripts.filter((a) => Object.hasOwn(scripts, a.script)),
+      };
+      if (projected.prefabOverrides) {
+        const kept = projected.prefabOverrides.filter(
+          (o) => !['ai', 'affordances', 'affordanceProfile', 'scripts'].includes(o.path[0] ?? ''),
+        );
+        if (kept.length) projected.prefabOverrides = kept;
+        else delete projected.prefabOverrides;
+      }
+      return projected;
+    });
   const prefabs = Object.fromEntries(
     Object.entries(zone.prefabs).map(([key, p]) => [key, { ...p, nodes: filter(p.nodes) }]),
   );
@@ -225,10 +238,12 @@ export async function loadPublishedZone(resources: Resources, ref: Ref | Resourc
     throw Error('AI definitions in client library');
   }
   if (libraries.length) rememberLibraries(zone, libraries);
+  const synced = syncAllPrefabInstances(zone);
+  if (synced.changed) zone.entities = synced.entities;
   await hashZoneScripts(zone);
   return zone;
 }
-function validatePrefab(prefab: Prefab) {
+export function validatePrefab(prefab: Prefab) {
   if (
     typeof prefab?.name !== 'string' ||
     !prefab.name ||
@@ -273,7 +288,8 @@ function validatePrefab(prefab: Prefab) {
       n.transfer ||
       n.build ||
       n.prefab ||
-      n.template
+      n.template ||
+      n.prefabOverrides !== undefined
     )
       throw Error('Invalid template node');
     try {

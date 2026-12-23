@@ -1,3 +1,56 @@
+.editor .prefab-edit-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+  padding: 8px;
+  border: 1px solid #ffc67680;
+  border-radius: 6px;
+  background: #ffc67614;
+}
+.editor .prefab-edit-banner strong {
+  color: #ffc676;
+  font-size: 12px;
+}
+.editor .prefab-edit-banner small {
+  color: var(--muted);
+}
+.editor .prefab-source-panel {
+  border: 1px solid #5f8cff66;
+  border-radius: 5px;
+  padding: 6px;
+  margin-bottom: 6px;
+}
+.editor .prefab-source-panel small {
+  display: block;
+  color: var(--muted);
+  margin: 3px 0 5px;
+}
+.editor .prefab-overrides-list {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+}
+.editor .prefab-override-row {
+  justify-content: space-between;
+  gap: 6px;
+}
+.editor .prefab-override-row code {
+  font-size: 10px;
+  color: #ffc676;
+}
+.editor .prefab-override-field {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  outline: 1px solid #ffc67655;
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+.editor .prefab-reset {
+  font-size: 10px;
+  color: #ffc676;
+}
 .editor {
   --bar: 40px;
   --foot: 26px;
