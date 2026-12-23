@@ -348,6 +348,22 @@ export type ApplyDeltaOptions = {
   resolveBlob?: (hash: string) => Promise<Uint8Array<ArrayBuffer> | undefined>;
 };
 
+function stableJson(value: unknown): string {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return String(typeof value === 'string' ? JSON.stringify(value) : value);
+  }
+  if (Array.isArray(value)) return '[' + value.map(stableJson).join(',') + ']';
+  const entries = Object.entries(value as Record<string, unknown>).filter(
+    ([, item]) => item !== undefined,
+  );
+  entries.sort(([a], [b]) => a.localeCompare(b));
+  return '{' + entries.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(',') + '}';
+}
+
+function aiConfigurationChanged(previous: unknown, next: unknown): boolean {
+  return stableJson(previous) !== stableJson(next);
+}
+
 function enforceSpaceLimits(zone: Zone, scene: SceneData, space: WorldSpaceConfig) {
   const { limits, bounds } = space;
   let scripts = 0;
@@ -423,6 +439,17 @@ export async function applyAuthorDelta(
       const removeSet = new Set(delta.remove ?? []);
       const upsertMap = new Map((delta.upsert ?? []).map((e) => [e.id, structuredClone(e)]));
       for (const e of upsertMap.values()) validateAiEntityFields(e, `entities.${e.id}`);
+      const previousEntities = new Map(prevEntities.map((e) => [e.id, e]));
+      if (
+        [...upsertMap.values()].some((e) =>
+          aiConfigurationChanged(previousEntities.get(e.id)?.ai, e.ai),
+        )
+      ) {
+        check(
+          perms.scripts && unrestricted && !space,
+          'Requires script and server script editing on a world',
+        );
+      }
 
       if (space && !unrestricted) {
         // Space editors can only reference approved scripts or restricted scripts.
@@ -563,11 +590,26 @@ export async function applyAuthorDelta(
       check(perms.edit, 'Missing world edit permission');
       const next = { ...zone.prefabs };
       for (const k of delta.remove ?? []) delete next[k];
+      let aiChanged = false;
       for (const [k, p] of Object.entries(delta.upsert ?? {})) {
         check(p && typeof p.name === 'string' && Array.isArray(p.nodes) && p.nodes.length > 0);
         p.nodes.forEach((node, index) => validateAiEntityFields(node, `prefabs.${k}.nodes[${index}]`));
+        const previousNodes = new Map((zone.prefabs[k]?.nodes ?? []).map((node) => [node.id, node]));
+        if (
+          p.nodes.some((node) =>
+            aiConfigurationChanged(previousNodes.get(node.id)?.ai, node.ai),
+          )
+        ) {
+          aiChanged = true;
+        }
         new SceneData(p.nodes);
         next[k] = structuredClone(p);
+      }
+      if (aiChanged) {
+        check(
+          perms.scripts && unrestricted && !space,
+          'Requires script and server script editing on a world',
+        );
       }
       return { zone: { ...zone, prefabs: next }, scene };
     }

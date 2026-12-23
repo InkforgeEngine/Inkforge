@@ -23,6 +23,22 @@ test('server publication projects pack and zone libraries and strips AI from cli
   try {
     const libraryId = resourceId('test:ai-publication/library');
     const markerId = resourceId('test:ai-publication/marker');
+    const prefabId = resourceId('test:ai-publication/prefab');
+    const serverScriptId = resourceId('test:ai-publication/server-script');
+    const rawPrefab = JSON.stringify({
+      name: 'Pack Trap',
+      nodes: [
+        {
+          ...entity('Pack Trap'),
+          ai: { enabled: true },
+          affordances: { warmth: 0.4 },
+          scripts: [{ script: serverScriptId, props: {} }],
+        },
+      ],
+    });
+    const rawPrefabSha = await sha256(new Blob([rawPrefab]));
+    const serverScriptBytes = 'local Secret = true\nreturn {}';
+    const serverScriptSha = await sha256(new Blob([serverScriptBytes]));
     const lib: GameLibrary = {
       version: 1,
       id: libraryId,
@@ -90,6 +106,22 @@ test('server publication projects pack and zone libraries and strips AI from cli
           dependencies: [],
           data: new Blob(['return {}']),
         },
+        {
+          id: serverScriptId,
+          revision: '1',
+          kind: 'script',
+          audience: 'server',
+          dependencies: [],
+          data: new Blob([serverScriptBytes]),
+        },
+        {
+          id: prefabId,
+          revision: '1',
+          kind: 'prefab',
+          audience: 'client',
+          dependencies: [{ id: libraryId, revision: '1', sha256: rawSha }],
+          data: new Blob([rawPrefab]),
+        },
       ],
       [{ id: 'engine:foundation', revision: '1' }],
     );
@@ -138,6 +170,28 @@ test('server publication projects pack and zone libraries and strips AI from cli
     expect(projectedNode?.affordanceProfile).toBeUndefined();
     expect(projectedNode?.scripts.map((a) => a.script)).toEqual([]);
 
+    const publishedPrefab = packCatalog?.resources.find((resource) => resource.id === prefabId);
+    expect(publishedPrefab?.sha256).not.toBe(rawPrefabSha);
+    expect(
+      publishedPrefab?.dependencies.find((dependency) => dependency.id === libraryId)?.sha256,
+    ).toBe(publishedLibrary?.sha256);
+    expect(
+      publishedPrefab?.dependencies.some((dependency) => dependency.id === serverScriptId),
+    ).toBe(false);
+    const projectedPrefab = JSON.parse(
+      await (await prepared.downloads.get(publishedPrefab!.sha256!)!()).text(),
+    ) as { nodes: Array<Record<string, unknown>> };
+    expect(projectedPrefab.nodes[0].ai).toBeUndefined();
+    expect(projectedPrefab.nodes[0].affordances).toBeUndefined();
+    expect(projectedPrefab.nodes[0].scripts).toEqual([]);
+
+    for (const rawDigest of [rawSha, rawPrefabSha, serverScriptSha]) {
+      expect(prepared.downloads.get(rawDigest)).toBeUndefined();
+      for (const catalog of prepared.catalogs.values()) {
+        expect(catalog.resources.some((resource) => resource.sha256 === rawDigest)).toBe(false);
+      }
+    }
+
     let clientZoneBlob: Blob | undefined;
     for (const catalog of prepared.catalogs.values()) {
       const descriptor = catalog.resources.find(
@@ -156,6 +210,13 @@ test('server publication projects pack and zone libraries and strips AI from cli
     expect(publishedZone.entities[0].affordanceProfile).toBeUndefined();
     expect(publishedZone.prefabs.trap.nodes[0].ai).toBeUndefined();
     expect(publishedZone.prefabs.trap.nodes[0].affordances).toBeUndefined();
+    for (const catalog of prepared.catalogs.values()) {
+      for (const resource of catalog.resources) {
+        for (const dependency of resource.dependencies) {
+          expect([rawSha, rawPrefabSha, serverScriptSha]).not.toContain(dependency.sha256);
+        }
+      }
+    }
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
   }

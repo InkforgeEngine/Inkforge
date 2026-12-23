@@ -1076,14 +1076,16 @@ export function mergeAiDefinitions(
   base: AiDefinitions | undefined,
   overlay: AiDefinitions | undefined,
 ): AiDefinitions | undefined {
-  if (!base && !overlay) return undefined;
+  const checkedBase = base === undefined ? undefined : parseAiDefinitions(base, 'ai');
+  const checkedOverlay = overlay === undefined ? undefined : parseAiDefinitions(overlay, 'ai');
+  if (!checkedBase && !checkedOverlay) return undefined;
   const next: AiDefinitions = {};
   for (const collection of AI_DEFINITION_COLLECTIONS) {
     const merged: Record<string, unknown> = {};
-    for (const [id, record] of Object.entries(base?.[collection] ?? {})) {
+    for (const [id, record] of Object.entries(checkedBase?.[collection] ?? {})) {
       merged[id] = structuredClone(record);
     }
-    for (const [id, record] of Object.entries(overlay?.[collection] ?? {})) {
+    for (const [id, record] of Object.entries(checkedOverlay?.[collection] ?? {})) {
       merged[id] = structuredClone(record);
     }
     if (Object.keys(merged).length) {

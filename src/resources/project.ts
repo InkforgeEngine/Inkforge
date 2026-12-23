@@ -426,6 +426,7 @@ export async function importContent(zone: Content, resources: Resources, root: R
         break;
       case 'prefab': {
         for (const node of item.value.nodes) {
+          if (hasAuthoritativeAiFields(node)) throw Error('AI fields in client prefab ' + id);
           if (node.mesh) required(d, node.mesh, 'model', resources);
           for (const a of node.scripts) required(d, a.script, 'script', resources);
         }

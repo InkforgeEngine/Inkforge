@@ -7,7 +7,9 @@ import {
   type Catalog as GameplayCatalog,
 } from '../../../src/engine/gameplay/catalog';
 import { validateZoneAi } from '../../../src/engine/ai/content';
+import { stripAuthoritativeAiFields } from '../../../src/engine/ai/definitions';
 import type { AiAgentConfig } from '../../../src/engine/ai/types';
+import { parse } from 'yaml';
 import {
   applyLibraries,
   clientLibrary,
@@ -49,6 +51,10 @@ export type PrepareOptions = {
   assetsDir?: string;
   sharedAssets?: readonly Collection[];
 };
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
 
 export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) {
   const diagnostics: string[] = [];
@@ -125,20 +131,74 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       (d): d is Descriptor & { sha256: string } => d.audience === 'client' && !!d.sha256,
     );
     if (!rawResources.length) return;
-    const clientResources: Descriptor[] = [];
+    const projectedDigests = new Map<ResourceId, string>();
+    const serverScripts = new Set<string>(
+      resources
+        .list('script')
+        .filter((resource) => resource.audience === 'server')
+        .map((resource) => resource.id),
+    );
+    const projectedResources: Descriptor[] = [];
     for (const d of rawResources) {
-      if (d.kind !== 'library') {
-        clientResources.push(d);
-        downloads.set(d.sha256, () => collection.read(d));
+      if (d.kind === 'library') {
+        // Never serve an authored library resource directly: project it before publication.
+        const projected = clientLibrary(parseLibrary(await (await collection.read(d)).text()));
+        const blob = new Blob([JSON.stringify(projected)]);
+        const digest = await sha256(blob);
+        projectedResources.push({ ...d, sha256: digest, size: blob.size });
+        projectedDigests.set(d.id, digest);
+        downloads.set(digest, async () => blob);
         continue;
       }
-      // Never serve an authored library resource directly: project it before publication.
-      const projected = clientLibrary(parseLibrary(await (await collection.read(d)).text()));
-      const blob = new Blob([JSON.stringify(projected)]);
-      const digest = await sha256(blob);
-      clientResources.push({ ...d, sha256: digest, size: blob.size });
-      downloads.set(digest, async () => blob);
+      if (d.kind === 'prefab') {
+        const raw = await (await collection.read(d)).text();
+        const parsed = (
+          raw.trim().startsWith('{') ? JSON.parse(raw) : parse(raw, { maxAliasCount: 30 })
+        ) as { nodes?: unknown };
+        if (!parsed || !Array.isArray(parsed.nodes)) {
+          throw Error('Invalid prefab resource ' + d.id);
+        }
+        const projected = {
+          ...parsed,
+          nodes: parsed.nodes.map((node) => {
+            if (!isPlainRecord(node)) throw Error('Invalid prefab node in ' + d.id);
+            const stripped = stripAuthoritativeAiFields(node);
+            if (!Array.isArray(stripped.scripts)) return stripped;
+            return {
+              ...stripped,
+              scripts: stripped.scripts.filter((attachment) => {
+                if (!isPlainRecord(attachment)) return false;
+                if (!('script' in attachment)) return true;
+                return typeof attachment.script !== 'string' || !serverScripts.has(attachment.script);
+              }),
+            };
+          }),
+        };
+        const blob = new Blob([JSON.stringify(projected)]);
+        const digest = await sha256(blob);
+        projectedResources.push({ ...d, sha256: digest, size: blob.size });
+        projectedDigests.set(d.id, digest);
+        downloads.set(digest, async () => blob);
+        continue;
+      }
+      projectedResources.push(d);
+      downloads.set(d.sha256, () => collection.read(d));
     }
+    const clientResources: Descriptor[] = projectedResources.map((resource) => ({
+      ...resource,
+      dependencies: resource.dependencies
+        .filter((dependency) => {
+          try {
+            return resources.describe(dependency.id).audience !== 'server';
+          } catch {
+            return true;
+          }
+        })
+        .map((dependency) => {
+          const digest = projectedDigests.get(dependency.id);
+          return digest && dependency.sha256 ? { ...dependency, sha256: digest } : dependency;
+        }),
+    }));
     const projectedCatalog = validateCatalog({ ...catalog, resources: clientResources });
     catalogs.set(catalog.id, projectedCatalog);
   }

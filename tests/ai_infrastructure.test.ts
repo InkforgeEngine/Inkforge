@@ -20,7 +20,7 @@ import {
   type GameLibrary,
 } from '../src/engine/gameplay/library';
 import { makeZone, encode, decode } from '../src/engine/world';
-import { entity, SceneData } from '../src/engine/scene';
+import { entity, SceneData, type Entity, type Prefab } from '../src/engine/scene';
 import { clientZone } from '../src/resources/project';
 import { defaults } from '../src/engine/terrain';
 import type { Library } from '../src/engine/materials';
@@ -224,6 +224,17 @@ test('library AI overlay follows order, preserves local overrides and invalidate
   const eff3 = effectiveZone(zone);
   expect(eff3).not.toBe(eff1);
   expect(eff3.ai?.channels?.warmth.name).toBe('Local Warmth');
+  const libB2: GameLibrary = {
+    ...libB,
+    ai: {
+      ...libB.ai,
+      personalities: { bold: { traitBiases: { courage: 20 } } },
+    },
+  };
+  rememberLibraries(zone, [libA, libB2]);
+  const eff4 = effectiveZone(zone);
+  expect(eff4).not.toBe(eff3);
+  expect(eff4.ai?.personalities?.bold.traitBiases?.courage).toBe(20);
 });
 
 test('AI definitions, sparse overrides and explicit null references round-trip through zone/library serialization', async () => {
@@ -366,4 +377,106 @@ test('remote AI field delta requires server script permissions and preserves the
     account: 'owner',
   });
   expect(result.zone.ai?.channels?.warmth.name).toBe('Warmth');
+});
+
+test('remote entity and prefab mutations enforce AI permissions without blocking passive affordance edits', async () => {
+  const zone = makeTestZone();
+  const baseAi = { enabled: true, behaviour: 'smith', moveSpeed: 3 };
+  zone.entities[0].ai = { ...baseAi };
+  zone.entities[0].affordances = { warmth: 0.4 };
+  zone.prefabs = {
+    trap: {
+      name: 'Trap',
+      nodes: [{ ...entity('Trap'), id: 'trap_node', ai: { ...baseAi }, affordances: { warmth: 0.2 } }],
+    },
+  };
+  const noScripts = { ...allPermissions, scripts: false };
+  const applyEntity = (upsert: Entity[], permissions: WorldPermissionSet = noScripts) =>
+    applyAuthorDelta(
+      zone,
+      new SceneData(zone.entities),
+      { kind: 'entities', upsert },
+      { permissions, account: 'editor' },
+    );
+  const target = zone.entities[0];
+
+  await expect(
+    applyEntity([{ ...target, transform: { ...target.transform, x: target.transform.x + 1 } }]),
+  ).resolves.toBeDefined();
+  await expect(applyEntity([{ ...target, affordances: { warmth: 0.7 } }])).resolves.toBeDefined();
+  await expect(
+    applyEntity([{ ...target, ai: { ...baseAi, moveSpeed: 5 } }]),
+  ).rejects.toThrow(/Requires script/);
+  await expect(applyEntity([{ ...target, ai: undefined }])).rejects.toThrow(/Requires script/);
+  const added = entity('Added AI');
+  added.ai = { enabled: true };
+  await expect(applyEntity([added])).rejects.toThrow(/Requires script/);
+
+  const prefabNode = zone.prefabs.trap.nodes[0];
+  const applyPrefab = (
+    node: Prefab['nodes'][number],
+    permissions: WorldPermissionSet = noScripts,
+  ) =>
+    applyAuthorDelta(
+      zone,
+      new SceneData(zone.entities),
+      {
+        kind: 'prefabs',
+        upsert: { trap: { name: 'Trap', nodes: [node] } },
+      },
+      { permissions, account: 'editor' },
+    );
+  await expect(applyPrefab({ ...prefabNode, name: 'Trap Renamed' })).resolves.toBeDefined();
+  await expect(applyPrefab({ ...prefabNode, affordances: { warmth: 0.8 } })).resolves.toBeDefined();
+  await expect(
+    applyPrefab({ ...prefabNode, ai: { ...baseAi, moveSpeed: 7 } }),
+  ).rejects.toThrow(/Requires script/);
+  await expect(
+    applyPrefab({ ...prefabNode, ai: undefined }),
+  ).rejects.toThrow(/Requires script/);
+});
+
+test('AI merges and serialization preserve false, zero, null and absent fields and reject reserved overlays', async () => {
+  expect(() =>
+    mergeAiDefinitions({ channels: { warmth: { name: 'A' } } }, { channels: { curiosity: { name: 'Shadow' } } }),
+  ).toThrow(/reserved/);
+  const merged = mergeAiDefinitions(
+    { channels: { warmth: { name: 'A' } }, profiles: { p: { values: { warmth: 0 } } } },
+    {
+      channels: { heat: { name: 'B' } },
+      profiles: { q: { values: { warmth: 0.25 } } },
+      personalities: { bold: { traitBiases: { courage: 0 }, variation: 0 } },
+    },
+  )!;
+  expect(merged.profiles?.p.values.warmth).toBe(0);
+  expect(merged.personalities?.bold.traitBiases?.courage).toBe(0);
+  expect(merged.personalities?.bold.variation).toBe(0);
+  expect(merged.channels?.heat.name).toBe('B');
+  const zone = makeTestZone();
+  zone.entities[0].ai = {
+    enabled: false,
+    conspicuous: false,
+    variation: 0,
+    traitBiases: { courage: 0 },
+  };
+  const decoded = await decode(encode(zone));
+  expect(decoded.entities[0].ai?.enabled).toBe(false);
+  expect(decoded.entities[0].ai?.conspicuous).toBe(false);
+  expect(decoded.entities[0].ai?.variation).toBe(0);
+  expect(decoded.entities[0].ai?.traitBiases?.courage).toBe(0);
+  expect(Object.hasOwn(decoded.entities[0].ai ?? {}, 'role')).toBe(false);
+});
+
+test('resolved AI validation covers RPG archetype configs and nested prefab nodes', () => {
+  const zone = makeTestZone();
+  expect(() =>
+    validateZoneAi(zone, { agentConfigs: { 'rpg.npcs.guard': { behaviour: 'missing' } } }),
+  ).toThrow(/unknown behaviour/);
+  zone.prefabs = {
+    trap: {
+      name: 'Trap',
+      nodes: [{ ...entity('Trap'), affordanceProfile: 'missing_profile' }],
+    },
+  };
+  expect(() => validateZoneAi(zone)).toThrow(/unknown affordance profile/);
 });
