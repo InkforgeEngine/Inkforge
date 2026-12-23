@@ -6,6 +6,12 @@
  * A* runs over span nodes keyed by global column + span index, then every grid
  * path is smoothed with the real `walk()` movement primitive and verified a
  * second time before it may be reported as `complete`.
+ *
+ * Worker-mode generation leases a worker per ACTIVE Nav: a Nav with queued or
+ * in-flight work holds one pooled worker, releases it back to the shared pool
+ * after `workerIdleReleaseMs` with no outstanding work, and lazily re-acquires
+ * on the next work through the same factory. Worker availability is therefore
+ * tied to outstanding work rather than to the Nav/zone lifetime.
  */
 import { walk } from '../movement';
 import type { Point } from '../terrain';
@@ -97,6 +103,13 @@ export type NavOptions = {
   workerLivenessMs?: number;
   /** Worker reconstruction attempts after a failure (default 2). */
   workerRetries?: number;
+  /**
+   * Wall-clock idle window in ms (default 3000) after which a worker-mode Nav
+   * with no queued or in-flight work RELEASES its leased worker back to the
+   * shared pool. The next work lazily re-acquires a worker through the factory
+   * (availability is tied to outstanding work, not the Nav/zone lifetime).
+   */
+  workerIdleReleaseMs?: number;
 };
 
 /** Query-time axis-aligned obstruction. */
@@ -136,6 +149,15 @@ type BuildGate = {
   maxTiles: number;
   timeLimited: boolean;
   tileLimited: boolean;
+  /**
+   * True when `timeLimited` was caused (solely or partly) by the query's
+   * wall-clock `deadline` rather than by the per-query build-time allowance or
+   * a worker/pending tile. Distinguishes a deadline cut (grow the slice) from
+   * tile-pending / build-budget limits for callers.
+   */
+  deadlineLimited: boolean;
+  /** Optional wall-clock deadline for the enclosing query (undefined = no time limit). */
+  deadline?: number;
 };
 
 const QUERY_PRIORITY = 1000;
@@ -312,7 +334,12 @@ class MinHeap {
 }
 
 type WalkBudget = { used: number; cap: number };
-type SegmentOutcome = { status: 'ok' | 'fail' | 'cap'; end: Point };
+type SegmentOutcome = { status: 'ok' | 'fail' | 'cap' | 'time'; end: Point };
+
+/** True when a query deadline has passed (no deadline = never reached). */
+function timeLimitReached(deadline: number | undefined): boolean {
+  return deadline !== undefined && performance.now() >= deadline;
+}
 
 /** Best-effort text for an error/message event or thrown value. */
 function describeErrorEvent(event: unknown): string {
@@ -341,6 +368,7 @@ export class Nav {
   private readonly workerFactory: () => Worker | undefined;
   private readonly workerLivenessMs: number;
   private readonly maxWorkerRetries: number;
+  private readonly workerIdleReleaseMs: number;
   private worker: Worker | undefined;
   /** Worker lifecycle state: 'starting' until the snapshot ack, 'ready' after, 'failed' terminal. */
   private workerState: 'starting' | 'ready' | 'failed' = 'failed';
@@ -348,6 +376,8 @@ export class Nav {
   private workerRetryCount = 0;
   /** Time of the last worker activity (construction, post, or any message). */
   private lastWorkerMessageAt = 0;
+  /** Time this Nav last had worker work (queued entries, dispatch, or message). */
+  private lastWorkAt = 0;
   /** Geometry revision whose snapshot was last posted to the worker (-1 = none). */
   private workerSnapshotRevision = -1;
   /** Highest snapshot revision the current worker acknowledged (-1 = none). */
@@ -401,6 +431,8 @@ export class Nav {
     this.workerFactory = options?.workerFactory ?? createNavigationWorker;
     this.workerLivenessMs = Math.max(0, options?.workerLivenessMs ?? 10_000);
     this.maxWorkerRetries = Math.max(0, Math.floor(options?.workerRetries ?? 2));
+    const idleRelease = options?.workerIdleReleaseMs ?? 3000;
+    this.workerIdleReleaseMs = Number.isFinite(idleRelease) && idleRelease >= 0 ? idleRelease : 3000;
     if (generation === 'inline') {
       this.mode = 'inline';
       this.workerState = 'failed';
@@ -456,7 +488,11 @@ export class Nav {
   // Worker-mode generation (async jobs driven by the same queue, with a
   // lifecycle: 'starting' until the snapshot ack, 'ready' after, and a
   // terminal 'failed' state that either falls back inline ('auto') or exposes
-  // unavailability ('worker')).
+  // unavailability ('worker')). A healthy worker is leased while this Nav has
+  // outstanding work; when idle for `workerIdleReleaseMs` (no queued or
+  // in-flight entries) the lease is released back to the pool while the active
+  // mode stays 'worker', and the next work lazily re-acquires through the
+  // factory.
   // -------------------------------------------------------------------------
 
   /** Construct a worker through the injected factory; never throws. */
@@ -476,6 +512,7 @@ export class Nav {
     this.workerSnapshotRevision = -1;
     this.snapshotAckedRevision = -1;
     this.lastWorkerMessageAt = performance.now();
+    this.lastWorkAt = this.lastWorkerMessageAt;
     worker.onmessage = (event) => {
       this.handleWorkerMessageFrom(worker, event.data as WorkerOutboundMessage);
     };
@@ -505,6 +542,49 @@ export class Nav {
     } catch {
       // Termination must not fail disposal/recovery.
     }
+  }
+
+  /**
+   * Lazily reconstruct a worker lease when the Nav has work again after an
+   * idle release. Returns false when the factory cannot provide a worker: in
+   * 'auto' mode this settles into inline generation permanently, while in
+   * explicit 'worker' mode the failure is exposed through workerUnavailable()
+   * and stats().workerError (same semantics as construction failure).
+   */
+  private ensureWorkerForWork(): boolean {
+    if (this.mode !== 'worker') return false;
+    if (this.worker && this.workerState !== 'failed') return true;
+    if (this.workerState === 'failed') return false;
+    const next = this.createWorkerViaFactory();
+    if (!next) {
+      this.finalizeWorkerFailure(
+        'worker unavailable on re-acquire: factory returned no worker (pool exhausted)',
+      );
+      return false;
+    }
+    this.attachWorker(next);
+    this.recoveryAwaitingSnapshotAck = false;
+    return true;
+  }
+
+  /**
+   * Release a worker lease when this Nav has been idle (no queued or in-flight
+   * work) for at least workerIdleReleaseMs. The wrapper's terminate() returns
+   * a pooled worker to the shared pool; mode stays 'worker' and the next work
+   * lazily re-acquires through the factory.
+   */
+  private maybeReleaseIdleWorker(): void {
+    if (this.disposed || this.mode !== 'worker') return;
+    if (!this.worker || this.workerState === 'failed') return;
+    if (this.queue.size > 0 || this.inFlight > 0) return;
+    const now = performance.now();
+    if (now - this.lastWorkAt < this.workerIdleReleaseMs) return;
+    this.terminateWorker();
+    this.workerState = 'starting';
+    this.workerSnapshotRevision = -1;
+    this.snapshotAckedRevision = -1;
+    this.recoveryAwaitingSnapshotAck = false;
+    this.lastWorkAt = now;
   }
 
   /**
@@ -652,7 +732,8 @@ export class Nav {
     entry.dispatched = true;
     entry.revision = this._revision;
     this.inFlight++;
-    this.lastWorkerMessageAt = performance.now();
+    this.lastWorkAt = performance.now();
+    this.lastWorkerMessageAt = this.lastWorkAt;
   }
 
   /**
@@ -664,6 +745,7 @@ export class Nav {
   private handleWorkerMessageFrom(worker: Worker, msg: WorkerOutboundMessage): void {
     if (this.disposed || this.worker !== worker || !msg) return;
     this.lastWorkerMessageAt = performance.now();
+    this.lastWorkAt = this.lastWorkerMessageAt;
     try {
       if (msg.type === 'snapshot-ack') {
         this.handleWorkerSnapshotAck(msg.revision);
@@ -795,7 +877,12 @@ export class Nav {
    * tiles dispatched). Never throws.
    */
   private tickWorker(budgetMs: number): number {
-    if (!this.worker || this.workerState === 'failed' || this.queue.size === 0) return 0;
+    if (this.workerState === 'failed' || this.queue.size === 0) return 0;
+    if (!this.worker) {
+      // Idle-released lease: lazily re-acquire on demand before dispatching.
+      if (this.workerState !== 'starting' || !this.ensureWorkerForWork()) return 0;
+      if (!this.worker) return 0;
+    }
     const budget = Number.isFinite(budgetMs) ? Math.max(0, budgetMs) : 0;
     let advanced = 0;
     if (this.workerSnapshotRevision !== this._revision) {
@@ -850,12 +937,29 @@ export class Nav {
     // Terminal worker failure ('worker' generation): short-circuit without
     // queueing or marking the gate limited, so queries report 'unavailable'
     // rather than stalling on 'budget'.
-    if (this.workerState === 'failed' || !this.worker) return undefined;
+    if (this.workerState === 'failed') return undefined;
+    if (!this.worker) {
+      if (this.workerState !== 'starting') return undefined;
+      if (!this.ensureWorkerForWork()) {
+        // 'auto' recovered inline inside ensureWorkerForWork: continue inline.
+        // Explicit 'worker' mode is now terminally failed; mark the gate limited
+        // so the in-progress query reports a bounded 'budget' result instead of
+        // stalling (workerError carries the reason).
+        if (this.mode === 'worker') gate.timeLimited = true;
+        return undefined;
+      }
+      if (!this.worker) return undefined;
+    }
     if (gate.builds >= gate.maxTiles) {
       gate.tileLimited = true;
       return undefined;
     }
     const entry = this.queueEntry(tx, tz, QUERY_PRIORITY);
+    if (timeLimitReached(gate.deadline)) {
+      gate.timeLimited = true;
+      gate.deadlineLimited = true;
+      return undefined;
+    }
     if (this.workerSnapshotRevision !== this._revision) {
       if (gate.usedMs >= gate.maxMs) {
         gate.timeLimited = true;
@@ -896,6 +1000,7 @@ export class Nav {
 
   /** Find or create the deduplicated queue entry, raising its priority if needed. */
   private queueEntry(tx: number, tz: number, priority: number): QueueEntry {
+    this.lastWorkAt = performance.now();
     const key = tileKey(tx, tz);
     const existing = this.queue.get(key);
     if (existing) {
@@ -999,7 +1104,10 @@ export class Nav {
    */
   tick(budgetMs = 4): number {
     this.checkWorkerLiveness(Number.isFinite(budgetMs) && budgetMs > 0);
-    if (this.mode === 'worker') return this.tickWorker(budgetMs);
+    if (this.mode === 'worker') {
+      this.maybeReleaseIdleWorker();
+      return this.tickWorker(budgetMs);
+    }
     if (this.queue.size === 0) return 0;
     const budget = Number.isFinite(budgetMs) ? Math.max(0, budgetMs) : 0;
     if (budget <= 0) return 0;
@@ -1074,7 +1182,7 @@ export class Nav {
     for (const c of candidates) this.enqueue(c.tx, c.tz, priority);
   }
 
-  private makeGate(maxTiles: number): BuildGate {
+  private makeGate(maxTiles: number, deadline?: number): BuildGate {
     return {
       maxMs: this.maxBuildMsPerQuery,
       usedMs: 0,
@@ -1082,6 +1190,8 @@ export class Nav {
       maxTiles: Math.max(0, maxTiles),
       timeLimited: false,
       tileLimited: false,
+      deadlineLimited: false,
+      ...(deadline !== undefined ? { deadline } : {}),
     };
   }
 
@@ -1099,6 +1209,12 @@ export class Nav {
     const key = tileKey(tx, tz);
     const existing = this.tiles.get(key);
     if (existing) return existing;
+    if (timeLimitReached(gate.deadline)) {
+      gate.timeLimited = true;
+      gate.deadlineLimited = true;
+      this.queueEntry(tx, tz, QUERY_PRIORITY);
+      return undefined;
+    }
     if (this.mode === 'worker') {
       const dispatched = this.gatedDispatch(tx, tz, gate);
       if (this.mode === 'worker') return dispatched;
@@ -1117,7 +1233,12 @@ export class Nav {
     const t0 = performance.now();
     const deadline = t0 + (gate.maxMs - gate.usedMs);
     if (!entry.draft) this.beginEntryDraft(entry);
-    while (entry.draft && !draftDone(entry.draft) && performance.now() < deadline) {
+    while (
+      entry.draft &&
+      !draftDone(entry.draft) &&
+      performance.now() < deadline &&
+      !timeLimitReached(gate.deadline)
+    ) {
       stepNavTile(entry.draft, this.source, BUILD_SLICE_COLUMNS);
     }
     let tile: NavTile | undefined;
@@ -1130,6 +1251,7 @@ export class Nav {
       return tile;
     }
     gate.timeLimited = true;
+    if (timeLimitReached(gate.deadline)) gate.deadlineLimited = true;
     return undefined;
   }
 
@@ -1207,6 +1329,11 @@ export class Nav {
     let built = 0;
     for (const c of candidates) {
       if (built >= budget) break;
+      if (timeLimitReached(gate.deadline)) {
+        gate.timeLimited = true;
+        gate.deadlineLimited = true;
+        break;
+      }
       if (this.tiles.has(tileKey(c.tx, c.tz))) continue;
       if (gate.builds >= gate.maxTiles) {
         gate.tileLimited = true;
@@ -1496,6 +1623,7 @@ export class Nav {
     toPt: Point,
     p: MovementProfile,
     gate: BuildGate,
+    maxExpansions?: number,
   ): CorridorResult {
     const cache = this.cacheFor(p);
     const accessor: TileAccessor = {
@@ -1504,6 +1632,7 @@ export class Nav {
     };
     return findTileCorridor(accessor, cache, fromPt, toPt, {
       maxTileBuilds: this.maxTileBuilds,
+      ...(maxExpansions !== undefined ? { maxExpansions } : {}),
     });
   }
 
@@ -1514,25 +1643,41 @@ export class Nav {
    * the budget missing tiles are enqueued and the result is `budget`. Only
    * successful (`found`) corridors are cached, keyed by endpoint levels.
    */
-  corridorFor(from: Point, to: Point, profileName?: string): CorridorResult {
+  corridorFor(
+    from: Point,
+    to: Point,
+    profileName?: string,
+    opts?: { maxExpansions?: number; timeLimitMs?: number },
+  ): CorridorResult {
     const p = profile(profileName);
-    const gate = this.makeGate(this.maxTilesPerQuery);
+    const deadline =
+      opts?.timeLimitMs !== undefined && opts.timeLimitMs >= 0
+        ? performance.now() + opts.timeLimitMs
+        : undefined;
+    const gate = this.makeGate(this.maxTilesPerQuery, deadline);
     this.focusX = from.x;
     this.focusZ = from.z;
     this.checkWorkerLiveness(gate.usedMs < gate.maxMs);
     if (this.workerUnavailable()) return { status: 'budget', corridor: [], levels: [] };
+    if (timeLimitReached(deadline)) return { status: 'budget', corridor: [], levels: [] };
     const limited = () => gate.timeLimited || gate.tileLimited || gate.builds >= gate.maxTiles;
     const snapBudget = () => Math.min(CLOSEST_BUILD_BUDGET, Math.max(0, gate.maxTiles - gate.builds));
     const fromPt = this.snap(from, p, snapBudget(), gate);
-    if (!fromPt && limited()) return { status: 'budget', corridor: [], levels: [] };
+    if (!fromPt && (limited() || timeLimitReached(deadline))) {
+      return { status: 'budget', corridor: [], levels: [] };
+    }
     const toPt = fromPt ? this.snap(to, p, snapBudget(), gate) : undefined;
-    if (!toPt && limited()) return { status: 'budget', corridor: [], levels: [] };
+    if (!toPt && (limited() || timeLimitReached(deadline))) {
+      return { status: 'budget', corridor: [], levels: [] };
+    }
     const startPt = fromPt ?? from;
     const goalPt = toPt ?? to;
     const key = this.corridorKey(p, startPt, goalPt);
     const cached = this.corridorLruGet(key);
     if (cached) return cached;
-    const result = this.runCorridorSearch(startPt, goalPt, p, gate);
+    if (timeLimitReached(deadline)) return { status: 'budget', corridor: [], levels: [] };
+    const result = this.runCorridorSearch(startPt, goalPt, p, gate, opts?.maxExpansions);
+    if (timeLimitReached(deadline)) return { status: 'budget', corridor: [], levels: [] };
     if (result.status === 'found') this.corridorLruSet(key, result);
     return result;
   }
@@ -1596,6 +1741,11 @@ export class Nav {
     };
 
     for (let r = 0; r <= CLOSEST_MAX_RING; r++) {
+      if (timeLimitReached(gate.deadline)) {
+        gate.timeLimited = true;
+        gate.deadlineLimited = true;
+        break;
+      }
       // Lower bound on horizontal distance for any column in ring r or beyond.
       const lb = (r - 0.5) * NAV_CELL;
       if (best && bestDist < lb - EPS) break;
@@ -1694,7 +1844,16 @@ export class Nav {
    * closed with a few extra substeps if needed) and with vertical agreement
    * with the target waypoint; Y follows whatever `walk()` actually returns.
    */
-  private segmentWalkable(a: Point, b: Point, p: MovementProfile, budget: WalkBudget): SegmentOutcome {
+  private segmentWalkable(
+    a: Point,
+    b: Point,
+    p: MovementProfile,
+    budget: WalkBudget,
+    deadline?: number,
+  ): SegmentOutcome {
+    if (timeLimitReached(deadline)) {
+      return { status: 'time', end: { x: a.x, y: a.y, z: a.z } };
+    }
     if (this.blockerList.length > 0 && this.segmentHitsBlocker(a, b, p)) {
       return { status: 'fail', end: { x: a.x, y: a.y, z: a.z } };
     }
@@ -1710,6 +1869,7 @@ export class Nav {
       const steps = Math.max(1, Math.ceil(dist / SUBSTEP));
       for (let k = 1; k <= steps; k++) {
         if (budget.used >= budget.cap) return { status: 'cap', end: cur };
+        if ((k & 15) === 0 && timeLimitReached(deadline)) return { status: 'time', end: cur };
         const t = k / steps;
         const nx = a.x + dx * t;
         const nz = a.z + dz * t;
@@ -1739,6 +1899,7 @@ export class Nav {
       const extra = Math.min(4, Math.max(1, Math.ceil(residual / SUBSTEP)));
       for (let k = 1; k <= extra; k++) {
         if (budget.used >= budget.cap) return { status: 'cap', end: cur };
+        if (timeLimitReached(deadline)) return { status: 'time', end: cur };
         const t = k / extra;
         const nx = sx + rdx * t;
         const nz = sz + rdz * t;
@@ -1767,20 +1928,39 @@ export class Nav {
     gridPts: Point[],
     p: MovementProfile,
     startPt: Point,
+    deadline?: number,
   ): {
     status: PathStatus;
     points: Point[];
+    /** True when a `budget` status was caused by the query deadline cutting this pass. */
+    timeLimited: boolean;
   } {
+    let deadlineCut = false;
+    if (timeLimitReached(deadline)) {
+      const first = gridPts.length ? gridPts[0] : startPt;
+      return { status: 'budget', points: [first], timeLimited: true };
+    }
     // Greedy shortcut.
     const smoothBudget: WalkBudget = { used: 0, cap: WALK_STEP_CAP };
     const smoothed: Point[] = [];
     let capHit = false;
+    let timeHit = false;
     for (let i = 0; i < gridPts.length;) {
+      if (timeLimitReached(deadline)) {
+        timeHit = true;
+        deadlineCut = true;
+        break;
+      }
       smoothed.push(gridPts[i]);
       if (i === gridPts.length - 1) break;
       let next = i + 1;
       for (let j = gridPts.length - 1; j >= i + 2; j--) {
-        const r = this.segmentWalkable(gridPts[i], gridPts[j], p, smoothBudget);
+        const r = this.segmentWalkable(gridPts[i], gridPts[j], p, smoothBudget, deadline);
+        if (r.status === 'time') {
+          timeHit = true;
+          deadlineCut = true;
+          break;
+        }
         if (r.status === 'cap') {
           capHit = true;
           break;
@@ -1790,12 +1970,14 @@ export class Nav {
           break;
         }
       }
+      if (timeHit) break;
       if (capHit) {
         for (let k = i + 1; k < gridPts.length; k++) smoothed.push(gridPts[k]);
         break;
       }
       i = next;
     }
+    if (!smoothed.length) smoothed.push(gridPts.length ? gridPts[0] : startPt);
 
     // Drop consecutive duplicates, preserving the exact final point.
     const deduped: Point[] = [];
@@ -1824,7 +2006,19 @@ export class Nav {
     // the declared waypoint rather than having it overwritten.
     let simulated: Point = { ...points[0] };
     for (let i = 0; i + 1 < points.length; i++) {
-      const r = this.segmentWalkable(simulated, points[i + 1], p, verifyBudget);
+      if (timeLimitReached(deadline)) {
+        status = 'budget';
+        deadlineCut = true;
+        points = points.slice(0, i + 1);
+        break;
+      }
+      const r = this.segmentWalkable(simulated, points[i + 1], p, verifyBudget, deadline);
+      if (r.status === 'time') {
+        status = 'budget';
+        deadlineCut = true;
+        points = points.slice(0, i + 1);
+        break;
+      }
       if (r.status !== 'ok') {
         status = 'partial';
         points = points.slice(0, i + 1);
@@ -1833,10 +2027,23 @@ export class Nav {
       }
       simulated = r.end;
     }
-    return { status, points };
+    if (!points.length) points = [startPt];
+    // A deadline that cut smoothing/verification can never report arrival as
+    // proven; the verified prefix stays a bounded 'budget' result.
+    if (timeHit && status === 'complete') {
+      status = 'budget';
+      deadlineCut = true;
+      points = points.slice(0, 1);
+    }
+    return { status, points, timeLimited: deadlineCut };
   }
 
-  findPath(from: Point, to: Point, profileName?: string, opts?: { maxExpansions?: number }): PathResult {
+  findPath(
+    from: Point,
+    to: Point,
+    profileName?: string,
+    opts?: { maxExpansions?: number; timeLimitMs?: number },
+  ): PathResult {
     // Lazy liveness check on query entry (deferred snapshot sync: a query
     // never does synchronous generation work just because a worker died).
     this.checkWorkerLiveness(false);
@@ -1846,10 +2053,32 @@ export class Nav {
     const p = profile(profileName);
     const buildsStart = this.buildCount;
     const maxTiles = Math.max(0, this.maxTilesPerQuery);
-    const gate = this.makeGate(maxTiles);
+    const deadline =
+      opts?.timeLimitMs !== undefined && opts.timeLimitMs >= 0
+        ? performance.now() + opts.timeLimitMs
+        : undefined;
+    const gate = this.makeGate(maxTiles, deadline);
     this.focusX = from.x;
     this.focusZ = from.z;
     const tilesUsed = () => this.buildCount - buildsStart;
+    /**
+     * The query's wall-clock deadline fired (now or earlier through the build
+     * gate). Budget results caused by a deadline cut report `timeLimited: true`
+     * so callers can grow the time slice; expansion/radius/tile limits alone do
+     * not.
+     */
+    const deadlineCut = () => timeLimitReached(deadline) || gate.deadlineLimited;
+    const timeLimitedFlag = (): { timeLimited?: boolean } =>
+      deadlineCut() ? { timeLimited: true } : {};
+    if (timeLimitReached(deadline)) {
+      return {
+        status: 'budget',
+        points: [from],
+        expansions: 0,
+        tiles: tilesUsed(),
+        timeLimited: true,
+      };
+    }
     const limitedByResources = () =>
       gate.timeLimited || gate.tileLimited || gate.builds >= gate.maxTiles;
     const horizontalArrivalTol = Math.max(CLOSE_ENOUGH, 0.75);
@@ -1870,15 +2099,30 @@ export class Nav {
       strictElevation: true,
     });
     if (!startPt) {
-      if (limitedByResources()) {
-        return { status: 'budget', points: [], expansions: 0, tiles: tilesUsed() };
+      if (timeLimitReached(deadline) || limitedByResources()) {
+        return {
+          status: 'budget',
+          points: [],
+          expansions: 0,
+          tiles: tilesUsed(),
+          ...timeLimitedFlag(),
+        };
       }
       return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
+    }
+    if (timeLimitReached(deadline)) {
+      return {
+        status: 'budget',
+        points: [from],
+        expansions: 0,
+        tiles: tilesUsed(),
+        ...timeLimitedFlag(),
+      };
     }
     // The snapped start must be physically connected to the ORIGINAL `from`;
     // never teleport across an obstruction between them.
     const startBudget: WalkBudget = { used: 0, cap: WALK_STEP_CAP };
-    let startConnection = this.segmentWalkable(from, startPt, p, startBudget);
+    let startConnection = this.segmentWalkable(from, startPt, p, startBudget, deadline);
     if (startConnection.status !== 'ok' && Math.abs(from.y - startPt.y) > 1e-6) {
       // `from.y` may be a level hint (eye height); verify the horizontal
       // connection on the resolved start floor.
@@ -1888,11 +2132,27 @@ export class Nav {
         startPt,
         p,
         levelBudget,
+        deadline,
       );
     }
     if (startConnection.status !== 'ok') {
+      if (startConnection.status === 'time' || timeLimitReached(deadline)) {
+        return {
+          status: 'budget',
+          points: [from],
+          expansions: 0,
+          tiles: tilesUsed(),
+          ...timeLimitedFlag(),
+        };
+      }
       if (gate.timeLimited || gate.tileLimited) {
-        return { status: 'budget', points: [], expansions: 0, tiles: tilesUsed() };
+        return {
+          status: 'budget',
+          points: [],
+          expansions: 0,
+          tiles: tilesUsed(),
+          ...timeLimitedFlag(),
+        };
       }
       return { status: 'partial', points: [], expansions: 0, tiles: tilesUsed() };
     }
@@ -1905,10 +2165,25 @@ export class Nav {
       { strictElevation: true },
     );
     if (!goalPt) {
-      if (limitedByResources()) {
-        return { status: 'budget', points: [from], expansions: 0, tiles: tilesUsed() };
+      if (timeLimitReached(deadline) || limitedByResources()) {
+        return {
+          status: 'budget',
+          points: [from],
+          expansions: 0,
+          tiles: tilesUsed(),
+          ...timeLimitedFlag(),
+        };
       }
       return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
+    }
+    if (timeLimitReached(deadline)) {
+      return {
+        status: 'budget',
+        points: [from],
+        expansions: 0,
+        tiles: tilesUsed(),
+        ...timeLimitedFlag(),
+      };
     }
 
     const directDx = goalPt.x - startPt.x;
@@ -1916,7 +2191,16 @@ export class Nav {
     if (Math.hypot(directDx, directDz) <= CLOSE_ENOUGH) {
       if (Math.abs(startPt.y - goalPt.y) <= verticalArrivalTol) {
         const directBudget: WalkBudget = { used: 0, cap: WALK_STEP_CAP };
-        const direct = this.segmentWalkable(startPt, goalPt, p, directBudget);
+        const direct = this.segmentWalkable(startPt, goalPt, p, directBudget, deadline);
+        if (direct.status === 'time') {
+          return {
+            status: 'budget',
+            points: [from],
+            expansions: 0,
+            tiles: tilesUsed(),
+            ...timeLimitedFlag(),
+          };
+        }
         if (direct.status === 'ok') {
           const coincide =
             Math.abs(startPt.x - goalPt.x) < EPS &&
@@ -1943,11 +2227,29 @@ export class Nav {
     // cached, and the key includes endpoint levels.
     let corridorSet: Set<string> | null = null;
     if (Math.hypot(goalPt.x - startPt.x, goalPt.z - startPt.z) > this.corridorThreshold * NAV_TILE) {
+      if (timeLimitReached(deadline)) {
+        return {
+          status: 'budget',
+          points: [from],
+          expansions: 0,
+          tiles: tilesUsed(),
+          ...timeLimitedFlag(),
+        };
+      }
       const ckey = this.corridorKey(p, startPt, goalPt);
       let corridor = this.corridorLruGet(ckey);
       if (!corridor) {
         corridor = this.runCorridorSearch(startPt, goalPt, p, gate);
         if (corridor.status === 'found') this.corridorLruSet(ckey, corridor);
+        if (timeLimitReached(deadline)) {
+          return {
+            status: 'budget',
+            points: [from],
+            expansions: 0,
+            tiles: tilesUsed(),
+            ...timeLimitedFlag(),
+          };
+        }
       }
       if (corridor.status === 'found') {
         corridorSet = new Set<string>();
@@ -1967,8 +2269,14 @@ export class Nav {
     const startTz = Math.floor(startGz / TILE_COLUMNS);
     const startTile = this.tiles.get(tileKey(startTx, startTz));
     if (!startTile) {
-      if (limitedByResources()) {
-        return { status: 'budget', points: [from], expansions: 0, tiles: tilesUsed() };
+      if (timeLimitReached(deadline) || limitedByResources()) {
+        return {
+          status: 'budget',
+          points: [from],
+          expansions: 0,
+          tiles: tilesUsed(),
+          ...timeLimitedFlag(),
+        };
       }
       return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
     }
@@ -1999,8 +2307,14 @@ export class Nav {
     const goalTz = Math.floor(goalGz / TILE_COLUMNS);
     const goalTile = this.tiles.get(tileKey(goalTx, goalTz));
     if (!goalTile) {
-      if (limitedByResources()) {
-        return { status: 'budget', points: [from], expansions: 0, tiles: tilesUsed() };
+      if (timeLimitReached(deadline) || limitedByResources()) {
+        return {
+          status: 'budget',
+          points: [from],
+          expansions: 0,
+          tiles: tilesUsed(),
+          ...timeLimitedFlag(),
+        };
       }
       return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
     }
@@ -2027,7 +2341,13 @@ export class Nav {
     const costMult = p.cost ?? 1;
     let totalExpansions = 0;
 
-    type LocalOutcome = { result: PathResult; reachedGoal: boolean; limited: boolean };
+    type LocalOutcome = {
+      result: PathResult;
+      reachedGoal: boolean;
+      limited: boolean;
+      /** True when a `budget` outcome was caused (solely or partly) by the deadline. */
+      timeLimited: boolean;
+    };
 
     /** One A* search over the local grid, optionally constrained to a tile corridor. */
     const runLocal = (corridor: Set<string> | null, expansionsLeft: number): LocalOutcome => {
@@ -2048,6 +2368,7 @@ export class Nav {
       let radiusLimited = false;
       let corridorLimited = false;
       let capHit = false;
+      let timeHit = false;
       let goalKey = -1;
 
       // Corner check is a navigation-data optimisation to avoid obvious diagonal
@@ -2121,6 +2442,10 @@ export class Nav {
 
       while (true) {
         if (open.size === 0) break;
+        if ((expansions & 15) === 0 && timeLimitReached(deadline)) {
+          timeHit = true;
+          break;
+        }
         const entry = open.pop()!;
         const key = entry.k;
         if (closed.has(key)) continue;
@@ -2212,29 +2537,55 @@ export class Nav {
         if (!gridPts.length) gridPts.push(startPt);
         gridPts.unshift(from);
         gridPts.push(goalPt);
-        const verified = this.smoothAndVerify(gridPts, p, startPt);
+        const verified = this.smoothAndVerify(gridPts, p, startPt, deadline);
         let status: PathStatus = verified.status;
         if (status === 'complete' && !arrivedAtOriginal(verified.points[verified.points.length - 1])) {
           status = 'partial';
         }
+        const timeLimited = status === 'budget' && (verified.timeLimited || timeHit || deadlineCut());
+        const result: PathResult = {
+          status,
+          points: verified.points,
+          expansions,
+          tiles: tilesUsed(),
+          ...(timeLimited ? { timeLimited: true } : {}),
+        };
         return {
-          result: { status, points: verified.points, expansions, tiles: tilesUsed() },
+          result,
           reachedGoal: true,
           limited: false,
+          timeLimited,
         };
       }
 
-      if (capHit || radiusLimited || corridorLimited || gate.tileLimited || gate.timeLimited) {
+      if (
+        capHit ||
+        timeHit ||
+        radiusLimited ||
+        corridorLimited ||
+        gate.tileLimited ||
+        gate.timeLimited
+      ) {
         const keys = this.chainTo(frontierKey, prev, startKey);
         let pts = this.chainPoints(keys);
         if (!pts.length) pts = [startPt];
         pts.unshift(from);
-        const verified = this.smoothAndVerify(pts, p, startPt);
+        const verified = this.smoothAndVerify(pts, p, startPt, deadline);
         const outPts = verified.points.length ? verified.points : [from];
+        // A deadline cut is what the caller must grow for; expansion-cap /
+        // radius / corridor / tile-pending limits alone are not time-limited.
+        const timeLimited = timeHit || verified.timeLimited || deadlineCut();
         return {
-          result: { status: 'budget', points: outPts, expansions, tiles: tilesUsed() },
+          result: {
+            status: 'budget',
+            points: outPts,
+            expansions,
+            tiles: tilesUsed(),
+            ...(timeLimited ? { timeLimited: true } : {}),
+          },
           reachedGoal: false,
           limited: true,
+          timeLimited,
         };
       }
 
@@ -2242,6 +2593,7 @@ export class Nav {
         result: { status: 'unreachable', points: [], expansions, tiles: tilesUsed() },
         reachedGoal: false,
         limited: false,
+        timeLimited: false,
       };
     };
 
@@ -2274,11 +2626,15 @@ export class Nav {
         lastHorizontalDistance(constrained.result.points)
           ? fallback
           : constrained;
+      // Carry whether either search hit the wall-clock deadline (time-limited
+      // when a deadline cut contributed; purely expansion/radius limits are not).
+      const timeLimited = constrained.timeLimited || fallback.timeLimited || deadlineCut();
       return {
         status: 'budget',
         points: chosen.result.points,
         expansions: totalExpansions,
         tiles: tilesUsed(),
+        ...(timeLimited ? { timeLimited: true } : {}),
       };
     }
 
@@ -2291,7 +2647,7 @@ export class Nav {
     from: Point,
     to: Point,
     profileName?: string,
-    opts?: { maxExpansions?: number },
+    opts?: { maxExpansions?: number; timeLimitMs?: number },
   ): ReachabilityResult {
     const path = this.findPath(from, to, profileName, opts);
     return { reachable: path.status === 'complete', status: path.status, path };
@@ -2346,32 +2702,77 @@ export class Nav {
     origin: Point,
     radius: number,
     profileName?: string,
-    opts?: { attempts?: number },
-  ): { point?: Point; status: PathStatus } {
+    opts?: { attempts?: number; timeLimitMs?: number },
+  ): { point?: Point; status: PathStatus; timeLimited?: boolean } {
     const p = profile(profileName);
     const r = Math.max(0, radius);
     const attempts = Math.max(0, opts?.attempts ?? 24);
+    const timeLimitMs = opts?.timeLimitMs;
+    const deadline =
+      timeLimitMs !== undefined && timeLimitMs >= 0 ? performance.now() + timeLimitMs : undefined;
     this.checkWorkerLiveness(false);
     if (this.workerUnavailable()) return { status: 'unavailable' };
-    const gate = this.makeGate(this.maxTilesPerQuery);
+    const gate = this.makeGate(this.maxTilesPerQuery, deadline);
     let sawCandidate = false;
     let inconclusive: PathStatus | undefined;
+    let inconclusiveTimeLimited = false;
+    let cut = false;
     for (let attempt = 0; attempt < attempts; attempt++) {
+      if (deadline !== undefined) {
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) {
+          cut = true;
+          break;
+        }
+      }
       const point = this.sampleCandidate(origin, r, p, gate);
-      if (!point) continue;
+      if (!point) {
+        if (timeLimitReached(deadline)) {
+          cut = true;
+          break;
+        }
+        continue;
+      }
       sawCandidate = true;
-      const path = this.findPath(origin, point, profileName);
+      let path: PathResult;
+      if (deadline !== undefined && timeLimitMs !== undefined) {
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) {
+          cut = true;
+          break;
+        }
+        path = this.findPath(origin, point, profileName, {
+          timeLimitMs: Math.min(remaining, timeLimitMs),
+        });
+      } else {
+        path = this.findPath(origin, point, profileName);
+      }
       if (path.status === 'complete') return { point, status: 'complete' };
       if (path.status === 'budget' || path.status === 'partial') {
         inconclusive = 'budget';
+        if (path.timeLimited === true) inconclusiveTimeLimited = true;
       } else if (path.status === 'unavailable' && inconclusive === undefined) {
         inconclusive = 'unavailable';
       }
+      if (timeLimitReached(deadline)) {
+        cut = true;
+        break;
+      }
     }
-    if (inconclusive !== undefined) return { status: inconclusive };
+    if (cut) return { status: 'budget', timeLimited: true };
+    if (inconclusive !== undefined) {
+      return {
+        status: inconclusive,
+        ...(inconclusive === 'budget' && inconclusiveTimeLimited ? { timeLimited: true } : {}),
+      };
+    }
     if (!sawCandidate) {
       const limited = gate.timeLimited || gate.tileLimited || gate.builds >= gate.maxTiles;
-      return { status: limited ? 'budget' : 'unavailable' };
+      const deadlineLimited = timeLimitReached(deadline) || gate.deadlineLimited;
+      return {
+        status: limited || deadlineLimited ? 'budget' : 'unavailable',
+        ...(deadlineLimited ? { timeLimited: true } : {}),
+      };
     }
     // Finite sampling cannot prove there is no reachable point in the disc.
     return { status: 'budget' };

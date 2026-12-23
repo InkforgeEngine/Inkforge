@@ -40,6 +40,13 @@ export type PathResult = {
   expansions: number;
   /** Number of tiles generated or consulted during the query. */
   tiles: number;
+  /**
+   * True when a `budget` status was caused (solely or partly) by the
+   * wall-clock deadline (`timeLimitMs`) rather than only by expansion caps,
+   * radius/corridor limits or tile budgets. A larger time slice can make
+   * progress on such a query; omitted or false otherwise.
+   */
+  timeLimited?: boolean;
 };
 
 /** Detailed reachability outcome preserving why a path was or was not found. */

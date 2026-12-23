@@ -2,13 +2,17 @@
  * Bounded pooled navigation workers.
  *
  * A module-level pool bounds how many navigation worker threads exist across
- * zones while still letting each `Nav` lease one worker for its lifetime:
+ * zones while still letting each ACTIVE `Nav` lease a worker:
  *
  * - `acquirePooledNavigationWorker()` reuses an idle worker or spawns one while
  *   the pool is below its cap (default 4, `INK_NAV_WORKER_CAP` override);
  * - returning a wrapper's `terminate()` (called by the Nav worker lifecycle on
- *   dispose / recovery) releases the underlying worker back to the pool instead
- *   of killing it;
+ *   dispose, failure recovery, or idle release when the Nav has no queued or
+ *   in-flight work) releases the underlying worker back to the pool instead of
+ *   killing it;
+ * - a Nav with outstanding work lazily re-acquires a worker on its next
+ *   dispatch/tick after an idle release, so availability tracks outstanding
+ *   work rather than the Nav/zone lifetime;
  * - when the cap is exhausted acquisition returns `undefined`, so a Nav using
  *   `generation: 'auto'` falls back to inline generation silently.
  *
@@ -212,9 +216,11 @@ class PooledWorkerHandle {
 }
 
 /**
- * Lease a navigation worker for one `Nav` from the shared pool.
+ * Lease a navigation worker for one active `Nav` from the shared pool.
  * Returns `undefined` when no worker can be created or the pool cap is
- * exhausted (the caller's Nav 'auto' mode then falls back inline).
+ * exhausted (the caller's Nav 'auto' mode then falls back inline). A Nav
+ * releases its lease back to the pool when idle or disposed via the wrapper's
+ * `terminate()` and re-acquires lazily when work resumes.
  */
 export function acquirePooledNavigationWorker(
   cap?: number,

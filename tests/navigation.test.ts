@@ -26,6 +26,20 @@ import {
   tileBytes,
   type NavTile,
 } from '../src/engine/navigation/tile';
+import {
+  claimNavigationBudget,
+  navigationBudgetDebtMs,
+  navigationBudgetPerWindowMs,
+  navigationBudgetStats,
+  navigationBudgetWindowMs,
+  reconcileNavigationBudget,
+  resetNavigationBudget,
+} from '../src/engine/navigation/budget';
+import {
+  acquirePooledNavigationWorker,
+  navigationWorkerPoolStats,
+  shutdownNavigationWorkerPool,
+} from '../src/engine/navigation/worker-pool';
 
 const library = {
   surfaces: ['grass', 'sand', 'stone', 'snow'].map((id) => ({
@@ -3118,5 +3132,241 @@ test('disposal during in-flight generation terminates cleanly', async () => {
     expect(nav.pending()).toBe(0);
   } finally {
     nav?.dispose();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Phase 3 correction regressions: time-limited queries, sliding burst budget
+// and pooled worker idle release.
+// ---------------------------------------------------------------------------
+
+test('findPath timeLimitMs cuts a long constrained query and reports timeLimited', () => {
+  const zone = flatZone('TimeLimitedQuery', 64, 64);
+  // Sealed 6x6 room around (32, 32): the constrained long query exhausts its
+  // expansions (or a wall-clock deadline) rather than reaching the goal.
+  addSolid(zone, 'room-n', 32, 3, 29, 8, 3, 0.5);
+  addSolid(zone, 'room-s', 32, 3, 35, 8, 3, 0.5);
+  addSolid(zone, 'room-w', 28.5, 3, 32, 0.5, 3, 8);
+  addSolid(zone, 'room-e', 35.5, 3, 32, 0.5, 3, 8);
+  const source = { zone, scene: sceneOf(zone) };
+  const nav = createNav(source, {
+    maxExpansions: 12000,
+    maxTilesPerQuery: 64,
+    tileRadius: 64,
+    maxBuildMsPerQuery: 0,
+  });
+  try {
+    nav.requestTilesAround(32, 32, 64, 0);
+    drain(nav);
+    expect(nav.pending()).toBe(0);
+    const from = { x: 10.25, y: 0, z: 32.25 };
+    const to = { x: 32, y: 0, z: 32 };
+
+    // A 2 ms wall-clock slice stops the long constrained search with 'budget'
+    // and marks it timeLimited, finishing within a bounded wall time.
+    let t0 = performance.now();
+    const limited = nav.findPath(from, to, 'human', { timeLimitMs: 2 });
+    const limitedMs = performance.now() - t0;
+    expect(limited.status).toBe('budget');
+    expect(limited.timeLimited).toBe(true);
+
+    // A zero time limit is an immediate deadline cut.
+    t0 = performance.now();
+    const zero = nav.findPath(from, to, 'human', { timeLimitMs: 0 });
+    const zeroMs = performance.now() - t0;
+    expect(zero.status).toBe('budget');
+    expect(zero.timeLimited).toBe(true);
+    expect(zero.expansions).toBe(0);
+
+    // Unrestricted, the same query exhausts the expansion cap: budget WITHOUT
+    // timeLimited (no deadline was cut).
+    t0 = performance.now();
+    const unrestricted = nav.findPath(from, to, 'human');
+    const unrestrictedMs = performance.now() - t0;
+    expect(unrestricted.status).toBe('budget');
+    expect(Boolean(unrestricted.timeLimited)).toBe(false);
+    expect(unrestricted.expansions).toBeGreaterThan(0);
+
+    // A normal fast query completes and is not time-limited.
+    t0 = performance.now();
+    const fast = nav.findPath({ x: 10.25, y: 0, z: 32.25 }, { x: 14.25, y: 0, z: 32.25 }, 'human', {
+      timeLimitMs: 50,
+    });
+    const fastMs = performance.now() - t0;
+    expect(fast.status).toBe('complete');
+    expect(Boolean(fast.timeLimited)).toBe(false);
+    expect(fastMs).toBeLessThan(20);
+
+    // Generous wall-clock bounds: the deadline honored, not just reported.
+    expect(limitedMs).toBeGreaterThanOrEqual(1);
+    expect(limitedMs).toBeLessThan(30);
+    expect(zeroMs).toBeLessThan(10);
+    console.log(
+      `[navigation] timeLimit: limited(status=${limited.status},timeLimited=${String(limited.timeLimited)},exp=${limited.expansions},ms=${limitedMs.toFixed(2)}) ` +
+        `zero(status=${zero.status},timeLimited=${String(zero.timeLimited)},exp=${zero.expansions},ms=${zeroMs.toFixed(2)}) ` +
+        `unrestricted(status=${unrestricted.status},timeLimited=${String(unrestricted.timeLimited)},exp=${unrestricted.expansions},ms=${unrestrictedMs.toFixed(2)}) ` +
+        `fast(status=${fast.status},timeLimited=${String(fast.timeLimited)},ms=${fastMs.toFixed(2)})`,
+    );
+  } finally {
+    nav.dispose();
+  }
+});
+
+test('navigation budget slides on reconciled actual time with a burst ceiling', () => {
+  const saved = {
+    window: process.env.INK_NAV_BUDGET_WINDOW_MS,
+    per: process.env.INK_NAV_BUDGET_PER_WINDOW_MS,
+    debt: process.env.INK_NAV_BUDGET_DEBT_MS,
+  };
+  process.env.INK_NAV_BUDGET_WINDOW_MS = '50';
+  process.env.INK_NAV_BUDGET_PER_WINDOW_MS = '12';
+  process.env.INK_NAV_BUDGET_DEBT_MS = '24';
+  resetNavigationBudget();
+  try {
+    expect(navigationBudgetWindowMs()).toBe(50);
+    expect(navigationBudgetPerWindowMs()).toBe(12);
+    expect(navigationBudgetDebtMs()).toBe(24);
+
+    // Burst ceiling = per-window 12 + debt 24 = 36 ms.
+    expect(claimNavigationBudget(12)).toBe(12);
+    expect(claimNavigationBudget(24)).toBe(24);
+    expect(claimNavigationBudget(1)).toBe(0);
+    let stats = navigationBudgetStats();
+    expect(stats.windowMs).toBe(50);
+    expect(stats.budgetMs).toBe(12);
+    expect(stats.burstMs).toBe(36);
+    expect(stats.usedMs).toBeCloseTo(36, 9);
+    expect(stats.remainingMs).toBeCloseTo(0, 9);
+
+    // Reconciled actual overrun consumes the burst: reserve 12, spend 30 ->
+    // used 30 (12 reserved + 18 overrun), remaining 6.
+    resetNavigationBudget();
+    expect(claimNavigationBudget(12)).toBe(12);
+    reconcileNavigationBudget(12, 30);
+    stats = navigationBudgetStats();
+    expect(stats.usedMs).toBeCloseTo(30, 9);
+    expect(stats.remainingMs).toBeCloseTo(6, 9);
+    expect(stats.totalActualMs).toBeCloseTo(30, 9);
+    expect(stats.totalGrantedMs).toBe(12);
+    expect(stats.burstMs).toBe(36);
+    expect(stats.budgetMs).toBe(12);
+    expect(stats.windowMs).toBe(50);
+
+    // The remaining 6 ms of burst headroom is claimable exactly, then exhausted.
+    expect(claimNavigationBudget(5)).toBe(5);
+    expect(claimNavigationBudget(5)).toBe(1);
+    expect(claimNavigationBudget(1)).toBe(0);
+    stats = navigationBudgetStats();
+    expect(stats.usedMs).toBeCloseTo(36, 9);
+    expect(stats.remainingMs).toBe(0);
+    console.log(
+      `[navigation] budget: windowMs=${stats.windowMs} budgetMs=${stats.budgetMs} debtMs=${navigationBudgetDebtMs()} ` +
+        `burstMs=${stats.burstMs} usedMs=${stats.usedMs.toFixed(2)} remainingMs=${stats.remainingMs.toFixed(2)} ` +
+        `totalActualMs=${stats.totalActualMs.toFixed(2)} totalGrantedMs=${stats.totalGrantedMs.toFixed(2)} windows=${stats.windows}`,
+    );
+
+    // Sliding window: once the reconciled charges age out (> 50 ms real time),
+    // the budget is available again.
+    const waitUntil = performance.now() + 70;
+    while (performance.now() < waitUntil) {
+      // spin the real clock past one window
+    }
+    expect(claimNavigationBudget(12)).toBe(12);
+    const after = navigationBudgetStats();
+    console.log(
+      `[navigation] budget-slide: after 70ms wall claim(12)=12 usedMs=${after.usedMs.toFixed(2)} remainingMs=${after.remainingMs.toFixed(2)}`,
+    );
+  } finally {
+    resetNavigationBudget();
+    if (saved.window === undefined) delete process.env.INK_NAV_BUDGET_WINDOW_MS;
+    else process.env.INK_NAV_BUDGET_WINDOW_MS = saved.window;
+    if (saved.per === undefined) delete process.env.INK_NAV_BUDGET_PER_WINDOW_MS;
+    else process.env.INK_NAV_BUDGET_PER_WINDOW_MS = saved.per;
+    if (saved.debt === undefined) delete process.env.INK_NAV_BUDGET_DEBT_MS;
+    else process.env.INK_NAV_BUDGET_DEBT_MS = saved.debt;
+  }
+});
+
+test('idle worker-mode Navs release pooled workers and lazily re-acquire them', async () => {
+  const prevCap = process.env.INK_NAV_WORKER_CAP;
+  process.env.INK_NAV_WORKER_CAP = '1';
+  shutdownNavigationWorkerPool();
+  const zone = flatZone('WorkerIdleRelease', 64, 64);
+  const scene = sceneOf(zone);
+  const source = { zone, scene };
+  const opts = {
+    generation: 'worker' as const,
+    maxExpansions: 12000,
+    maxTilesPerQuery: 64,
+    maxBuildMsPerQuery: 0,
+    workerIdleReleaseMs: 40,
+    workerFactory: () => acquirePooledNavigationWorker(),
+  };
+  const from = { x: 4.25, y: 0, z: 4.25 };
+  const to = { x: 24.25, y: 0, z: 4.25 };
+  const navA = createNav(source, opts);
+  let navB: Nav | undefined;
+  try {
+    expect(navA.stats().mode).toBe('worker');
+    // A leases the only pooled worker and beats a cold query to completion.
+    expect(navigationWorkerPoolStats()).toMatchObject({ live: 1, idle: 0, created: 1, cap: 1 });
+    expect(navA.findPath(from, to, 'human').status).toBe('budget');
+    await workerDrain(navA);
+    const warmA = navA.findPath(from, to, 'human');
+    expect(warmA.status).toBe('complete');
+    // Warm queries may queue trailing tiles; drain them so A is truly idle.
+    await workerDrain(navA);
+    expect(navA.pending()).toBe(0);
+    expect(navigationWorkerPoolStats()).toMatchObject({ live: 1, idle: 0, created: 1 });
+
+    // Idle beyond workerIdleReleaseMs: tick() releases the lease back to the pool
+    // while the Nav's mode stays 'worker'.
+    await new Promise<void>((r) => setTimeout(r, 90));
+    navA.tick(8);
+    const afterIdle = navigationWorkerPoolStats();
+    expect(navA.stats().mode).toBe('worker');
+    expect(afterIdle).toMatchObject({ live: 1, idle: 1, created: 1 });
+
+    // Nav B leases the same pooled worker (no new worker created) and completes
+    // the identical query with identical points.
+    navB = createNav(source, opts);
+    expect(navB.stats().mode).toBe('worker');
+    expect(navigationWorkerPoolStats()).toMatchObject({ live: 1, idle: 0, created: 1 });
+    expect(navB.findPath(from, to, 'human').status).toBe('budget');
+    await workerDrain(navB);
+    const warmB = navB.findPath(from, to, 'human');
+    expect(warmB.status).toBe('complete');
+    await workerDrain(navB);
+    expect(warmB.points).toEqual(warmA.points);
+    expect(navigationWorkerPoolStats()).toMatchObject({ live: 1, idle: 0, created: 1 });
+    navB.dispose();
+    navB = undefined;
+    expect(navigationWorkerPoolStats()).toMatchObject({ live: 1, idle: 1, created: 1 });
+
+    // Nav A lazily re-acquires the pooled worker on new work (created stays 1)
+    // and completes the original route byte-identically.
+    navA.requestTilesAround(50, 50, 6, 0);
+    expect(navA.pending()).toBeGreaterThan(0);
+    navA.tick(8);
+    expect(navigationWorkerPoolStats()).toMatchObject({ live: 1, idle: 0, created: 1 });
+    await workerDrain(navA);
+    const second = navA.findPath({ x: 46.25, y: 0, z: 46.25 }, { x: 54.25, y: 0, z: 46.25 }, 'human');
+    expect(second.status).toBe('complete');
+    await workerDrain(navA);
+    const again = navA.findPath(from, to, 'human');
+    expect(again.status).toBe('complete');
+    expect(again.points).toEqual(warmA.points);
+    expect(navA.stats().mode).toBe('worker');
+    expect(navigationWorkerPoolStats()).toMatchObject({ live: 1, idle: 0, created: 1 });
+    console.log(
+      `[navigation] worker-idle-release: afterIdle=${JSON.stringify(afterIdle)} afterReacquire=${JSON.stringify(navigationWorkerPoolStats())} ` +
+        `mode=${navA.stats().mode} warmPts=${warmA.points.length} secondPts=${second.points.length} identical=true`,
+    );
+  } finally {
+    navB?.dispose();
+    navA.dispose();
+    shutdownNavigationWorkerPool();
+    if (prevCap === undefined) delete process.env.INK_NAV_WORKER_CAP;
+    else process.env.INK_NAV_WORKER_CAP = prevCap;
   }
 });

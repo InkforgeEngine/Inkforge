@@ -1702,16 +1702,17 @@ export class Simulation {
 
   /**
    * Navigation event fan-out: the director's single event slot feeds the AI
-   * manager's arrival/failure bookkeeping and the Lua entity signals
-   * (`navigation.arrived` / `navigation.failed` / `navigation.interrupted`,
-   * with the event reason as the payload).
+   * manager's arrival/failure bookkeeping (owner-gated to AI intents) and the
+   * Lua entity signals: `navigation.arrived` with the entity's ACTUAL arrival
+   * position (falling back to the destination), `navigation.failed` with the
+   * failure reason (including `'budget'`), `navigation.interrupted` on cancel.
    */
   private dispatchNavEvent(entityId: string, event: NavEvent) {
     if (this.disposed) return;
     this.ai.handleNavEvent(entityId, event);
     if (event.kind === 'arrived') {
-      const dest = event.destination;
-      this.emit(entityId, 'navigation.arrived', dest ? dest.x : 0, dest ? dest.y : 0, dest ? dest.z : 0);
+      const p = event.arrival ?? event.destination;
+      this.emit(entityId, 'navigation.arrived', p ? p.x : 0, p ? p.y : 0, p ? p.z : 0);
     } else if (event.kind === 'failed') {
       this.emit(entityId, 'navigation.failed', event.reason ?? '');
     } else if (event.kind === 'cancelled') {

@@ -243,7 +243,7 @@ export class AiSimulationManager {
 
   disableAgent(entity: Entity): void {
     if (entity.ai) entity.ai.enabled = false;
-    this.host.getNavDirector?.()?.cancel(entity.id);
+    this.host.getNavDirector?.()?.cancel(entity.id, 'ai');
     this.agents.delete(entity.id);
   }
 
@@ -256,8 +256,13 @@ export class AiSimulationManager {
    * Integration wires `director.onNavEvent -> ai.handleNavEvent`.
    */
   handleNavEvent(entityId: string, event: NavEvent): void {
+    // Only the AI's own intents drive AI bookkeeping: a Lua-issued intent may
+    // never complete/fail/alter an AI task (and vice versa).
+    if (event.owner !== 'ai') return;
     const agent = this.agents.get(entityId);
     if (!agent) return;
+    // Built-in locomotion disabled: the AI does not react to navigation events.
+    if ((agent.spec.useBuiltInLocomotion ?? true) === false) return;
     switch (event.kind) {
       case 'arrived': {
         if (agent.currentAction?.task === 'ApproachEntity') {
@@ -309,12 +314,16 @@ export class AiSimulationManager {
       if (resolved) {
         this.enableAgent(entity, resolved, !!entity.ai?.enabled);
       } else if (this.agents.has(entity.id)) {
-        director?.cancel(entity.id);
+        // Still present in the scene but no longer AI-eligible: only the AI's
+        // own intent is cancelled (a Lua-issued intent stays intact).
+        director?.cancel(entity.id, 'ai');
         this.agents.delete(entity.id);
       }
     }
     for (const id of [...this.agents.keys()]) {
       if (!scene.nodes.has(id)) {
+        // Entity removed from the scene: its record is torn down, so cancel
+        // any intent owner (AI or Lua).
         director?.cancel(id);
         this.agents.delete(id);
       }
@@ -599,22 +608,31 @@ export class AiSimulationManager {
 
   /** Submit the navigation intent for a newly adopted task (once per decision). */
   private submitIntent(agent: NpcAgent, selfPos: Vec3, action: UtilityActionCandidate): void {
+    // Built-in locomotion disabled: the AI never submits, replaces or cancels
+    // any navigation intent (Lua/other intents stay untouched; stepLocomotion
+    // clears any stale AI-owned intent).
+    if ((agent.spec.useBuiltInLocomotion ?? true) === false) return;
     const director = this.host.getNavDirector?.();
     if (!director) return;
     const entityId = agent.entityId;
     const profileName = this.profileNameFor(agent);
     switch (action.task) {
       case 'Idle':
-        director.cancel(entityId);
+        director.cancel(entityId, 'ai');
         return;
       case 'Wander': {
         const radius = 8 + Math.random() * 8;
-        const sampled = director.samplePointNear(selfPos.x, selfPos.z, radius, profileName);
-        const dest = sampled ?? action.targetCoord;
+        // Reachability-proven sample around the agent's current standing point.
+        const sampled = director.samplePointNear(selfPos.x, selfPos.z, radius, profileName, selfPos.y);
+        const fallback = action.targetCoord
+          ? director.groundPoint(action.targetCoord.x, action.targetCoord.z, action.targetCoord.y)
+          : undefined;
+        const dest = sampled ?? fallback;
         if (dest)
           director.moveToPoint(entityId, dest.x, dest.y, dest.z, {
             stopDistance: 0.7,
             profileName,
+            owner: 'ai',
           });
         return;
       }
@@ -624,28 +642,35 @@ export class AiSimulationManager {
           director.moveToEntity(entityId, action.targetEntityId, {
             stopDistance: 1.8,
             profileName,
+            owner: 'ai',
           });
         } else if (action.targetCoord) {
-          director.moveToPoint(
-            entityId,
+          const g = director.groundPoint(
             action.targetCoord.x,
-            action.targetCoord.y,
             action.targetCoord.z,
-            { stopDistance: 1.8, profileName },
+            action.targetCoord.y,
           );
+          director.moveToPoint(entityId, g.x, g.y, g.z, {
+            stopDistance: 1.8,
+            profileName,
+            owner: 'ai',
+          });
         }
         return;
       }
       case 'InteractEntity':
-        director.cancel(entityId);
+        director.cancel(entityId, 'ai');
         return;
       case 'InvestigateStimulus': {
         const target = action.targetCoord;
-        if (target)
-          director.moveToPoint(entityId, target.x, target.y, target.z, {
+        if (target) {
+          const g = director.groundPoint(target.x, target.z, target.y);
+          director.moveToPoint(entityId, g.x, g.y, g.z, {
             stopDistance: 0.7,
             profileName,
+            owner: 'ai',
           });
+        }
         return;
       }
       case 'FleeDanger': {
@@ -653,11 +678,14 @@ export class AiSimulationManager {
         // when targetEntityId was set, steering the NPC TOWARD the threat. The
         // director intent deliberately uses the scorer's away-point targetCoord only.
         const target = action.targetCoord;
-        if (target)
-          director.moveToPoint(entityId, target.x, target.y, target.z, {
+        if (target) {
+          const g = director.groundPoint(target.x, target.z, target.y);
+          director.moveToPoint(entityId, g.x, g.y, g.z, {
             stopDistance: 0.7,
             profileName,
+            owner: 'ai',
           });
+        }
         return;
       }
     }
@@ -673,7 +701,12 @@ export class AiSimulationManager {
     }
     const action = agent.currentAction;
     if (!action || action.task === 'Idle') return;
-    if ((agent.spec.useBuiltInLocomotion ?? true) === false) return;
+    if ((agent.spec.useBuiltInLocomotion ?? true) === false) {
+      // Built-in locomotion disabled: only a stale AI-owned intent is cleared
+      // so it cannot linger; a Lua-issued intent stays untouched.
+      this.host.getNavDirector?.()?.cancel(agent.entityId, 'ai');
+      return;
+    }
 
     const director = this.host.getNavDirector?.();
     if (director) {
@@ -824,7 +857,7 @@ export class AiSimulationManager {
         } else {
           agent.currentAction = undefined;
           agent.actionTimer = 0.5;
-          this.host.getNavDirector?.()?.cancel(self.id);
+          this.host.getNavDirector?.()?.cancel(self.id, 'ai');
         }
         agent.decisionCooldown = agent.spec.decisionCooldown ?? DEFAULT_SPEC.decisionCooldown;
       }
@@ -898,7 +931,7 @@ export class AiSimulationManager {
 
   clear(): void {
     const director = this.host.getNavDirector?.();
-    if (director) for (const id of this.agents.keys()) director.cancel(id);
+    if (director) for (const id of this.agents.keys()) director.cancel(id, 'ai');
     this.agents.clear();
     this.stimulusBus.clear();
     this.dialogueDirector.clear();

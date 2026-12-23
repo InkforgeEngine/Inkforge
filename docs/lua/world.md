@@ -88,25 +88,28 @@ NPCs and other entities can walk to a point or chase a live entity through the z
 | `entity:NavigateToEntity(target)`       | Approach a live entity (id string or entity reference). Returns `true` when accepted |
 | `entity:StopNavigation()`               | Cancel the active intent. Returns `true` when a moving/pending intent was cancelled  |
 | `entity:GetNavigationState()`           | Snapshot of the entity's navigation state, or `nil` when it has none                 |
-| `World.FindReachableNear(x, z, radius)` | Sample a standable point near `(x, z)`; returns `x, y, z` or `nil`                   |
+| `World.FindReachableNear(x, z, radius)` | Sample a point proven reachable near `(x, z)`; returns `x, y, z` or `nil`            |
 
 Movement follows the entity's movement profile (default `human`) and is resolved by the engine's authoritative simulation. Replanning, stuck recovery, separation and partial-path continuation are handled by the engine; scripts only submit and observe intents.
 
+Navigation intents are owned by either `'lua'` (requests from scripts) or `'ai'` (NPC AI movement). Lua navigation requests take precedence over AI movement for that entity: an active Lua-owned intent is never overwritten by AI decisions, while a Lua request replaces an AI-owned intent. AI locomotion also respects `useBuiltInLocomotion: false` — with built-in locomotion disabled the AI submits no nav intents and never touches a Lua-issued intent.
+
 `GetNavigationState()` returns a table with:
 
-| Field                | Description                                                                   |
-| -------------------- | ----------------------------------------------------------------------------- |
-| `status`             | `'idle'`, `'pending'`, `'moving'`, `'arrived'`, `'failed'` or `'cancelled'`   |
-| `destination`        | Current resolved destination `{ x, y, z }`                                    |
-| `targetEntityId`     | Live target entity id for entity intents (`nil` for point intents)            |
-| `profile`            | Movement profile name used for the intent (e.g. `'human'`)                    |
-| `remainingWaypoints` | Number of waypoints left in the current path                                  |
-| `waypoint`           | Active waypoint index                                                         |
-| `failureReason`      | `'unreachable'`, `'obstructed'`, `'displaced'` or `'no-data'` after a failure |
-| `replans`            | Replans performed for this intent                                             |
-| `requests`           | Path requests issued for this intent                                          |
+| Field                | Description                                                                               |
+| -------------------- | ----------------------------------------------------------------------------------------- |
+| `status`             | `'idle'`, `'pending'`, `'moving'`, `'arrived'`, `'failed'` or `'cancelled'`               |
+| `owner`              | Intent owner: `'lua'` for script requests or `'ai'` for AI movement                       |
+| `destination`        | Current resolved destination `{ x, y, z }`                                                |
+| `targetEntityId`     | Live target entity id for entity intents (`nil` for point intents)                        |
+| `profile`            | Movement profile name used for the intent (e.g. `'human'`)                                |
+| `remainingWaypoints` | Number of waypoints left in the current path                                              |
+| `waypoint`           | Active waypoint index                                                                     |
+| `failureReason`      | `'unreachable'`, `'obstructed'`, `'displaced'`, `'no-data'` or `'budget'` after a failure |
+| `replans`            | Replans performed for this intent                                                         |
+| `requests`           | Path requests issued for this intent                                                      |
 
-`World.FindReachableNear(x, z, radius)` cheaply samples a **standable** point within `radius` of `(x, z)` using the scheduler-safe nav tiles (it returns `nil` while tiles are still pending). It does not prove reachability — to verify a target can actually be reached, call `NavigateTo` and watch for `navigation.arrived` / `navigation.failed`.
+`World.FindReachableNear(x, z, radius)` returns a point within `radius` of `(x, z)` that is **proven reachable** from the NPC's current position by the navigation scheduler's path verification. It returns `nil` while the navigation data is still pending generation or the sample is inconclusive — never a merely standable guess. To verify a specific target can actually be reached, call `NavigateTo` and watch for `navigation.arrived` / `navigation.failed`: navigation requests prove reachability when a path is requested.
 
 ### Navigation signals
 
@@ -124,8 +127,8 @@ self.entity:Connect("navigation.interrupted", function()
 end)
 ```
 
-- `navigation.arrived` — arrives with the world position `(x, y, z)`
-- `navigation.failed` — arrives with a `reason` string (e.g. `'unreachable'`, `'obstructed'`)
+- `navigation.arrived` — arrives with the world position `(x, y, z)` where the entity actually arrived (its position at arrival), not the requested destination
+- `navigation.failed` — arrives with a `reason` string: `'unreachable'`, `'obstructed'`, `'displaced'`, `'no-data'` or `'budget'` (`'budget'` means the constrained search could not resolve within the navigation scheduler's limits)
 - `navigation.interrupted` — fired when an active intent is cancelled via `StopNavigation()`
 
 ### Example: patrol between two posts

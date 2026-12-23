@@ -106,7 +106,7 @@ representation:
 ```ts
 const nav = createNav({ zone, scene }, { maxExpansions?: 8000, maxTilesPerQuery?: 48, tileRadius?: 64 });
 nav.closestPoint(point, 'human');            // Point | undefined — cheap standable sampling
-nav.findPath(from, to, 'human', { maxExpansions? }); // PathResult
+nav.findPath(from, to, 'human', { maxExpansions?, timeLimitMs? }); // PathResult (+ timeLimited flag on budget)
 nav.checkReachability(from, to, 'human');    // { reachable, status, path }
 nav.isReachable(from, to, 'human');          // boolean convenience
 nav.randomPointNear(point, radius, 'human'); // Point | undefined — radius enforced after snapping
@@ -135,13 +135,13 @@ naming a different storey is refused rather than substituted.
 
 Outcome semantics — only `complete` confirms arrival:
 
-| Status        | Meaning                                                                               |
-| ------------- | ------------------------------------------------------------------------------------- |
-| `complete`    | Movement-verified path from start to goal                                             |
-| `partial`     | Verified up to the last valid waypoint; **not** an arrival                            |
-| `unreachable` | Search space exhausted — provably no route                                            |
-| `budget`      | Expansion, tile-budget or search-radius constraint hit — **not** provably unreachable |
-| `unavailable` | No valid navigation data at the start or goal                                         |
+| Status        | Meaning                                                                                                                                  |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `complete`    | Movement-verified path from start to goal                                                                                                |
+| `partial`     | Verified up to the last valid waypoint; **not** an arrival                                                                               |
+| `unreachable` | Search space exhausted — provably no route                                                                                               |
+| `budget`      | Expansion, tile-budget, search-radius or wall-clock cut — **not** provably unreachable (`PathResult.timeLimited` marks a wall-clock cut) |
+| `unavailable` | No valid navigation data at the start or goal                                                                                            |
 
 A search that is constrained — by the expansion cap, the tile budget, the search radius, or
 the per-query build-time budget — always reports `budget`, never `unreachable`. The same
@@ -211,16 +211,32 @@ switches permanently to inline generation (the queue drains through drafts), whi
 set and queries short-circuit to `unavailable` rather than stalling. `dispose()` is
 idempotent and late worker messages publish nothing.
 
-**Ownership model.** Each `Nav` instance owns at most one worker, constructed through
-`NavOptions.workerFactory` (default: the Vite-bundled worker source on the client, the
-packaged `runtime/nav-worker.js` via `INK_RUNTIME_DIR` on the server), with a per-instance
-in-flight request cap of 16 and one worker termination on disposal. **Since Phase 3, NPC
-navigation leases workers from a shared process-wide pool** (`src/engine/navigation/worker-pool.ts`,
-default cap 4, `INK_NAV_WORKER_CAP`): dispose returns the worker to the pool for reuse instead
-of killing it, transport errors retire it, and when the cap is exhausted further zones fall
-back to inline generation automatically. Cross-zone nav work is coordinated by a sliding
-window budget (`src/engine/navigation/budget.ts`, default 12 ms per 50 ms window,
-`INK_NAV_BUDGET_*` env overrides) so no zone or NPC can monopolise the simulation thread.
+**Ownership model.** Each `Nav` instance leases at most one worker from a shared
+process-wide pool (`src/engine/navigation/worker-pool.ts`, default cap 4,
+`INK_NAV_WORKER_CAP`), constructed through `NavOptions.workerFactory` (default: the
+Vite-bundled worker source on the client, the packaged `runtime/nav-worker.js` via
+`INK_RUNTIME_DIR` on the server), with a per-instance in-flight request cap of 16.
+**Availability follows outstanding work, not zone lifetime**: a Nav that has no queued or
+in-flight work for `workerIdleReleaseMs` (default 3000 ms wall) releases its worker back to
+the pool and lazily re-acquires (re-posting the geometry snapshot) when work arrives again.
+Dispose returns the worker to the pool for reuse instead of killing it, transport errors
+retire it, and when the cap is exhausted further zones fall back to inline generation
+automatically.
+
+**Shared work budget.** Cross-zone navigation work is paced by a process-wide sliding
+window of **actual execution time** (`src/engine/navigation/budget.ts`): sustained
+allowance 12 ms per 50 ms window (`INK_NAV_BUDGET_WINDOW_MS` /
+`INK_NAV_BUDGET_PER_WINDOW_MS`) plus a **bounded burst ceiling** of 12 + 24 = 36 ms
+(`INK_NAV_BUDGET_DEBT_MS`). Callers reserve a slice, run the query with that slice as a
+real wall-clock deadline (`findPath(..., { timeLimitMs })`), and reconcile the reservation
+with the measured elapsed time, so a query that takes 30 ms consumes 30 ms (overruns eat
+the burst; underruns credit back). A single query can take up to the remaining burst
+ceiling (at most ~36 ms — the request slice grows 12 → 24 → 32 ms on time-limited
+retries), and once the burst is spent further claims return 0 until the sliding window
+ages the charges out. What this does **not** guarantee: hard preemption of an in-flight
+query, zero overshoot at the deadline (checked every few expansions/substeps), or that
+`usedMs` never exceeds the sustained `budgetMs` — it can reach the burst ceiling after
+reconciliation.
 
 ## NPC navigation integration
 
@@ -230,54 +246,103 @@ budgeted navigation and physical movement. One director lives inside every autho
 movement, replication (`scene.refresh` → `Op.Node` broadcasts) and persistence behave
 identically in both. Non-authoritative clients never tick it.
 
+- **Intent ownership (AI vs Lua).** Every intent records its `owner` (`'ai'` or `'lua'`,
+  default `'lua'`). Lua/scripted intents take precedence: an AI submission refuses
+  (`moveToPoint`/`moveToEntity` return `false`) while a Lua-owned intent is active, while
+  Lua replaces AI. `cancel(id, owner)` only cancels an intent of that owner. Events carry
+  the owner, and the AI manager ignores non-AI events (a Lua arrival never completes an
+  unrelated AI task). With `useBuiltInLocomotion: false` the AI submits, replaces and
+  cancels nothing, and AI-owned intents are never self-driven — disabling built-in
+  locomotion reliably disables built-in movement, while Lua-controlled movement keeps
+  working.
 - **Intents** are submitted once at AI decision time: Wander samples a standable
-  destination, ApproachEntity/Socialize navigate to the live target entity,
-  InvestigateStimulus walks to the stimulus position, FleeDanger navigates to the
-  scorer's away-point (a legacy defect steered toward the threat — fixed), Idle and
-  InteractEntity cancel. Decision-making is unchanged: the utility scorer, traits,
-  perception, memories and Lua hooks all keep their existing contracts; navigation
-  executes intentions, it does not decide them.
+  **reachable** destination (from the NPC's current floor), ApproachEntity/Socialize
+  navigate to the live target entity, InvestigateStimulus walks to the stimulus position,
+  FleeDanger navigates to the scorer's away-point (a legacy defect steered toward the
+  threat — fixed), Idle and InteractEntity cancel. Decision-making is unchanged: the
+  utility scorer, traits, perception, memories and Lua hooks all keep their existing
+  contracts; navigation executes intentions, it does not decide them. The AI resolves
+  point targets through `groundPoint(x, z, hintY)` (the standing floor at that XZ at or
+  below the hint — never probing above it) before submitting.
 - **Request pipeline**: at most 4 new path requests per tick, 8 in flight, one outstanding
-  per agent, with a request backoff. A `budget` result with tiles pending retries when the
-  queue drains; a constrained `budget` (expansion cap, no tiles pending) retries only on
-  backoff and degrades to a `failed: budget` state after 3 tries — never a retry storm.
-  Unreachable targets fail in ≤ 4 requests with a 5 s cooldown; the AI's failure handler
-  switches the task so no target is retried continuously.
+  per agent, with a request backoff. Each request claims a time slice (default 16 ms
+  growing 16 → 32 ms on time-limited retries, `queryBudgetMs`/`queryMaxMs`) and runs
+  with that as its wall-clock deadline; `PathResult.timeLimited` distinguishes a
+  wall-clock cut from a semantic constraint. A `budget` result with tiles pending retries
+  when the queue drains; a time-limited `budget` retries on backoff with a grown slice (up
+  to `maxTimeRetries`, then fails `budget`). When the shared window truncates a claim
+  below the intended slice (other zones consumed the burst), the attempt does not consume
+  the growth retry — it waits and retries the same slice (bounded: 6 consecutive truncated
+  waits, then fails `budget`), so budget contention delays a query instead of failing a
+  viable route. A non-time-limited constrained `budget` (expansion cap, radius) retries
+  only on backoff and fails `budget` after 3 tries — never a retry storm. Unreachable
+  targets fail in ≤ 4 requests with a 5 s cooldown (matched in X, Z **and** Y); the AI's
+  failure handler switches the task so no target is retried continuously.
 - **Movement** follows waypoints through `advance()` with the entity's movement profile
-  (slope, steps, collision all physical), floor-resolving authored transforms that do not
-  sit on ground (generated terrain). Stuck, displacement, target-moved and
-  invalidation-marked paths replan (bounded: 3 per intent, 2 s cooldown). Entities the AI
+  (slope, steps, collision all physical). Explicit point destinations preserve the
+  caller's level Y exactly — the navigation snap validates or refuses it (`unavailable`);
+  `groundPoint` is used only for agent bodies and entity targets. A body whose authored
+  transform is off-floor is grounded at its own position before movement/arrival checks.
+  Arrival requires horizontal proximity within the stop distance and vertical agreement
+  within `max(0.3, stepUp)` for the profile; waypoint advancement requires both horizontal
+  reach and vertical agreement, so a waypoint on another floor is never skipped. Stuck,
+  displacement, target-moved and invalidation-marked paths replan (bounded: 3 per intent,
+  2 s cooldown); a complete path that ends at the body's XZ but fails arrival (e.g. the
+  wrong level) accumulates the stuck timer instead of spinning silently. Entities the AI
   does not drive — `useBuiltInLocomotion: false` NPCs and plain scripted entities — are
-  self-driven by the director's tick, exactly one movement per entity per tick.
+  self-driven by the director's tick (Lua-owned intents only), exactly one movement per
+  entity per tick.
 - **Structural changes** (spawned camps, deployables, Lua-created geometry) invalidate the
-  affected tiles through the same expanded-bounds invalidation as Phase 2, replanning
-  in-flight routes; removing the obstruction restores the direct route. Moving NPCs are
-  never navigation geometry — lightweight separation between moving actors handles
-  crowding.
+  affected tiles through the same expanded-bounds invalidation as Phase 2; an in-flight
+  route replans when any remaining **segment** (from the body's current position through
+  its remaining waypoints) intersects the invalidated bounds expanded by the profile's
+  clearance margin — not merely when a waypoint lies inside. Removing the obstruction
+  restores the direct route. Moving NPCs are never navigation geometry — lightweight
+  separation between moving actors on the same level (Δy ≤ 1.2) handles crowding.
 - **Lua API** (see [docs/lua/world.md](lua/world.md#navigation)):
   `entity:NavigateTo(x, y, z)`, `entity:NavigateToEntity(id)`, `entity:StopNavigation()`,
-  `entity:GetNavigationState()`, `World.FindReachableNear(x, z, radius)` (a standable
-  sample — reachability is proven by navigating), plus `navigation.arrived` /
-  `navigation.failed` / `navigation.interrupted` entity signals. All navigation requests
-  go through the director's scheduler; Lua never generates tiles synchronously.
+  `entity:GetNavigationState()`, `World.FindReachableNear(x, z, radius)` (a **proven
+  reachable** point from the NPC's current position, or `nil` while navigation data is
+  pending or inconclusive), plus `navigation.arrived` (carries the entity's **actual
+  arrival position**) / `navigation.failed` (reason, including `budget`) /
+  `navigation.interrupted` entity signals. All navigation requests go through the
+  director's scheduler; Lua never generates tiles synchronously. Lua requests use the
+  entity's `ai.movementProfile` when one is configured.
+- **Cleanup**: intents and cooldowns for destroyed entities are pruned on the next tick.
 - **Studio diagnostics**: the F9 overlay renders during playtest as well — remaining
   paths, active waypoints, destinations and failure states for the targeted (or up to 8)
   NPCs, plus aggregate agents/pending/queue/mode in the stats line.
 
-### Phase 3 measurements (64×64 zone, director-driven ticks)
+### Phase 3 measurements
 
-| Scenario                               |        NPCs |                   median |                   p95 |                                           max |
-| -------------------------------------- | ----------: | -----------------------: | --------------------: | --------------------------------------------: |
-| Warm steady-state movement             | 4 / 16 / 64 | 0.002 / 0.002 / 0.006 ms | 0.02 / 0.01 / 0.02 ms |                            2.5 / 0.2 / 1.4 ms |
-| Replan storm (invalidate every second) | 4 / 16 / 64 |           0.001–0.005 ms |             ≤ 0.02 ms |                                      ≤ 0.5 ms |
-| Cold (generation during movement)      | 4 / 16 / 64 |              0.05–0.2 ms |              0.2–4 ms | 54–72 ms (one-time snapshot + worker warm-up) |
+Committed benchmark: `bun run bench:navigation` (`tests/navigation-benchmark.ts`) — 64×64 flat
+zone, NPC entities driven by `NavDirector` (external `follow` + director tick, mirroring
+the AI loop), agents kept **continuously moving** (destinations re-issued on arrival; the
+`moving` column shows the average count actively moving during sampling, and
+`distMoved` confirms real travel). Times are per tick, ms; a 60 Hz frame is 16.7 ms.
 
-Warm movement, queries and replanning are all comfortably inside a 20 Hz server frame;
-the cold-phase maximum is the one-time per-revision snapshot extraction plus worker
-warm-up, not sustained cost. The behaviour suite (tests/npc-navigation.test.ts) covers
-wandering, obstruction+interact, stairs, flee, replan and recovery, unreachable bounds,
-Lua round-trips, disposal under pending generation, two concurrent zones under the shared
-budget window, and the replication mark on every moving tick.
+| Phase                   |        NPCs |           tick median |             tick p95 |           tick max |          frame median |            frame p95 |          frame max | moving avg | dist moved |
+| ----------------------- | ----------: | --------------------: | -------------------: | -----------------: | --------------------: | -------------------: | -----------------: | ---------: | ---------: |
+| warm                    |           4 |                 0.006 |                0.017 |               37.3 |                 0.018 |                0.050 |               38.4 |    2.9 / 4 |        212 |
+| warm                    |          16 |                 0.014 |                0.042 |               26.1 |                 0.052 |                0.229 |               26.1 |  15.3 / 16 |       1101 |
+| warm                    |          64 |                 0.061 |                 3.63 |               22.0 |                 0.210 |                 3.77 |               22.1 |  53.6 / 64 |       3832 |
+| cold                    | 4 / 16 / 64 | 0.009 / 0.018 / 0.067 | 0.025 / 0.036 / 4.22 | 12.8 / 22.6 / 24.2 | 0.037 / 0.071 / 0.247 | 0.084 / 0.167 / 4.70 | 12.8 / 22.7 / 24.2 |          — |          — |
+| replan (invalidate 1/s) | 4 / 16 / 64 | 0.011 / 0.022 / 0.082 |  0.086 / 2.31 / 9.80 | 12.4 / 23.3 / 31.1 | 0.039 / 0.083 / 0.308 |  0.151 / 2.66 / 9.95 | 12.4 / 23.4 / 31.3 |          — |          — |
+| 4 zones × 16 NPCs       |          64 |                     — |                    — |                  — |                 0.098 |                0.563 |              37.61 |  29.1 / 64 |       1043 |
+
+- **Warm steady state**: tick medians are tens of microseconds (movement, decisions and
+  smoothing), p95 is a few ms at 64 NPCs, and the max spikes (~22–37 ms) are navigation
+  queries and worker replies landing on a tick — the burst the shared budget allows.
+- **Cold start**: tile generation is off-thread/scheduled, so tick medians stay sub-ms and
+  maxima ~12–24 ms (snapshot dispatch + worker warm-up).
+- **Replan storm** (wrong-direction invalidation every second): p95 reaches 9.8 ms and
+  67 of 1200 ticks end in `budget` failures at 64 NPCs — each invalidation clears the
+  connectivity caches and corridor LRU, so mass replanning is the known heavy path; the
+  benchmark reports it rather than hiding it.
+- **Multi-zone**: four independent 16-NPC zones stay at **~4.1 % of a 60 Hz frame**
+  (frame mean 0.69 ms over 600 ticks) but the shared budget throttles concurrent
+  queries: on average only ~29 of 64 agents are moving at once. The throttling is the
+  budget working as designed; single-zone 64 NPCs keeps ~54/64 moving.
 
 **Why workers for the server**: with multiple zones and NPC navigation active, inline
 slicing still consumes simulation-thread budget on every tick, scaling linearly with
@@ -398,7 +463,7 @@ bun run typecheck
 bun test tests/navigation.test.ts
 ```
 
-66 navigation tests cover: tile/dataset representation, multi-span columns, profile
+69 navigation unit tests cover: tile/dataset representation, multi-span columns, profile
 filtering (a 1.4 m ceiling admits a critter but not a human; a 1.2-unit opening admits a
 human but not a large agent), automatic stairs and bridge connectivity, slope limits, terrain
 holes, interior dimensions, query outcome semantics (partial/budget never claim arrival),
@@ -423,14 +488,27 @@ failure with inline fallback (auto) and exposed unavailability (worker mode), sn
 acknowledgement timeouts via the liveness watchdog, tile errors retried once then dropped
 without affecting other entries, worker termination with outstanding requests, bounded
 retry recovery with a replacement worker, stale responses never publishing, and clean
-mid-flight disposal — all through an injectable worker factory.
+mid-flight disposal — all through an injectable worker factory. The Phase 3 correction
+pass adds: time-limited queries (`timeLimited` flag, bounded wall time), sliding-window
+budget with reconciled actual time and burst ceiling, pooled worker idle release and lazy
+re-acquire (byte-identical after re-acquire).
 
-`tests/npc-navigation.test.ts` (12 tests) covers end-to-end NPC behaviour through the
-integrated stack (Simulation → AI decisions → director → worker generation): wandering,
-obstruction+interact, stairs, flee-away, mid-flight replan and recovery, unreachable and
-constrained-budget failures without retry storms, Lua-driven movement with signals, zone
-disposal under pending generation, two concurrent zones under the shared budget window,
-and the replication mark on every moving tick.
+`tests/npc-navigation.test.ts` (23 tests) covers end-to-end NPC behaviour through the
+integrated stack (Simulation → AI decisions → director → worker generation): wandering
+with actual arrival, obstruction+interact, stairs, flee-away, mid-flight replan and
+recovery, unreachable and constrained-budget failures without retry storms, Lua-driven
+movement with signals, zone disposal under pending generation, two concurrent zones under
+the shared budget, the replication marker — plus the correction pass: AI/Lua intent
+ownership (`useBuiltInLocomotion: false`, Lua precedence, event owner gate), multi-storey
+floor semantics (preserved levels, floor-aware arrival/waypoints/cooldowns), between-waypoint
+invalidation replans, destroyed-entity pruning, same-floor-only separation, speed
+resolution (intent/entity/override), Lua profile propagation and actual arrival signal
+coordinates, same-XZ stuck recovery, proven `samplePointNear`/`FindReachableNear`, and
+Lua `FindReachableNear` pending/data semantics.
+
+`Server/tests/npc_replication.test.ts` verifies a moving NPC's transform reaches an
+attached participant as decoded `Op.Node` packets through the real `World` tick/replication
+path. `bun run bench:navigation` reproduces the Phase 3 measurements above.
 
 ## Phase 1 → Phase 2 measurements
 
@@ -480,8 +558,14 @@ corridors), which the earlier "identical memory" comparison did not account for.
   to unconstrained local search rather than failing.
 - Blockers are checked at span/column granularity (column centre inside the blocker rect);
   sub-cell-precision blocker shapes are approximated by their bounds.
-- NPC locomotion integration, Lua navigation bindings, crowd behaviour and AI authoring
-  remain Phase 3+.
+- **Phase 3 limits:** a single synchronous navigation query can take up to the shared
+  burst ceiling (~36 ms) and NPC request ticks show max spikes in that range; there is no
+  hard preemption inside a query. Geometry invalidation clears the connectivity caches and
+  corridor LRU, so a mass replan storm (invalidate every second across a 64-NPC zone) sees
+  p95 ~10 ms and some `budget` failures. Under four concurrent zones the shared budget
+  throttles query throughput (~29 of 64 agents moving on average), deliberately trading
+  movement rate for a bounded simulation thread. The legacy `detour()` remains only as the
+  no-director fallback; NPC crowd avoidance beyond the built-in separation is not started.
 
 ## Roadmap
 
