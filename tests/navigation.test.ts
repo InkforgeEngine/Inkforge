@@ -10,6 +10,7 @@ import type { MovementProfile } from '../src/engine/navigation/types';
 import { buildNavTile } from '../src/engine/navigation/geometry';
 import { createNav, Nav } from '../src/engine/navigation/query';
 import {
+  NAV_TILE,
   columnAt,
   spanCeiling,
   spanClearanceAtHeight,
@@ -58,6 +59,72 @@ function addSolid(
 }
 
 const sceneOf = (zone: Zone) => new SceneData(zone.entities);
+
+/** Production pattern for bounded generation: query, and while the result is
+ *  'budget' with queued tiles, drain the scheduler and retry. */
+function settle<T extends { status: string }>(nav: Nav, run: () => T, maxRounds = 8): T {
+  let result = run();
+  let rounds = 0;
+  while (result.status === 'budget' && nav.pending() > 0 && rounds++ < maxRounds) {
+    while (nav.pending() > 0) nav.tick(8);
+    result = run();
+  }
+  return result;
+}
+
+/** Drain the scheduler queue completely with the given per-tick budget. */
+function drain(nav: Nav, budgetMs = 8): number {
+  let ticks = 0;
+  while (nav.pending() > 0 && ticks++ < 1000) nav.tick(budgetMs);
+  return ticks;
+}
+
+/** X coordinates where the polyline crosses the horizontal line z = zLine. */
+function crossingsAtZ(points: Point[], zLine: number): number[] {
+  const out: number[] = [];
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    const dz = b.z - a.z;
+    if (Math.abs(dz) < 1e-9) continue;
+    const t = (zLine - a.z) / dz;
+    if (t < -1e-9 || t > 1 + 1e-9) continue;
+    out.push(a.x + (b.x - a.x) * t);
+  }
+  return out;
+}
+
+/** True when the XZ segment a→b touches the closed XZ rectangle. */
+function segmentHitsRectXZ(
+  a: Point,
+  b: Point,
+  r: { minX: number; maxX: number; minZ: number; maxZ: number },
+): boolean {
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  let t0 = 0;
+  let t1 = 1;
+  for (const axis of [
+    { p: a.x, d: dx, lo: r.minX, hi: r.maxX },
+    { p: a.z, d: dz, lo: r.minZ, hi: r.maxZ },
+  ]) {
+    if (Math.abs(axis.d) < 1e-12) {
+      if (axis.p < axis.lo || axis.p > axis.hi) return false;
+      continue;
+    }
+    let ta = (axis.lo - axis.p) / axis.d;
+    let tb = (axis.hi - axis.p) / axis.d;
+    if (ta > tb) {
+      const tmp = ta;
+      ta = tb;
+      tb = tmp;
+    }
+    if (ta > t0) t0 = ta;
+    if (tb < t1) t1 = tb;
+    if (t0 > t1) return false;
+  }
+  return true;
+}
 
 /** Generous default budgets so failure cases exhaust instead of hitting caps. */
 function navOf(
@@ -187,7 +254,7 @@ test('low ceiling blocks humans but allows critters', () => {
   const nav = navOf(zone, scene);
   const from = { x: 31.75, y: 0, z: 10.25 };
   const to = { x: 31.75, y: 0, z: 54.25 };
-  expect(nav.findPath(from, to, 'critter').status).toBe('complete');
+  expect(settle(nav, () => nav.findPath(from, to, 'critter')).status).toBe('complete');
   expect(nav.findPath(from, to, 'human').status).not.toBe('complete');
   nav.dispose();
 });
@@ -230,10 +297,9 @@ test('human path crosses a normal 3-wide doorway and a 3×5 corridor', () => {
   const nav = navOf(zone, scene);
   const from = { x: 44.75, y: 0, z: 12.25 };
   const to = { x: 44.75, y: 0, z: 52.25 };
-  const res = nav.findPath(from, to, 'human');
+  const res = settle(nav, () => nav.findPath(from, to, 'human'));
   expect(res.status).toBe('complete');
   expect(res.points.length).toBeGreaterThan(1);
-  nav.dispose();
 });
 
 test('two-storey building routes from outside to the upper floor with followable waypoints', () => {
@@ -259,7 +325,7 @@ test('two-storey building routes from outside to the upper floor with followable
   const nav = navOf(zone, scene);
   const from = { x: 15.25, y: ground, z: 4.25 };
   const goal = { x: 12.25, y: upper, z: 20.25 };
-  const res = nav.findPath(from, goal, 'human');
+  const res = settle(nav, () => nav.findPath(from, goal, 'human'));
   expect(res.status).toBe('complete');
   expect(res.points.length).toBeGreaterThan(1);
   for (let i = 1; i < res.points.length; i++)
@@ -281,13 +347,17 @@ test('bridge deck routes across a ravine at deck level but never from the bottom
   const nav = navOf(zone, scene);
 
   // Across the ravine on the deck top (y = 8, underside 7.7).
-  const deck = nav.findPath({ x: 25.25, y: 8, z: 32.25 }, { x: 38.75, y: 8, z: 32.25 }, 'human');
+  const deck = settle(nav, () =>
+    nav.findPath({ x: 25.25, y: 8, z: 32.25 }, { x: 38.75, y: 8, z: 32.25 }, 'human'),
+  );
   expect(deck.status).toBe('complete');
   expect(deck.points.length).toBeGreaterThan(0);
   for (const p of deck.points) expect(p.y).toBeGreaterThanOrEqual(7.5);
 
   // Across the ravine bottom at y = -9: must not climb onto the bridge.
-  const bottom = nav.findPath({ x: 26.25, y: -9, z: 32.25 }, { x: 37.75, y: -9, z: 32.25 }, 'human');
+  const bottom = settle(nav, () =>
+    nav.findPath({ x: 26.25, y: -9, z: 32.25 }, { x: 37.75, y: -9, z: 32.25 }, 'human'),
+  );
   expect(bottom.status).toBe('complete');
   expect(bottom.points.length).toBeGreaterThan(0);
   for (const p of bottom.points) expect(p.y).toBeLessThanOrEqual(-9 + 1.2);
@@ -305,7 +375,7 @@ test('gentle terrain slope within maxSlope is traversable', () => {
   const nav = navOf(zone, scene);
   const from = { x: 8.25, y: t.sample(8.25, 32.25)!.y, z: 32.25 };
   const goal = { x: 40.25, y: t.sample(40.25, 32.25)!.y, z: 32.25 };
-  expect(nav.findPath(from, goal, 'human').status).toBe('complete');
+  expect(settle(nav, () => nav.findPath(from, goal, 'human')).status).toBe('complete');
   nav.dispose();
 });
 
@@ -318,7 +388,9 @@ test('steep cliff above maxSlope blocks traversal', () => {
     for (let x = 32; x <= t.grid.width; x++) t.heights[z * stride + x] = 3;
   const scene = sceneOf(zone);
   const nav = navOf(zone, scene);
-  const res = nav.findPath({ x: 20.25, y: 0, z: 32.25 }, { x: 44.25, y: 3, z: 32.25 }, 'human');
+  const res = settle(nav, () =>
+    nav.findPath({ x: 20.25, y: 0, z: 32.25 }, { x: 44.25, y: 3, z: 32.25 }, 'human'),
+  );
   expect(res.status).not.toBe('complete');
   expect(res.status).toBe('unreachable');
   nav.dispose();
@@ -344,7 +416,9 @@ test('interior dimension navigates the foundation slab between wall solids', () 
   addSolid(zone, 'wall-b', 5, 2, 50, 0.4, 2, 20);
   const scene = sceneOf(zone);
   const nav = navOf(zone, scene);
-  const res = nav.findPath({ x: 10.25, y: 0, z: 32.25 }, { x: 54.25, y: 0, z: 32.25 }, 'human');
+  const res = settle(nav, () =>
+    nav.findPath({ x: 10.25, y: 0, z: 32.25 }, { x: 54.25, y: 0, z: 32.25 }, 'human'),
+  );
   expect(res.status).toBe('complete');
   const slabTop = support(zone, scene, { x: 32.25, y: 0, z: 32.25 });
   expect(slabTop).toBeCloseTo(0, 5);
@@ -576,7 +650,7 @@ test('detour outside tile radius reports budget while a wide radius completes', 
     { zone, scene },
     { maxExpansions: 50000, maxTilesPerQuery: 64, tileRadius: 64 },
   );
-  const open = wide.findPath(from, to, 'human');
+  const open = settle(wide, () => wide.findPath(from, to, 'human'));
   expect(open.status).toBe('complete');
   wide.dispose();
 });
@@ -705,11 +779,11 @@ test('profile clearance at different heights: lintel blocks humans but not critt
 
   const from = { x: 31.75, y: 0, z: 10.25 };
   const to = { x: 31.75, y: 0, z: 54.25 };
-  expect(nav.findPath(from, to, 'critter').status).toBe('complete');
+  expect(settle(nav, () => nav.findPath(from, to, 'critter')).status).toBe('complete');
   // The corridor is the only route and humans are blocked by the 1.4 m lintel
   // (height and low band-2 clearance); the search exhausts its reachable region
   // within the default budgets without hitting radius/tile/expansion caps.
-  const human = nav.findPath(from, to, 'human');
+  const human = settle(nav, () => nav.findPath(from, to, 'human'));
   expect(human.status).toBe('unreachable');
   nav.dispose();
 });
@@ -825,7 +899,7 @@ test('a borderline-clearance column in front of a stair riser is still enterable
   const nav = navOf(zone, scene);
   const from = { x: 15.25, y: ground, z: 4.25 };
   const goal = { x: 12.25, y: upper, z: 20.25 };
-  const res = nav.findPath(from, goal, 'human');
+  const res = settle(nav, () => nav.findPath(from, goal, 'human'));
   expect(res.status).toBe('complete');
   expect(res.points.length).toBeGreaterThan(1);
   for (let i = 1; i < res.points.length; i++)
@@ -993,4 +1067,365 @@ test('exhausted random reachable sampling reports budget, not unreachable', () =
   expect(openSampled.point).toBeDefined();
   expect(openNav.findPath(openOrigin, openSampled.point!, 'human').status).toBe('complete');
   openNav.dispose();
+});
+
+// ---------------------------------------------------------------------------
+// Phase 2: bounded generation, scheduler, hierarchical corridors, blockers,
+// dynamic geometry invalidation.
+// ---------------------------------------------------------------------------
+
+test('bounded generation returns budget on cold structural queries and completes after draining', () => {
+  const zone = flatZone('BoundedCold', 64, 64);
+  // Dense low pillars in the two route tiles keep the path along z=24.25 clear
+  // while making the structural tile builds exceed the default 24 ms budget.
+  let k = 0;
+  for (let zi = 0; zi <= 11; zi++)
+    for (let x = 17; x <= 47; x += 0.5)
+      addSolid(zone, 'pillar-' + k++, x, 0.5, 17 + zi * 0.5, 0.35, 0.5, 0.35);
+  for (let zi = 0; zi <= 7; zi++)
+    for (let x = 17; x <= 47; x += 0.5)
+      addSolid(zone, 'pillar-' + k++, x, 0.5, 27.5 + zi * 0.5, 0.35, 0.5, 0.35);
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+  const from = { x: 24.25, y: 0, z: 24.25 };
+  const goal = { x: 36.25, y: 0, z: 24.25 };
+
+  const cold = nav.findPath(from, goal, 'human');
+  expect(cold.status).toBe('budget');
+  expect(nav.pending()).toBeGreaterThan(0);
+  drain(nav);
+  expect(nav.pending()).toBe(0);
+
+  const res = nav.findPath(from, goal, 'human');
+  expect(res.status).toBe('complete');
+  expect(res.points.length).toBeGreaterThan(1);
+  for (let i = 1; i < res.points.length; i++)
+    expect(walkSegment(zone, scene, res.points[i - 1], res.points[i], HUMAN_PROFILE)).toBe(true);
+  nav.dispose();
+});
+
+test('tick respects its time budget', () => {
+  const zone = flatZone('TickBudget', 64, 64);
+  addSolid(zone, 'wall', 32, 3, 32.2, 64, 3, 0.4);
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+  // Radius 31 around the zone centre covers exactly the 16 zone tiles.
+  nav.requestTilesAround(32, 32, 31, 1);
+  expect(nav.pending()).toBe(16);
+
+  const tickTimes: number[] = [];
+  let guard = 0;
+  while (nav.pending() > 0 && guard++ < 1000) {
+    const t0 = performance.now();
+    const built = nav.tick(2);
+    tickTimes.push(performance.now() - t0);
+    expect(built).toBeGreaterThan(0);
+  }
+  expect(nav.pending()).toBe(0);
+  expect(nav.stats().tiles).toBe(16);
+  expect(tickTimes.length).toBeGreaterThan(0);
+  for (const ms of tickTimes) expect(ms).toBeLessThan(15);
+  nav.dispose();
+});
+
+test('request priority ordering', () => {
+  const zone = flatZone('PriorityOrder', 64, 64);
+  const scene = sceneOf(zone);
+  const nav = createNav(
+    { zone, scene },
+    { maxExpansions: 12000, maxTilesPerQuery: 64, maxBuildMsPerQuery: 0 },
+  );
+  nav.requestTilesAround(52, 52, 1, 0);
+  expect(nav.pending()).toBeGreaterThan(0);
+  expect(nav.tileAt(52.25, 52.25)).toBeUndefined();
+
+  const cold = nav.findPath({ x: 8.25, y: 0, z: 8.25 }, { x: 24.25, y: 0, z: 24.25 }, 'human');
+  expect(cold.status).toBe('budget');
+  expect(nav.pending()).toBeGreaterThan(0);
+  expect(nav.tileAt(8.25, 8.25)).toBeUndefined();
+
+  const built = nav.tick(0.001);
+  expect(built).toBe(1);
+  expect(nav.tileAt(8.25, 8.25)).toBeDefined();
+  expect(nav.tileAt(52.25, 52.25)).toBeUndefined();
+  nav.dispose();
+});
+
+test('long-distance route uses the corridor and completes', () => {
+  const zone = flatZone('LongRoute', 128, 128);
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+  const from = { x: 5, y: 0, z: 5 };
+  const goal = { x: 120, y: 0, z: 120 };
+
+  const res = settle(nav, () => nav.findPath(from, goal, 'human'));
+  expect(res.status).toBe('complete');
+  expect(res.points.length).toBeGreaterThan(1);
+  for (let i = 1; i < res.points.length; i++)
+    expect(walkSegment(zone, scene, res.points[i - 1], res.points[i], HUMAN_PROFILE)).toBe(true);
+
+  const corridor = settle(nav, () => nav.corridorFor(from, goal, 'human'));
+  expect(corridor.status).toBe('found');
+  expect(corridor.corridor.length).toBeGreaterThan(0);
+  const startTile = { tx: Math.floor(from.x / NAV_TILE), tz: Math.floor(from.z / NAV_TILE) };
+  const goalTile = { tx: Math.floor(goal.x / NAV_TILE), tz: Math.floor(goal.z / NAV_TILE) };
+  expect(corridor.corridor.some((t) => t.tx === startTile.tx && t.tz === startTile.tz)).toBe(true);
+  expect(corridor.corridor.some((t) => t.tx === goalTile.tx && t.tz === goalTile.tz)).toBe(true);
+  nav.dispose();
+});
+
+test('corridor-blocked long route is provably unreachable', () => {
+  const zone = flatZone('CorridorBlocked', 64, 64);
+  // Full-depth wall along x=32 splits the zone with no connecting crossing.
+  addSolid(zone, 'wall', 32, 3, 32, 0.4, 3, 64);
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+  nav.requestTilesAround(32, 32, 31, 1);
+  expect(nav.pending()).toBe(16);
+  drain(nav);
+  expect(nav.pending()).toBe(0);
+  expect(nav.stats().tiles).toBe(16);
+
+  const res = nav.findPath({ x: 8.25, y: 0, z: 32.25 }, { x: 56.25, y: 0, z: 32.25 }, 'human');
+  expect(res.status).toBe('unreachable');
+  nav.dispose();
+});
+
+test('temporary blocker reroutes through the alternative and removal restores the original', () => {
+  const zone = flatZone('TwinDoor', 64, 64, 2.1);
+  const ground = 2.1;
+  const upper = 6.1;
+  // Two 3-wide south doorways: A x 13.5..16.5, B x 18.5..21.5.
+  addSolid(zone, 'wall-s-west', 10.75, upper, 8.2, 5.5, 4, 0.4);
+  addSolid(zone, 'wall-s-mid', 17.5, upper, 8.2, 2.0, 4, 0.4);
+  addSolid(zone, 'wall-north', 15, upper, 21.8, 14, 4, 0.4);
+  addSolid(zone, 'wall-west', 8.2, upper, 15, 0.4, 4, 14);
+  addSolid(zone, 'wall-east', 21.8, upper, 15, 0.4, 4, 14);
+  addSolid(zone, 'upper-west', 9.5, upper, 15, 3, 0.3, 14);
+  addSolid(zone, 'upper-east', 18, upper, 15, 8, 0.3, 14);
+  addSolid(zone, 'upper-south', 12.5, upper, 9, 3, 0.3, 2);
+  addSolid(zone, 'upper-north', 12.5, upper, 20, 3, 0.3, 4);
+  for (let i = 0; i < 16; i++)
+    addSolid(zone, 'step-' + i, 12.5, ground + 0.25 * (i + 1), 10.25 + 0.5 * i, 3, 0.25, 0.5);
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+  const from = { x: 15.25, y: ground, z: 4.25 };
+  const goal = { x: 12.25, y: upper, z: 20.25 };
+  const wallLineZ = 8.25;
+
+  const baseline = settle(nav, () => nav.findPath(from, goal, 'human'));
+  expect(baseline.status).toBe('complete');
+  expect(crossingsAtZ(baseline.points, wallLineZ).some((x) => x >= 13.5 && x <= 16.5)).toBe(true);
+
+  const blocker = { minX: 13.25, maxX: 16.75, minZ: 7.8, maxZ: 8.6, minY: 0, maxY: 10 };
+  const inBlocker = (p: Point) =>
+    p.x >= blocker.minX &&
+    p.x <= blocker.maxX &&
+    p.y >= blocker.minY &&
+    p.y <= blocker.maxY &&
+    p.z >= blocker.minZ &&
+    p.z <= blocker.maxZ;
+  const rev0 = nav.blockerRevision;
+  const tilesBefore = nav.stats().tiles;
+  const ref = nav.addBlocker(blocker);
+  expect(nav.blockerRevision).toBe(rev0 + 1);
+  expect(nav.blockers()).toHaveLength(1);
+  expect(nav.stats().tiles).toBe(tilesBefore);
+
+  const blocked = settle(nav, () => nav.findPath(from, goal, 'human'));
+  expect(blocked.status).toBe('complete');
+  expect(crossingsAtZ(blocked.points, wallLineZ).some((x) => x >= 18.5 && x <= 21.5)).toBe(true);
+  for (const p of blocked.points) expect(inBlocker(p)).toBe(false);
+  for (let i = 1; i < blocked.points.length; i++)
+    expect(segmentHitsRectXZ(blocked.points[i - 1], blocked.points[i], blocker)).toBe(false);
+
+  expect(nav.removeBlocker(ref)).toBe(true);
+  expect(nav.blockerRevision).toBe(rev0 + 2);
+  expect(nav.blockers()).toHaveLength(0);
+  const restored = settle(nav, () => nav.findPath(from, goal, 'human'));
+  expect(restored.status).toBe('complete');
+  expect(crossingsAtZ(restored.points, wallLineZ).some((x) => x >= 13.5 && x <= 16.5)).toBe(true);
+  expect(restored.points.some((p) => p.x >= 13.5 && p.x <= 16.5)).toBe(true);
+  nav.dispose();
+});
+
+test('a blocker above ground level does not affect ground routes', () => {
+  const zone = flatZone('HighBlocker', 64, 64);
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+  const from = { x: 8.25, y: 0, z: 32.25 };
+  const goal = { x: 24.25, y: 0, z: 32.25 };
+  const baseline = settle(nav, () => nav.findPath(from, goal, 'human'));
+  expect(baseline.status).toBe('complete');
+
+  const blocker = { minX: 12, maxX: 20, minZ: 30, maxZ: 34, minY: 8, maxY: 12 };
+  expect(
+    baseline.points.some((p, i) => i > 0 && segmentHitsRectXZ(baseline.points[i - 1], p, blocker)),
+  ).toBe(true);
+  const ref = nav.addBlocker(blocker);
+  expect(nav.blockers()).toHaveLength(1);
+  const after = settle(nav, () => nav.findPath(from, goal, 'human'));
+  expect(after.status).toBe('complete');
+  expect(after.expansions).toBe(baseline.expansions);
+  expect(after.points).toEqual(baseline.points);
+  nav.removeBlocker(ref);
+  nav.dispose();
+});
+
+test('sealing the only route proves unreachable', () => {
+  const zone = flatZone('SealedDoor', 64, 64);
+  // Full-width wall at z 31.5..32.5 with a single 3-wide doorway x 28.5..31.5.
+  addSolid(zone, 'wall-west', 14.25, 3, 32, 28.5, 3, 1.0);
+  addSolid(zone, 'wall-east', 47.75, 3, 32, 32.5, 3, 1.0);
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+  nav.requestTilesAround(32, 32, 31, 1);
+  expect(nav.pending()).toBe(16);
+  drain(nav);
+  expect(nav.pending()).toBe(0);
+  expect(nav.stats().tiles).toBe(16);
+
+  const from = { x: 30.25, y: 0, z: 8.25 };
+  const goal = { x: 30.25, y: 0, z: 56.25 };
+  expect(nav.findPath(from, goal, 'human').status).toBe('complete');
+
+  const ref = nav.addBlocker({
+    minX: 28,
+    maxX: 32,
+    minZ: 31.5,
+    maxZ: 32.5,
+    minY: 0,
+    maxY: 3,
+  });
+  expect(nav.findPath(from, goal, 'human').status).toBe('unreachable');
+
+  expect(nav.removeBlocker(ref)).toBe(true);
+  expect(nav.findPath(from, goal, 'human').status).toBe('complete');
+  nav.dispose();
+});
+
+test('a newly placed bridge becomes routable after invalidation and unroutable after removal', () => {
+  const zone = flatZone('DynamicBridge', 64, 64);
+  zone.environment.water = -100;
+  const t = zone.terrain;
+  const stride = t.grid.width + 1;
+  for (let z = 0; z <= t.grid.depth; z++) for (let x = 24; x <= 40; x++) t.heights[z * stride + x] = -9;
+  const scene = sceneOf(zone);
+  const source = { zone, scene };
+  const nav = createNav(source, { maxExpansions: 12000, maxTilesPerQuery: 64 });
+  const from = { x: 12.25, y: 0, z: 20.25 };
+  const goal = { x: 52.25, y: 0, z: 44.25 };
+
+  nav.requestTilesAround(32, 32, 31, 1);
+  expect(nav.pending()).toBe(16);
+  drain(nav);
+  expect(nav.pending()).toBe(0);
+  const before = nav.findPath(from, goal, 'human');
+  expect(before.status).toBe('unreachable');
+  expect(nav.pending()).toBe(0);
+
+  const bounds = { minX: 22, minZ: 30.5, maxX: 42, maxZ: 33.5 };
+  addSolid(zone, 'bridge', 32, 0, 32, 20, 0.3, 3);
+  const rev0 = nav.revision;
+  source.scene = new SceneData(zone.entities);
+  nav.invalidateGeometry(bounds);
+  expect(nav.revision).toBe(rev0 + 1);
+
+  const withBridge = settle(nav, () => nav.findPath(from, goal, 'human'));
+  expect(withBridge.status).toBe('complete');
+  expect(withBridge.points.length).toBeGreaterThan(1);
+  for (const p of withBridge.points) expect(Math.abs(p.y)).toBeLessThanOrEqual(0.6);
+  expect(withBridge.points.some((p) => p.x > 24 && p.x < 40 && Math.abs(p.y) <= 0.6)).toBe(true);
+  for (let i = 1; i < withBridge.points.length; i++)
+    expect(
+      walkSegment(zone, source.scene, withBridge.points[i - 1], withBridge.points[i], HUMAN_PROFILE),
+    ).toBe(true);
+
+  zone.entities = zone.entities.filter((e) => e.name !== 'bridge');
+  source.scene = new SceneData(zone.entities);
+  nav.invalidateGeometry(bounds);
+  expect(nav.revision).toBe(rev0 + 2);
+  const removed = settle(nav, () => nav.findPath(from, goal, 'human'));
+  expect(removed.status).toBe('unreachable');
+  expect(nav.pending()).toBe(0);
+  nav.dispose();
+});
+
+test('invalidateGeometry only rebuilds affected tiles', () => {
+  const zone = flatZone('InvalidateScope', 64, 64);
+  const scene = sceneOf(zone);
+  const nav = navOf(zone, scene);
+  for (let tz = 0; tz < 4; tz++) for (let tx = 0; tx < 4; tx++) nav.ensureTile(tx, tz);
+  expect(nav.stats().tiles).toBe(16);
+
+  const bounds = { minX: 10, minZ: 10, maxX: 30, maxZ: 30 };
+  const minTx = Math.floor(Math.min(bounds.minX, bounds.maxX) / NAV_TILE);
+  const maxTx = Math.floor(Math.max(bounds.minX, bounds.maxX) / NAV_TILE);
+  const minTz = Math.floor(Math.min(bounds.minZ, bounds.maxZ) / NAV_TILE);
+  const maxTz = Math.floor(Math.max(bounds.minZ, bounds.maxZ) / NAV_TILE);
+  const affected = new Set<string>();
+  for (let tz = minTz; tz <= maxTz; tz++)
+    for (let tx = minTx; tx <= maxTx; tx++) affected.add(tx + ',' + tz);
+  const expectedDropped = affected.size;
+  expect(expectedDropped).toBe(4);
+
+  const before: (NavTile | undefined)[] = [];
+  for (let tz = 0; tz < 4; tz++)
+    for (let tx = 0; tx < 4; tx++) before.push(nav.tileAt(tx * NAV_TILE + 8.25, tz * NAV_TILE + 8.25));
+  expect(before.every((tile) => tile !== undefined)).toBe(true);
+
+  const rev = nav.revision;
+  nav.invalidateGeometry(bounds);
+  expect(nav.revision).toBe(rev + 1);
+  expect(nav.stats().tiles).toBe(16 - expectedDropped);
+  let index = 0;
+  for (let tz = 0; tz < 4; tz++) {
+    for (let tx = 0; tx < 4; tx++) {
+      const after = nav.tileAt(tx * NAV_TILE + 8.25, tz * NAV_TILE + 8.25);
+      if (affected.has(tx + ',' + tz)) expect(after).toBeUndefined();
+      else expect(after).toBe(before[index]);
+      index++;
+    }
+  }
+  nav.dispose();
+});
+
+test('short queries skip the hierarchy', () => {
+  const zone = flatZone('ShortTwoStorey', 64, 64, 2.1);
+  const ground = 2.1;
+  const upper = 6.1;
+  addSolid(zone, 'wall-s-west', 10.75, upper, 8.2, 5.5, 4, 0.4);
+  addSolid(zone, 'wall-s-east', 19.25, upper, 8.2, 5.5, 4, 0.4);
+  addSolid(zone, 'wall-north', 15, upper, 21.8, 14, 4, 0.4);
+  addSolid(zone, 'wall-west', 8.2, upper, 15, 0.4, 4, 14);
+  addSolid(zone, 'wall-east', 21.8, upper, 15, 0.4, 4, 14);
+  addSolid(zone, 'upper-west', 9.5, upper, 15, 3, 0.3, 14);
+  addSolid(zone, 'upper-east', 18, upper, 15, 8, 0.3, 14);
+  addSolid(zone, 'upper-south', 12.5, upper, 9, 3, 0.3, 2);
+  addSolid(zone, 'upper-north', 12.5, upper, 20, 3, 0.3, 4);
+  for (let i = 0; i < 16; i++)
+    addSolid(zone, 'step-' + i, 12.5, ground + 0.25 * (i + 1), 10.25 + 0.5 * i, 3, 0.25, 0.5);
+  const scene = sceneOf(zone);
+  const from = { x: 15.25, y: ground, z: 4.25 };
+  const goal = { x: 12.25, y: upper, z: 20.25 };
+  // Below the default 2-tile corridor threshold.
+  expect(Math.hypot(goal.x - from.x, goal.z - from.z)).toBeLessThanOrEqual(2 * NAV_TILE);
+
+  const nav = navOf(zone, scene);
+  const res = settle(nav, () => nav.findPath(from, goal, 'human'));
+  expect(res.status).toBe('complete');
+
+  // Direct Phase 1-style result: the same query with the hierarchy disabled.
+  const directNav = createNav(
+    { zone, scene },
+    { maxExpansions: 12000, maxTilesPerQuery: 64, corridorThreshold: 1e9 },
+  );
+  const direct = settle(directNav, () => directNav.findPath(from, goal, 'human'));
+  expect(direct.status).toBe('complete');
+  expect(res.expansions).toBe(direct.expansions);
+  expect(res.expansions).toBe(215);
+  expect(res.points.length).toBe(3);
+  expect(res.points).toEqual(direct.points);
+  directNav.dispose();
+  nav.dispose();
 });

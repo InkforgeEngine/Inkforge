@@ -24,6 +24,7 @@ import { entity, matrix, transform } from './scene';
 import { DEFAULT_CLIENT_SETTINGS, type ClientSettings } from '../settingManager';
 import { effectiveZone } from './gameplay/library';
 import {
+  ConnectivityCache,
   NAV_CELL,
   NAV_TILE,
   TILE_COLUMNS,
@@ -37,6 +38,11 @@ import {
   spanFloor,
   spanSlopeDeg,
   tileCoordAt,
+  tileKey,
+  tileWorldX,
+  tileWorldZ,
+  type BlockerBounds,
+  type CorridorResult,
   type Nav,
 } from './navigation';
 import type { Session } from './session';
@@ -93,6 +99,15 @@ export class EngineViewport {
   private navRev = -1;
   private navSig = '';
   private navBuild = 0;
+  private navCorridorStatus = 'none';
+  private navConnectivity?: ConnectivityCache;
+  private navConnectivityProfile = '';
+  /**
+   * Diagnostic approximation of scheduler-queued tiles: tiles we asked the Nav
+   * to enqueue (requestTilesAround) minus those that have since appeared via
+   * nav.tileAt. There is no public queue reader, so this is local bookkeeping.
+   */
+  private navPendingKeys = new Set<string>();
   private controlledDungeon?: {
     entityId: string;
     sectionId: string;
@@ -1095,6 +1110,33 @@ export class EngineViewport {
     });
     this.navOverlay.clear();
   }
+  /**
+   * Record the tile keys `nav.requestTilesAround(x, z, radius)` enqueues so
+   * the overlay can approximate the scheduler's pending set (there is no queue
+   * reader on the Nav public API).
+   */
+  private trackRequestedTiles(x: number, z: number, radius: number): void {
+    const r = Math.max(0, radius);
+    const r2 = r * r + 1e-9;
+    const minTx = Math.floor((x - r) / NAV_TILE);
+    const maxTx = Math.floor((x + r) / NAV_TILE);
+    const minTz = Math.floor((z - r) / NAV_TILE);
+    const maxTz = Math.floor((z + r) / NAV_TILE);
+    for (let tz = minTz; tz <= maxTz; tz++) {
+      const zMin = tz * NAV_TILE;
+      const zMax = zMin + NAV_TILE;
+      const cz = z < zMin ? zMin : z > zMax ? zMax : z;
+      const dz = z - cz;
+      for (let tx = minTx; tx <= maxTx; tx++) {
+        const xMin = tx * NAV_TILE;
+        const xMax = xMin + NAV_TILE;
+        const cx = x < xMin ? xMin : x > xMax ? xMax : x;
+        const dx = x - cx;
+        if (dx * dx + dz * dz > r2) continue;
+        this.navPendingKeys.add(tileKey(tx, tz));
+      }
+    }
+  }
   private drawNavOverlay() {
     const s = this.session;
     const show = !s.sim && s.navDebug && s.access.can('developer.debug');
@@ -1105,29 +1147,66 @@ export class EngineViewport {
       }
       return;
     }
-    if (this.controls.dragging) return;
-    if (this.navZone !== s.zone || s.history.revision !== this.navRev || !this.nav) {
+    if (this.controls.dragging) {
+      if (this.navOverlay.children.length) {
+        this.clearNavOverlay();
+        this.navSig = '';
+      }
+      return;
+    }
+    // Keep the same Nav across geometry edits (only recreate when the zone
+    // itself changes); geometry invalidations drop stale tiles and bump the
+    // service revision.
+    if (this.navZone !== s.zone || !this.nav) {
       this.nav?.dispose();
       this.nav = createNav({ zone: s.zone, scene: s.scene });
       this.navZone = s.zone;
       this.navRev = s.history.revision;
+      this.navConnectivity = undefined;
+      this.navConnectivityProfile = '';
+      this.navPendingKeys.clear();
+      this.navCorridorStatus = 'none';
       this.navSig = '';
+    } else if (s.history.revision !== this.navRev) {
+      try {
+        this.nav.invalidateGeometry();
+      } catch {
+        // Overlay diagnostics must never break the frame.
+      }
+      this.navRev = s.history.revision;
+      this.navPendingKeys.clear();
+      this.navSig = '';
+    }
+    const nav = this.nav;
+    // Drain a small slice of the scheduler queue per frame (<= ~2 ms).
+    try {
+      nav.tick(2);
+    } catch {
+      // tick is documented never to throw; keep the overlay defensive anyway.
     }
     const focus = this.rig.focus;
     const { tx: focusTx, tz: focusTz } = tileCoordAt(focus.x, focus.z);
-    const hardSig = `${s.zone.id}:${s.history.revision}:${s.navProfile}:${s.selected}`;
-    const sig = `${hardSig}:${focusTx}:${focusTz}`;
+    const hardSig = `${s.zone.id}:${s.history.revision}:${s.navProfile}:${s.selected}:${nav.revision}:${nav.blockerRevision}`;
+    const sig = `${hardSig}:${focusTx}:${focusTz}:${nav.pending()}:${this.navCorridorStatus}`;
     if (sig === this.navSig) return;
     const now = performance.now();
-    // Focus-tile drift is throttled to one rebuild per 250 ms; profile / revision /
-    // selection / zone changes rebuild immediately via the hard-signature prefix.
+    // Focus-tile / pending / corridor drift is throttled to one rebuild per
+    // 250 ms; profile / revision / blocker / selection / zone changes rebuild
+    // immediately via the hard-signature prefix.
     if (this.navSig.startsWith(hardSig + ':') && now - this.navBuild < 250) return;
     this.navSig = sig;
     this.navBuild = now;
     this.clearNavOverlay();
-    const nav = this.nav;
-    nav.ensureAround(focus.x, focus.z, 40, 24);
+    // Enqueue-only low-priority request: never stall the frame on builds.
+    nav.requestTilesAround(focus.x, focus.z, 40, 0);
+    this.trackRequestedTiles(focus.x, focus.z, 40);
     const p = profile(s.navProfile);
+    if (!this.navConnectivity || this.navConnectivityProfile !== s.navProfile) {
+      this.navConnectivity = new ConnectivityCache(p);
+      this.navConnectivityProfile = s.navProfile;
+    }
+    this.navConnectivity.sync(nav.revision);
+    const cache = this.navConnectivity;
     const teal = new T.Color(0x35d0ba);
     const green = new T.Color(0x7dd968);
     const red = new T.Color(0xb34141);
@@ -1245,6 +1324,148 @@ export class EngineViewport {
       this.navOverlay.add(lines);
     }
 
+    // Portal crossings between adjacent built tiles in the focus ring: short
+    // segments perpendicular to the shared edge, colour-coded by edge axis.
+    const PORTAL_SEGMENT_CAP = 2000;
+    const portalPos: number[] = [];
+    const portalCol: number[] = [];
+    const portalXColor = new T.Color(0x5ad1ff);
+    const portalZColor = new T.Color(0xd17dff);
+    let portalSegments = 0;
+    portal: for (let tz = focusTz - 3; tz <= focusTz + 3; tz++) {
+      for (let tx = focusTx - 3; tx <= focusTx + 3; tx++) {
+        const tile = nav.tileAt((tx + 0.5) * NAV_TILE, (tz + 0.5) * NAV_TILE);
+        if (!tile) continue;
+        for (let axisIdx = 0; axisIdx < 2; axisIdx++) {
+          const axis: 'x' | 'z' = axisIdx === 0 ? 'x' : 'z';
+          const ntx = axis === 'x' ? tx + 1 : tx;
+          const ntz = axis === 'z' ? tz + 1 : tz;
+          const neighbor = nav.tileAt((ntx + 0.5) * NAV_TILE, (ntz + 0.5) * NAV_TILE);
+          if (!neighbor) continue;
+          let crossings: ReturnType<ConnectivityCache['crossings']>;
+          try {
+            crossings = cache.crossings(tile, neighbor, axis);
+          } catch {
+            continue;
+          }
+          const tint = axis === 'x' ? portalXColor : portalZColor;
+          for (const cr of crossings) {
+            if (portalSegments >= PORTAL_SEGMENT_CAP) break portal;
+            const y = cr.sample.y + 0.05;
+            if (axis === 'x') {
+              portalPos.push(cr.sample.x - 0.3, y, cr.sample.z, cr.sample.x + 0.3, y, cr.sample.z);
+            } else {
+              portalPos.push(cr.sample.x, y, cr.sample.z - 0.3, cr.sample.x, y, cr.sample.z + 0.3);
+            }
+            portalCol.push(tint.r, tint.g, tint.b, tint.r, tint.g, tint.b);
+            portalSegments++;
+          }
+        }
+      }
+    }
+    if (portalPos.length) {
+      const geo = new T.BufferGeometry();
+      geo.setAttribute('position', new T.Float32BufferAttribute(portalPos, 3));
+      geo.setAttribute('color', new T.Float32BufferAttribute(portalCol, 3));
+      const lines = new T.LineSegments(
+        geo,
+        new T.LineBasicMaterial({
+          vertexColors: true,
+          transparent: true,
+          opacity: 0.9,
+          depthTest: false,
+        }),
+      );
+      lines.renderOrder = 11;
+      this.navOverlay.add(lines);
+    }
+
+    // Pending tiles (diagnostic approximation: requested locally, not yet built).
+    const pendingPos: number[] = [];
+    for (const key of this.navPendingKeys) {
+      const sep = key.indexOf(',');
+      const tx = Number(key.slice(0, sep));
+      const tz = Number(key.slice(sep + 1));
+      if (!Number.isInteger(tx) || !Number.isInteger(tz)) continue;
+      if (nav.tileAt((tx + 0.5) * NAV_TILE, (tz + 0.5) * NAV_TILE)) {
+        this.navPendingKeys.delete(key);
+        continue;
+      }
+      const x0 = tileWorldX(tx);
+      const x1 = x0 + NAV_TILE;
+      const z0 = tileWorldZ(tz);
+      const z1 = z0 + NAV_TILE;
+      const y = focus.y - 0.5;
+      pendingPos.push(
+        x0,
+        y,
+        z0,
+        x1,
+        y,
+        z0,
+        x1,
+        y,
+        z0,
+        x1,
+        y,
+        z1,
+        x1,
+        y,
+        z1,
+        x0,
+        y,
+        z1,
+        x0,
+        y,
+        z1,
+        x0,
+        y,
+        z0,
+      );
+    }
+    if (pendingPos.length) {
+      const geo = new T.BufferGeometry();
+      geo.setAttribute('position', new T.Float32BufferAttribute(pendingPos, 3));
+      const lines = new T.LineSegments(
+        geo,
+        new T.LineBasicMaterial({
+          color: 0xfacc15,
+          transparent: true,
+          opacity: 0.35,
+          depthTest: false,
+        }),
+      );
+      lines.renderOrder = 10;
+      this.navOverlay.add(lines);
+    }
+
+    // Dynamic query-time blockers as translucent red boxes.
+    let blockerList: BlockerBounds[] = [];
+    try {
+      blockerList = nav.blockers();
+    } catch {
+      blockerList = [];
+    }
+    for (const b of blockerList) {
+      const w = Math.abs(b.maxX - b.minX);
+      const h = Math.abs(b.maxY - b.minY);
+      const d = Math.abs(b.maxZ - b.minZ);
+      if (!Number.isFinite(w + h + d) || w <= 0 || h <= 0 || d <= 0) continue;
+      const box = new T.Mesh(
+        new T.BoxGeometry(w, h, d),
+        new T.MeshBasicMaterial({
+          color: 0xef4444,
+          transparent: true,
+          opacity: 0.35,
+          depthWrite: false,
+        }),
+      );
+      box.position.set((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2, (b.minZ + b.maxZ) / 2);
+      box.renderOrder = 10;
+      this.navOverlay.add(box);
+    }
+
+    this.navCorridorStatus = 'none';
     const from = s.zone.spawns.start;
     const to = s.current ? s.scene.position(s.current.id) : undefined;
     if (from && to && Math.hypot(to.x - from.x, to.z - from.z) > 2) {
@@ -1282,7 +1503,114 @@ export class EngineViewport {
       const last = res.points[res.points.length - 1] ?? to;
       ring(first);
       if (last !== first) ring(last);
+
+      // Hierarchical tile corridor + level route (diagnostic, must never throw).
+      let corridor: CorridorResult | undefined;
+      try {
+        corridor = nav.corridorFor(from, to, s.navProfile);
+      } catch {
+        corridor = undefined;
+      }
+      if (corridor) {
+        this.navCorridorStatus = corridor.status;
+        const corridorColor =
+          corridor.status === 'found' ? 0xffc857 : corridor.status === 'blocked' ? 0xe05252 : 0xff9f43;
+        const corridorPos: number[] = [];
+        for (const cell of corridor.corridor) {
+          const tile = nav.tileAt((cell.tx + 0.5) * NAV_TILE, (cell.tz + 0.5) * NAV_TILE);
+          if (!tile) continue;
+          let low = Infinity;
+          for (let c = 0; c < columns; c++) {
+            const n = spanCount(tile, c);
+            for (let i = 0; i < n; i++) {
+              const f = spanFloor(tile, c, i);
+              if (f < low) low = f;
+            }
+          }
+          const y = (Number.isFinite(low) ? low : 0) + 0.02;
+          const x0 = tileWorldX(cell.tx);
+          const x1 = x0 + NAV_TILE;
+          const z0 = tileWorldZ(cell.tz);
+          const z1 = z0 + NAV_TILE;
+          corridorPos.push(x0, y, z0, x0, y, z1, x1, y, z1, x0, y, z0, x1, y, z1, x1, y, z0);
+        }
+        if (corridorPos.length) {
+          const geo = new T.BufferGeometry();
+          geo.setAttribute('position', new T.Float32BufferAttribute(corridorPos, 3));
+          const mesh = new T.Mesh(
+            geo,
+            new T.MeshBasicMaterial({
+              color: corridorColor,
+              transparent: true,
+              opacity: 0.22,
+              depthTest: false,
+              depthWrite: false,
+              side: T.DoubleSide,
+            }),
+          );
+          mesh.renderOrder = 10;
+          this.navOverlay.add(mesh);
+        }
+        const levelPos: number[] = [];
+        const diamond = 1.4;
+        for (const item of corridor.levels) {
+          const tile = nav.tileAt((item.tx + 0.5) * NAV_TILE, (item.tz + 0.5) * NAV_TILE);
+          if (!tile) continue;
+          let levelFloor: number | undefined;
+          try {
+            levelFloor = cache.levels(tile)[item.level]?.floor;
+          } catch {
+            levelFloor = undefined;
+          }
+          if (levelFloor === undefined || !Number.isFinite(levelFloor)) continue;
+          const cx = tileWorldX(item.tx) + NAV_TILE / 2;
+          const cz = tileWorldZ(item.tz) + NAV_TILE / 2;
+          const y = levelFloor + 0.05;
+          levelPos.push(
+            cx + diamond,
+            y,
+            cz,
+            cx,
+            y,
+            cz + diamond,
+            cx,
+            y,
+            cz + diamond,
+            cx - diamond,
+            y,
+            cz,
+            cx - diamond,
+            y,
+            cz,
+            cx,
+            y,
+            cz - diamond,
+            cx,
+            y,
+            cz - diamond,
+            cx + diamond,
+            y,
+            cz,
+          );
+        }
+        if (levelPos.length) {
+          const geo = new T.BufferGeometry();
+          geo.setAttribute('position', new T.Float32BufferAttribute(levelPos, 3));
+          const levels = new T.LineSegments(
+            geo,
+            new T.LineBasicMaterial({
+              color: corridorColor,
+              transparent: true,
+              opacity: 0.95,
+              depthTest: false,
+            }),
+          );
+          levels.renderOrder = 11;
+          this.navOverlay.add(levels);
+        }
+      }
     }
+    this.navSig = `${hardSig}:${focusTx}:${focusTz}:${nav.pending()}:${this.navCorridorStatus}`;
   }
   private overlays() {
     const s = this.session,
@@ -1632,6 +1960,10 @@ export class EngineViewport {
     this.navZone = undefined;
     this.navRev = -1;
     this.navSig = '';
+    this.navCorridorStatus = 'none';
+    this.navConnectivity = undefined;
+    this.navConnectivityProfile = '';
+    this.navPendingKeys.clear();
     this.clearNavOverlay();
     this.ghostMat.dispose();
     disposeMeshes(this.avatar);

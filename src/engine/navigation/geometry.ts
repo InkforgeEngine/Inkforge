@@ -11,7 +11,7 @@
  * Terrain-only zones (solidRevision === 0) never touch the structural raycaster,
  * keeping a 32×32 tile to one `Terrain.sample` + one `support` per column.
  */
-import type { Vector3 } from 'three';
+import type { Box3, Vector3 } from 'three';
 import type { SceneData } from '../scene';
 import { surfaces, support, type Surfaces } from '../surfaces';
 import type { Terrain } from '../terrain';
@@ -83,35 +83,29 @@ const bandStruct = new Uint8Array(CLEARANCE_BANDS);
  *   is within CLEARANCE_LIMIT of the column (allows early-out when a probe
  *   height lies outside that extent, where no horizontal ray can hit anything).
  */
-type SurfaceFace = {
-  box: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } };
-};
-type SurfaceBox = SurfaceFace['box'];
 const colFootprint = new Uint8Array(COLUMNS);
 const colReachMinY = new Float64Array(COLUMNS);
 const colReachMaxY = new Float64Array(COLUMNS);
-const tileReachBoxes: SurfaceBox[] = [];
+const tileReachBoxes: Box3[] = [];
 function prepareColumnMasks(srf: Surfaces, originX: number, originZ: number): void {
   colFootprint.fill(0);
   colReachMinY.fill(Infinity);
   colReachMaxY.fill(-Infinity);
   tileReachBoxes.length = 0;
-  const faces = (srf as unknown as { faces: SurfaceFace[] }).faces;
-  if (!faces?.length) return;
-  const tileMaxX = originX + NAV_TILE;
-  const tileMaxZ = originZ + NAV_TILE;
   const reach = CLEARANCE_LIMIT;
+  // Bounded query: only faces whose box overlaps the tile expanded by the
+  // clearance reach can affect any column mask (same filter as the old scan).
+  const count = srf.collectFaceBoxes(
+    originX - reach,
+    originZ - reach,
+    originX + NAV_TILE + reach,
+    originZ + NAV_TILE + reach,
+    tileReachBoxes,
+  );
+  if (!count) return;
   const eps = 1e-6;
-  for (let f = 0; f < faces.length; f++) {
-    const box = faces[f].box;
-    if (
-      box.max.x < originX - reach ||
-      box.min.x > tileMaxX + reach ||
-      box.max.z < originZ - reach ||
-      box.min.z > tileMaxZ + reach
-    )
-      continue;
-    tileReachBoxes.push(box);
+  for (let f = 0; f < count; f++) {
+    const box = tileReachBoxes[f];
     // Cell-overlap ranges are conservative (never skip a column the box reaches).
     let x0 = Math.floor((box.min.x - eps - originX) / NAV_CELL);
     let x1 = Math.floor((box.max.x + eps - originX) / NAV_CELL);

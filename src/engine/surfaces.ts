@@ -69,6 +69,58 @@ export class Surfaces {
     }
     return best;
   }
+  /**
+   * Collect the face boxes overlapping the world-space XZ rectangle
+   * [minX, maxX] × [minZ, maxZ] (optionally also overlapping Y bounds
+   * [minY, maxY]), appending them into `out` using the same lazily built BVH
+   * as `hit()`. Boxes are references to internal storage; callers must not
+   * mutate them. Returns the number of boxes appended.
+   */
+  collectFaceBoxes(
+    minX: number,
+    minZ: number,
+    maxX: number,
+    maxZ: number,
+    out: Box3[],
+    minY = -Infinity,
+    maxY = Infinity,
+  ): number {
+    if (!this.faces.length) return 0;
+    this.root ??= tree(this.faces);
+    const start = out.length;
+    const visit = (branch: Branch) => {
+      const b = branch.box;
+      if (
+        b.max.x < minX ||
+        b.min.x > maxX ||
+        b.max.z < minZ ||
+        b.min.z > maxZ ||
+        b.max.y < minY ||
+        b.min.y > maxY
+      )
+        return;
+      if (!branch.faces) {
+        visit(branch.left!);
+        visit(branch.right!);
+        return;
+      }
+      for (const face of branch.faces) {
+        const fb = face.box;
+        if (
+          fb.max.x < minX ||
+          fb.min.x > maxX ||
+          fb.max.z < minZ ||
+          fb.min.z > maxZ ||
+          fb.max.y < minY ||
+          fb.min.y > maxY
+        )
+          continue;
+        out.push(fb);
+      }
+    };
+    visit(this.root);
+    return out.length - start;
+  }
 }
 const cache = new WeakMap<SceneData, { revision: number; value: Surfaces }>();
 export function surfaces(s: SceneData) {

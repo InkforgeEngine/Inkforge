@@ -5,9 +5,10 @@ existing physical geometry — heightfield terrain, structural solids and dungeo
 with the movement primitives in `src/engine/movement.ts`. There is no separate navmesh
 format, no WASM dependency and no per-archetype navigation data.
 
-Status: **Phase 1 complete** (profiles, shared geometry, basic queries, Studio overlay),
-with a correctness and regression pass applied. Phases 2–4 are designed but not
-implemented — see the roadmap at the end.
+Status: **Phase 2 complete** — scheduled generation, hierarchical routing, dynamic
+geometry, extended Studio diagnostics — on top of the Phase 1 dataset, profiles, query API
+and physical verification semantics, which are all retained. Phases 3–4 are next — see the
+roadmap.
 
 ## How it fits together
 
@@ -142,13 +143,78 @@ Outcome semantics — only `complete` confirms arrival:
 | `budget`      | Expansion, tile-budget or search-radius constraint hit — **not** provably unreachable |
 | `unavailable` | No valid navigation data at the start or goal                                         |
 
-A search that is constrained — by the expansion cap, the tile budget, or the search radius —
-always reports `budget`, never `unreachable`. The same applies to
-`randomReachablePointNear`: exhausting its finite sample attempts proves nothing, so the
-aggregate outcome is `budget` (individual candidates may still be proven `unreachable`).
-Callers that need to distinguish "proven unreachable" from "not yet known" must use
-`checkReachability`, whose `status` preserves that distinction; `isReachable` is only a
-convenience wrapper.
+A search that is constrained — by the expansion cap, the tile budget, the search radius, or
+the per-query build-time budget — always reports `budget`, never `unreachable`. The same
+applies to `randomReachablePointNear`: exhausting its finite sample attempts proves
+nothing, so the aggregate outcome is `budget` (individual candidates may still be proven
+`unreachable`). Callers that need to distinguish "proven unreachable" from "not yet known"
+must use `checkReachability`, whose `status` preserves that distinction; `isReachable` is
+only a convenience wrapper.
+
+## Scheduled tile generation
+
+Tile building is time-budgeted, not just count-budgeted: `NavOptions.maxBuildMsPerQuery`
+(default **24 ms**) bounds synchronous tile builds per query. When the budget is spent,
+still-needed tiles are queued at high priority and the query returns `budget` — the
+production pattern is _query, drain, retry_:
+
+```ts
+let result = nav.findPath(from, to, 'human');
+while (result.status === 'budget' && nav.pending() > 0) {
+  while (nav.pending() > 0) nav.tick(8); // background drain, bounded per call
+  result = nav.findPath(from, to, 'human');
+}
+```
+
+- `nav.tick(budgetMs = 4)` builds queued tiles (highest priority first, ties nearest the
+  latest query focus) until the time budget is spent. A structural tile cannot be preempted
+  mid-build, so a single tick can overshoot slightly (measured max ≈ 6.5 ms for
+  `tick(2)`); terrain tiles are sub-millisecond.
+- `nav.requestTilesAround(x, z, radius, priority?)` enqueues prefetch or diagnostic tiles
+  without building.
+- `nav.pending()` reports the queue depth. Studio's overlay drains ~2 ms per frame; the
+  authoritative server simulation will do the same in Phase 3.
+
+## Hierarchical routing
+
+Queries farther apart than `NavOptions.corridorThreshold` tiles (default 2, i.e. 32 units)
+first compute a **tile corridor** with `findTileCorridor`
+(`src/engine/navigation/portals.ts`): tile spans are clustered into routable levels
+(consecutive floors within 1.0 unit merge — a staircase links the ground and upper clusters),
+portal crossings between adjacent tiles mirror the local A* compatibility rule exactly, and
+an A* over `(tile, level)` nodes produces the corridor. The corridor is cached per
+(profile, geometry revision, blocker revision, start/goal tiles).
+
+- Corridor `found` → the detailed local A* is constrained to the corridor tiles plus a
+  1-tile padding ring. If the local search then exhausts _without any constraint firing_,
+  that is a genuine proof → `unreachable`; if corridor limits skipped neighbours, the
+  result is `budget` (constrained, not proven).
+- Corridor `blocked` → the tile-level graph proves disconnection with complete data →
+  `unreachable`.
+- Corridor `budget` (cold cache, tiles not yet built) → the hierarchy is an optimisation,
+  so the query degrades to the unconstrained Phase 1 local search rather than failing.
+- Short queries skip the hierarchy entirely and behave exactly as Phase 1.
+- `nav.corridorFor(from, to, profileName?)` exposes the corridor for diagnostics.
+
+Connectivity caches are keyed by profile and synced to the geometry revision
+(`ConnectivityCache.sync`), so edits and invalidations recompute crossings lazily.
+
+## Dynamic geometry
+
+**Temporary blockers** never touch the dataset. `nav.addBlocker({ minX, maxX, minZ, maxZ,
+minY, maxY })` registers a query-time exclusion: spans whose column lies inside the blocker
+and whose `[floor, floor + height)` range overlaps it are rejected during snapping, search,
+smoothing and verification alike (portal crossings filter live too, via a cache subclass).
+`nav.removeBlocker(ref)` restores connectivity immediately — no rebuilds. Sealing the only
+route with complete tile data yields a provable `unreachable`; blocking one of several
+routes lets the search discover alternatives.
+
+**Structural changes** (new bridges, platforms, moved walls) go through
+`nav.invalidateGeometry(bounds?)`: tiles intersecting the bounds are disposed (all tiles
+when omitted), the geometry revision bumps, connectivity caches and the corridor cache
+invalidate, and affected tiles rebuild lazily through the scheduler. A newly placed bridge
+becomes routable after invalidation; removing it and invalidating again restores the
+previous verdicts.
 
 ## Known approximations
 
@@ -185,6 +251,20 @@ editor for accounts with `developer.debug`:
 Tiles generate progressively around the camera focus (≤ 24 per rebuild, gated to 250 ms) and
 the navigation data is regenerated when the zone changes or an edit is made.
 
+Phase 2 additions (same F9 overlay, `developer.debug`, editor mode):
+
+- **Portals** — compatible crossings between adjacent built tiles drawn as short segments
+  across each tile edge (cyan for east/west edges, purple for north/south), computed via a
+  viewport-owned connectivity cache synced to the navigation revision.
+- **Hierarchical route** — alongside the spawn → selection test path, the corridor tiles
+  render as translucent quads and the level route as small diamonds, coloured by corridor
+  status (found amber, blocked red, budget orange).
+- **Pending tiles** — queued, not-yet-built tiles show as faint yellow wireframes while the
+  scheduler drains them (~2 ms per frame).
+- **Dynamic blockers** — every registered blocker renders as a translucent red box.
+- The overlay no longer recreates the navigation service on edits: it calls
+  `invalidateGeometry()` and lets the scheduler rebuild affected tiles.
+
 ## Verification
 
 ```powershell
@@ -192,7 +272,7 @@ bun run typecheck
 bun test tests/navigation.test.ts
 ```
 
-36 navigation tests cover: tile/dataset representation, multi-span columns, profile
+47 navigation tests cover: tile/dataset representation, multi-span columns, profile
 filtering (a 1.4 m ceiling admits a critter but not a human; a 1.2-unit opening admits a
 human but not a large agent), automatic stairs and bridge connectivity, slope limits, terrain
 holes, interior dimensions, query outcome semantics (partial/budget never claim arrival),
@@ -201,23 +281,55 @@ refusing to substitute another storey or move the start across an obstruction, p
 verified budget-limited paths, goals blocked by entity colliders reporting `partial`,
 sampling radius enforced after snapping, sampling exhaustion reported as `budget`, elevated
 structures beyond the old sweep height, diagonal corner obstructions, the step-approach
-clearance exemption, and profile-less movement regression.
+clearance exemption, and profile-less movement regression — plus Phase 2: bounded
+generation (budget → drain → complete), tick time budgets, request priority, corridor use on
+long routes, corridor-proven unreachability, blocker rerouting and restoration,
+ground-level immunity to elevated blockers, sealed-route proof, bridge invalidation
+lifecycle, bounds-scoped invalidation, and hierarchy skipping on short routes.
 
-## Phase 1 limitations
+## Phase 1 → Phase 2 measurements
 
-- Bounded local A* only — long routes are expensive because there is no hierarchical portal
-  layer yet. A 115-unit diagonal path on flat terrain costs ~231 expansions and ~30 tiles.
-- No incremental invalidation: editing a zone rebuilds the affected tiles from scratch.
-- Dynamic obstacles, NPC locomotion, crowd behaviour and Lua bindings are all Phase 2+.
+Identical fixtures, single Windows machine (Bun 1.4.4), Phase 1 measured at commit
+`4baa6f8` via a git worktree:
+
+| Measurement                          | Phase 1                    | Phase 2                                   |
+| ------------------------------------ | -------------------------- | ----------------------------------------- |
+| Flat 128² diagonal, cold synchronous | 38.5 ms, 231 exp, 30 tiles | 121 ms via drain-retry, 231 exp, 64 tiles |
+| Flat 128² diagonal, warm             | 3.13 ms median             | 3.12 ms median                            |
+| Two-storey ascent, cold synchronous  | 101 ms, 215 exp            | 103 ms via drain-retry, 215 exp           |
+| Two-storey ascent, warm              | 16.0 ms median             | 16.4 ms median                            |
+| Structural tile build                | 6.4 ms median              | 7.4 ms median (single-run noise)          |
+| Memory, 128² fully built             | 1.11 MB, 65,536 spans      | identical                                 |
+| Per-tile synchronous batch           | 73 ms median               | `tick(2)` 3.5 ms median / 6.5 ms max      |
+
+Warm-path performance, memory and short-route behaviour are unchanged. The cost of bounded
+generation is cold long-distance latency: a first query that exceeds its 24 ms build budget
+returns `budget` (possibly after exploring the tiles it already has), and completion needs
+the drain-retry round. Studio's overlay and the future server loop avoid this by draining
+in the background before queries need the data.
+
+## Phase 2 limitations
+
+- Cold long-distance queries pay a drain-retry round (see the measurements above); warm
+  queries are unchanged. The build budget bounds tile _generation_, not total search wall
+  time — an A* over already-built tiles still runs to its expansion cap.
+- A `tick` cannot preempt a structural tile mid-build, so small tick budgets overshoot by
+  at most one tile build.
+- Corridor granularity is the tile (16 units); corridor `budget` on cold caches falls back
+  to unconstrained local search rather than failing.
+- Blockers are checked at span/column granularity (column centre inside the blocker rect);
+  sub-cell-precision blocker shapes are approximated by their bounds.
+- NPC locomotion integration, Lua navigation bindings, crowd behaviour and AI authoring
+  remain Phase 3+.
 
 ## Roadmap
 
-| Phase | Scope                                                                                                                                                         |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2     | Portal/hierarchical routing for long paths; dynamic blocker overlay + revision-keyed invalidation; new walkable structure overlays; incremental tile rebuilds |
-| 3     | `stepLocomotion()` integration behind `Nav`; profile-driven movement; remove the 128-node `detour()`; Lua navigation bindings                                 |
-| 4     | Crowd: simple local separation first (no DetourCrowd)                                                                                                         |
-| Later | Water regions with independent elevations and wade/swim profiles; terrain LOD and disk paging driven by profiling                                             |
+| Phase | Scope                                                                                                                                                          |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ~~2~~ | ~~Portal/hierarchical routing; dynamic blockers; invalidation; scheduled generation~~ **done**                                                                 |
+| 3     | `stepLocomotion()` integration behind `Nav`; server-side background draining; profile-driven movement; remove the 128-node `detour()`; Lua navigation bindings |
+| 4     | Crowd: simple local separation first (no DetourCrowd)                                                                                                          |
+| Later | Water regions with independent elevations and wade/swim profiles; terrain LOD and disk paging driven by profiling                                              |
 
 The backend comparison (custom multi-span grid vs Recast/Detour) that produced this
 architecture is recorded in the Phase 1 investigation; Recast remains a fallback if

@@ -30,6 +30,13 @@ import {
   type NavTile,
 } from './tile';
 import { buildNavTile, type NavGeometrySource } from './geometry';
+import {
+  ConnectivityCache,
+  findTileCorridor,
+  type CorridorResult,
+  type PortalCrossing,
+  type TileAccessor,
+} from './portals';
 
 export type NavOptions = {
   /** Expansion cap for A* (default 8000). */
@@ -38,7 +45,47 @@ export type NavOptions = {
   maxTilesPerQuery?: number;
   /** Max distance around start/goal where tiles may be generated (default 64). */
   tileRadius?: number;
+  /**
+   * Wall-clock tile-build budget per findPath call in ms (default 24). Cold
+   * queries over unbuilt structural tiles return 'budget' once the budget is
+   * spent (needed tiles are queued at high priority); callers drain the queue
+   * with `tick()` and retry to complete synchronously-bounded generation.
+   */
+  maxBuildMsPerQuery?: number;
+  /** Straight-line tile distance above which the corridor hierarchy runs (default 2 tiles). */
+  corridorThreshold?: number;
+  /** Tile builds allowed for one corridor search (default 24). */
+  maxTileBuilds?: number;
 };
+
+/** Query-time axis-aligned obstruction. */
+export type BlockerBounds = {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  minY: number;
+  maxY: number;
+};
+
+/** Bounds for invalidating a region of cached geometry. */
+export type GeometryBounds = { minX: number; minZ: number; maxX: number; maxZ: number };
+
+type QueueEntry = { tx: number; tz: number; priority: number };
+
+type BuildGate = {
+  maxMs: number;
+  usedMs: number;
+  builds: number;
+  maxTiles: number;
+  timeLimited: boolean;
+  tileLimited: boolean;
+};
+
+const QUERY_PRIORITY = 1000;
+const CORRIDOR_CACHE_SIZE = 16;
+const CORRIDOR_PADDING_TILES = 1;
+const BLOCKER_XZ_MARGIN = 0.3;
 
 const WORLD_COLUMNS = 8192; // 4096 world units / 0.5 unit cells
 const CLOSE_ENOUGH = 0.6;
@@ -66,14 +113,44 @@ const DIRS = [
   { dx: -1, dz: -1, dist: NAV_CELL * Math.SQRT2 },
 ] as const;
 
-/** Profile validity of a single span. */
-function spanOk(tile: NavTile, col: number, i: number, p: MovementProfile): boolean {
+/** Profile validity of a single span (geometry only; blockers are applied by Nav). */
+function geometrySpanOk(tile: NavTile, col: number, i: number, p: MovementProfile): boolean {
   if (spanSlopeDeg(tile, col, i) > p.maxSlope) return false;
   const floor = spanFloor(tile, col, i);
   const ceiling = spanCeiling(tile, col, i);
   if (ceiling - floor < p.height) return false;
   if (spanClearanceAtHeight(tile, col, i, p.height) < p.radius) return false;
   return true;
+}
+
+/**
+ * Connectivity cache that filters portal crossings through a live blocker
+ * predicate. Base cache entries stay geometry-only, so adding/removing a
+ * blocker takes effect immediately without rebuilding tile data.
+ */
+class BlockerFilteredCache extends ConnectivityCache {
+  constructor(
+    profile: MovementProfile,
+    private readonly hasBlockers: () => boolean,
+    private readonly sampleBlocked: (
+      sample: { x: number; y: number; z: number },
+      height: number,
+    ) => boolean,
+  ) {
+    super(profile);
+  }
+
+  override crossings(a: NavTile, b: NavTile, axis: 'x' | 'z'): PortalCrossing[] {
+    const all = super.crossings(a, b, axis);
+    if (!all.length || !this.hasBlockers()) return all;
+    const out: PortalCrossing[] = [];
+    const height = this.profile.height;
+    for (let i = 0; i < all.length; i++) {
+      const crossing = all[i];
+      if (!this.sampleBlocked(crossing.sample, height)) out.push(crossing);
+    }
+    return out;
+  }
 }
 
 function nodeKey(gx: number, gz: number, span: number): number {
@@ -140,16 +217,51 @@ export class Nav {
   private readonly maxExpansions: number;
   private readonly maxTilesPerQuery: number;
   private readonly tileRadius: number;
+  private readonly maxBuildMsPerQuery: number;
+  private readonly corridorThreshold: number;
+  private readonly maxTileBuilds: number;
   private readonly tiles = new Map<string, NavTile>();
   private buildMs = 0;
   /** Total tiles built over the lifetime of this Nav (internal budget accounting). */
   private buildCount = 0;
+
+  // Scheduled generation queue (deduplicated by tile key; higher priority first).
+  private readonly queue = new Map<string, QueueEntry>();
+  private focusX = 0;
+  private focusZ = 0;
+
+  // Dynamic query-time blockers.
+  private readonly blockerMap = new Map<number, BlockerBounds>();
+  private blockerList: BlockerBounds[] = [];
+  private nextBlockerRef = 1;
+  private _blockerRevision = 0;
+
+  // Geometry revision + hierarchical routing state.
+  private _revision = 0;
+  private readonly connectivity = new Map<string, BlockerFilteredCache>();
+  private readonly corridorLru = new Map<string, CorridorResult>();
 
   constructor(source: NavGeometrySource, options?: NavOptions) {
     this.source = source;
     this.maxExpansions = options?.maxExpansions ?? 8000;
     this.maxTilesPerQuery = options?.maxTilesPerQuery ?? 48;
     this.tileRadius = options?.tileRadius ?? 64;
+    // Bounded incremental generation: at most 24 ms of synchronous tile builds
+    // per query. Cold structural queries over unbuilt tiles stop at the budget
+    // and return 'budget'; callers drain `tick()` and retry.
+    this.maxBuildMsPerQuery = Math.max(0, options?.maxBuildMsPerQuery ?? 24);
+    this.corridorThreshold = Math.max(0, options?.corridorThreshold ?? 2);
+    this.maxTileBuilds = Math.max(0, Math.floor(options?.maxTileBuilds ?? 24));
+  }
+
+  /** Geometry revision (bumped by invalidateGeometry). */
+  get revision(): number {
+    return this._revision;
+  }
+
+  /** Blocker revision (bumped on every add/removeBlocker). */
+  get blockerRevision(): number {
+    return this._blockerRevision;
   }
 
   private buildTile(tx: number, tz: number): NavTile {
@@ -160,6 +272,7 @@ export class Nav {
     const tile = buildNavTile(this.source, tx, tz);
     this.buildMs += performance.now() - t0;
     this.tiles.set(key, tile);
+    this.queue.delete(key);
     this.buildCount++;
     return tile;
   }
@@ -169,12 +282,116 @@ export class Nav {
     return this.buildTile(tx, tz);
   }
 
+  // -------------------------------------------------------------------------
+  // Scheduled generation
+  // -------------------------------------------------------------------------
+
+  private enqueue(tx: number, tz: number, priority: number): void {
+    const key = tileKey(tx, tz);
+    if (this.tiles.has(key)) return;
+    const existing = this.queue.get(key);
+    if (existing) {
+      if (priority > existing.priority) existing.priority = priority;
+      return;
+    }
+    this.queue.set(key, { tx, tz, priority });
+  }
+
+  /** Number of tiles waiting for scheduled generation. */
+  pending(): number {
+    return this.queue.size;
+  }
+
+  private queueDistance(entry: { tx: number; tz: number }): number {
+    const cx = entry.tx * NAV_TILE + NAV_TILE / 2;
+    const cz = entry.tz * NAV_TILE + NAV_TILE / 2;
+    return Math.hypot(cx - this.focusX, cz - this.focusZ);
+  }
+
   /**
-   * Ensure tiles intersecting the disc around (x, z), building at most `budget`
-   * missing tiles (nearest first). Returns the number built in this call.
+   * Build queued tiles (highest priority first, then nearest to the latest
+   * query focus) until the time budget is spent. Never throws. Returns the
+   * number of tiles built.
    */
-  ensureAround(x: number, z: number, radiusUnits: number, budget = 8): number {
-    if (!(budget > 0) || !(radiusUnits >= 0)) return 0;
+  tick(budgetMs = 4): number {
+    if (this.queue.size === 0) return 0;
+    const budget = Number.isFinite(budgetMs) ? Math.max(0, budgetMs) : 0;
+    if (budget <= 0) return 0;
+    const entries = [...this.queue.values()];
+    const dist = new Map<QueueEntry, number>();
+    for (const e of entries) dist.set(e, this.queueDistance(e));
+    entries.sort(
+      (a, b) => b.priority - a.priority || dist.get(a)! - dist.get(b)! || a.tx - b.tx || a.tz - b.tz,
+    );
+    const t0 = performance.now();
+    let built = 0;
+    for (const e of entries) {
+      const key = tileKey(e.tx, e.tz);
+      if (!this.queue.has(key)) continue;
+      const elapsed = performance.now() - t0;
+      if (built > 0 && elapsed >= budget) break;
+      try {
+        this.buildTile(e.tx, e.tz);
+        built++;
+      } catch {
+        // Never throw from the frame-loop scheduler: drop the failing entry.
+        this.queue.delete(key);
+      }
+    }
+    return built;
+  }
+
+  /** Enqueue missing tiles intersecting the disc around (x, z). */
+  requestTilesAround(x: number, z: number, radiusUnits: number, priority = 0): void {
+    if (!Number.isFinite(x + z + radiusUnits) || !(radiusUnits >= 0)) return;
+    this.focusX = x;
+    this.focusZ = z;
+    const candidates = this.discTiles(x, z, radiusUnits);
+    for (const c of candidates) this.enqueue(c.tx, c.tz, priority);
+  }
+
+  private makeGate(maxTiles: number): BuildGate {
+    return {
+      maxMs: this.maxBuildMsPerQuery,
+      usedMs: 0,
+      builds: 0,
+      maxTiles: Math.max(0, maxTiles),
+      timeLimited: false,
+      tileLimited: false,
+    };
+  }
+
+  /**
+   * Build a tile inside a query gate: respects the per-query tile count cap and
+   * the build-time budget. A timing-denied tile is enqueued at high priority so
+   * the scheduler completes it later; the query treats it as unavailable.
+   */
+  private gatedBuild(tx: number, tz: number, gate: BuildGate): NavTile | undefined {
+    const key = tileKey(tx, tz);
+    const existing = this.tiles.get(key);
+    if (existing) return existing;
+    if (gate.builds >= gate.maxTiles) {
+      gate.tileLimited = true;
+      return undefined;
+    }
+    if (gate.usedMs >= gate.maxMs) {
+      gate.timeLimited = true;
+      this.enqueue(tx, tz, QUERY_PRIORITY);
+      return undefined;
+    }
+    const t0 = performance.now();
+    const tile = this.buildTile(tx, tz);
+    gate.usedMs += performance.now() - t0;
+    gate.builds++;
+    return tile;
+  }
+
+  /** Missing tiles intersecting a disc, nearest to the centre first. */
+  private discTiles(
+    x: number,
+    z: number,
+    radiusUnits: number,
+  ): { tx: number; tz: number; d2: number; contains: boolean }[] {
     const r = radiusUnits;
     const r2 = r * r + EPS;
     const minTx = Math.floor((x - r) / NAV_TILE);
@@ -188,14 +405,12 @@ export class Nav {
       const cz = z < zMin ? zMin : z > zMax ? zMax : z;
       const dz = z - cz;
       for (let tx = minTx; tx <= maxTx; tx++) {
-        if (this.tiles.has(tileKey(tx, tz))) continue;
         const xMin = tx * NAV_TILE;
         const xMax = xMin + NAV_TILE;
         const cx = x < xMin ? xMin : x > xMax ? xMax : x;
         const dx = x - cx;
         const d2 = dx * dx + dz * dz;
         if (d2 > r2) continue;
-        // Prefer the tile that actually contains (x, z) when a boundary tie occurs.
         const contains = x >= xMin && x < xMax && z >= zMin && z < zMax;
         candidates.push({ tx, tz, d2, contains });
       }
@@ -209,6 +424,16 @@ export class Nav {
         a.tx - b.tx ||
         a.tz - b.tz,
     );
+    return candidates;
+  }
+
+  /**
+   * Ensure tiles intersecting the disc around (x, z), building at most `budget`
+   * missing tiles (nearest first). Returns the number built in this call.
+   */
+  ensureAround(x: number, z: number, radiusUnits: number, budget = 8): number {
+    if (!(budget > 0) || !(radiusUnits >= 0)) return 0;
+    const candidates = this.discTiles(x, z, radiusUnits);
     let built = 0;
     for (const c of candidates) {
       if (built >= budget) break;
@@ -219,10 +444,274 @@ export class Nav {
     return built;
   }
 
+  /** Gated variant of ensureAround used during findPath. */
+  private ensureAroundGated(
+    x: number,
+    z: number,
+    radiusUnits: number,
+    budget: number,
+    gate: BuildGate,
+  ): number {
+    if (!(budget > 0) || !(radiusUnits >= 0)) return 0;
+    const candidates = this.discTiles(x, z, radiusUnits);
+    let built = 0;
+    for (const c of candidates) {
+      if (built >= budget) break;
+      if (this.tiles.has(tileKey(c.tx, c.tz))) continue;
+      if (gate.builds >= gate.maxTiles) {
+        gate.tileLimited = true;
+        continue;
+      }
+      if (gate.usedMs >= gate.maxMs) {
+        gate.timeLimited = true;
+        this.enqueue(c.tx, c.tz, QUERY_PRIORITY);
+        continue;
+      }
+      if (this.gatedBuild(c.tx, c.tz, gate)) built++;
+    }
+    return built;
+  }
+
   tileAt(x: number, z: number): NavTile | undefined {
     const tx = Math.floor(x / NAV_TILE);
     const tz = Math.floor(z / NAV_TILE);
     return this.tiles.get(tileKey(tx, tz));
+  }
+
+  // -------------------------------------------------------------------------
+  // Dynamic blockers and geometry invalidation
+  // -------------------------------------------------------------------------
+
+  /** Add a query-time blocker; returns its reference id. */
+  addBlocker(bounds: BlockerBounds): number {
+    const ref = this.nextBlockerRef++;
+    this.blockerMap.set(ref, {
+      minX: bounds.minX,
+      maxX: bounds.maxX,
+      minZ: bounds.minZ,
+      maxZ: bounds.maxZ,
+      minY: bounds.minY,
+      maxY: bounds.maxY,
+    });
+    this.rebuildBlockerList();
+    this._blockerRevision++;
+    return ref;
+  }
+
+  /** Remove a blocker by reference id; returns true when it existed. */
+  removeBlocker(ref: number): boolean {
+    if (!this.blockerMap.delete(ref)) return false;
+    this.rebuildBlockerList();
+    this._blockerRevision++;
+    return true;
+  }
+
+  /** Live blocker bounds (diagnostics). */
+  blockers(): BlockerBounds[] {
+    return this.blockerList.map((b) => ({ ...b }));
+  }
+
+  private rebuildBlockerList(): void {
+    this.blockerList = [...this.blockerMap.values()];
+  }
+
+  /**
+   * True when a column-centre floor span conflicts with a live blocker: the
+   * column centre XZ lies inside the blocker rect and the span
+   * [floor, floor + height) overlaps the blocker Y range [minY, maxY).
+   */
+  private spanHitsBlocker(cx: number, cz: number, floor: number, height: number): boolean {
+    const list = this.blockerList;
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (cx < b.minX || cx > b.maxX || cz < b.minZ || cz > b.maxZ) continue;
+      if (floor < b.maxY && floor + height > b.minY) return true;
+    }
+    return false;
+  }
+
+  /** Portal-sample test used by BlockerFilteredCache (0.3 XZ tolerance). */
+  private sampleBlockedBy(sample: { x: number; y: number; z: number }, height: number): boolean {
+    const list = this.blockerList;
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (
+        sample.x < b.minX - BLOCKER_XZ_MARGIN ||
+        sample.x > b.maxX + BLOCKER_XZ_MARGIN ||
+        sample.z < b.minZ - BLOCKER_XZ_MARGIN ||
+        sample.z > b.maxZ + BLOCKER_XZ_MARGIN
+      )
+        continue;
+      if (sample.y < b.maxY && sample.y + height > b.minY) return true;
+    }
+    return false;
+  }
+
+  /** Profile validity of a span including live blockers (query-time truth). */
+  private spanOk(tile: NavTile, col: number, i: number, p: MovementProfile): boolean {
+    if (!geometrySpanOk(tile, col, i, p)) return false;
+    if (this.blockerList.length === 0) return true;
+    const floor = spanFloor(tile, col, i);
+    return !this.spanHitsBlocker(columnX(tile, col), columnZ(tile, col), floor, p.height);
+  }
+
+  /**
+   * True when the straight XZ segment a→b intersects a live blocker's XZ rect
+   * at an overlapping height range. Used so smoothing / verification never
+   * shortcuts a verified path through a query-time blocker.
+   */
+  private segmentHitsBlocker(a: Point, b: Point, p: MovementProfile): boolean {
+    const list = this.blockerList;
+    if (list.length === 0) return false;
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const lowY = Math.min(a.y, b.y);
+    const highY = Math.max(a.y, b.y) + p.height;
+    for (let i = 0; i < list.length; i++) {
+      const blk = list[i];
+      if (!(lowY < blk.maxY && highY > blk.minY)) continue;
+      let t0 = 0;
+      let t1 = 1;
+      if (Math.abs(dx) < 1e-12) {
+        if (a.x < blk.minX || a.x > blk.maxX) continue;
+      } else {
+        let ta = (blk.minX - a.x) / dx;
+        let tb = (blk.maxX - a.x) / dx;
+        if (ta > tb) {
+          const tmp = ta;
+          ta = tb;
+          tb = tmp;
+        }
+        if (ta > t0) t0 = ta;
+        if (tb < t1) t1 = tb;
+        if (t0 > t1) continue;
+      }
+      if (Math.abs(dz) < 1e-12) {
+        if (a.z < blk.minZ || a.z > blk.maxZ) continue;
+      } else {
+        let ta = (blk.minZ - a.z) / dz;
+        let tb = (blk.maxZ - a.z) / dz;
+        if (ta > tb) {
+          const tmp = ta;
+          ta = tb;
+          tb = tmp;
+        }
+        if (ta > t0) t0 = ta;
+        if (tb < t1) t1 = tb;
+        if (t0 > t1) continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Drop cached tiles intersecting the bounds (all tiles when omitted), bump
+   * the geometry revision, and invalidate portal caches + corridor LRU. Tiles
+   * rebuild lazily on demand.
+   */
+  invalidateGeometry(bounds?: GeometryBounds): void {
+    if (!bounds) {
+      for (const tile of this.tiles.values()) disposeTile(tile);
+      this.tiles.clear();
+    } else {
+      const minTx = Math.floor(Math.min(bounds.minX, bounds.maxX) / NAV_TILE);
+      const maxTx = Math.floor(Math.max(bounds.minX, bounds.maxX) / NAV_TILE);
+      const minTz = Math.floor(Math.min(bounds.minZ, bounds.maxZ) / NAV_TILE);
+      const maxTz = Math.floor(Math.max(bounds.minZ, bounds.maxZ) / NAV_TILE);
+      for (const [key, tile] of [...this.tiles]) {
+        if (tile.tx < minTx || tile.tx > maxTx || tile.tz < minTz || tile.tz > maxTz) continue;
+        disposeTile(tile);
+        this.tiles.delete(key);
+      }
+    }
+    this._revision++;
+    for (const cache of this.connectivity.values()) cache.sync(this._revision);
+    this.corridorLru.clear();
+  }
+
+  // -------------------------------------------------------------------------
+  // Hierarchical corridor routing
+  // -------------------------------------------------------------------------
+
+  private cacheFor(p: MovementProfile): BlockerFilteredCache {
+    const key = p.name;
+    let cache = this.connectivity.get(key);
+    if (!cache) {
+      cache = new BlockerFilteredCache(
+        p,
+        () => this.blockerList.length > 0,
+        (sample, height) => this.sampleBlockedBy(sample, height),
+      );
+      cache.sync(this._revision);
+      this.connectivity.set(key, cache);
+    }
+    return cache;
+  }
+
+  private corridorKey(
+    profileKey: string,
+    startTx: number,
+    startTz: number,
+    goalTx: number,
+    goalTz: number,
+  ): string {
+    return `${profileKey}|${this._revision}|${this._blockerRevision}|${startTx},${startTz}|${goalTx},${goalTz}`;
+  }
+
+  private corridorLruGet(key: string): CorridorResult | undefined {
+    const hit = this.corridorLru.get(key);
+    if (!hit) return undefined;
+    this.corridorLru.delete(key);
+    this.corridorLru.set(key, hit);
+    return hit;
+  }
+
+  private corridorLruSet(key: string, result: CorridorResult): void {
+    this.corridorLru.delete(key);
+    this.corridorLru.set(key, result);
+    while (this.corridorLru.size > CORRIDOR_CACHE_SIZE) {
+      const oldest = this.corridorLru.keys().next().value;
+      if (oldest === undefined) break;
+      this.corridorLru.delete(oldest);
+    }
+  }
+
+  private runCorridorSearch(
+    fromPt: Point,
+    toPt: Point,
+    p: MovementProfile,
+    gate: BuildGate,
+  ): CorridorResult {
+    const cache = this.cacheFor(p);
+    const accessor: TileAccessor = {
+      getTile: (tx, tz) => this.tiles.get(tileKey(tx, tz)),
+      buildTile: (tx, tz) => this.gatedBuild(tx, tz, gate),
+    };
+    return findTileCorridor(accessor, cache, fromPt, toPt, {
+      maxTileBuilds: this.maxTileBuilds,
+    });
+  }
+
+  /**
+   * Diagnostic corridor lookup for the overlay: runs (or reuses) the same
+   * corridor search findPath uses.
+   */
+  corridorFor(from: Point, to: Point, profileName?: string): CorridorResult {
+    const p = profile(profileName);
+    const fromPt = this.snap(from, p, CLOSEST_BUILD_BUDGET) ?? from;
+    const toPt = this.snap(to, p, CLOSEST_BUILD_BUDGET) ?? to;
+    const startTx = Math.floor(fromPt.x / NAV_TILE);
+    const startTz = Math.floor(fromPt.z / NAV_TILE);
+    const goalTx = Math.floor(toPt.x / NAV_TILE);
+    const goalTz = Math.floor(toPt.z / NAV_TILE);
+    const key = this.corridorKey(p.name, startTx, startTz, goalTx, goalTz);
+    const cached = this.corridorLruGet(key);
+    if (cached) return cached;
+    const gate = this.makeGate(this.maxTilesPerQuery);
+    const result = this.runCorridorSearch(fromPt, toPt, p, gate);
+    if (result.status !== 'budget') this.corridorLruSet(key, result);
+    return result;
   }
 
   /** Internal snapping search with a bounded number of tile builds. */
@@ -236,6 +725,7 @@ export class Nav {
       maxAbove?: number;
       maxBelow?: number;
     },
+    gate?: BuildGate,
   ): Point | undefined {
     let remaining = Math.max(0, buildBudget);
     const strict = opts?.strictElevation === true;
@@ -264,7 +754,7 @@ export class Nav {
       if (strict && dh > maxHorizontal + EPS) return;
       if (best && dh > bestDist + EPS) return;
       for (let i = 0; i < n; i++) {
-        if (!spanOk(tile, col, i, p)) continue;
+        if (!this.spanOk(tile, col, i, p)) continue;
         const floor = spanFloor(tile, col, i);
         const floorDelta = floor - point.y;
         if (strict && (floorDelta < -maxAbove - EPS || floorDelta > maxBelow + EPS)) continue;
@@ -288,7 +778,9 @@ export class Nav {
       if (best && bestDist < lb - EPS) break;
       if (strict && lb > maxHorizontal + EPS) break;
       if (remaining > 0) {
-        const built = this.ensureAround(point.x, point.z, r * NAV_CELL + NAV_TILE, remaining);
+        const built = gate
+          ? this.ensureAroundGated(point.x, point.z, r * NAV_CELL + NAV_TILE, remaining, gate)
+          : this.ensureAround(point.x, point.z, r * NAV_CELL + NAV_TILE, remaining);
         remaining -= built;
       }
       if (r === 0) {
@@ -376,6 +868,9 @@ export class Nav {
    * with the target waypoint; Y follows whatever `walk()` actually returns.
    */
   private segmentWalkable(a: Point, b: Point, p: MovementProfile, budget: WalkBudget): SegmentOutcome {
+    if (this.blockerList.length > 0 && this.segmentHitsBlocker(a, b, p)) {
+      return { status: 'fail', end: { x: a.x, y: a.y, z: a.z } };
+    }
     const dx = b.x - a.x;
     const dz = b.z - a.z;
     const dist = Math.hypot(dx, dz);
@@ -518,7 +1013,12 @@ export class Nav {
     const p = profile(profileName);
     const buildsStart = this.buildCount;
     const maxTiles = Math.max(0, this.maxTilesPerQuery);
+    const gate = this.makeGate(maxTiles);
+    this.focusX = from.x;
+    this.focusZ = from.z;
     const tilesUsed = () => this.buildCount - buildsStart;
+    const limitedByResources = () =>
+      gate.timeLimited || gate.tileLimited || gate.builds >= gate.maxTiles;
     const horizontalArrivalTol = Math.max(CLOSE_ENOUGH, 0.75);
     const verticalArrivalTol = Math.max(0.3, p.stepUp);
     const arrivedAtOriginal = (last: Point): boolean => {
@@ -533,11 +1033,15 @@ export class Nav {
       );
     };
 
-    const startPt = this.snap(from, p, Math.min(CLOSEST_BUILD_BUDGET, maxTiles), {
-      strictElevation: true,
-    });
+    const startPt = this.snap(
+      from,
+      p,
+      Math.min(CLOSEST_BUILD_BUDGET, maxTiles),
+      { strictElevation: true },
+      gate,
+    );
     if (!startPt) {
-      if (this.buildCount - buildsStart >= maxTiles) {
+      if (limitedByResources()) {
         return { status: 'budget', points: [], expansions: 0, tiles: tilesUsed() };
       }
       return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
@@ -558,17 +1062,21 @@ export class Nav {
       );
     }
     if (startConnection.status !== 'ok') {
+      if (gate.timeLimited || gate.tileLimited) {
+        return { status: 'budget', points: [], expansions: 0, tiles: tilesUsed() };
+      }
       return { status: 'partial', points: [], expansions: 0, tiles: tilesUsed() };
     }
-    const usedByStart = this.buildCount - buildsStart;
+    const usedByStart = gate.builds;
     const goalPt = this.snap(
       to,
       p,
       Math.min(CLOSEST_BUILD_BUDGET, Math.max(0, maxTiles - usedByStart)),
       { strictElevation: true },
+      gate,
     );
     if (!goalPt) {
-      if (this.buildCount - buildsStart >= maxTiles) {
+      if (limitedByResources()) {
         return { status: 'budget', points: [from], expansions: 0, tiles: tilesUsed() };
       }
       return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
@@ -597,12 +1105,51 @@ export class Nav {
       }
     }
 
+    // Hierarchical corridor routing for long queries: constrain the local A*
+    // to the tile corridor (+ one-tile padding ring) found at tile level.
+    let corridorSet: Set<string> | null = null;
+    if (Math.hypot(goalPt.x - startPt.x, goalPt.z - startPt.z) > this.corridorThreshold * NAV_TILE) {
+      const profileKey = p.name;
+      const startCtx = Math.floor(startPt.x / NAV_TILE);
+      const startCtz = Math.floor(startPt.z / NAV_TILE);
+      const goalCtx = Math.floor(goalPt.x / NAV_TILE);
+      const goalCtz = Math.floor(goalPt.z / NAV_TILE);
+      const ckey = this.corridorKey(profileKey, startCtx, startCtz, goalCtx, goalCtz);
+      let corridor = this.corridorLruGet(ckey);
+      if (!corridor) {
+        corridor = this.runCorridorSearch(startPt, goalPt, p, gate);
+        if (corridor.status !== 'budget') this.corridorLruSet(ckey, corridor);
+      }
+      if (corridor.status === 'blocked') {
+        // Complete tile-level data proves the two tiles are disconnected.
+        return { status: 'unreachable', points: [], expansions: 0, tiles: tilesUsed() };
+      }
+      if (corridor.status === 'budget') {
+        // Hierarchy could not produce a corridor within its build budget. Fall
+        // through to the unconstrained local search as in Phase 1 so it can
+        // either complete honestly or report 'budget' with verified partial
+        // points (never claiming a tile-limited query is unreachable).
+      } else {
+        corridorSet = new Set<string>();
+        for (const t of corridor.corridor) {
+          for (let dz = -CORRIDOR_PADDING_TILES; dz <= CORRIDOR_PADDING_TILES; dz++)
+            for (let dx = -CORRIDOR_PADDING_TILES; dx <= CORRIDOR_PADDING_TILES; dx++)
+              corridorSet.add(tileKey(t.tx + dx, t.tz + dz));
+        }
+      }
+    }
+
     const startGx = Math.floor(startPt.x / NAV_CELL);
     const startGz = Math.floor(startPt.z / NAV_CELL);
     const startTx = Math.floor(startGx / TILE_COLUMNS);
     const startTz = Math.floor(startGz / TILE_COLUMNS);
     const startTile = this.tiles.get(tileKey(startTx, startTz));
-    if (!startTile) return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
+    if (!startTile) {
+      if (limitedByResources()) {
+        return { status: 'budget', points: [from], expansions: 0, tiles: tilesUsed() };
+      }
+      return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
+    }
     const startCol =
       (startGz - startTz * TILE_COLUMNS) * TILE_COLUMNS + (startGx - startTx * TILE_COLUMNS);
     let startSpan = -1;
@@ -610,7 +1157,7 @@ export class Nav {
     let startBestFloor = Infinity;
     const startCount = spanCount(startTile, startCol);
     for (let i = 0; i < startCount; i++) {
-      if (!spanOk(startTile, startCol, i, p)) continue;
+      if (!this.spanOk(startTile, startCol, i, p)) continue;
       const floor = spanFloor(startTile, startCol, i);
       const dy = Math.abs(floor - startPt.y);
       if (
@@ -629,14 +1176,19 @@ export class Nav {
     const goalTx = Math.floor(goalGx / TILE_COLUMNS);
     const goalTz = Math.floor(goalGz / TILE_COLUMNS);
     const goalTile = this.tiles.get(tileKey(goalTx, goalTz));
-    if (!goalTile) return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
+    if (!goalTile) {
+      if (limitedByResources()) {
+        return { status: 'budget', points: [from], expansions: 0, tiles: tilesUsed() };
+      }
+      return { status: 'unavailable', points: [], expansions: 0, tiles: tilesUsed() };
+    }
     const goalCol = (goalGz - goalTz * TILE_COLUMNS) * TILE_COLUMNS + (goalGx - goalTx * TILE_COLUMNS);
     let goalSpan = -1;
     let goalBestDy = Infinity;
     let goalBestFloor = Infinity;
     const goalCount = spanCount(goalTile, goalCol);
     for (let i = 0; i < goalCount; i++) {
-      if (!spanOk(goalTile, goalCol, i, p)) continue;
+      if (!this.spanOk(goalTile, goalCol, i, p)) continue;
       const floor = spanFloor(goalTile, goalCol, i);
       const dy = Math.abs(floor - goalPt.y);
       if (dy > GOAL_FLOOR_TOLERANCE + EPS) continue;
@@ -666,8 +1218,8 @@ export class Nav {
     let frontierKey = startKey;
     let frontierH = goalH;
     let expansions = 0;
-    let tileLimited = false;
     let radiusLimited = false;
+    let corridorLimited = false;
     let capHit = false;
     let goalKey = -1;
 
@@ -690,18 +1242,12 @@ export class Nav {
         radiusLimited = true;
         return 'unknown';
       }
-      let otile = this.tiles.get(tileKey(otx, otz));
-      if (!otile) {
-        if (this.buildCount - buildsStart >= maxTiles) {
-          tileLimited = true;
-          return 'unknown';
-        }
-        otile = this.buildTile(otx, otz);
-      }
+      const otile = this.tiles.get(tileKey(otx, otz)) ?? this.gatedBuild(otx, otz, gate);
+      if (!otile) return 'unknown';
       const ocol = (ogz - otz * TILE_COLUMNS) * TILE_COLUMNS + (ogx - otx * TILE_COLUMNS);
       const ocount = spanCount(otile, ocol);
       for (let oi = 0; oi < ocount; oi++) {
-        if (!spanOk(otile, ocol, oi, p)) continue;
+        if (!this.spanOk(otile, ocol, oi, p)) continue;
         const oFloor = spanFloor(otile, ocol, oi);
         const rise = oFloor - curFloor;
         if (rise > p.stepUp + 1e-6 || rise < -p.stepDown - 1e-6) continue;
@@ -737,7 +1283,7 @@ export class Nav {
         const bcol = (bz - btz * TILE_COLUMNS) * TILE_COLUMNS + (bx - btx * TILE_COLUMNS);
         const bcount = spanCount(btile, bcol);
         for (let bi = 0; bi < bcount; bi++) {
-          if (!spanOk(btile, bcol, bi, p)) continue;
+          if (!this.spanOk(btile, bcol, bi, p)) continue;
           const bFloor = spanFloor(btile, bcol, bi);
           const rise = bFloor - floor;
           if (rise > 1e-6 && rise <= p.stepUp + 1e-6) return true;
@@ -782,19 +1328,17 @@ export class Nav {
           radiusLimited = true;
           continue;
         }
+        const nKeyStr = tileKey(ntx, ntz);
+        if (corridorSet && !corridorSet.has(nKeyStr)) {
+          corridorLimited = true;
+          continue;
+        }
         if (dir.dx !== 0 && dir.dz !== 0) {
           if (orthoColumnOk(gx + dir.dx, gz, curFloor, curCeiling) === 'blocked') continue;
           if (orthoColumnOk(gx, gz + dir.dz, curFloor, curCeiling) === 'blocked') continue;
         }
-        const nKeyStr = tileKey(ntx, ntz);
-        let ntile = this.tiles.get(nKeyStr);
-        if (!ntile) {
-          if (this.buildCount - buildsStart >= maxTiles) {
-            tileLimited = true;
-            continue;
-          }
-          ntile = this.buildTile(ntx, ntz);
-        }
+        const ntile = this.tiles.get(nKeyStr) ?? this.gatedBuild(ntx, ntz, gate);
+        if (!ntile) continue;
         const ncol = (ngz - ntz * TILE_COLUMNS) * TILE_COLUMNS + (ngx - ntx * TILE_COLUMNS);
         const ncount = spanCount(ntile, ncol);
         if (!ncount) continue;
@@ -803,7 +1347,14 @@ export class Nav {
         const h = Math.hypot(nWorldX - goalPt.x, nWorldZ - goalPt.z);
         for (let si = 0; si < ncount; si++) {
           const targetFloor = spanFloor(ntile, ncol, si);
-          if (!spanOk(ntile, ncol, si, p)) {
+          if (!this.spanOk(ntile, ncol, si, p)) {
+            // A live blocker is definitive: never exempt a blocked span.
+            if (
+              this.blockerList.length > 0 &&
+              this.spanHitsBlocker(columnX(ntile, ncol), columnZ(ntile, ncol), targetFloor, p.height)
+            ) {
+              continue;
+            }
             if (!clearanceBorderline(ntile, ncol, si)) continue;
             if (!hasStepUpNeighbor(ngx, ngz, targetFloor)) continue;
           }
@@ -842,7 +1393,7 @@ export class Nav {
       return { status, points: verified.points, expansions, tiles: tilesUsed() };
     }
 
-    if (capHit || tileLimited || radiusLimited) {
+    if (capHit || radiusLimited || corridorLimited || gate.tileLimited || gate.timeLimited) {
       const keys = this.chainTo(frontierKey, prev, startKey);
       let pts = this.chainPoints(keys);
       if (!pts.length) pts = [startPt];
@@ -944,6 +1495,11 @@ export class Nav {
   dispose(): void {
     for (const tile of this.tiles.values()) disposeTile(tile);
     this.tiles.clear();
+    this.queue.clear();
+    this.blockerMap.clear();
+    this.blockerList = [];
+    this.connectivity.clear();
+    this.corridorLru.clear();
     this.buildMs = 0;
     this.buildCount = 0;
   }
