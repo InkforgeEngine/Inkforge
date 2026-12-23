@@ -43,7 +43,8 @@ const stdlibModules: Record<string, string> = {};
     if (entry.isDirectory()) walk(full);
     else if (entry.name.endsWith('.lua')) {
       const rel = relative(luaRoot, full).replaceAll('\\', '/');
-      if (rel !== 'engine/scene.lua') stdlibModules[rel.replace(/\.lua$/, '').replaceAll('/', '.')] = readFileSync(full, 'utf8');
+      if (rel !== 'engine/scene.lua')
+        stdlibModules[rel.replace(/\.lua$/, '').replaceAll('/', '.')] = readFileSync(full, 'utf8');
     }
   }
 })(luaRoot);
@@ -60,7 +61,10 @@ async function makeBridge() {
   );
 }
 
-function bindClock(bridge: Awaited<ReturnType<typeof makeBridge>>, clock: ReturnType<typeof createClock>) {
+function bindClock(
+  bridge: Awaited<ReturnType<typeof makeBridge>>,
+  clock: ReturnType<typeof createClock>,
+) {
   bridge.setGlobal('Clock', {
     now: clock.getClockTime,
     after: (s: number, f: () => void) => clock.scheduleTimer(s, false, f),
@@ -388,7 +392,14 @@ describe('NPC AI, Conditions, Narrative WorldEvents, and Core gameplay modules',
       stdlibModules,
     });
     const startX = sim.scene.position(scout.id).x;
-    for (let i = 0; i < 60; i++) sim.update(0.05);
+    // NPC locomotion now runs through the scheduled navigation service: tile
+    // generation completes asynchronously (worker generation needs event-loop
+    // turns), so the loop yields between updates exactly like the server's
+    // 20 Hz interval loop.
+    for (let i = 0; i < 90; i++) {
+      sim.update(0.05);
+      await new Promise((r) => setTimeout(r, 0));
+    }
     const endX = sim.scene.position(scout.id).x;
     const saved = sim.exportNpcState();
     sim.dispose();
@@ -603,7 +614,13 @@ test('one passive from class, NPC archetype, gear and earned sources, Lua hooks,
       },
     },
     items: {
-      badge: { equipSlot: 'neck', grants: ['veteran'], rarities: ['rare'], effects: ['keen'], script: 'badge.lua' },
+      badge: {
+        equipSlot: 'neck',
+        grants: ['veteran'],
+        rarities: ['rare'],
+        effects: ['keen'],
+        script: 'badge.lua',
+      },
     },
     rarities: { rare: { name: 'Rare', weight: 1, rolls: 1 } },
     powers: {

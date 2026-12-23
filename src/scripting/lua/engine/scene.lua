@@ -245,6 +245,38 @@ local function ref(id, restricted)
     function e:EmitStimulus(kind, opts)
         return host("ai_emit_entity_stimulus", id, tostring(kind or ""), opts and jsonEncode(sanitizeValue(opts)) or nil) == true
     end
+    function e:NavigateTo(x, y, z)
+        return host("nav_move", id, tonumber(x) or 0, tonumber(y) or 0, tonumber(z) or 0) == true
+    end
+    function e:NavigateToEntity(target)
+        local tid = type(target) == "table" and target.id or tostring(target or "")
+        return host("nav_move_entity", id, tid) == true
+    end
+    function e:StopNavigation()
+        return host("nav_stop", id) == true
+    end
+    function e:GetNavigationState()
+        local st = jsonDecode(host("nav_state", id))
+        if type(st) ~= "table" then return nil end
+        local path = type(st.path) == "table" and st.path or {}
+        local waypoint = tonumber(st.waypoint) or 0
+        local remaining = #path - waypoint
+        if remaining < 0 then remaining = 0 end
+        return {
+            entityId = st.entityId,
+            status = st.status,
+            intentKind = st.intentKind,
+            destination = st.destination,
+            targetEntityId = st.targetEntityId,
+            profile = st.profileName,
+            remainingWaypoints = remaining,
+            waypoint = waypoint,
+            stopDistance = st.stopDistance,
+            failureReason = st.failureReason,
+            replans = tonumber(st.replans) or 0,
+            requests = tonumber(st.requests) or 0,
+        }
+    end
     return e
 end
 
@@ -1052,6 +1084,18 @@ local function makeWorldApi(id, name, restricted)
         Find = function(key) return ref(host("find", id, key)) end,
         Create = function(label, x, y, z) return ref(host("create", id, label, x, y, z)) end,
         Nearby = function(x, z, r) return host("near", id, x, z, r) end,
+        FindReachableNear = function(x, z, radius)
+            local raw = host("nav_sample", id, tonumber(x) or 0, tonumber(z) or 0, tonumber(radius) or 0)
+            if type(raw) ~= "table" then return nil end
+            local px, py, pz
+            if raw[1] ~= nil then
+                px, py, pz = tonumber(raw[1]), tonumber(raw[2]), tonumber(raw[3])
+            else
+                px, py, pz = tonumber(raw.x), tonumber(raw.y), tonumber(raw.z)
+            end
+            if px == nil or py == nil or pz == nil then return nil end
+            return px, py, pz
+        end,
         Support = function(x,y,z) return host("support", id, x,y,z) end,
         Terrain = function(x, z) return host("terrain", id, x, z) end,
         Resource = function(key) return host("resource", id, key) end,

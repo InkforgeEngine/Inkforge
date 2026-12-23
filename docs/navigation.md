@@ -5,10 +5,10 @@ existing physical geometry — heightfield terrain, structural solids and dungeo
 with the movement primitives in `src/engine/movement.ts`. There is no separate navmesh
 format, no WASM dependency and no per-archetype navigation data.
 
-Status: **Phase 2 complete** — scheduled generation, hierarchical routing, dynamic
-geometry, extended Studio diagnostics — on top of the Phase 1 dataset, profiles, query API
-and physical verification semantics, which are all retained. Phases 3–4 are next — see the
-roadmap.
+Status: **Phase 3 complete** — NPC navigation and locomotion integration over the Phase 1–2
+foundation: scheduled-only generation (worker-preferred), persistent per-NPC navigation
+state, task and Lua integration, Studio playtest diagnostics. Phase 4 (crowd avoidance
+beyond the built-in separation) remains — see the roadmap.
 
 ## How it fits together
 
@@ -214,8 +214,70 @@ idempotent and late worker messages publish nothing.
 **Ownership model.** Each `Nav` instance owns at most one worker, constructed through
 `NavOptions.workerFactory` (default: the Vite-bundled worker source on the client, the
 packaged `runtime/nav-worker.js` via `INK_RUNTIME_DIR` on the server), with a per-instance
-in-flight request cap of 16 and one worker termination on disposal. A shared server-wide
-worker pool across zones is a future integration consideration, not implemented.
+in-flight request cap of 16 and one worker termination on disposal. **Since Phase 3, NPC
+navigation leases workers from a shared process-wide pool** (`src/engine/navigation/worker-pool.ts`,
+default cap 4, `INK_NAV_WORKER_CAP`): dispose returns the worker to the pool for reuse instead
+of killing it, transport errors retire it, and when the cap is exhausted further zones fall
+back to inline generation automatically. Cross-zone nav work is coordinated by a sliding
+window budget (`src/engine/navigation/budget.ts`, default 12 ms per 50 ms window,
+`INK_NAV_BUDGET_*` env overrides) so no zone or NPC can monopolise the simulation thread.
+
+## NPC navigation integration
+
+`NavDirector` (`src/engine/navigation/director.ts`) turns movement intentions into
+budgeted navigation and physical movement. One director lives inside every authoritative
+`Simulation` — the same class runs Studio playtest and the authoritative server, so NPC
+movement, replication (`scene.refresh` → `Op.Node` broadcasts) and persistence behave
+identically in both. Non-authoritative clients never tick it.
+
+- **Intents** are submitted once at AI decision time: Wander samples a standable
+  destination, ApproachEntity/Socialize navigate to the live target entity,
+  InvestigateStimulus walks to the stimulus position, FleeDanger navigates to the
+  scorer's away-point (a legacy defect steered toward the threat — fixed), Idle and
+  InteractEntity cancel. Decision-making is unchanged: the utility scorer, traits,
+  perception, memories and Lua hooks all keep their existing contracts; navigation
+  executes intentions, it does not decide them.
+- **Request pipeline**: at most 4 new path requests per tick, 8 in flight, one outstanding
+  per agent, with a request backoff. A `budget` result with tiles pending retries when the
+  queue drains; a constrained `budget` (expansion cap, no tiles pending) retries only on
+  backoff and degrades to a `failed: budget` state after 3 tries — never a retry storm.
+  Unreachable targets fail in ≤ 4 requests with a 5 s cooldown; the AI's failure handler
+  switches the task so no target is retried continuously.
+- **Movement** follows waypoints through `advance()` with the entity's movement profile
+  (slope, steps, collision all physical), floor-resolving authored transforms that do not
+  sit on ground (generated terrain). Stuck, displacement, target-moved and
+  invalidation-marked paths replan (bounded: 3 per intent, 2 s cooldown). Entities the AI
+  does not drive — `useBuiltInLocomotion: false` NPCs and plain scripted entities — are
+  self-driven by the director's tick, exactly one movement per entity per tick.
+- **Structural changes** (spawned camps, deployables, Lua-created geometry) invalidate the
+  affected tiles through the same expanded-bounds invalidation as Phase 2, replanning
+  in-flight routes; removing the obstruction restores the direct route. Moving NPCs are
+  never navigation geometry — lightweight separation between moving actors handles
+  crowding.
+- **Lua API** (see [docs/lua/world.md](lua/world.md#navigation)):
+  `entity:NavigateTo(x, y, z)`, `entity:NavigateToEntity(id)`, `entity:StopNavigation()`,
+  `entity:GetNavigationState()`, `World.FindReachableNear(x, z, radius)` (a standable
+  sample — reachability is proven by navigating), plus `navigation.arrived` /
+  `navigation.failed` / `navigation.interrupted` entity signals. All navigation requests
+  go through the director's scheduler; Lua never generates tiles synchronously.
+- **Studio diagnostics**: the F9 overlay renders during playtest as well — remaining
+  paths, active waypoints, destinations and failure states for the targeted (or up to 8)
+  NPCs, plus aggregate agents/pending/queue/mode in the stats line.
+
+### Phase 3 measurements (64×64 zone, director-driven ticks)
+
+| Scenario                               |        NPCs |                   median |                   p95 |                                           max |
+| -------------------------------------- | ----------: | -----------------------: | --------------------: | --------------------------------------------: |
+| Warm steady-state movement             | 4 / 16 / 64 | 0.002 / 0.002 / 0.006 ms | 0.02 / 0.01 / 0.02 ms |                            2.5 / 0.2 / 1.4 ms |
+| Replan storm (invalidate every second) | 4 / 16 / 64 |           0.001–0.005 ms |             ≤ 0.02 ms |                                      ≤ 0.5 ms |
+| Cold (generation during movement)      | 4 / 16 / 64 |              0.05–0.2 ms |              0.2–4 ms | 54–72 ms (one-time snapshot + worker warm-up) |
+
+Warm movement, queries and replanning are all comfortably inside a 20 Hz server frame;
+the cold-phase maximum is the one-time per-revision snapshot extraction plus worker
+warm-up, not sustained cost. The behaviour suite (tests/npc-navigation.test.ts) covers
+wandering, obstruction+interact, stairs, flee, replan and recovery, unreachable bounds,
+Lua round-trips, disposal under pending generation, two concurrent zones under the shared
+budget window, and the replication mark on every moving tick.
 
 **Why workers for the server**: with multiple zones and NPC navigation active, inline
 slicing still consumes simulation-thread budget on every tick, scaling linearly with
@@ -363,6 +425,13 @@ without affecting other entries, worker termination with outstanding requests, b
 retry recovery with a replacement worker, stale responses never publishing, and clean
 mid-flight disposal — all through an injectable worker factory.
 
+`tests/npc-navigation.test.ts` (12 tests) covers end-to-end NPC behaviour through the
+integrated stack (Simulation → AI decisions → director → worker generation): wandering,
+obstruction+interact, stairs, flee-away, mid-flight replan and recovery, unreachable and
+constrained-budget failures without retry storms, Lua-driven movement with signals, zone
+disposal under pending generation, two concurrent zones under the shared budget window,
+and the replication mark on every moving tick.
+
 ## Phase 1 → Phase 2 measurements
 
 Identical fixtures, single Windows machine (Bun 1.4.4), Phase 1 measured at commit
@@ -416,12 +485,12 @@ corridors), which the earlier "identical memory" comparison did not account for.
 
 ## Roadmap
 
-| Phase | Scope                                                                                                                                                          |
-| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ~~2~~ | ~~Portal/hierarchical routing; dynamic blockers; invalidation; scheduled generation~~ **done**                                                                 |
-| 3     | `stepLocomotion()` integration behind `Nav`; server-side background draining; profile-driven movement; remove the 128-node `detour()`; Lua navigation bindings |
-| 4     | Crowd: simple local separation first (no DetourCrowd)                                                                                                          |
-| Later | Water regions with independent elevations and wade/swim profiles; terrain LOD and disk paging driven by profiling                                              |
+| Phase | Scope                                                                                                                                                                                                                                           |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ~~2~~ | ~~Portal/hierarchical routing; dynamic blockers; invalidation; scheduled generation~~ **done**                                                                                                                                                  |
+| ~~3~~ | ~~`stepLocomotion()` integration behind `Nav`; server-side background draining; profile-driven movement; remove the 128-node `detour()`; Lua navigation bindings~~ **done** (the legacy `detour` remains as the no-director fallback path only) |
+| 4     | Crowd: simple local separation first (no DetourCrowd)                                                                                                                                                                                           |
+| Later | Water regions with independent elevations and wade/swim profiles; terrain LOD and disk paging driven by profiling                                                                                                                               |
 
 The backend comparison (custom multi-span grid vs Recast/Detour) that produced this
 architecture is recorded in the Phase 1 investigation; Recast remains a fallback if

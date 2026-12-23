@@ -7,7 +7,7 @@ One codebase can power both **Studio Playtest** and **dedicated multiplayer serv
 ## What you can write
 
 - **[Lifecycle & modules](/lua/lifecycle)** — `init`, `main`, `behaviour` and `module` scripts, `require()`, `ServerOnly`/`ClientOnly`, world hooks and safe teardown.
-- **[Entities, world & signals](/lua/world)** — moving/animating entities, wiring signals, querying terrain/support/LOS, spawning prefabs, timers, audio and feedback UI.
+- **[Entities, world & signals](/lua/world)** — moving/animating entities, wiring signals, querying terrain/support/LOS, spawning prefabs, navigation, timers, audio and feedback UI.
 - **[Gameplay systems & chat](/lua/gameplay)** — dual-scope `PlayerData`, `GameKeys`, `Conditions`, `Sandbox`, `Chat.RegisterCommand`, and bundled `core.*` / `lib.*` modules.
 - **[Networking & permissions](/lua/networking)** — paired client/server behaviours, `Net.Expose`, replicated `ServerProperties`, channels, `Access.Can` and `Admin.RegisterCommand`.
 

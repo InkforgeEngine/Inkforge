@@ -30,6 +30,7 @@ export interface NpcAiSpec {
   sightRadius?: number;
   hearingRadius?: number;
   moveSpeed?: number;
+  movementProfile?: string;
   decisionCooldown?: number;
   softmaxTemperature?: number;
   conspicuous?: boolean;

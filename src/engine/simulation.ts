@@ -28,6 +28,9 @@ import type { Point } from './terrain';
 import { PlayerDataStore, type PlayerDataScope } from './gameplay/playerData';
 import { GameKeyStore } from './gameplay/gameKeys';
 import { AiSimulationManager } from './ai/simulation';
+import { NavDirector } from './navigation/director';
+import type { NavEvent } from './navigation/director';
+import type { GeometryBounds } from './navigation/query';
 import type {
   DialoguePoolDefinition,
   NpcDialogueSpokenEvent,
@@ -202,6 +205,8 @@ export class Simulation {
   readonly playerData: PlayerDataStore;
   readonly gameKeys: GameKeyStore;
   readonly ai: AiSimulationManager;
+  /** Per-zone navigation director (authoritative sides only). */
+  readonly navDirector?: NavDirector;
   readonly actorVitals = new Map<string, Record<string, { current: number; max: number }>>();
   readonly transientEntities = new Set<string>();
   readonly deployables = new Map<string, DeployableRecord>();
@@ -329,9 +334,16 @@ export class Simulation {
       onInteract: (actorEntityId, targetEntityId) => {
         this.emit(targetEntityId, 'interacted', actorEntityId);
       },
+      // Lazy: the director is constructed below (after the scene exists); read at
+      // intent-submission time, not at manager construction.
+      getNavDirector: () => this.navDirector,
     });
 
     if (this.isAuthoritative) {
+      this.navDirector = new NavDirector(this.zone, this.scene);
+      // Single event slot fans out to the AI manager (arrival/failure bookkeeping)
+      // and, via dispatchNavEvent, to Lua entity signals.
+      this.navDirector.onNavEvent = (entityId, event) => this.dispatchNavEvent(entityId, event);
       this.ai.loadZoneDefinitions(zone);
       this.ai.syncEntities();
       if (context.initialNpcState) this.ai.hydrateState(context.initialNpcState);
@@ -568,10 +580,7 @@ export class Simulation {
       const sup = support(this.zone, this.scene, { x: px, y: baseY, z: pz }, 38);
       if (sup === undefined) return undefined;
       if (this.zone.terrain.grid.empty && Math.abs(sup - baseY) > 3) return undefined;
-      const checkRadius = Math.max(
-        0.5,
-        prefab.nodes[0].collider ?? 0.65,
-      );
+      const checkRadius = Math.max(0.5, prefab.nodes[0].collider ?? 0.65);
       for (const cid of this.scene.spatial.near(px, pz, checkRadius + 2)) {
         const node = this.scene.nodes.get(cid);
         if (!node?.collider || !this.scene.enabled.has(cid)) continue;
@@ -597,7 +606,9 @@ export class Simulation {
 
     const idMap = new Map<string, string>();
     const rootOldIds = new Set(
-      prefab.nodes.filter((n) => !n.parent || !prefab.nodes.some((x) => x.id === n.parent)).map((n) => n.id),
+      prefab.nodes
+        .filter((n) => !n.parent || !prefab.nodes.some((x) => x.id === n.parent))
+        .map((n) => n.id),
     );
     let usedForcedId = false;
     for (const node of prefab.nodes) {
@@ -661,6 +672,7 @@ export class Simulation {
       for (const id of prevChanged) if (this.scene.nodes.has(id)) this.scene.changed.add(id);
     }
     for (const e of spawned) this.scene.changed.add(e.id);
+    this.syncNavGeometry(this.structuralGeometryBounds(spawned, this.scene));
 
     const spawnedScripted: string[] = [];
     for (const e of spawned) {
@@ -773,7 +785,9 @@ export class Simulation {
 
   submitChat(sender: string, rawText: string) {
     if (!this.isAuthoritative || this.disposed) return;
-    const text = String(rawText ?? '').trim().slice(0, 300);
+    const text = String(rawText ?? '')
+      .trim()
+      .slice(0, 300);
     if (!text) return;
     if (text.startsWith('/')) {
       const tokens: string[] = [];
@@ -819,11 +833,20 @@ export class Simulation {
   execAdminCommand(
     actor: string,
     rawLine: string,
-  ): { ok: boolean; notFound?: boolean; denied?: boolean; lines?: string[]; commands?: { name: string; description?: string; usage?: string; permission?: string }[]; error?: string } {
+  ): {
+    ok: boolean;
+    notFound?: boolean;
+    denied?: boolean;
+    lines?: string[];
+    commands?: { name: string; description?: string; usage?: string; permission?: string }[];
+    error?: string;
+  } {
     if (!this.isAuthoritative || this.disposed) {
       return { ok: false, error: 'Simulation unavailable' };
     }
-    const text = String(rawLine ?? '').trim().replace(/^\/+/, '');
+    const text = String(rawLine ?? '')
+      .trim()
+      .replace(/^\/+/, '');
     if (!text) return { ok: false, error: 'Empty command' };
     const tokens: string[] = [];
     const regex = /"([^"]*)"|'([^']*)'|(\S+)/g;
@@ -849,8 +872,15 @@ export class Simulation {
   }
 
   /** Send a system or private whisper message through the existing chat channel. */
-  sendSystemChat(recipient: string | undefined, text: string, sender = 'Admin', channel: 'system' | 'whisper' = 'system') {
-    const clean = String(text ?? '').trim().slice(0, 300);
+  sendSystemChat(
+    recipient: string | undefined,
+    text: string,
+    sender = 'Admin',
+    channel: 'system' | 'whisper' = 'system',
+  ) {
+    const clean = String(text ?? '')
+      .trim()
+      .slice(0, 300);
     if (!clean) return false;
     this.emitChat(
       {
@@ -1229,9 +1259,9 @@ export class Simulation {
       case 'chat_send': {
         const recipient = a ? String(a) : undefined;
         const text = String(b ?? '').slice(0, 300);
-        const channel = (['zone', 'system', 'whisper', 'emote'].includes(String(c))
-          ? String(c)
-          : 'system') as ChatMessage['channel'];
+        const channel = (
+          ['zone', 'system', 'whisper', 'emote'].includes(String(c)) ? String(c) : 'system'
+        ) as ChatMessage['channel'];
         const sender = d ? String(d) : undefined;
         if (!text) return false;
         const pos = sender ? this.resolveActorPos(sender) : undefined;
@@ -1594,6 +1624,28 @@ export class Simulation {
       case 'ai_clear_defs':
         this.ai.clearDefinitions();
         break;
+      // ---- Navigation (authoritative-only intents + state) ----
+      case 'nav_move':
+        if (!e || !this.isAuthoritative) return false;
+        if (![a, b, c].every((n) => typeof n === 'number' && Number.isFinite(n))) return false;
+        return this.navDirector?.moveToPoint(id, a, b, c) ?? false;
+      case 'nav_move_entity': {
+        if (!e || !this.isAuthoritative || typeof a !== 'string' || !a) return false;
+        if (!s.nodes.has(a)) return false;
+        return this.navDirector?.moveToEntity(id, a) ?? false;
+      }
+      case 'nav_stop':
+        if (!e || !this.isAuthoritative) return false;
+        return this.navDirector?.cancel(id) ?? false;
+      case 'nav_state': {
+        const snap = this.navDirector?.state(id);
+        return snap ? JSON.stringify(snap) : '';
+      }
+      case 'nav_sample': {
+        if (!this.isAuthoritative) return '';
+        const point = this.navDirector?.samplePointNear(a, b, c);
+        return point ? [point.x, point.y, point.z] : '';
+      }
       // ---- PlayerData (dual-scope: 'realm' | 'world') ----
       case 'pd_normalize':
         return this.playerData.normalizeActorId(String(a ?? ''));
@@ -1646,6 +1698,25 @@ export class Simulation {
 
   emit(id: string, signal: string, ...args: Value[]) {
     if (this.scene.enabled.has(id)) this.dispatch('emit', id, signal, ...args);
+  }
+
+  /**
+   * Navigation event fan-out: the director's single event slot feeds the AI
+   * manager's arrival/failure bookkeeping and the Lua entity signals
+   * (`navigation.arrived` / `navigation.failed` / `navigation.interrupted`,
+   * with the event reason as the payload).
+   */
+  private dispatchNavEvent(entityId: string, event: NavEvent) {
+    if (this.disposed) return;
+    this.ai.handleNavEvent(entityId, event);
+    if (event.kind === 'arrived') {
+      const dest = event.destination;
+      this.emit(entityId, 'navigation.arrived', dest ? dest.x : 0, dest ? dest.y : 0, dest ? dest.z : 0);
+    } else if (event.kind === 'failed') {
+      this.emit(entityId, 'navigation.failed', event.reason ?? '');
+    } else if (event.kind === 'cancelled') {
+      this.emit(entityId, 'navigation.interrupted');
+    }
   }
 
   nearbyInteractions(catalog?: Catalog): InteractionOption[] {
@@ -1751,11 +1822,86 @@ export class Simulation {
     return Math.hypot(this.player.x - p.x, this.player.y - p.y, this.player.z - p.z);
   }
 
+  private structuralGeometryBounds(
+    entities: Iterable<Entity>,
+    scene: SceneData,
+  ): { bounds?: GeometryBounds; full: boolean } {
+    let minX = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxZ = -Infinity;
+    let full = false;
+    const v = new Vector3();
+    for (const e of entities) {
+      if (!e || (!e.solid && !e.dungeon)) continue;
+      if (!scene.nodes.has(e.id) || !scene.enabled.has(e.id)) continue;
+      if (e.dungeon) {
+        full = true;
+        continue;
+      }
+      const solid = e.solid!;
+      const world = scene.world.get(e.id);
+      if (!world) {
+        full = true;
+        continue;
+      }
+      const { width, height, depth } = solid;
+      for (let sx = -1; sx <= 1; sx += 2) {
+        for (let sz = -1; sz <= 1; sz += 2) {
+          for (const y of [0, -height]) {
+            v.set((sx * width) / 2, y, (sz * depth) / 2).applyMatrix4(world);
+            if (v.x < minX) minX = v.x;
+            if (v.x > maxX) maxX = v.x;
+            if (v.z < minZ) minZ = v.z;
+            if (v.z > maxZ) maxZ = v.z;
+          }
+        }
+      }
+    }
+    if (full) return { full: true };
+    if (!Number.isFinite(minX)) return { full: false };
+    return { bounds: { minX, minZ, maxX, maxZ }, full: false };
+  }
+
+  private mergeStructuralBounds(
+    a: { bounds?: GeometryBounds; full: boolean },
+    b: { bounds?: GeometryBounds; full: boolean },
+  ): { bounds?: GeometryBounds; full: boolean } {
+    if (a.full || b.full) return { full: true };
+    if (!a.bounds) return b;
+    if (!b.bounds) return a;
+    return {
+      full: false,
+      bounds: {
+        minX: Math.min(a.bounds.minX, b.bounds.minX),
+        minZ: Math.min(a.bounds.minZ, b.bounds.minZ),
+        maxX: Math.max(a.bounds.maxX, b.bounds.maxX),
+        maxZ: Math.max(a.bounds.maxZ, b.bounds.maxZ),
+      },
+    };
+  }
+
+  /** Keep the director's geometry source on the current scene and invalidate changed regions. */
+  private syncNavGeometry(change: { bounds?: GeometryBounds; full: boolean }): void {
+    const director = this.navDirector;
+    if (!director) return;
+    director.setScene(this.scene);
+    if (change.full) director.invalidate();
+    else if (change.bounds) director.invalidate(change.bounds);
+  }
+
   private flush() {
     if (this.pending.size || this.created.length) {
       const removed = new Set<string>();
       for (const id of this.pending) for (const n of this.scene.branch(id)) removed.add(n.id);
       this.pending.clear();
+      const oldScene = this.scene;
+      const removedEntities: Entity[] = [];
+      for (const id of removed) {
+        const node = oldScene.nodes.get(id);
+        if (node) removedEntities.push(node);
+      }
+      const createdEntities = this.created.slice();
       for (const id of [...removed].reverse()) {
         this.transientEntities.delete(id);
         this.activeAnimations.delete(id);
@@ -1774,6 +1920,11 @@ export class Simulation {
       this.created = [];
       this.scene = new SceneData(this.zone.entities);
       if (this.isAuthoritative) this.ai.syncEntities();
+      if (this.navDirector) {
+        const removedChange = this.structuralGeometryBounds(removedEntities, oldScene);
+        const createdChange = this.structuralGeometryBounds(createdEntities, this.scene);
+        this.syncNavGeometry(this.mergeStructuralBounds(removedChange, createdChange));
+      }
       if (this.context.side === 'server') {
         this.scene.changed.clear();
         for (const id of changed) if (this.scene.nodes.has(id)) this.scene.changed.add(id);
@@ -1823,6 +1974,7 @@ export class Simulation {
     }
     if (this.isAuthoritative) {
       this.ai.tick(dt);
+      this.navDirector?.tick(dt);
       this.deployableSweep += dt;
       if (this.deployableSweep >= 1) {
         this.deployableSweep = 0;
@@ -1912,6 +2064,7 @@ export class Simulation {
     for (const fn of this.keyUnsubs) fn();
     this.keyUnsubs = [];
     this.ai.clear();
+    this.navDirector?.dispose();
     (this.context.clock ?? localClock).clearClock();
   }
 }

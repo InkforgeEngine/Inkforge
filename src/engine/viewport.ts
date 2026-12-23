@@ -45,6 +45,7 @@ import {
   type CorridorResult,
   type Nav,
 } from './navigation';
+import type { NavAgentState } from './navigation/director';
 import type { Session } from './session';
 import type { Zone } from './world';
 
@@ -99,6 +100,10 @@ export class EngineViewport {
   private navRev = -1;
   private navSig = '';
   private navBuild = 0;
+  /** Playtest (director-driven) overlay rebuild state, independent of the editor's `navSig`. */
+  private navSimSig = '';
+  private navSimBase = '';
+  private navSimBuild = 0;
   private navCorridorStatus = 'none';
   private navConnectivity?: ConnectivityCache;
   private navConnectivityProfile = '';
@@ -1110,6 +1115,170 @@ export class EngineViewport {
     });
     this.navOverlay.clear();
   }
+  private clearNavSimSignature() {
+    this.navSimSig = '';
+    this.navSimBase = '';
+  }
+  private drawPlaytestNavOverlay() {
+    const s = this.session;
+    const clear = () => {
+      if (this.navOverlay.children.length) this.clearNavOverlay();
+      this.clearNavSimSignature();
+    };
+    if (!s.navDebug || !s.access.can('developer.debug')) {
+      clear();
+      return;
+    }
+    if (this.controls.dragging) {
+      clear();
+      return;
+    }
+    try {
+      const sim = s.sim;
+      const director = sim?.navDirector;
+      if (!sim || !director) {
+        clear();
+        return;
+      }
+      // Focus: the Tab-targeted entity when it has a director state, otherwise
+      // the first active agents (bounded to 8 paths).
+      const drawn: NavAgentState[] = [];
+      const focus = s.targetId ? director.state(s.targetId) : undefined;
+      if (focus) {
+        drawn.push(focus);
+      } else {
+        const nodes = sim.scene?.nodes;
+        if (nodes) {
+          for (const id of nodes.keys()) {
+            if (drawn.length >= 8) break;
+            const st = director.state(id);
+            if (!st) continue;
+            if (st.status === 'pending' || st.status === 'moving' || st.status === 'failed')
+              drawn.push(st);
+          }
+        }
+      }
+      const destKey = (st: NavAgentState) =>
+        st.destination
+          ? `${st.destination.x.toFixed(2)},${st.destination.y.toFixed(2)},${st.destination.z.toFixed(2)}`
+          : '-';
+      const baseSig = `sim:${drawn
+        .map(
+          (st) =>
+            `${st.entityId}:${st.status}:${st.path.length}:${destKey(st)}:${st.failureReason ?? ''}`,
+        )
+        .join('|')}`;
+      const sig = `${baseSig}#${drawn.map((st) => st.waypoint).join(',')}`;
+      if (sig === this.navSimSig) return;
+      const now = performance.now();
+      const moving = drawn.some((st) => st.status === 'moving');
+      // Waypoint drift while moving is throttled to 100 ms; agent set / status /
+      // path length / destination changes rebuild immediately.
+      if (this.navSimSig && this.navSimBase === baseSig && moving && now - this.navSimBuild < 100)
+        return;
+      this.navSimSig = sig;
+      this.navSimBase = baseSig;
+      this.navSimBuild = now;
+      this.clearNavOverlay();
+      if (!drawn.length) return;
+      const colorFor = (status: NavAgentState['status']) =>
+        status === 'moving'
+          ? 0x7dd968
+          : status === 'pending'
+            ? 0xff9f43
+            : status === 'failed'
+              ? 0xef4444
+              : 0x9ca3af;
+      const opacityFor = (status: NavAgentState['status']) =>
+        status === 'moving' ? 0.95 : status === 'pending' ? 0.85 : status === 'failed' ? 0.95 : 0.35;
+      const addLoop = (points: T.Vector3[], color: number, opacity: number, order: number) => {
+        const loop = new T.LineLoop(
+          new T.BufferGeometry().setFromPoints(points),
+          new T.LineBasicMaterial({
+            color,
+            transparent: true,
+            opacity,
+            depthTest: false,
+          }),
+        );
+        loop.renderOrder = order;
+        this.navOverlay.add(loop);
+      };
+      const addRing = (
+        cx: number,
+        cy: number,
+        cz: number,
+        radius: number,
+        color: number,
+        opacity: number,
+      ) => {
+        const pts: T.Vector3[] = [];
+        for (let i = 0; i < 16; i++) {
+          const a = (i * Math.PI) / 8;
+          pts.push(new T.Vector3(cx + Math.cos(a) * radius, cy, cz + Math.sin(a) * radius));
+        }
+        addLoop(pts, color, opacity, 11);
+      };
+      const addDiamond = (
+        cx: number,
+        cy: number,
+        cz: number,
+        radius: number,
+        color: number,
+        opacity: number,
+        order: number,
+      ) => {
+        addLoop(
+          [
+            new T.Vector3(cx + radius, cy, cz),
+            new T.Vector3(cx, cy, cz + radius),
+            new T.Vector3(cx - radius, cy, cz),
+            new T.Vector3(cx, cy, cz - radius),
+          ],
+          color,
+          opacity,
+          order,
+        );
+      };
+      for (const st of drawn) {
+        const color = colorFor(st.status);
+        const opacity = opacityFor(st.status);
+        const pathLen = st.path.length;
+        if (pathLen > 0) {
+          const wi = Math.max(0, Math.min(st.waypoint, pathLen - 1));
+          // Remaining path from the active waypoint onward, lifted +0.15.
+          if (pathLen - wi >= 2) {
+            const pts: T.Vector3[] = [];
+            for (let i = wi; i < pathLen; i++) {
+              const p = st.path[i];
+              pts.push(new T.Vector3(p.x, p.y + 0.15, p.z));
+            }
+            const line = new T.Line(
+              new T.BufferGeometry().setFromPoints(pts),
+              new T.LineBasicMaterial({ color, transparent: true, opacity, depthTest: false }),
+            );
+            line.renderOrder = 11;
+            this.navOverlay.add(line);
+          }
+          // Active waypoint highlight (distinct cyan diamond).
+          const wp = st.path[wi];
+          addDiamond(wp.x, wp.y + 0.18, wp.z, 0.32, 0x5ad1ff, 1, 12);
+        }
+        const dest = st.destination;
+        if (dest) {
+          addRing(dest.x, dest.y + 0.15, dest.z, 0.35, color, opacity);
+          if (st.status === 'failed') {
+            // Emphasised red diamond at the failed destination.
+            addDiamond(dest.x, dest.y + 0.17, dest.z, 0.62, 0xef4444, 1, 12);
+          }
+        }
+      }
+    } catch {
+      // Playtest transitions can dispose the simulation underneath us; never
+      // let navigation diagnostics break the frame.
+      clear();
+    }
+  }
   /**
    * Record the tile keys `nav.requestTilesAround(x, z, radius)` enqueues so
    * the overlay can approximate the scheduler's pending set (there is no queue
@@ -1139,6 +1308,14 @@ export class EngineViewport {
   }
   private drawNavOverlay() {
     const s = this.session;
+    if (s.sim) {
+      // Playtest overlay: editor rebuild state is reset so re-entering editor
+      // rebuilds from scratch.
+      this.navSig = '';
+      this.drawPlaytestNavOverlay();
+      return;
+    }
+    this.clearNavSimSignature();
     const show = !s.sim && s.navDebug && s.access.can('developer.debug');
     if (!show) {
       if (this.navOverlay.children.length) {
@@ -1933,7 +2110,25 @@ export class EngineViewport {
       const visible = [...chunks.values()].filter((g) =>
         g.children.some((o) => frustum.intersectsObject(o)),
       ).length;
-      s.stats = `${Math.round(1000 / ms)} fps · ${ms.toFixed(1)} ms · ${info.calls} draws · ${info.triangles.toLocaleString()} tris · ${visible}/${chunks.size} chunks · ${s.graph.nodes.size} entities · ${s.sim?.count ?? 0} scripts · sim ${(s.sim?.timeMS ?? 0).toFixed(2)} ms · Lua ${(s.sim?.luaMS ?? 0).toFixed(2)} ms · mesh ${this.landscape.meshMS.toFixed(1)} ms`;
+      let navStats = '';
+      const navDirector = s.sim?.navDirector;
+      if (navDirector) {
+        try {
+          const ds = navDirector.stats();
+          const activeAgents = ds.pendingAgents + ds.movingAgents;
+          navStats = ` · nav ${activeAgents}/${ds.agents} agents · ${ds.pendingAgents} pending · ${ds.navPending} queued · ${ds.nav.mode}`;
+          const targetId = s.targetId;
+          const target = targetId ? navDirector.state(targetId) : undefined;
+          if (target) {
+            const label = s.sim?.scene?.nodes.get(targetId)?.name || targetId;
+            const reason = target.failureReason ? ` ${target.failureReason}` : '';
+            navStats += ` · [${label}] ${target.status} wp${target.waypoint}/${target.path.length} repl${target.replans}${reason}`;
+          }
+        } catch {
+          navStats = '';
+        }
+      }
+      s.stats = `${Math.round(1000 / ms)} fps · ${ms.toFixed(1)} ms · ${info.calls} draws · ${info.triangles.toLocaleString()} tris · ${visible}/${chunks.size} chunks · ${s.graph.nodes.size} entities · ${s.sim?.count ?? 0} scripts · sim ${(s.sim?.timeMS ?? 0).toFixed(2)} ms · Lua ${(s.sim?.luaMS ?? 0).toFixed(2)} ms · mesh ${this.landscape.meshMS.toFixed(1)} ms${navStats}`;
       this.frames = 0;
       this.lastStats = now;
       if (s.consoleOpen) s.notify();
@@ -1960,6 +2155,8 @@ export class EngineViewport {
     this.navZone = undefined;
     this.navRev = -1;
     this.navSig = '';
+    this.clearNavSimSignature();
+    this.navSimBuild = 0;
     this.navCorridorStatus = 'none';
     this.navConnectivity = undefined;
     this.navConnectivityProfile = '';

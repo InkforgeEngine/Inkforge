@@ -36,27 +36,27 @@ Wire `pressed` → **Lamp** → `Toggle` under **Scene → Signals → Connect s
 
 ## Common entity & world APIs
 
-| API | Description |
-| --- | --- |
-| `self.entity.id`, `self.props` | Entity ID and overridden property defaults |
-| `entity:Parent()`, `entity:Child(name)`, `entity:GetChildren()` | Navigate the scene hierarchy |
-| `entity:Position()`, `entity:SetPosition(x, y, z)` | World-space position |
-| `entity:GetYaw()`, `entity:SetYaw(deg)`, `entity:FacePoint(x, z)`, `entity:FaceEntity(id)` | Facing control |
-| `entity:Get(key)`, `entity:Set(key, value)` | Read/write lowercase properties (`name`, `mesh`, `clip`, `active`, `enabled`, etc.) |
-| `entity:SetInteractions(list)`, `entity:GetInteractions()` | Dynamically change the `[E]` interaction prompt options |
-| `entity:PlayAnimation(clip, opts)`, `entity:StopAnimation()` | Play or stop a Yam model clip |
-| `entity:GetFaction()`, `entity:SetFaction(id)` | Read or assign faction membership |
-| `entity:SetNpcArchetype(id)` | Apply an RPG NPC archetype at runtime |
-| `entity:Destroy()` | Remove the entity at the next fixed boundary |
-| `World.Find(idOrName)`, `World.GetEntity(id)` | Look up entities |
-| `World.Nearby(x, z, radius)` | Quick horizontal radius scan |
-| `World.Query(opts)` | Filtered spatial query (`x`, `y`, `z`, `radius`, `faction`, `hostileTo`, `tag`, `npc`, `kind`, `limit`) |
-| `World.Los(from, to, clearance)` | Line-of-sight check against terrain and structural geometry |
-| `World.Terrain(x, z)` | Ground `y`, `normal`, `slope`, `material`, `waterDepth`, cell and chunk |
-| `World.Support(x, y, z)` | Supporting floor height under feet `y` (handles stacked floors) |
-| `World.GetActorPosition(actorId)`, `World.GetActorFacing(actorId)` | Authoritative actor transform |
-| `World.CountOwned(actorId, prefab)` | Count live runtime prefabs owned by an actor |
-| `World.Zone()`, `World.Transition(key)` | Zone metadata and local travel trigger |
+| API                                                                                        | Description                                                                                             |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `self.entity.id`, `self.props`                                                             | Entity ID and overridden property defaults                                                              |
+| `entity:Parent()`, `entity:Child(name)`, `entity:GetChildren()`                            | Navigate the scene hierarchy                                                                            |
+| `entity:Position()`, `entity:SetPosition(x, y, z)`                                         | World-space position                                                                                    |
+| `entity:GetYaw()`, `entity:SetYaw(deg)`, `entity:FacePoint(x, z)`, `entity:FaceEntity(id)` | Facing control                                                                                          |
+| `entity:Get(key)`, `entity:Set(key, value)`                                                | Read/write lowercase properties (`name`, `mesh`, `clip`, `active`, `enabled`, etc.)                     |
+| `entity:SetInteractions(list)`, `entity:GetInteractions()`                                 | Dynamically change the `[E]` interaction prompt options                                                 |
+| `entity:PlayAnimation(clip, opts)`, `entity:StopAnimation()`                               | Play or stop a Yam model clip                                                                           |
+| `entity:GetFaction()`, `entity:SetFaction(id)`                                             | Read or assign faction membership                                                                       |
+| `entity:SetNpcArchetype(id)`                                                               | Apply an RPG NPC archetype at runtime                                                                   |
+| `entity:Destroy()`                                                                         | Remove the entity at the next fixed boundary                                                            |
+| `World.Find(idOrName)`, `World.GetEntity(id)`                                              | Look up entities                                                                                        |
+| `World.Nearby(x, z, radius)`                                                               | Quick horizontal radius scan                                                                            |
+| `World.Query(opts)`                                                                        | Filtered spatial query (`x`, `y`, `z`, `radius`, `faction`, `hostileTo`, `tag`, `npc`, `kind`, `limit`) |
+| `World.Los(from, to, clearance)`                                                           | Line-of-sight check against terrain and structural geometry                                             |
+| `World.Terrain(x, z)`                                                                      | Ground `y`, `normal`, `slope`, `material`, `waterDepth`, cell and chunk                                 |
+| `World.Support(x, y, z)`                                                                   | Supporting floor height under feet `y` (handles stacked floors)                                         |
+| `World.GetActorPosition(actorId)`, `World.GetActorFacing(actorId)`                         | Authoritative actor transform                                                                           |
+| `World.CountOwned(actorId, prefab)`                                                        | Count live runtime prefabs owned by an actor                                                            |
+| `World.Zone()`, `World.Transition(key)`                                                    | Zone metadata and local travel trigger                                                                  |
 
 ## Spawning prefabs at runtime
 
@@ -77,6 +77,78 @@ local id = World.SpawnPrefab("briar_wolf", {
 ```
 
 `World.Spawn` is an alias for `World.SpawnPrefab`.
+
+## Navigation
+
+NPCs and other entities can walk to a point or chase a live entity through the zone's navigation service. Requests are authoritative-only (a client-side script gets `false` / `nil`), respect the navigation scheduler, and never generate nav tiles synchronously from Lua — the path is built asynchronously over subsequent ticks.
+
+| API                                     | Description                                                                          |
+| --------------------------------------- | ------------------------------------------------------------------------------------ |
+| `entity:NavigateTo(x, y, z)`            | Walk to a world point. Returns `true` when the intent was accepted                   |
+| `entity:NavigateToEntity(target)`       | Approach a live entity (id string or entity reference). Returns `true` when accepted |
+| `entity:StopNavigation()`               | Cancel the active intent. Returns `true` when a moving/pending intent was cancelled  |
+| `entity:GetNavigationState()`           | Snapshot of the entity's navigation state, or `nil` when it has none                 |
+| `World.FindReachableNear(x, z, radius)` | Sample a standable point near `(x, z)`; returns `x, y, z` or `nil`                   |
+
+Movement follows the entity's movement profile (default `human`) and is resolved by the engine's authoritative simulation. Replanning, stuck recovery, separation and partial-path continuation are handled by the engine; scripts only submit and observe intents.
+
+`GetNavigationState()` returns a table with:
+
+| Field                | Description                                                                   |
+| -------------------- | ----------------------------------------------------------------------------- |
+| `status`             | `'idle'`, `'pending'`, `'moving'`, `'arrived'`, `'failed'` or `'cancelled'`   |
+| `destination`        | Current resolved destination `{ x, y, z }`                                    |
+| `targetEntityId`     | Live target entity id for entity intents (`nil` for point intents)            |
+| `profile`            | Movement profile name used for the intent (e.g. `'human'`)                    |
+| `remainingWaypoints` | Number of waypoints left in the current path                                  |
+| `waypoint`           | Active waypoint index                                                         |
+| `failureReason`      | `'unreachable'`, `'obstructed'`, `'displaced'` or `'no-data'` after a failure |
+| `replans`            | Replans performed for this intent                                             |
+| `requests`           | Path requests issued for this intent                                          |
+
+`World.FindReachableNear(x, z, radius)` cheaply samples a **standable** point within `radius` of `(x, z)` using the scheduler-safe nav tiles (it returns `nil` while tiles are still pending). It does not prove reachability — to verify a target can actually be reached, call `NavigateTo` and watch for `navigation.arrived` / `navigation.failed`.
+
+### Navigation signals
+
+Connect to the built-in signals emitted by the navigation service:
+
+```lua
+self.entity:Connect("navigation.arrived", function(x, y, z)
+  print("Arrived at", x, y, z)
+end)
+self.entity:Connect("navigation.failed", function(reason)
+  print("No route:", reason)
+end)
+self.entity:Connect("navigation.interrupted", function()
+  print("Navigation cancelled")
+end)
+```
+
+- `navigation.arrived` — arrives with the world position `(x, y, z)`
+- `navigation.failed` — arrives with a `reason` string (e.g. `'unreachable'`, `'obstructed'`)
+- `navigation.interrupted` — fired when an active intent is cancelled via `StopNavigation()`
+
+### Example: patrol between two posts
+
+```lua
+-- Patrol between two posts; replan handled by the engine.
+local Guard = {}
+function Guard:OnReady()
+  self.posts = { { x = 20, y = 0, z = 20 }, { x = 40, y = 0, z = 20 } }
+  self.next = 1
+  self.entity:Connect("navigation.arrived", function()
+    self.next = self.next == 1 and 2 or 1
+    local p = self.posts[self.next]
+    self.entity:NavigateTo(p.x, p.y, p.z)
+  end)
+  self.entity:Connect("navigation.failed", function(reason)
+    print("Giving up on this post:", reason)
+  end)
+  local p = self.posts[self.next]
+  self.entity:NavigateTo(p.x, p.y, p.z)
+end
+return Guard
+```
 
 ## Timers, audio & feedback
 

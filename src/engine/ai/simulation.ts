@@ -3,6 +3,7 @@ import { Vector3 } from 'three';
 import { advance, detour } from '../movement';
 import type { Entity, SceneData } from '../scene';
 import type { Zone } from '../world';
+import type { NavDirector, NavEvent } from '../navigation/director';
 import type { GameKeyStore } from '../gameplay/gameKeys';
 import type { PlayerDataStore } from '../gameplay/playerData';
 import { DialogueDirector, type DialogueAgentContext } from './dialogue';
@@ -34,6 +35,7 @@ const DEFAULT_SPEC: Required<
     | 'sightRadius'
     | 'hearingRadius'
     | 'moveSpeed'
+    | 'movementProfile'
     | 'decisionCooldown'
     | 'softmaxTemperature'
     | 'conspicuous'
@@ -46,6 +48,7 @@ const DEFAULT_SPEC: Required<
   sightRadius: 18,
   hearingRadius: 28,
   moveSpeed: 3.6,
+  movementProfile: 'human',
   decisionCooldown: 1.6,
   softmaxTemperature: 13,
   conspicuous: false,
@@ -98,6 +101,8 @@ export interface AiHostCallbacks {
   ) => UtilityActionCandidate | null;
   onInteract: (actorEntityId: string, targetEntityId: string) => void;
   getArchetypeAi?: (archetypeId: string) => Partial<NpcAiSpec> | undefined;
+  /** Per-zone navigation director; absent on non-authoritative sides. */
+  getNavDirector?: () => NavDirector | undefined;
 }
 
 /** Authoritative NPC & AI simulation manager running over Inkforge's heightfield and spatial grid. */
@@ -113,6 +118,16 @@ export class AiSimulationManager {
     this.dialogueDirector.onDialogueSpoken = (evt) => {
       this.host.onNpcSpeak(evt);
     };
+    // Defensive early registration when the host already exposes a director.
+    // Integration (Simulation) wires `director.onNavEvent -> ai.handleNavEvent`.
+    const director = this.host.getNavDirector?.();
+    if (director) {
+      const previous = director.onNavEvent;
+      director.onNavEvent = (entityId, event) => {
+        previous?.(entityId, event);
+        this.handleNavEvent(entityId, event);
+      };
+    }
   }
 
   loadZoneDefinitions(zone: Zone): void {
@@ -228,6 +243,7 @@ export class AiSimulationManager {
 
   disableAgent(entity: Entity): void {
     if (entity.ai) entity.ai.enabled = false;
+    this.host.getNavDirector?.()?.cancel(entity.id);
     this.agents.delete(entity.id);
   }
 
@@ -235,18 +251,73 @@ export class AiSimulationManager {
     return this.agents.get(entityId);
   }
 
+  /**
+   * Handle a navigation director event for an agent.
+   * Integration wires `director.onNavEvent -> ai.handleNavEvent`.
+   */
+  handleNavEvent(entityId: string, event: NavEvent): void {
+    const agent = this.agents.get(entityId);
+    if (!agent) return;
+    switch (event.kind) {
+      case 'arrived': {
+        if (agent.currentAction?.task === 'ApproachEntity') {
+          const targetEntityId = agent.currentAction.targetEntityId;
+          const scene = this.host.getScene();
+          if (targetEntityId && scene.nodes.has(targetEntityId)) {
+            const selfPos = scene.nodes.has(entityId)
+              ? scene.position(entityId)
+              : (agent.lastPos ?? { x: 0, y: 0, z: 0 });
+            this.host.onInteract(entityId, targetEntityId);
+            this.emitStimulus('entity_interacted', {
+              tags: ['interaction'],
+              worldPos: selfPos,
+              radius: 14,
+              intensity: 0.45,
+              actorId: entityId,
+              targetId: targetEntityId,
+              entityId: targetEntityId,
+            });
+          }
+        }
+        agent.currentAction = { task: 'Idle', label: 'Idle', score: 0, durationSec: 0.8 };
+        agent.actionTimer = 0.8;
+        agent.stuckTimer = 0;
+        break;
+      }
+      case 'failed': {
+        agent.mind.emotion.frustration = Math.min(1, agent.mind.emotion.frustration + 0.15);
+        agent.currentAction = { task: 'Idle', label: 'Idle', score: 0, durationSec: 0.8 };
+        agent.actionTimer = 0.8;
+        agent.stuckTimer = 0;
+        break;
+      }
+      case 'replanned': {
+        agent.mind.emotion.frustration = Math.min(1, agent.mind.emotion.frustration + 0.05);
+        break;
+      }
+      case 'cancelled':
+      default:
+        break;
+    }
+  }
+
   syncEntities(): void {
     const scene = this.host.getScene();
+    const director = this.host.getNavDirector?.();
     for (const entity of scene.nodes.values()) {
       const resolved = this.resolveEntityAi(entity);
       if (resolved) {
         this.enableAgent(entity, resolved, !!entity.ai?.enabled);
       } else if (this.agents.has(entity.id)) {
+        director?.cancel(entity.id);
         this.agents.delete(entity.id);
       }
     }
     for (const id of [...this.agents.keys()]) {
-      if (!scene.nodes.has(id)) this.agents.delete(id);
+      if (!scene.nodes.has(id)) {
+        director?.cancel(id);
+        this.agents.delete(id);
+      }
     }
   }
 
@@ -521,6 +592,77 @@ export class AiSimulationManager {
   }
 
   private routes = new WeakMap<NpcAgent, { until: number; path: Vec3[] }>();
+
+  private profileNameFor(agent: NpcAgent): string {
+    return agent.spec.movementProfile?.trim() || DEFAULT_SPEC.movementProfile;
+  }
+
+  /** Submit the navigation intent for a newly adopted task (once per decision). */
+  private submitIntent(agent: NpcAgent, selfPos: Vec3, action: UtilityActionCandidate): void {
+    const director = this.host.getNavDirector?.();
+    if (!director) return;
+    const entityId = agent.entityId;
+    const profileName = this.profileNameFor(agent);
+    switch (action.task) {
+      case 'Idle':
+        director.cancel(entityId);
+        return;
+      case 'Wander': {
+        const radius = 8 + Math.random() * 8;
+        const sampled = director.samplePointNear(selfPos.x, selfPos.z, radius, profileName);
+        const dest = sampled ?? action.targetCoord;
+        if (dest)
+          director.moveToPoint(entityId, dest.x, dest.y, dest.z, {
+            stopDistance: 0.7,
+            profileName,
+          });
+        return;
+      }
+      case 'ApproachEntity':
+      case 'Socialize': {
+        if (action.targetEntityId) {
+          director.moveToEntity(entityId, action.targetEntityId, {
+            stopDistance: 1.8,
+            profileName,
+          });
+        } else if (action.targetCoord) {
+          director.moveToPoint(
+            entityId,
+            action.targetCoord.x,
+            action.targetCoord.y,
+            action.targetCoord.z,
+            { stopDistance: 1.8, profileName },
+          );
+        }
+        return;
+      }
+      case 'InteractEntity':
+        director.cancel(entityId);
+        return;
+      case 'InvestigateStimulus': {
+        const target = action.targetCoord;
+        if (target)
+          director.moveToPoint(entityId, target.x, target.y, target.z, {
+            stopDistance: 0.7,
+            profileName,
+          });
+        return;
+      }
+      case 'FleeDanger': {
+        // Legacy locomotion overrode the away-point with the threat's live position
+        // when targetEntityId was set, steering the NPC TOWARD the threat. The
+        // director intent deliberately uses the scorer's away-point targetCoord only.
+        const target = action.targetCoord;
+        if (target)
+          director.moveToPoint(entityId, target.x, target.y, target.z, {
+            stopDistance: 0.7,
+            profileName,
+          });
+        return;
+      }
+    }
+  }
+
   private stepLocomotion(agent: NpcAgent, self: Entity, selfPos: Vec3, dt: number): void {
     const graph = this.host.getScene();
     const grounded = settle(this.host.getZone(), graph, selfPos, dt);
@@ -533,6 +675,18 @@ export class AiSimulationManager {
     if (!action || action.task === 'Idle') return;
     if ((agent.spec.useBuiltInLocomotion ?? true) === false) return;
 
+    const director = this.host.getNavDirector?.();
+    if (director) {
+      const speed = agent.spec.moveSpeed ?? DEFAULT_SPEC.moveSpeed;
+      const moved = director.follow(agent.entityId, self, dt, speed);
+      if (moved) {
+        const p = graph.position(self.id);
+        agent.lastPos = { x: p.x, y: p.y, z: p.z };
+      }
+      return;
+    }
+
+    // Legacy steering fallback (used when no navigation director is available).
     const scene = this.host.getScene();
     const zone = this.host.getZone();
     let target = action.targetCoord;
@@ -666,9 +820,11 @@ export class AiSimulationManager {
           if (finalAction.task === 'InteractEntity' && finalAction.targetEntityId) {
             this.host.onInteract(self.id, finalAction.targetEntityId);
           }
+          this.submitIntent(agent, selfPos, finalAction);
         } else {
           agent.currentAction = undefined;
           agent.actionTimer = 0.5;
+          this.host.getNavDirector?.()?.cancel(self.id);
         }
         agent.decisionCooldown = agent.spec.decisionCooldown ?? DEFAULT_SPEC.decisionCooldown;
       }
@@ -741,6 +897,8 @@ export class AiSimulationManager {
   }
 
   clear(): void {
+    const director = this.host.getNavDirector?.();
+    if (director) for (const id of this.agents.keys()) director.cancel(id);
     this.agents.clear();
     this.stimulusBus.clear();
     this.dialogueDirector.clear();
