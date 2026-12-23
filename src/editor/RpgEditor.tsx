@@ -455,6 +455,7 @@ export function RpgEditor({
     pageSize: PAGE_SIZE,
     filter: filterCatalogRow,
     getSearchText: getCatalogSearchText,
+    selectionKey: `${activeScope}:${group ?? ''}`,
   });
 
   // Jump directly into a specific record when navigated from Scene Inspector.
@@ -1063,6 +1064,7 @@ export function RpgEditor({
         onScopeChange={(next) => {
           setScope(next);
           setEditingId('');
+          view.setSelectedIds(new Set());
         }}
         onCreateLibrary={createSharedLibrary}
       />

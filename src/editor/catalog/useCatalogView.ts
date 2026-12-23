@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
+import {
+  buildCatalogRows,
+  catalogPageBounds,
+  reconcileSelection,
+  type CatalogViewRow,
+} from './catalogView';
 
-export interface CatalogViewRow<T> {
-  id: string;
-  def: T;
-  name: string;
-}
-
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+export type { CatalogViewRow } from './catalogView';
 
 export function useCatalogView<T>(args: {
   records: Readonly<Record<string, T>>;
@@ -15,6 +15,7 @@ export function useCatalogView<T>(args: {
   filter?: (id: string, def: T, name: string) => boolean;
   getSearchText: (id: string, def: T, name: string) => string;
   getName?: (id: string, def: T) => string;
+  selectionKey?: string;
 }): {
   query: string;
   setQuery: (value: string, resetPage?: boolean) => void;
@@ -28,11 +29,12 @@ export function useCatalogView<T>(args: {
   currentPage: number;
   lastPage: number;
 } {
-  const { records, pageSize, filter, getSearchText, getName } = args;
+  const { records, pageSize, filter, getSearchText, getName, selectionKey } = args;
   const [query, setQueryState] = useState('');
   const [sortDesc, setSortDesc] = useState(false);
   const [page, setPage] = useState(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const previousSelectionKey = useRef(selectionKey);
 
   const setQuery = (value: string, resetPage = true) => {
     setQueryState(value);
@@ -44,47 +46,34 @@ export function useCatalogView<T>(args: {
     setPage(0);
   };
 
-  const rows = useMemo<CatalogViewRow<T>[]>(() => {
-    const nameOf =
-      getName ??
-      ((id: string, def: T) => (def as { name?: string } | null | undefined)?.name || id);
-    const terms = query
-      .toLowerCase()
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean);
+  const rows = useMemo<CatalogViewRow<T>[]>(
+    () =>
+      buildCatalogRows({
+        records,
+        query,
+        sortDesc,
+        filter,
+        getSearchText,
+        getName,
+      }),
+    [records, filter, getSearchText, getName, query, sortDesc],
+  );
 
-    let result: CatalogViewRow<T>[] = Object.entries(records).map(([id, def]) => ({
-      id,
-      def,
-      name: nameOf(id, def),
-    }));
-
-    if (filter) {
-      result = result.filter(({ id, def, name }) => filter(id, def, name));
-    }
-
-    if (terms.length) {
-      result = result.filter(({ id, def, name }) => {
-        const text = getSearchText(id, def, name).toLowerCase();
-        return terms.every((term) => text.includes(term));
-      });
-    }
-
-    result.sort(
-      (a, b) =>
-        (sortDesc ? -1 : 1) * (collator.compare(a.name, b.name) || collator.compare(a.id, b.id)),
-    );
-
-    return result;
-  }, [records, filter, getSearchText, getName, query, sortDesc]);
-
-  const lastPage = Math.max(0, Math.ceil(rows.length / pageSize) - 1);
-  const currentPage = Math.min(lastPage, Math.max(0, page));
+  const { lastPage, currentPage } = catalogPageBounds(rows.length, pageSize, page);
 
   useEffect(() => {
     if (page !== currentPage) setPage(currentPage);
   }, [page, currentPage]);
+
+  useEffect(() => {
+    const keyChanged =
+      selectionKey !== undefined && previousSelectionKey.current !== selectionKey;
+    previousSelectionKey.current = selectionKey;
+    setSelectedIds((previous) => {
+      const next = reconcileSelection(previous, records, keyChanged);
+      return next === previous ? previous : next;
+    });
+  }, [records, selectionKey]);
 
   return {
     query,
