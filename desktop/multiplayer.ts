@@ -88,9 +88,15 @@ const gateway = Bun.spawn([join(server, 'gateway.exe'), '--settings', settingsPa
   env: { ...process.env, INK_PARENT_PIPE: '1' },
 });
 
+const verifyPassword = 'verify-' + crypto.randomUUID();
+const accounts = {
+  player: { authorized: 'player_check', ordinary: 'player_plain' },
+  studio: { authorized: 'studio_check', ordinary: 'studio_plain' },
+};
 async function client(studio: boolean) {
   const cwd = resolve(import.meta.dir, '../build', studio ? 'Studio x64' : 'Windows x64');
   const verifyDir = join(temp, studio ? 'verify-studio' : 'verify-player');
+  const names = studio ? accounts.studio : accounts.player;
   const child = Bun.spawn([join(cwd, 'InkforgeEngine.exe')], {
     cwd,
     stdout: 'pipe',
@@ -100,6 +106,10 @@ async function client(studio: boolean) {
       INKFORGE_VERIFY: '1',
       INKFORGE_VERIFY_DIR: verifyDir,
       INKFORGE_TEST_REALM: config.realm,
+      INKFORGE_VERIFY_ACCOUNT: names.authorized,
+      INKFORGE_VERIFY_PASSWORD: verifyPassword,
+      INKFORGE_VERIFY_PLAIN_ACCOUNT: names.ordinary,
+      INKFORGE_VERIFY_PLAIN_PASSWORD: verifyPassword,
     },
   });
   const output = await new Response(child.stdout).text();
@@ -119,6 +129,12 @@ async function client(studio: boolean) {
     !result.signal ||
     !result.pocket ||
     !result.npc?.rendered ||
+    result.hostedDiagnostics?.source !== 'hosted' ||
+    result.hostedDiagnostics?.entityId === undefined ||
+    result.hostedDiagnostics?.sequence < 1 ||
+    !result.ordinaryDiagnostics?.denied ||
+    !result.ordinaryDiagnostics?.uiHidden ||
+    result.ordinaryDiagnostics?.snapshots !== 0 ||
     result.resumed !== 'harbor' ||
     result.local !== 'amberwind'
   )
@@ -136,6 +152,35 @@ try {
     }).catch(() => undefined);
     if (response?.ok && (await response.json()).realm === config.realm) break;
     await Bun.sleep(100);
+  }
+  for (const names of Object.values(accounts)) {
+    for (const account of [names.authorized, names.ordinary]) {
+      const registered = await fetch('http://127.0.0.1:7310/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: account, password: verifyPassword }),
+      });
+      if (!registered.ok) throw Error(`Could not provision packaged verification account ${account}`);
+    }
+  }
+  for (const names of Object.values(accounts)) {
+    const grantFile = join(temp, `grant-${names.authorized}.json`);
+    await Bun.write(
+      grantFile,
+      JSON.stringify({
+        op: 'override',
+        account: names.authorized,
+        permissions: { 'developer.ai.inspect': true },
+      }),
+    );
+    const cli = Bun.spawn(
+      [join(server, 'gateway.exe'), '--settings', settingsPath, 'access', 'apply', grantFile],
+      { cwd: temp, stdout: 'pipe', stderr: 'inherit' },
+    );
+    const cliOutput = await new Response(cli.stdout).text();
+    if ((await cli.exited) !== 0) {
+      throw Error(`Could not grant hosted diagnostics permission to ${names.authorized}: ${cliOutput}`);
+    }
   }
   const results = await Promise.allSettled([client(false), client(true)]);
   for (const result of results) if (result.status === 'rejected') throw result.reason;

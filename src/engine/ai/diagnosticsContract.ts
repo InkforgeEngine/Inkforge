@@ -4,6 +4,10 @@ export const AI_DIAG_SCHEMA_VERSION = 1;
 export const AI_DIAG_CHANNEL = 'ink:ai_diag';
 export const AI_DIAG_PUBLISH_INTERVAL_MS = 200;
 export const MAX_AI_DIAG_SNAPSHOT_BYTES = 48 * 1024;
+/** Allowance for the JSON control envelope around a bounded snapshot. */
+export const AI_DIAG_MESSAGE_ENVELOPE_BYTES = 512;
+/** Hard upper bound for one serialized `ai_diag` control message (UTF-8 bytes). */
+export const MAX_AI_DIAG_MESSAGE_BYTES = MAX_AI_DIAG_SNAPSHOT_BYTES + AI_DIAG_MESSAGE_ENVELOPE_BYTES;
 export const MAX_AI_DIAG_HISTORY_ENTRIES = 32;
 
 export type AiDiagnosticSource =
@@ -104,8 +108,17 @@ export interface AiDiagnosticProvider {
 
 const textEncoder = new TextEncoder();
 
+export function utf8ByteLength(text: string): number {
+  return textEncoder.encode(text).byteLength;
+}
+
 export function aiDiagnosticByteLength(value: unknown): number {
-  return textEncoder.encode(JSON.stringify(value)).byteLength;
+  return utf8ByteLength(JSON.stringify(value));
+}
+
+/** Serialized UTF-8 byte length of a complete `ai_diag` control message. */
+export function aiDiagnosticMessageByteLength(value: unknown): number {
+  return aiDiagnosticByteLength(value);
 }
 
 /**
@@ -200,5 +213,12 @@ export function boundAiDiagnosticSnapshot(
     agent.navigation.path = [];
     agent.navigation.remainingPath = [];
   }
+  if (aiDiagnosticByteLength(copy) <= maxBytes) return copy;
+
+  // 5. Last-resort compact projection: preserve identity, counters and source
+  // only. Never return a snapshot above the configured byte bound.
+  copy.truncated = true;
+  copy.agent = { enabled: agent.enabled, counters: agent.counters };
+  delete copy.processScheduler;
   return copy;
 }

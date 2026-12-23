@@ -88,13 +88,17 @@ Evaluation order: `player` → assigned roles (in assignment order) → per-acco
 | --- | --- |
 | `player` | `account.login`, `account.read`, `server.connect`, `server.move`, `server.interact`, `server.channels`, `server.travel` |
 | `gm` | `gm.inspect`, `gm.kick`, `gm.message`, `gm.teleport`, `gm.summon` |
-| `admin` | `account.*`, `server.*`, `gm.*`, `admin.*`, `world.*` |
+| `admin` | `account.*`, `server.*`, `gm.*`, `admin.*`, `world.*`, `developer.*` |
 
 Fine-grained keys include:
+- `developer.ai.inspect` (hosted AI diagnostics; also requires `server.channels`; explicit `false` overrides `developer.debug` and `developer.*`) and `developer.debug`
 - `admin.accounts.*` (`read`, `create`, `edit`, `ban`, `password`, `sessions`, `delete`)
 - `gm.*` (`inspect`, `kick`, `ban`, `kill`, `teleport`, `summon`, `message`)
 - `admin.gateway.*` (`read`, `manage`, `broadcast`, `lifecycle`)
 - `admin.servers.*` (`read`, `manage`, `lifecycle`, `announce`)
 - `admin.pockets.*` (`read`, `manage`)
-- `admin.console.*` (`read`, `exec`)
-- `admin.audit.read`
+ - `admin.console.*` (`read`, `exec`)
+ - `admin.audit.read`
+
+Hosted AI diagnostics are opt-in and server-authoritative. Default subscription limits are 1 observer subscription, 16 per zone, 32 per server, 8 observers per monitored agent, a 48 KiB snapshot cap at 5 Hz per subscription, and a 49,664-byte serialized message cap including UTF-8 and envelope overhead. The theoretical full-subscription aggregate ceiling is about 7.58 MiB/s (63.6 Mbit/s); ordinary clients and disconnected/unpermitted sessions receive no snapshots. The `ink:ai_diag` channel is reserved and cannot be handled by authored Lua.
+*** End Patch

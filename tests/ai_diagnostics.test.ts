@@ -655,9 +655,11 @@ test('M6 perception clutter does not starve meaningful targets, gatherable veget
   // 1) Another AI-enabled entity
   const npcTarget = entity('Merchant', { x: 30, z: 20 });
   npcTarget.ai = { enabled: true, role: 'merchant' };
+  npcTarget.affordances = { social: 0.6 };
   // 2) An interactable entity
   const shrine = entity('Waystone', { x: 20, z: 30 });
   shrine.interactive = true;
+  shrine.affordances = { interaction: 0.8 };
   // 3) Vegetation exposing a gathering affordance (must remain perceivable & eligible!)
   const berryBush = entity('Wild Berry Bush', { x: 10, z: 20 });
   berryBush.affordances = { gathering: 0.9, food: 0.6 };
@@ -745,6 +747,67 @@ test('M6 ordinary unannotated entity remains perceivable and eligible when not c
     await tick(sim, 14);
     const agent = sim.ai.getAgent(observer.id)!;
     expect(agent.mind.entities.has(plainEntity.id.toLowerCase())).toBe(true);
+  } finally {
+    sim.dispose();
+    bridge.close();
+  }
+});
+
+test('M6 action-specific eligibility prevents salient irrelevant targets crowding out a valid target', async () => {
+  const zone = flatZone('ActionTargetRelevanceZone', 64, 64);
+  zone.ai = defs({
+    actions: {
+      Gather: {
+        target: { kind: 'entity', source: 'perceived', range: 30 },
+        eligibility: { fact: 'target.affordance.gathering', op: '>=', value: 0.5 },
+        scoring: { base: 20, considerations: [] },
+        steps: [{ kind: 'wait', seconds: 0.2 }],
+      },
+    },
+    behaviours: { gatherer: { actions: [{ action: 'Gather' }] } },
+  });
+  const observer = entity('Gatherer', { x: 10, z: 10 });
+  observer.ai = { enabled: true, behaviour: 'gatherer', sightRadius: 35 };
+  zone.entities.push(observer);
+  // Eight closer, globally salient/interactable entities with unrelated metadata.
+  for (let i = 0; i < 8; i++) {
+    const shrine = entity(`Shrine ${i}`, { x: 12 + i, z: 13 });
+    shrine.interactive = true;
+    shrine.interactions = [{ id: 'inspect', label: 'Inspect' }];
+    shrine.affordances = { reward: 1 };
+    zone.entities.push(shrine);
+  }
+  const berryBush = entity('Berry Bush', { x: 30, z: 10 });
+  berryBush.affordances = { gathering: 0.85 };
+  zone.entities.push(berryBush);
+  const { bridge, sim } = await createSim(zone);
+  try {
+    await tick(sim, 14);
+    const agent = sim.ai.getAgent(observer.id)!;
+    expect(agent.mind.entities.has(berryBush.id.toLowerCase())).toBe(true);
+    const budget = { targetsConsidered: 0, maxTargetsPerAction: 8, truncated: false };
+    const candidates = generateCandidates(
+      agent.resolved.actionBindings,
+      {
+        selfId: observer.id,
+        selfPos: sim.scene.position(observer.id),
+        selfAffordances: {},
+        zone,
+        scene: sim.scene,
+        mind: agent.mind,
+        traits: agent.traits,
+        emotion: agent.mind.emotion,
+        hpRatio: agent.hpRatio,
+        now: 1,
+        rng: Math.random,
+        definitions: effectiveAiDefinitions(zone.ai),
+        maxTargetsPerAction: 8,
+        targetAffordances: (ent) => resolveEntityAffordances(zone, ent).values,
+      },
+      budget,
+    );
+    expect(candidates.map((candidate) => candidate.target.entityId)).toContain(berryBush.id);
+    expect(candidates.every((candidate) => candidate.target.entityId === berryBush.id)).toBe(true);
   } finally {
     sim.dispose();
     bridge.close();

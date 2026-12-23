@@ -567,6 +567,13 @@ Net.Expose({
 - `Net.Player(sender)`, `Net.Teleport(sender, x, z)`, and `Net.Travel(sender, key)` control players server-side.
 - `Net.Channel(name)` supports JSON-compatible events and single-response requests (`On`, `Emit`, `Request`), restricted on incoming client messages to the zone's `channels` allowlist.
 - Payloads: `BOOL`, `INT`, `FLOAT`, `STRING` (≤1,024 bytes) for RPCs; ≤8 KiB and 12 nesting levels for channel JSON; 16 KiB binary frame limit.
+- The `ink:ai_diag` channel is reserved for authoritative hosted AI diagnostics. It cannot be configured in `channels` or registered/emitted by authored Lua.
+
+### Hosted AI diagnostics
+
+Authorised accounts with `developer.ai.inspect` (or `developer.debug`) and the normal `server.channels` permission can inspect live authoritative AI agents from Studio or the Player client through the shared diagnostics panel/provider. An explicit `developer.ai.inspect: false` or denied `server.channels` overrides broader grants. Ordinary gameplay clients receive no AI diagnostic controls or payloads; private AI definitions remain server-only.
+
+Default protective limits are 1 subscription per observer, 16 per zone, 32 per server process, 8 observers per inspected agent, one 48 KiB snapshot per selected agent every 200 ms (5 Hz), and request rate 10 burst + 5/sec. The serialized control message is hard-capped at 49,664 bytes including UTF-8 and JSON envelope; snapshots are truncated or compacted to fit. At full subscription occupancy, the theoretical aggregate ceiling is 32 × 5 × 49,664 B/s ≈ 7.58 MiB/s (≈ 63.6 Mbit/s), with a 48 KiB payload ceiling of 7.5 MiB/s; typical usage is far lower because capture is opt-in per selected agent and only agents actually observed are published. Backpressured control sockets skip frames without dropping the authoritative simulation state.
 
 ## Realm Administration Console & Remote Server Management
 

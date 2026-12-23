@@ -16,13 +16,16 @@ import { Op, Reader } from '../packages/shared/protocol';
 import { readNode } from '../packages/shared/entity';
 import {
   AI_DIAG_CHANNEL,
+  MAX_AI_DIAG_MESSAGE_BYTES,
   MAX_AI_DIAG_SNAPSHOT_BYTES,
   aiDiagnosticByteLength,
+  aiDiagnosticMessageByteLength,
   boundAiDiagnosticSnapshot,
   type AiDiagnosticServerMessage,
   type AiDiagnosticSnapshot,
 } from '../../src/engine/ai/diagnosticsContract';
 import { HostedAiDiagnosticProvider, type HostedDiagnosticsTransport } from '../../src/multiplayer/hostedDiagnosticsProvider';
+import { Network, WORLD_OWNER_ID } from '../packages/shared/network';
 
 const repoRoot = resolve(import.meta.dir, '../..');
 
@@ -54,6 +57,7 @@ function makeParticipant(
 ) {
   const packets: Uint8Array[] = [];
   const controls: AiDiagnosticServerMessage[] = [];
+  const rawControls: string[] = [];
   const grant: Grant = {
     lease,
     account,
@@ -66,10 +70,13 @@ function makeParticipant(
     id,
     (data) => packets.push(data.slice()),
     () => {},
-    (ctrl) => controls.push(JSON.parse(ctrl) as AiDiagnosticServerMessage),
+    (ctrl) => {
+      rawControls.push(ctrl);
+      controls.push(JSON.parse(ctrl) as AiDiagnosticServerMessage);
+    },
     canSend,
   );
-  return { participant, packets, controls };
+  return { participant, packets, controls, rawControls };
 }
 
 test('permission helper honors developer.ai.inspect, developer.debug, admin wildcard, and explicit deny', () => {
@@ -80,6 +87,10 @@ test('permission helper honors developer.ai.inspect, developer.debug, admin wild
   const devDebug = combine(initialRoles, [], { 'developer.debug': true });
   const adminDenied = combine(initialRoles, ['admin'], { 'developer.ai.inspect': false });
   const debugDenied = combine(initialRoles, [], { 'developer.debug': true, 'developer.ai.inspect': false });
+  const channelsDenied = combine(initialRoles, [], {
+    'server.channels': false,
+    'developer.ai.inspect': true,
+  });
 
   expect(canInspectHostedAi(player)).toBe(false);
   expect(canInspectHostedAi(gm)).toBe(false);
@@ -88,6 +99,21 @@ test('permission helper honors developer.ai.inspect, developer.debug, admin wild
   expect(canInspectHostedAi(devDebug)).toBe(true);
   expect(canInspectHostedAi(adminDenied)).toBe(false);
   expect(canInspectHostedAi(debugDenied)).toBe(false);
+  expect(canInspectHostedAi(channelsDenied)).toBe(false);
+});
+
+test('reserved ink:ai_diag channel cannot be configured or registered by authored scripts', () => {
+  expect(() => new Network('server', [], () => {}, { [AI_DIAG_CHANNEL]: ['list'] })).toThrow(/Reserved/i);
+  const net = new Network('server', [], () => {});
+  expect(() => net.host(WORLD_OWNER_ID, 'allow', 0, AI_DIAG_CHANNEL, 'list')).toThrow(/Reserved/i);
+  expect(() => net.allowChannel(AI_DIAG_CHANNEL, 'list')).toThrow(/Reserved/i);
+  const actor = entity('Actor', { x: 0, z: 0 });
+  const bound = new Network('server', [actor], () => {});
+  expect(() => bound.host(actor.id, 'emit', 0, AI_DIAG_CHANNEL, 'snapshot', {})).toThrow(/Reserved/i);
+  expect(() => bound.host(actor.id, 'emit', 0, 'workshop:channels', 'ping', {})).not.toThrow();
+  expect(() =>
+    new Network('client', [], () => {}).host(WORLD_OWNER_ID, 'request', 0, AI_DIAG_CHANNEL, 'list', {}),
+  ).toThrow(/Reserved/i);
 });
 
 test('hosted diagnostics lifecycle: capture, multi-observer, privacy, revocation, limits, transfer, unload, dispose', async () => {
@@ -206,6 +232,14 @@ test('hosted diagnostics lifecycle: capture, multi-observer, privacy, revocation
       (localDiag as { lastDecision?: { outcomes?: unknown[] } }).lastDecision?.outcomes?.length,
     );
     expect(aiDiagnosticByteLength(hostedSnap)).toBeLessThanOrEqual(MAX_AI_DIAG_SNAPSHOT_BYTES);
+    expect(
+      aiDiagnosticMessageByteLength({ op: 'ai_diag', kind: 'snapshot', snapshot: hostedSnap }),
+    ).toBeLessThanOrEqual(MAX_AI_DIAG_MESSAGE_BYTES);
+    expect(
+      obs1.rawControls.some(
+        (raw) => raw.includes('"kind":"snapshot"') && Buffer.byteLength(raw, 'utf8') > MAX_AI_DIAG_MESSAGE_BYTES,
+      ),
+    ).toBe(false);
 
     // 4. Publishing repeatedly without ticking produces zero additional AI evaluations.
     const evalsBefore = hostedSnap.agent.counters.decisions;
@@ -261,6 +295,31 @@ test('hosted diagnostics lifecycle: capture, multi-observer, privacy, revocation
       }
     }
     expect(sawRateLimited).toBe(true);
+
+    // 9b. Rejected subscribe releases the observer's previous subscription.
+    const managerLimited = new HostedAiDiagnosticsManager({
+      serverNode: 'node-test-2',
+      rateLimitBurst: 2,
+      rateLimitPerSec: 0.0001,
+      publishIntervalMs: 0,
+    });
+    const obsLimited = makeParticipant(world, 6, 'InspectorLimited', combine(initialRoles, ['admin'], {}));
+    world.attach(obsLimited.participant);
+    managerLimited.handleRequest(obsLimited.participant, 'subscribe', { entityId: npcA.id, subscriptionId: 's-1' }, worlds.values());
+    expect(world.sim.ai.getDiagnosticObserverCount(npcA.id)).toBe(1);
+    managerLimited.handleRequest(obsLimited.participant, 'subscribe', { entityId: npcB.id, subscriptionId: 's-2' }, worlds.values());
+    expect(world.sim.ai.getDiagnosticObserverCount(npcA.id)).toBe(0);
+    expect(world.sim.ai.getDiagnosticObserverCount(npcB.id)).toBe(1);
+    managerLimited.handleRequest(obsLimited.participant, 'subscribe', { entityId: npcA.id, subscriptionId: 's-3' }, worlds.values());
+    expect(obsLimited.controls.at(-1)).toMatchObject({
+      kind: 'status',
+      status: 'rate_limited',
+      subscriptionId: 's-3',
+    });
+    expect(world.sim.ai.getDiagnosticObserverCount(npcB.id)).toBe(0);
+    expect(world.sim.ai.getDiagnosticObserverCount(npcA.id)).toBe(0);
+    expect(managerLimited.subscriptionCount).toBe(0);
+    managerLimited.dispose(worlds.values());
 
     // 10. Zone transfer, entity removal, zone unload, and dispose all clean up state.
     const obs4 = makeParticipant(world, 5, 'InspectorFour', combine(initialRoles, ['admin'], {}));
@@ -354,6 +413,26 @@ test('HostedAiDiagnosticProvider rejects stale subscription and out-of-order seq
   expect(views.at(-1)?.seq).toBeUndefined();
   msgHandler!({ op: 'ai_diag', kind: 'snapshot', snapshot: makeSnap(sub2, 1) });
   expect(views.at(-1)?.seq).toBe(1);
+  // A stale denial from the superseded subscription must not clear the new one.
+  msgHandler!({
+    op: 'ai_diag',
+    kind: 'status',
+    status: 'denied',
+    subscriptionId: sub1,
+    zoneId: 'zone-a',
+  });
+  expect(views.at(-1)?.state).toBe('active');
+  expect(views.at(-1)?.seq).toBe(1);
+  // Rate limiting the active subscribe clears the unusable subscription.
+  msgHandler!({
+    op: 'ai_diag',
+    kind: 'status',
+    status: 'rate_limited',
+    subscriptionId: sub2,
+    zoneId: 'zone-a',
+  });
+  expect(views.at(-1)?.state).toBe('error');
+  expect(views.at(-1)?.seq).toBeUndefined();
 
   // Live permission revocation clears snapshot and marks denied.
   canInspect = false;
@@ -397,4 +476,38 @@ test('boundAiDiagnosticSnapshot enforces MAX_AI_DIAG_SNAPSHOT_BYTES cleanly', ()
   const bounded = boundAiDiagnosticSnapshot(raw, MAX_AI_DIAG_SNAPSHOT_BYTES);
   expect(bounded.truncated).toBe(true);
   expect(aiDiagnosticByteLength(bounded)).toBeLessThanOrEqual(MAX_AI_DIAG_SNAPSHOT_BYTES);
+});
+
+test('diagnostic bounds account for multibyte UTF-8 and control envelope', () => {
+  const multibyte = '😀'.repeat(16000);
+  const raw: AiDiagnosticSnapshot = {
+    schemaVersion: 1,
+    source: { kind: 'hosted', zoneId: 'z' },
+    capturedAt: 0,
+    sequence: 1,
+    zoneId: 'z',
+    agent: {
+      enabled: true,
+      history: [{ id: 1, at: 0, kind: 'decision', summary: multibyte }],
+      counters: {
+        decisions: 1,
+        deferredDecisions: 0,
+        deferredAdmissions: 0,
+        candidatesEvaluated: 0,
+        luaFactCalls: 0,
+        actionsStarted: 0,
+        actionsCompleted: 0,
+        actionsFailed: 0,
+        actionsInterrupted: 0,
+      },
+    },
+  };
+  // Character count is under the snapshot limit; UTF-8 byte count is not.
+  expect(JSON.stringify(raw).length).toBeLessThan(MAX_AI_DIAG_SNAPSHOT_BYTES);
+  expect(aiDiagnosticByteLength(raw)).toBeGreaterThan(MAX_AI_DIAG_SNAPSHOT_BYTES);
+  const bounded = boundAiDiagnosticSnapshot(raw, MAX_AI_DIAG_SNAPSHOT_BYTES);
+  expect(bounded.truncated).toBe(true);
+  expect(aiDiagnosticByteLength(bounded)).toBeLessThanOrEqual(MAX_AI_DIAG_SNAPSHOT_BYTES);
+  const message = { op: 'ai_diag', kind: 'snapshot', snapshot: bounded } as const;
+  expect(aiDiagnosticMessageByteLength(message)).toBeLessThanOrEqual(MAX_AI_DIAG_MESSAGE_BYTES);
 });

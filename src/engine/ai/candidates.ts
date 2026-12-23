@@ -4,6 +4,8 @@ import { effectiveAiDefinitions, type ActionDefinition, type AiTargetSpec, type 
 import type { AiDefinitions } from './definitions';
 import type { NpcMind, ActiveSituationEntry } from './mind';
 import type { AffordanceValues, EmotionState, EpisodicMemoryEntry, NpcTraits, Vec3 } from './types';
+import type { AiConditionSpec } from './types';
+import { evaluateFactComparison } from './factBag';
 
 export interface CandidateTarget {
   key: string;
@@ -74,14 +76,105 @@ function memoryMatchesTag(memory: EpisodicMemoryEntry, tag?: string): boolean {
   return memory.tags.some((entry) => entry.toLowerCase() === low);
 }
 
+/** Cheap, target-only facts available while ordering entity targets for one action. */
+function targetStaticFact(
+  rawKey: string,
+  item: { id: string; pos: Vec3; distance: number; name?: string },
+  ctx: CandidateGenerationContext,
+  affordances: () => AffordanceValues,
+): { known: true; value: unknown } | { known: false } {
+  const key = rawKey.toLowerCase();
+  if (key === 'target.hasaffordances') {
+    return { known: true, value: Object.keys(affordances()).length > 0 };
+  }
+  if (key.startsWith('target.affordance.')) {
+    const channel = key.slice('target.affordance.'.length);
+    const values = affordances();
+    return {
+      known: true,
+      value: Object.hasOwn(values, channel) ? values[channel] : undefined,
+    };
+  }
+  if (key === 'target.interactive') {
+    const entity = ctx.scene.nodes.get(item.id);
+    return {
+      known: true,
+      value: Boolean(
+        entity &&
+          (entity.interactive ||
+            entity.scripts.length ||
+            entity.interactions?.length ||
+            entity.npc),
+      ),
+    };
+  }
+  if (key === 'target.id') return { known: true, value: item.id };
+  if (key === 'target.name') return { known: true, value: item.name };
+  if (key === 'target.distance') return { known: true, value: item.distance };
+  if (key === 'target.key') return { known: true, value: null };
+  if (key === 'target.fromlua') return { known: true, value: undefined };
+  return { known: false };
+}
+
+function evaluateTargetStaticCondition(
+  condition: AiConditionSpec | undefined,
+  facts: (key: string) => { known: true; value: unknown } | { known: false },
+): boolean | undefined {
+  if (!condition) return true;
+  const list = condition.all ?? condition.any;
+  if (list && list.length > 0) {
+    let unknown = false;
+    if (condition.all) {
+      for (const child of list) {
+        const result = evaluateTargetStaticCondition(child, facts);
+        if (result === false) return false;
+        if (result === undefined) unknown = true;
+      }
+      return unknown ? undefined : true;
+    }
+    for (const child of list) {
+      const result = evaluateTargetStaticCondition(child, facts);
+      if (result === true) return true;
+      if (result === undefined) unknown = true;
+    }
+    return unknown ? undefined : false;
+  }
+  if (condition.not) {
+    const result = evaluateTargetStaticCondition(condition.not, facts);
+    return result === undefined ? undefined : !result;
+  }
+  if (condition.tag && condition.tag.trim() !== '') return undefined;
+  if (!condition.fact || condition.fact.trim() === '') return true;
+  const fact = facts(condition.fact);
+  if (!fact.known) return undefined;
+  return evaluateFactComparison(fact.value, condition);
+}
+
+function conditionMentionsTarget(condition: AiConditionSpec | undefined): boolean {
+  if (!condition) return false;
+  if (condition.all) return condition.all.some(conditionMentionsTarget);
+  if (condition.any) return condition.any.some(conditionMentionsTarget);
+  if (condition.not) return conditionMentionsTarget(condition.not);
+  return Boolean(condition.fact && condition.fact.toLowerCase().startsWith('target.'));
+}
+
 function resolveEntityTargets(
   actionId: string,
   spec: Extract<AiTargetSpec, { kind: 'entity' }>,
   ctx: CandidateGenerationContext,
   budget: CandidateBudget,
+  action?: ActionDefinition,
 ): CandidateTarget[] {
   const source = spec.source ?? 'perceived';
-  const items: { id: string; pos: Vec3; distance: number; name?: string; salient: boolean }[] = [];
+  const targetSpecific = conditionMentionsTarget(action?.eligibility);
+  const items: {
+    id: string;
+    pos: Vec3;
+    distance: number;
+    name?: string;
+    salient: boolean;
+    relevant: boolean;
+  }[] = [];
   for (const mem of ctx.mind.entities.values()) {
     if (mem.entityId === ctx.selfId) continue;
     const entity = ctx.scene.nodes.get(mem.entityId);
@@ -94,13 +187,30 @@ function resolveEntityTargets(
     if (!pos) continue;
     const d = distance(ctx.selfPos, pos);
     if (d > spec.range) continue;
+    const item = { id: mem.entityId, pos: { ...pos }, distance: d, name: entity?.name };
+    let affordances: AffordanceValues | undefined;
+    const getAffordances = () =>
+      (affordances ??= entity ? ctx.targetAffordances(entity) : {});
+    const eligibility = evaluateTargetStaticCondition(action?.eligibility, (key) => {
+      if (key.toLowerCase() === 'target.key') {
+        return { known: true, value: `${actionId}|entity:${item.id}` };
+      }
+      return targetStaticFact(key, item, ctx, getAffordances);
+    });
+    if (eligibility === false) continue;
     const salient =
       (mem.salience ?? 0) > 0 ||
       mem.prefabId === 'player' ||
       ctx.mind.acquaintances.has(mem.entityId.toLowerCase());
-    items.push({ id: mem.entityId, pos: { ...pos }, distance: d, name: entity?.name, salient });
+    items.push({
+      ...item,
+      salient,
+      relevant: targetSpecific,
+    });
   }
   items.sort((a, b) => {
+    const relevantDiff = (b.relevant ? 1 : 0) - (a.relevant ? 1 : 0);
+    if (relevantDiff !== 0) return relevantDiff;
     const salDiff = (b.salient ? 1 : 0) - (a.salient ? 1 : 0);
     if (salDiff !== 0) return salDiff;
     return a.distance - b.distance || a.id.localeCompare(b.id);
@@ -230,7 +340,7 @@ export function resolveTargetsForAction(
     case 'self':
       return resolveSelfTarget(actionId, ctx, budget);
     case 'entity':
-      return resolveEntityTargets(actionId, spec, ctx, budget);
+      return resolveEntityTargets(actionId, spec, ctx, budget, action);
     case 'pointAroundSelf':
       return resolvePointAroundSelf(actionId, spec, ctx, budget);
     case 'memory':

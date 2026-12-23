@@ -156,6 +156,8 @@ export function can(access: Pick<Access, 'effective'>, key: string) {
  */
 export function canInspectHostedAi(access: Pick<Access, 'effective'>): boolean {
   const perms = access.effective.permissions;
+  // Hosted diagnostics travel over the reserved game-server channel.
+  if (!can(access, 'server.channels')) return false;
   if (Object.hasOwn(perms, 'developer.ai.inspect') && perms['developer.ai.inspect'] === false) {
     return false;
   }

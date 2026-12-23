@@ -1,8 +1,11 @@
 import {
+  AI_DIAG_MESSAGE_ENVELOPE_BYTES,
   AI_DIAG_PUBLISH_INTERVAL_MS,
   AI_DIAG_SCHEMA_VERSION,
+  MAX_AI_DIAG_MESSAGE_BYTES,
   MAX_AI_DIAG_SNAPSHOT_BYTES,
   boundAiDiagnosticSnapshot,
+  utf8ByteLength,
   type AiDiagnosticAgentSummary,
   type AiDiagnosticServerMessage,
   type AiDiagnosticSnapshot,
@@ -47,7 +50,9 @@ function makeObserverId(participant: Participant): string {
 function sendDiag(participant: Participant, message: AiDiagnosticServerMessage): boolean {
   if (participant.canSendDiagnostics && !participant.canSendDiagnostics()) return false;
   try {
-    participant.sendControl(JSON.stringify(message));
+    const raw = JSON.stringify(message);
+    if (utf8ByteLength(raw) > MAX_AI_DIAG_MESSAGE_BYTES) return false;
+    participant.sendControl(raw);
     return true;
   } catch {
     return false;
@@ -78,7 +83,10 @@ export class HostedAiDiagnosticsManager {
     this.maxTotalSubscriptionsPerZone = options.maxTotalSubscriptionsPerZone ?? 16;
     this.maxTotalSubscriptionsPerServer = options.maxTotalSubscriptionsPerServer ?? 32;
     this.maxObserversPerAgent = options.maxObserversPerAgent ?? 8;
-    this.maxSnapshotBytes = options.maxSnapshotBytes ?? MAX_AI_DIAG_SNAPSHOT_BYTES;
+    this.maxSnapshotBytes = Math.min(
+      options.maxSnapshotBytes ?? MAX_AI_DIAG_SNAPSHOT_BYTES,
+      Math.max(0, MAX_AI_DIAG_MESSAGE_BYTES - AI_DIAG_MESSAGE_ENVELOPE_BYTES),
+    );
     this.rateLimitBurst = options.rateLimitBurst ?? 10;
     this.rateLimitPerSec = options.rateLimitPerSec ?? 5;
   }
@@ -260,6 +268,7 @@ export class HostedAiDiagnosticsManager {
     }
 
     if (!this.consumeRateLimit(observerId)) {
+      if (event === 'subscribe') this.removeSubscription(observerId);
       sendDiag(participant, {
         op: 'ai_diag',
         kind: 'status',
@@ -315,6 +324,7 @@ export class HostedAiDiagnosticsManager {
       const isReplacingSame = previous?.zoneId === zoneId && previous?.entityId === entityId;
       if (!isReplacingSame) {
         if (this.maxSubscriptionsPerObserver < 1) {
+          this.removeSubscription(observerId);
           sendDiag(participant, {
             op: 'ai_diag',
             kind: 'status',
@@ -327,6 +337,7 @@ export class HostedAiDiagnosticsManager {
         }
         const projectedServerTotal = previous ? this.byObserver.size : this.byObserver.size + 1;
         if (projectedServerTotal > this.maxTotalSubscriptionsPerServer) {
+          this.removeSubscription(observerId);
           sendDiag(participant, {
             op: 'ai_diag',
             kind: 'status',
@@ -340,6 +351,7 @@ export class HostedAiDiagnosticsManager {
         const currentZoneCount =
           this.getSubscriptionCount(zoneId) - (previous && previous.zoneId === zoneId ? 1 : 0);
         if (currentZoneCount + 1 > this.maxTotalSubscriptionsPerZone) {
+          this.removeSubscription(observerId);
           sendDiag(participant, {
             op: 'ai_diag',
             kind: 'status',
@@ -352,6 +364,7 @@ export class HostedAiDiagnosticsManager {
         }
         const currentAgentCount = this.getObserverCountForAgent(zoneId, entityId);
         if (currentAgentCount + 1 > this.maxObserversPerAgent) {
+          this.removeSubscription(observerId);
           sendDiag(participant, {
             op: 'ai_diag',
             kind: 'status',

@@ -1,8 +1,27 @@
 import type { Session } from '../src/engine/session';
 import type { DownloadCache } from '../src/resources/cache';
+import {
+  AI_DIAG_CHANNEL,
+  type AiDiagnosticProviderView,
+  type AiDiagnosticServerMessage,
+} from '../src/engine/ai/diagnosticsContract';
+import { channel as encodeChannel } from '../Server/packages/shared/network';
+
+export type VerifyAuth = {
+  account?: string;
+  password?: string;
+  plainAccount?: string;
+  plainPassword?: string;
+};
 
 // Run inside the packaged WebView only on a native smoke-test request.
-export async function exerciseRealm(s: Session, realm: string, studio: boolean, cache: DownloadCache) {
+export async function exerciseRealm(
+  s: Session,
+  realm: string,
+  studio: boolean,
+  cache: DownloadCache,
+  auth: VerifyAuth = {},
+) {
   const url = 'http://127.0.0.1:7310';
   const health = await (await fetch(url + '/health')).json();
   if (health.realm !== realm) throw Error('Expected a disposable sample realm');
@@ -36,9 +55,12 @@ export async function exerciseRealm(s: Session, realm: string, studio: boolean, 
     await wait(text, button);
     button()!.click();
   }
-  const name = studio ? 'studio_check' : 'player_check';
-  const password = crypto.randomUUID();
-  async function login(action: string, zone: string) {
+  const name = auth.account || (studio ? 'studio_check' : 'player_check');
+  const password = auth.password || crypto.randomUUID();
+  const initialAction = auth.account ? 'Sign in' : 'Create account';
+  const plainName = auth.plainAccount;
+  const plainPassword = auth.plainPassword;
+  async function login(action: string, zone: string, account = name, secret = password) {
     await click('Multiplayer');
     const gateway = () => document.querySelector<HTMLSelectElement>('.realm[open] select[name=gateway]');
     // The select renders a "No gateways configured" placeholder option before the
@@ -47,18 +69,120 @@ export async function exerciseRealm(s: Session, realm: string, studio: boolean, 
     const option = () => Array.from(gateway()?.options ?? []).find((entry) => entry.dataset.url === url);
     await wait('Local Vale', option);
     gateway()!.value = option()!.value;
-    document.querySelector<HTMLInputElement>('.realm input[name=name]')!.value = name;
-    document.querySelector<HTMLInputElement>('.realm input[name=password]')!.value = password;
+    document.querySelector<HTMLInputElement>('.realm input[name=name]')!.value = account;
+    document.querySelector<HTMLInputElement>('.realm input[name=password]')!.value = secret;
     await click(action);
-    await wait(action, () => s.remote?.can('server.connect') && !s.loading && s.active.id === zone);
+    await wait(
+      action,
+      () =>
+        s.remote?.can('server.connect') &&
+        s.remote?.isReady &&
+        !s.loading &&
+        s.active.id === zone,
+    );
   }
   async function disconnect() {
     await click('Online');
     await click('Disconnect');
     await wait('Local runtime', () => !s.remote && s.mode === 'runtime' && s.active.id === s.zone.id);
   }
+
+  // Hosted authoritative diagnostics: use the shared client provider (also used by
+  // the hosted Studio panel) against the real packaged transport. This deliberately
+  // does not depend on Studio-only imports or browser test helpers.
+  async function inspectHostedDiagnostics() {
+    if (!s.remote?.canInspectAi()) throw Error('Authorised account lacks hosted AI inspect capability');
+    const { HostedAiDiagnosticProvider } = await import('../src/multiplayer/hostedDiagnosticsProvider');
+    const provider = new HostedAiDiagnosticProvider(s.remote);
+    let view: AiDiagnosticProviderView | undefined;
+    const stop = provider.subscribe((next) => {
+      view = next;
+    });
+    try {
+      await wait('Hosted diagnostics agent list', () => (view?.agents.length ?? 0) > 0, 15000);
+      const target = view!.agents.find((agent) => agent.name === npcName) ?? view!.agents[0];
+      provider.selectAgent(target.entityId);
+      await wait(
+        'Hosted diagnostics authoritative snapshot',
+        () =>
+          view?.state === 'active' &&
+          view.snapshot?.source.kind === 'hosted' &&
+          view.snapshot.zoneId === s.remote?.zoneId &&
+          view.snapshot.agent.enabled &&
+          view.snapshot.agent.config?.enabled === true &&
+          (view.snapshot.agent.lastDecision !== undefined ||
+            view.snapshot.agent.counters.decisions > 0),
+        20000,
+      );
+      const snapshot = view!.snapshot!;
+      return {
+        source: snapshot.source.kind,
+        zoneId: snapshot.zoneId,
+        entityId: target.entityId,
+        name: target.name,
+        sequence: snapshot.sequence,
+        decisions: snapshot.agent.counters.decisions,
+        candidates: snapshot.agent.lastDecision?.outcomes?.length ?? 0,
+      };
+    } finally {
+      stop();
+      provider.dispose();
+    }
+  }
+
+  async function deniedHostedDiagnostics() {
+    const remote = s.remote;
+    if (!remote) throw Error('Ordinary account is not connected');
+    if (remote.canInspectAi()) throw Error('Ordinary account unexpectedly has hosted AI inspect capability');
+    if (document.querySelector('.ai-diag-toggle')) throw Error('Ordinary account sees hosted diagnostics control');
+    const received: AiDiagnosticServerMessage[] = [];
+    const stop = remote.onAiDiagnostic((message) => received.push(message));
+    try {
+      // Bypass the client guard solely to exercise authoritative server enforcement
+      // through the real packaged transport, as an ordinary account could craft packets.
+      const rawSend = (remote as unknown as { send(data: Uint8Array): void }).send.bind(remote);
+      rawSend(encodeChannel(AI_DIAG_CHANNEL, 'list', { requestId: 'ordinary-denied' }));
+      await wait(
+        'Hosted diagnostics list denial',
+        () => received.some((message) => message.kind === 'status' && message.status === 'denied'),
+        8000,
+      );
+      rawSend(
+        encodeChannel(AI_DIAG_CHANNEL, 'subscribe', {
+          entityId: 'not-an-agent',
+          subscriptionId: 'ordinary-denied-sub',
+        }),
+      );
+      await wait(
+        'Hosted diagnostics subscribe denial',
+        () =>
+          received.some(
+            (message) =>
+              message.kind === 'status' &&
+              message.status === 'denied' &&
+              message.subscriptionId === 'ordinary-denied-sub',
+          ),
+        8000,
+      );
+      if (received.some((message) => message.kind === 'snapshot')) {
+        throw Error('Ordinary account received hosted diagnostics snapshot');
+      }
+      const { HostedAiDiagnosticProvider } = await import('../src/multiplayer/hostedDiagnosticsProvider');
+      const provider = new HostedAiDiagnosticProvider(remote);
+      let state = '';
+      const stopProvider = provider.subscribe((view) => {
+        state = view.state;
+      });
+      provider.dispose();
+      stopProvider();
+      if (state !== 'denied') throw Error('Hosted provider did not reject ordinary account');
+      return { denied: true, uiHidden: true, snapshots: 0 };
+    } finally {
+      stop();
+    }
+  }
   await cache.clear();
-  await login('Create account', 'amberwind');
+  await login(initialAction, 'amberwind');
   await wait('Other avatar', () => s.remote?.others.size === 1);
 
   // Authoritative NPC movement: the disposable amberwind world includes a wandering
@@ -119,6 +243,7 @@ export async function exerciseRealm(s: Session, realm: string, studio: boolean, 
       projected.y >= 0 &&
       projected.y <= canvas.clientHeight,
   };
+  const hostedDiagnostics = await inspectHostedDiagnostics();
   document
     .querySelector('canvas')!
     .dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', bubbles: true }));
@@ -177,12 +302,21 @@ export async function exerciseRealm(s: Session, realm: string, studio: boolean, 
   s.remote!.character();
   await wait('Power after pocket', () => s.remote?.sheet?.powers.lore?.includes('earned'));
   await disconnect();
+  let ordinaryDiagnostics: { denied: boolean; uiHidden: boolean; snapshots: number } | undefined;
+  if (plainName && plainPassword) {
+    await login('Sign in', 'amberwind', plainName, plainPassword);
+    ordinaryDiagnostics = await deniedHostedDiagnostics();
+    await disconnect();
+  }
+  if (!ordinaryDiagnostics) throw Error('Ordinary account verification credentials were not supplied');
   return {
     name,
     pocket,
     peer: true,
     signal: true,
     npc,
+    hostedDiagnostics,
+    ordinaryDiagnostics,
     zones: ['amberwind', 'mill', 'harbor'],
     cached: count,
     resumed: 'harbor',

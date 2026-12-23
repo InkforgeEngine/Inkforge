@@ -147,7 +147,16 @@ if (development || INKFORGE_STUDIO) {
 registerMethod('ready', (payload) => {
   if (verify) {
     console.log('INKFORGE_READY ' + JSON.stringify(payload));
-    if (testRealm) return { testRealm };
+    if (testRealm)
+      return {
+        testRealm,
+        verifyAuth: {
+          account: process.env.INKFORGE_VERIFY_ACCOUNT,
+          password: process.env.INKFORGE_VERIFY_PASSWORD,
+          plainAccount: process.env.INKFORGE_VERIFY_PLAIN_ACCOUNT,
+          plainPassword: process.env.INKFORGE_VERIFY_PLAIN_PASSWORD,
+        },
+      };
     setTimeout(() => void exit('main'), 100);
   }
   return true;
@@ -164,7 +173,7 @@ if (verify)
       if (isConnectionOpen('main')) void exit('main');
       setTimeout(() => process.exit(1), 1000);
     },
-    testRealm ? 60000 : 25000,
+    testRealm ? 120000 : 25000,
   );
 events.on('close', () => process.exit());
 await create(url ?? '/', { name: 'main', injectGlobals: true, hidden: verify });

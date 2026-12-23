@@ -160,6 +160,9 @@ export class HostedAiDiagnosticProvider implements AiDiagnosticProvider {
       return;
     }
 
+    if (prevSubId) {
+      this.transport.sendAiDiagnostic('unsubscribe', { subscriptionId: prevSubId });
+    }
     const subscriptionId = `sub-${nextSubscriptionSerial++}`;
     this.selectedId = entityId;
     this.snapshot = undefined;
@@ -255,7 +258,6 @@ export class HostedAiDiagnosticProvider implements AiDiagnosticProvider {
     if (msg.kind === 'status') {
       // Ignore stale status messages for superseded subscriptions (except denial/zone_changed).
       if (
-        msg.status !== 'denied' &&
         msg.status !== 'zone_changed' &&
         msg.subscriptionId &&
         this.activeSubscriptionId &&
@@ -304,6 +306,11 @@ export class HostedAiDiagnosticProvider implements AiDiagnosticProvider {
           this.statusMessage = msg.reason || 'Subscription limit reached';
           break;
         case 'rate_limited':
+          if (msg.subscriptionId && msg.subscriptionId === this.activeSubscriptionId) {
+            this.activeSubscriptionId = undefined;
+            this.snapshot = undefined;
+            this.state = 'error';
+          }
           this.statusMessage = msg.reason || 'Rate limited';
           break;
         case 'unavailable':
