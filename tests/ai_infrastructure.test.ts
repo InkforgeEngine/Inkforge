@@ -381,6 +381,10 @@ test('remote AI field delta requires server script permissions and preserves the
 
 test('remote entity and prefab mutations enforce AI permissions without blocking passive affordance edits', async () => {
   const zone = makeTestZone();
+  zone.ai = {
+    channels: { warmth: { name: 'Warmth' } },
+    behaviours: { smith: { actions: [] } },
+  };
   const baseAi = { enabled: true, behaviour: 'smith', moveSpeed: 3 };
   zone.entities[0].ai = { ...baseAi };
   zone.entities[0].affordances = { warmth: 0.4 };

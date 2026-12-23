@@ -7,6 +7,7 @@ export type RecordEditorShellProps = {
   id: string;
   onBack: () => void;
   onRenameId: () => void;
+  readOnly?: boolean;
   pager?: { index: number; total: number; onPrev: () => void; onNext: () => void };
   onDuplicate: () => void;
   onDelete: () => void;
@@ -20,6 +21,7 @@ export function RecordEditorShell({
   id,
   onBack,
   onRenameId,
+  readOnly = false,
   pager,
   onDuplicate,
   onDelete,
@@ -35,15 +37,21 @@ export function RecordEditorShell({
         </button>
         <div className="rpg-detail-title">
           <h2>{title}</h2>
-          <button
-            type="button"
-            className="rpg-id-chip"
-            title="Rename ID (updates all references)"
-            onClick={onRenameId}
-          >
-            <code>{id}</code>
-            <Pencil size={12} />
-          </button>
+          {readOnly ? (
+            <span className="rpg-id-chip">
+              <code>{id}</code>
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="rpg-id-chip"
+              title="Rename ID (updates all references)"
+              onClick={onRenameId}
+            >
+              <code>{id}</code>
+              <Pencil size={12} />
+            </button>
+          )}
         </div>
         <div className="rpg-detail-actions">
           {pager && (
@@ -64,12 +72,16 @@ export function RecordEditorShell({
               </button>
             </div>
           )}
-          <button type="button" onClick={onDuplicate}>
-            <Copy size={14} /> Duplicate
-          </button>
-          <button type="button" className="danger" onClick={onDelete}>
-            <Trash2 size={14} /> Delete
-          </button>
+          {!readOnly && (
+            <>
+              <button type="button" onClick={onDuplicate}>
+                <Copy size={14} /> Duplicate
+              </button>
+              <button type="button" className="danger" onClick={onDelete}>
+                <Trash2 size={14} /> Delete
+              </button>
+            </>
+          )}
         </div>
       </div>
 

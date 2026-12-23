@@ -10,7 +10,9 @@ export type CatalogDialogProps = {
   confirmLabel: ReactNode;
   confirmClassName?: string;
   cancelLabel?: string;
+  hideCancel?: boolean;
   className?: string;
+  onClose?: () => void;
 };
 
 export function CatalogDialog({
@@ -23,10 +25,12 @@ export function CatalogDialog({
   confirmLabel,
   confirmClassName = 'confirm',
   cancelLabel = 'Cancel',
+  hideCancel = false,
   className = 'cache-dialog rpg-modal',
+  onClose,
 }: CatalogDialogProps) {
   return (
-    <dialog className={className} ref={dialogRef}>
+    <dialog className={className} ref={dialogRef} onClose={onClose}>
       <h2>{title}</h2>
       {children}
       {error && <p role="alert">{error}</p>}
@@ -34,9 +38,11 @@ export function CatalogDialog({
         <button type="button" className={confirmClassName} onClick={onConfirm}>
           {confirmLabel}
         </button>
-        <button type="button" onClick={onCancel}>
-          {cancelLabel}
-        </button>
+        {!hideCancel && (
+          <button type="button" onClick={onCancel}>
+            {cancelLabel}
+          </button>
+        )}
       </div>
     </dialog>
   );

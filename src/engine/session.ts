@@ -75,7 +75,15 @@ import {
 import type { EngineBridge } from '../scripting/runtime';
 import { getStdlibModules } from '../scripting/vfs';
 export type Shelf =
-  'Dimensions' | 'Scene' | 'Terrain' | 'Library' | 'Materials' | 'Zone' | 'Lua' | 'RPG';
+  | 'Dimensions'
+  | 'Scene'
+  | 'Terrain'
+  | 'Library'
+  | 'Materials'
+  | 'Zone'
+  | 'Lua'
+  | 'RPG'
+  | 'AI';
 type Store = { load(id: string): Promise<Zone>; save(zone: Zone): Promise<void> };
 export type DungeonTool = 'select' | 'move' | 'resize' | 'rotate' | 'drawTunnel' | 'cutTunnel';
 export type DungeonSelection = { entityId: string; kind: 'section' | 'tunnel'; id: string };
@@ -184,7 +192,12 @@ export class Session extends EventTarget {
         session: Session,
         id: string,
         library: GameLibrary,
-      ) => void | Promise<void>;
+      ) =>
+        | void
+        | Promise<
+            | void
+            | { affectedZones?: { id: string; state: string }[]; warning?: string }
+          >;
     } = {},
   ) {
     super();
@@ -609,17 +622,27 @@ export class Session extends EventTarget {
   remoteAuthor?: RemoteAuthorSession;
   private applyingRemote = false;
   private sharedPersistQueue: Promise<void> = Promise.resolve();
-  private queueSharedPersist(id: string, library: GameLibrary) {
+  private queueSharedPersist(
+    id: string,
+    library: GameLibrary,
+  ): Promise<{ affectedZones?: { id: string; state: string }[]; warning?: string } | undefined> {
     const persist = this.options.persistSharedLibrary;
-    if (!persist) return;
+    if (!persist) return Promise.resolve(undefined);
     const snapshot = structuredClone(library);
-    this.sharedPersistQueue = this.sharedPersistQueue.then(async () => {
+    const run = this.sharedPersistQueue.then(async () => {
       try {
-        await persist(this, id, snapshot);
+        return (await persist(this, id, snapshot)) ?? undefined;
       } catch (err) {
         this.error(err);
+        return undefined;
       }
     });
+    this.sharedPersistQueue = run.then(() => undefined);
+    return run;
+  }
+  /** Queue a shared-library write; returns persistence outcome when the callback provides one. */
+  persistSharedLibraryResource(id: string, library: GameLibrary) {
+    return this.queueSharedPersist(id, library);
   }
   /** Wait for queued shared-library writes, including source-edit undo/redo writes. */
   async flushSharedPersistence() {

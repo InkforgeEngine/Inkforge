@@ -28,6 +28,7 @@ import type { Point } from './terrain';
 import { PlayerDataStore, type PlayerDataScope } from './gameplay/playerData';
 import { GameKeyStore } from './gameplay/gameKeys';
 import { AiSimulationManager } from './ai/simulation';
+import { resolveEntityAffordances } from './ai/affordances';
 import { NavDirector } from './navigation/director';
 import type { NavEvent } from './navigation/director';
 import type { GeometryBounds } from './navigation/query';
@@ -1486,7 +1487,7 @@ export class Simulation {
         }
         return false;
       case 'affordances_get':
-        return JSON.stringify(e?.affordances ?? {});
+        return JSON.stringify(e ? resolveEntityAffordances(this.zone, e).values : {});
       case 'affordances_set':
         if (e) {
           const parsed = safeJsonParse<Entity['affordances']>(a);

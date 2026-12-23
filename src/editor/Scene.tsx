@@ -36,6 +36,7 @@ import { uniqueKey } from './Markers';
 import { endDrag, getDrag, readDrag, startDrag } from './dnd';
 import { assetPickerItems, groupFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
 import { attachScriptToEntity, baseName } from './vfs';
+import { AffordancesSection } from './Affordances';
 
 const isFolder = (e: Entity) =>
   !e.solid &&
@@ -859,10 +860,12 @@ export function Inspector({
   focus,
   onOpenScript,
   onOpenRpgNpc,
+  onOpenAi,
 }: Props & {
   focus: () => void;
   onOpenScript?: (scriptId: string) => void;
   onOpenRpgNpc?: (archetypeId: string) => void;
+  onOpenAi?: (kind: 'channel' | 'profile', id: string) => void;
 }) {
   const [zones, setZones] = useState<{ name: string; id: string }[]>([]);
   const [dropActive, setDropActive] = useState(false);
@@ -1044,7 +1047,6 @@ export function Inspector({
         Create prefab
       </button>
       <h3>Local transform</h3>
-      <OverrideReset s={s} e={e} path={['transform']} label="transform" />
       <div className="row">
         {(['translate', 'rotate'] as const).map((m) => (
           <button
@@ -1506,54 +1508,7 @@ export function Inspector({
         </div>
       </div>
 
-      {!e.affordances ? (
-        <div className="row">
-          <button
-            type="button"
-            onClick={() => tryEdit(() => s.edit({ affordances: { interaction: 0.5 } }))}
-          >
-            <Plus />
-            Affordances
-          </button>
-        </div>
-      ) : (
-        <div className="component-box">
-          <div className="row">
-            <span>Affordances</span>
-            <OverrideReset s={s} e={e} path={['affordances']} label="affordances" />
-            <button
-              type="button"
-              className="end"
-              title="Remove affordances"
-              onClick={() => tryEdit(() => s.edit({ affordances: undefined }))}
-            >
-              <X />
-            </button>
-          </div>
-          {(
-            [
-              'curiosity',
-              'novelty',
-              'reward',
-              'gathering',
-              'comfort',
-              'danger',
-              'interaction',
-              'social',
-            ] as const
-          ).map((key) => (
-            <Num
-              key={key}
-              label={key}
-              value={e.affordances?.[key] ?? 0}
-              min={0}
-              max={1}
-              step={0.05}
-              set={(v) => tryEdit(() => s.edit({ affordances: { ...e.affordances, [key]: v } }))}
-            />
-          ))}
-        </div>
-      )}
+      <AffordancesSection s={s} e={e} onOpenAi={onOpenAi} />
 
       {!e.ai?.enabled ? (
         <div className="row">
