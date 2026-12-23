@@ -62,7 +62,7 @@ wanderer.ai = {
   moveSpeed: 2.5,
   decisionCooldown: 0.5,
   useBuiltInLocomotion: true,
-  traitBiases: { curiosity: 95, patience: 0 },
+  traitBiases: { curiosity: 50, patience: -25 },
 };
 smokeWorld.entities.push(wanderer);
 await Bun.write(join(worlds, 'amberwind.inkforge'), encode(smokeWorld));

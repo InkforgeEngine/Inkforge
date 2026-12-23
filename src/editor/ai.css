@@ -345,3 +345,146 @@
 .ai-editor .rpg-pages {
   border-top: 1px solid #ffffff0a;
 }
+
+.ai-action-editor,
+.ai-editor-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-default-grid,
+.ai-step-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+
+.ai-assigned-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+}
+
+.ai-assigned-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.ai-assigned-main {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.ai-assigned-main code {
+  display: block;
+  margin-top: 2px;
+  opacity: 0.6;
+  font-size: 10px;
+}
+
+.ai-step-card,
+.ai-term-card,
+.ai-consideration-use {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+}
+
+.ai-condition-node {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 0;
+}
+
+.ai-condition-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.ai-condition-row input,
+.ai-condition-row select {
+  max-width: 220px;
+}
+
+.ai-condition-children {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-left: 16px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+}
+
+.ai-condition-child {
+  padding: 1px 0;
+}
+
+.ai-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.ai-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
+}
+
+.ai-preview-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.ai-curve-preview {
+  width: 100%;
+  height: 72px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+  border-radius: 5px;
+}
+
+.ai-warning-text {
+  color: var(--warning);
+}
+
+.ai-term-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-consideration-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 100%;
+}

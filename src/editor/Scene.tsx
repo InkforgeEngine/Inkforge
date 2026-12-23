@@ -37,6 +37,8 @@ import { endDrag, getDrag, readDrag, startDrag } from './dnd';
 import { assetPickerItems, groupFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
 import { attachScriptToEntity, baseName } from './vfs';
 import { AffordancesSection } from './Affordances';
+import { effectiveStudioAi } from './AiDefinitionEditors';
+import { ENGINE_AI_DEFINITIONS } from '../engine/ai/definitions';
 
 const isFolder = (e: Entity) =>
   !e.solid &&
@@ -865,7 +867,18 @@ export function Inspector({
   focus: () => void;
   onOpenScript?: (scriptId: string) => void;
   onOpenRpgNpc?: (archetypeId: string) => void;
-  onOpenAi?: (kind: 'channel' | 'profile', id: string) => void;
+  onOpenAi?: (
+    kind:
+      | 'channel'
+      | 'profile'
+      | 'behaviours'
+      | 'actions'
+      | 'considerations'
+      | 'personalities'
+      | 'situations'
+      | 'factProviders',
+    id: string,
+  ) => void;
 }) {
   const [zones, setZones] = useState<{ name: string; id: string }[]>([]);
   const [dropActive, setDropActive] = useState(false);
@@ -877,6 +890,11 @@ export function Inspector({
       return undefined;
     }
   }, [s.zone, s.zone.rpg, s.zone.metadata.project, s.zone.libraryRefs, zoneLibs]);
+  const studioAi = useMemo(
+    () => effectiveStudioAi(s),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [s.zone.ai, s.zone.libraryRefs, s.version],
+  );
   useEffect(() => {
     storage
       .list()
@@ -893,6 +911,24 @@ export function Inspector({
     );
   const npcArchetype = e.npc ? rpgCatalog?.npcs[e.npc] : undefined;
   const archetypeHasAi = !!npcArchetype?.ai?.enabled;
+  const behaviourItems: PickerItem[] = Object.entries({
+    ...(ENGINE_AI_DEFINITIONS.behaviours ?? {}),
+    ...(studioAi.behaviours ?? {}),
+  }).map(([id, def]) => ({
+    id,
+    name: def.name?.trim() || id,
+    subtitle: def.description || 'Behaviour package',
+    group: Object.hasOwn(ENGINE_AI_DEFINITIONS.behaviours ?? {}, id) ? 'Engine behaviours' : 'Behaviours',
+  }));
+  const personalityItems: PickerItem[] = Object.entries({
+    ...(ENGINE_AI_DEFINITIONS.personalities ?? {}),
+    ...(studioAi.personalities ?? {}),
+  }).map(([id, def]) => ({
+    id,
+    name: def.name?.trim() || id,
+    subtitle: def.description || 'Personality profile',
+    group: Object.hasOwn(ENGINE_AI_DEFINITIONS.personalities ?? {}, id) ? 'Engine personalities' : 'Personalities',
+  }));
   const tryEdit = (fn: () => void) => {
     try {
       fn();
@@ -1550,6 +1586,48 @@ export function Inspector({
               <X />
             </button>
           </div>
+          <ResourcePicker
+            label="Behaviour package"
+            value={e.ai.behaviour ?? undefined}
+            items={behaviourItems}
+            placeholder={e.ai.behaviour === null ? 'Explicitly cleared' : 'Inherited / engine default'}
+            onChange={(behaviour) =>
+              tryEdit(() => s.edit({ ai: { ...e.ai!, behaviour: behaviour ?? null } }))
+            }
+          />
+          <div className="ai-condition-row">
+            {typeof e.ai.behaviour === 'string' && (
+              <button
+                type="button"
+                className="ai-link ai-small-btn"
+                onClick={() => onOpenAi?.('behaviours', e.ai!.behaviour!)}
+              >
+                Open behaviour
+              </button>
+            )}
+            <OverrideReset s={s} e={e} path={['ai', 'behaviour']} label="behaviour" />
+          </div>
+          <ResourcePicker
+            label="Personality profile"
+            value={e.ai.personality ?? undefined}
+            items={personalityItems}
+            placeholder={e.ai.personality === null ? 'Explicitly cleared' : 'Inherited / engine default'}
+            onChange={(personality) =>
+              tryEdit(() => s.edit({ ai: { ...e.ai!, personality: personality ?? null } }))
+            }
+          />
+          <div className="ai-condition-row">
+            {typeof e.ai.personality === 'string' && (
+              <button
+                type="button"
+                className="ai-link ai-small-btn"
+                onClick={() => onOpenAi?.('personalities', e.ai!.personality!)}
+              >
+                Open personality
+              </button>
+            )}
+            <OverrideReset s={s} e={e} path={['ai', 'personality']} label="personality" />
+          </div>
           <Field
             label="Role"
             value={e.ai.role ?? 'scout'}
@@ -1586,12 +1664,39 @@ export function Inspector({
             step={0.1}
             set={(moveSpeed) => tryEdit(() => s.edit({ ai: { ...e.ai!, moveSpeed } }))}
           />
+          <Field
+            label="Movement profile"
+            value={e.ai.movementProfile ?? ''}
+            set={(movementProfile) =>
+              tryEdit(() =>
+                s.edit({ ai: { ...e.ai!, movementProfile: movementProfile || undefined } }),
+              )
+            }
+          />
           <Num
             label="Decision cooldown"
             value={e.ai.decisionCooldown ?? 1.6}
             min={0.2}
             step={0.1}
             set={(decisionCooldown) => tryEdit(() => s.edit({ ai: { ...e.ai!, decisionCooldown } }))}
+          />
+          <Num
+            label="Softmax temperature"
+            value={e.ai.softmaxTemperature ?? 1}
+            min={0.01}
+            max={1000}
+            step={0.05}
+            set={(softmaxTemperature) =>
+              tryEdit(() => s.edit({ ai: { ...e.ai!, softmaxTemperature } }))
+            }
+          />
+          <Num
+            label="Trait variation"
+            value={e.ai.variation ?? 1}
+            min={0}
+            max={2}
+            step={0.05}
+            set={(variation) => tryEdit(() => s.edit({ ai: { ...e.ai!, variation } }))}
           />
           <label>
             Conspicuous
