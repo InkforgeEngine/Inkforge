@@ -1292,7 +1292,34 @@ function validateConsiderationReferences(
     if (term.input.source === 'affordance' && !hasDefinition(definitions, 'channels', term.input.channel)) {
       throw Error(`${path}.terms[${index}].input.channel: unknown affordance channel "${term.input.channel}"`);
     }
+    if (term.input.source === 'fact' && term.input.key.toLowerCase().startsWith('lua.')) {
+      const provider = term.input.key.slice(4);
+      if (!hasDefinition(definitions, 'factProviders', provider)) {
+        throw Error(`${path}.terms[${index}].input.key: unknown fact provider "${provider}"`);
+      }
+    }
   });
+}
+
+function validateConditionFactReferences(
+  condition: AiConditionSpec | undefined,
+  definitions: AiDefinitions,
+  path: string,
+): void {
+  if (!condition) return;
+  if (typeof condition.fact === 'string' && condition.fact.toLowerCase().startsWith('lua.')) {
+    const provider = condition.fact.slice(4);
+    if (!hasDefinition(definitions, 'factProviders', provider)) {
+      throw Error(`${path}.fact: unknown fact provider "${provider}"`);
+    }
+  }
+  condition.all?.forEach((child, index) =>
+    validateConditionFactReferences(child, definitions, `${path}.all[${index}]`),
+  );
+  condition.any?.forEach((child, index) =>
+    validateConditionFactReferences(child, definitions, `${path}.any[${index}]`),
+  );
+  validateConditionFactReferences(condition.not, definitions, `${path}.not`);
 }
 
 /**
@@ -1339,6 +1366,12 @@ export function validateAiReferences(
     }
   }
   for (const [id, action] of Object.entries(defs.actions ?? {})) {
+    validateConditionFactReferences(action.eligibility, defs, `ai.actions.${id}.eligibility`);
+    validateConditionFactReferences(
+      action.interruption?.cancelWhen,
+      defs,
+      `ai.actions.${id}.interruption.cancelWhen`,
+    );
     action.scoring.considerations.forEach((use, index) => {
       const path = `ai.actions.${id}.scoring.considerations[${index}]`;
       if ('ref' in use) {
@@ -1354,6 +1387,16 @@ export function validateAiReferences(
         throw Error(`ai.actions.${id}.steps[${index}].module: "${step.module}" is not a callback module`);
       }
     });
+  }
+  for (const [id, situation] of Object.entries(defs.situations ?? {})) {
+    validateConditionFactReferences(situation.when, defs, `ai.situations.${id}.when`);
+    validateConditionFactReferences(situation.exit, defs, `ai.situations.${id}.exit`);
+  }
+  for (const [id, pool] of Object.entries(defs.dialoguePools ?? {})) {
+    validateConditionFactReferences(pool.condition, defs, `ai.dialoguePools.${id}.condition`);
+    pool.lines.forEach((line, index) =>
+      validateConditionFactReferences(line.condition, defs, `ai.dialoguePools.${id}.lines[${index}].condition`),
+    );
   }
   for (const [id, config] of Object.entries(scope.agentConfigs ?? {})) {
     validateAgentConfigReferences(config, defs, id);

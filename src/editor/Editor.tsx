@@ -254,9 +254,28 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
     s.notify();
   };
 
-  const openAiRecord = (kind: 'channel' | 'profile', id: string) => {
+  const openAiRecord = (
+    kind:
+      | 'channel'
+      | 'profile'
+      | 'behaviours'
+      | 'actions'
+      | 'considerations'
+      | 'personalities'
+      | 'situations'
+      | 'factProviders',
+    id: string,
+  ) => {
     aiReturnSelection.current = s.selected;
-    setAiTarget({ section: kind === 'profile' ? 'profiles' : 'channels', id });
+    setAiTarget({
+      section:
+        kind === 'profile'
+          ? 'profiles'
+          : kind === 'channel'
+            ? 'channels'
+            : kind,
+      id,
+    });
     s.finish();
     s.placement = undefined;
     s.shelf = 'AI';
@@ -291,7 +310,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
           : pane === 'Lua'
             ? 'Ctrl+S apply & save   ·   Drag scripts onto entities or folders'
             : pane === 'AI'
-              ? 'Reusable affordance channels and profiles   ·   Ctrl+S save'
+              ? 'AI definitions: behaviours, actions, considerations, affordances, personalities, situations and fact providers   ·   Ctrl+S save'
               : 'Click select   ·   Double-click or F focus   ·   Drag assets into viewport';
 
   return (
@@ -478,6 +497,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
             key={z.id}
             s={s}
             onOpenScript={openScriptInIDE}
+            onOpenAi={(kind, id) => openAiRecord(kind, id)}
             initialTarget={rpgTarget}
             onConsumeTarget={() => setRpgTarget(undefined)}
           />
@@ -500,6 +520,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
             onConsumeTarget={() => setAiTarget(undefined)}
             onBackToScene={returnToSceneFromAi}
             onOpenSceneEntity={openSceneEntityFromAi}
+            onOpenScript={openScriptInIDE}
           />
         </section>
       ) : (

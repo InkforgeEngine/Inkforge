@@ -96,7 +96,7 @@ function validateLibraryCandidate(s: Session, updated: GameLibrary) {
   validateZoneAi(effectiveZone(candidate));
 }
 
-async function currentLibrary(s: Session, scope: string, provided?: GameLibrary): Promise<GameLibrary> {
+export async function currentLibrary(s: Session, scope: string, provided?: GameLibrary): Promise<GameLibrary> {
   if (provided?.id === scope) return structuredClone(provided);
   const existing = (librariesFor(s.zone) ?? []).find((lib) => lib.id === scope);
   if (existing) return structuredClone(existing);
@@ -116,6 +116,17 @@ function rememberUpdatedLibrary(s: Session, updated: GameLibrary) {
   if (index >= 0) libs[index] = updated;
   else if (updated.id) libs.push(updated);
   rememberLibraries(s.zone, libs);
+}
+
+export async function persistLibraryContent(
+  s: Session,
+  updated: GameLibrary,
+): Promise<SaveLibraryOutcome | undefined> {
+  if (!updated.id) throw Error('Shared library id is required.');
+  validateLibraryCandidate(s, updated);
+  const outcome = await s.persistSharedLibraryResource(updated.id, updated);
+  rememberUpdatedLibrary(s, updated);
+  return outcome;
 }
 
 /**
@@ -223,16 +234,20 @@ export async function updateProfileInScope(
   });
 }
 
-type LocalContentPatch = {
+export type LocalContentPatch = {
   ai?: AiDefinitions | undefined;
   entities?: Entity[];
   prefabs?: Record<string, Prefab>;
+  rpg?: string;
 };
 
-function applyLocalContentPatch(s: Session, patch: LocalContentPatch): void {
+export function applyLocalContentPatch(s: Session, patch: LocalContentPatch): void {
   validateLocalCandidate(s, patch);
   if (patch.ai !== undefined && json(patch.ai ?? {}) !== json(s.zone.ai ?? {})) {
     s.change('ai', normalizeAi(patch.ai), 'editor.scripts');
+  }
+  if (patch.rpg !== undefined && patch.rpg !== s.zone.rpg) {
+    s.change('rpg', patch.rpg, 'editor.scripts');
   }
   if (patch.prefabs && patch.prefabs !== s.zone.prefabs) {
     s.change('prefabs', patch.prefabs, 'editor.entities');
@@ -243,6 +258,9 @@ function applyLocalContentPatch(s: Session, patch: LocalContentPatch): void {
     const old = previous.get(entity.id);
     if (!old || json(old) === json(entity)) continue;
     const changes: Partial<Entity> = {};
+    if (json(old.ai) !== json(entity.ai)) {
+      changes.ai = entity.ai;
+    }
     if (json(old.affordances) !== json(entity.affordances)) {
       changes.affordances = entity.affordances;
     }

@@ -43,6 +43,8 @@ import {
 import { formatSlot, LoadoutTable } from './RpgTable';
 import { AssignedList, RecordPreviewPane } from './RpgPreviews';
 import { DescriptionField, Entry } from './fields';
+import { effectiveStudioAi } from './AiDefinitionEditors';
+import { ENGINE_AI_DEFINITIONS } from '../engine/ai/definitions';
 import { CatalogTable } from './catalog/CatalogTable';
 import { useCatalogView } from './catalog/useCatalogView';
 import {
@@ -190,11 +192,13 @@ function DerivedPreview({
 export function RpgEditor({
   s,
   onOpenScript,
+  onOpenAi,
   initialTarget,
   onConsumeTarget,
 }: {
   s: Session;
   onOpenScript?: (key: string) => void;
+  onOpenAi?: (kind: 'behaviours' | 'personalities', id: string) => void;
   initialTarget?: { page: string; id: string };
   onConsumeTarget?: () => void;
 }) {
@@ -290,6 +294,37 @@ export function RpgEditor({
 
   const iconOptions = useMemo(() => listIconOptions(zone.library.images), [zone.library.images]);
   const modelOptions = useMemo(() => assetPickerItems(zone.assets), [zone.assets]);
+  const studioAi = useMemo(
+    () => effectiveStudioAi(s),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [s.zone.ai, s.zone.libraryRefs, s.version],
+  );
+  const behaviourOptions = useMemo<PickerItem[]>(
+    () =>
+      Object.entries({
+        ...(ENGINE_AI_DEFINITIONS.behaviours ?? {}),
+        ...(studioAi.behaviours ?? {}),
+      }).map(([id, def]) => ({
+        id,
+        name: def.name?.trim() || id,
+        subtitle: def.description || id,
+        group: 'Behaviour packages',
+      })),
+    [studioAi.behaviours],
+  );
+  const personalityOptions = useMemo<PickerItem[]>(
+    () =>
+      Object.entries({
+        ...(ENGINE_AI_DEFINITIONS.personalities ?? {}),
+        ...(studioAi.personalities ?? {}),
+      }).map(([id, def]) => ({
+        id,
+        name: def.name?.trim() || id,
+        subtitle: def.description || id,
+        group: 'Personality profiles',
+      })),
+    [studioAi.personalities],
+  );
   const powerOptions = useMemo<PickerItem[]>(
     () =>
       Object.entries(catalog.powers)
@@ -1486,6 +1521,52 @@ export function RpgEditor({
 
                         {d.ai?.enabled ? (
                           <>
+                            <ResourcePicker
+                              label="Default behaviour package"
+                              value={d.ai.behaviour ?? undefined}
+                              items={behaviourOptions}
+                              placeholder={
+                                d.ai.behaviour === null ? 'Explicitly cleared' : 'Inherited / engine default'
+                              }
+                              clearable
+                              onChange={(behaviour) =>
+                                updateRecord({
+                                  ai: { ...d.ai!, behaviour: behaviour ?? null },
+                                })
+                              }
+                            />
+                            {typeof d.ai.behaviour === 'string' && (
+                              <button
+                                type="button"
+                                className="ai-link ai-small-btn"
+                                onClick={() => onOpenAi?.('behaviours', d.ai!.behaviour!)}
+                              >
+                                Open behaviour package
+                              </button>
+                            )}
+                            <ResourcePicker
+                              label="Default personality profile"
+                              value={d.ai.personality ?? undefined}
+                              items={personalityOptions}
+                              placeholder={
+                                d.ai.personality === null ? 'Explicitly cleared' : 'Inherited / engine default'
+                              }
+                              clearable
+                              onChange={(personality) =>
+                                updateRecord({
+                                  ai: { ...d.ai!, personality: personality ?? null },
+                                })
+                              }
+                            />
+                            {typeof d.ai.personality === 'string' && (
+                              <button
+                                type="button"
+                                className="ai-link ai-small-btn"
+                                onClick={() => onOpenAi?.('personalities', d.ai!.personality!)}
+                              >
+                                Open personality profile
+                              </button>
+                            )}
                             <div className="rpg-prop-grid">
                               <label>
                                 Role

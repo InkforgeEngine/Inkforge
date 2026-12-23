@@ -51,13 +51,18 @@ import { useCatalogView } from './catalog/useCatalogView';
 import { DescriptionField, Entry } from './fields';
 import { ResourcePicker, type PickerItem } from './ResourcePicker';
 import { AffordanceValueControl } from './Affordances';
+import type { AiDefinitionKind } from './aiDefinitionsAuthoring';
+import { AiAdditionalWorkspace, type AiAdditionalArea } from './AiAdditionalWorkspace';
 import './catalog.css';
 import './ai.css';
 
 const PAGE_SIZE = 15;
 
 export type AiWorkspaceSection = 'channels' | 'profiles';
-export type AiWorkspaceTarget = { section: AiWorkspaceSection; id: string };
+export type AiWorkspaceTarget = {
+  section: AiWorkspaceSection | AiAdditionalArea | 'considerations';
+  id: string;
+};
 
 type CatalogRow = {
   id: string;
@@ -150,12 +155,14 @@ export function AiEditor({
   onConsumeTarget,
   onBackToScene,
   onOpenSceneEntity,
+  onOpenScript,
 }: {
   s: Session;
   initialTarget?: AiWorkspaceTarget;
   onConsumeTarget?: () => void;
   onBackToScene?: () => void;
   onOpenSceneEntity?: (id: string) => void;
+  onOpenScript?: (id: string) => void;
 }) {
   const zone = s.zone;
   const attachedRefs = zone.libraryRefs ?? [];
@@ -168,6 +175,10 @@ export function AiEditor({
   const [error, setError] = useState('');
   const [section, setSection] = useState<AiWorkspaceSection>('channels');
   const [editingId, setEditingId] = useState('');
+  const [area, setArea] = useState<'affordances' | AiAdditionalArea>('affordances');
+  const [definitionFocus, setDefinitionFocus] = useState<
+    { kind: AiDefinitionKind; id: string } | undefined
+  >();
   const operationQueue = useRef<Promise<void>>(Promise.resolve());
 
   const activeScope: AiScope =
@@ -176,6 +187,8 @@ export function AiEditor({
   useEffect(() => {
     setScope('local');
     setEditingId('');
+    setArea('affordances');
+    setDefinitionFocus(undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [zone.id]);
 
@@ -288,6 +301,36 @@ export function AiEditor({
   useEffect(() => {
     if (!initialTarget) return;
     const { section: targetSection, id } = initialTarget;
+    if (targetSection !== 'channels' && targetSection !== 'profiles') {
+      const area = targetSection === 'considerations' ? 'actions' : targetSection;
+      const kind = targetSection === 'considerations' ? 'considerations' : targetSection;
+      const localCollection = (zone.ai as Record<string, Record<string, unknown> | undefined> | undefined)?.[
+        kind
+      ];
+      let targetScope: string | undefined;
+      if (localCollection && Object.hasOwn(localCollection, id)) targetScope = 'local';
+      else {
+        for (const lib of librariesFor(zone) ?? []) {
+          if (
+            lib.id &&
+            Object.hasOwn(
+              ((lib.ai as Record<string, Record<string, unknown> | undefined> | undefined)?.[kind]) ?? {},
+              id,
+            )
+          ) {
+            targetScope = lib.id;
+            break;
+          }
+        }
+      }
+      if (targetScope) setScope(targetScope);
+      setArea(area);
+      setDefinitionFocus({ kind, id });
+      setEditingId('');
+      setError('');
+      onConsumeTarget?.();
+      return;
+    }
     let targetScope: string | undefined;
     if (targetSection === 'profiles') {
       if (Object.hasOwn(zone.ai?.profiles ?? {}, id)) targetScope = 'local';
@@ -344,6 +387,23 @@ export function AiEditor({
     if (result.library) rememberLibrary(result.library);
     if (result.outcome?.affectedZones) setSharedImpact(result.outcome.affectedZones);
     if (result.outcome?.warning !== undefined) setSharedWarning(result.outcome.warning);
+  };
+
+  const openDefinition = (kind: AiDefinitionKind, id: string) => {
+    const nextArea: AiAdditionalArea =
+      kind === 'behaviours'
+        ? 'behaviours'
+        : kind === 'actions' || kind === 'considerations'
+          ? 'actions'
+          : kind === 'personalities'
+            ? 'personalities'
+            : kind === 'situations'
+              ? 'situations'
+              : 'factProviders';
+    setArea(nextArea);
+    setDefinitionFocus({ kind, id });
+    setEditingId('');
+    setError('');
   };
 
   const runOperation = (fn: () => Promise<void>) => {
@@ -727,9 +787,23 @@ export function AiEditor({
             <Bot size={17} /> AI
           </>
         }
-        tabs={[{ id: 'affordances', label: 'Affordances' }]}
-        active="affordances"
-        onSelect={() => {}}
+        tabs={[
+          { id: 'affordances', label: 'Affordances' },
+          { id: 'behaviours', label: 'Behaviours' },
+          { id: 'actions', label: 'Actions' },
+          { id: 'personalities', label: 'Personalities' },
+          { id: 'situations', label: 'Situations' },
+          { id: 'factProviders', label: 'Fact providers' },
+        ]}
+        active={area}
+        onSelect={(id) => {
+          setArea(id as 'affordances' | AiAdditionalArea);
+          setEditingId('');
+          setError('');
+          setDefinitionFocus(undefined);
+          channelView.setSelectedIds(new Set());
+          profileView.setSelectedIds(new Set());
+        }}
         trailing={
           onBackToScene ? (
             <button type="button" className="ai-return-scene" onClick={onBackToScene}>
@@ -759,6 +833,8 @@ export function AiEditor({
           onCreateLibrary={(id) => void createSharedLibrary(id)}
         />
 
+        {area === 'affordances' ? (
+        <>
         <CatalogTabBar
           ariaLabel="Affordance authoring views"
           brand={
@@ -1102,6 +1178,23 @@ export function AiEditor({
             </div>
           )}
         </div>
+        </>
+        ) : (
+          <AiAdditionalWorkspace
+            s={s}
+            area={area}
+            scope={activeScope}
+            sharedLib={sharedLib}
+            canEdit={canEdit}
+            onError={setError}
+            onApplyResult={applyResult}
+            focus={definitionFocus}
+            onConsumeFocus={() => setDefinitionFocus(undefined)}
+            onOpenDefinition={openDefinition}
+            onOpenScript={onOpenScript}
+            onOpenSceneEntity={onOpenSceneEntity}
+          />
+        )}
       </div>
 
       <CatalogDialog

@@ -1,5 +1,6 @@
 import { isCallbackModule } from '../callbackModule';
 import { applyLibraries, type GameLibrary } from '../gameplay/library';
+import { groups, parseCatalog, sourceFor } from '../gameplay/catalog';
 import type { Zone } from '../world';
 import {
   parseAiDefinitions,
@@ -60,6 +61,18 @@ export function validateLibraryChange(
 
 export function validateZoneAi(zone: Zone, options: AiContentValidationOptions = {}): void {
   const definitions = zone.ai === undefined ? undefined : parseAiDefinitions(zone.ai, 'zone.ai');
+  const agentConfigs: Record<string, AiAgentConfig> = { ...(options.agentConfigs ?? {}) };
+  try {
+    const catalog = parseCatalog(sourceFor(zone));
+    for (const group of groups) {
+      for (const [id, definition] of Object.entries(catalog[group])) {
+        if (definition.ai) agentConfigs[`rpg.${group}.${id}`] = definition.ai;
+      }
+    }
+  } catch {
+    // RPG catalogs have their own validation path; consume archetype configs
+    // for AI reference checks when the catalog is structurally readable.
+  }
   zone.entities.forEach((entity, index) =>
     validateAiEntityFields(entity, `zone.entities[${entity.id ?? index}]`),
   );
@@ -88,7 +101,7 @@ export function validateZoneAi(zone: Zone, options: AiContentValidationOptions =
         },
       ]),
     ),
-    agentConfigs: options.agentConfigs,
+    agentConfigs,
     callbackModule: options.callbackModule ?? ((scriptId) => isCallbackModule(zone, scriptId)),
   });
 }
