@@ -16,6 +16,7 @@ import * as T from 'three';
 import { Atlas } from '../render/atlas';
 import { Visuals, type Provider } from '../render/entities';
 import { Landscape } from '../render/landscape';
+import { ModelAssetCache } from '../render/modelCache';
 
 import { disposeMeshes } from '../render/mesh';
 import { clamp, type Point } from './terrain';
@@ -152,6 +153,7 @@ export class EngineViewport {
   private lastPlayer = new T.Vector3();
   private report: (s: string) => void;
   private settings: ClientSettings = structuredClone(DEFAULT_CLIENT_SETTINGS);
+  private readonly models: ModelAssetCache;
   constructor(
     private canvas: HTMLCanvasElement,
     private session: Session,
@@ -160,6 +162,7 @@ export class EngineViewport {
   ) {
     if (initialSettings) this.settings = initialSettings;
     this.avatar = presentation.avatar;
+    this.models = new ModelAssetCache(this.session.resources);
     this.scene.add(this.lantern);
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: false });
     this.renderer.setPixelRatio(
@@ -2158,7 +2161,13 @@ export class EngineViewport {
       this.atlas = new Atlas(renderZone.library, this.report);
       this.landscape = new Landscape(this.scene, renderZone, this.atlas);
       this.landscape.applySettings(this.settings.graphics);
-      this.visuals = new Visuals(renderZone, this.atlas, this.report, this.presentation.providers);
+      this.visuals = new Visuals(
+        renderZone,
+        this.atlas,
+        this.report,
+        this.presentation.providers,
+        this.models,
+      );
       this.scene.add(this.visuals.root);
     }
     if (s.sim) this.time += dt;
@@ -2234,6 +2243,7 @@ export class EngineViewport {
     this.abort.abort();
     this.resizeObserver.disconnect();
     this.release();
+    this.models.dispose();
     this.controls.dispose();
     this.circle.geometry.dispose();
     this.circle.material.dispose();

@@ -7,13 +7,34 @@ import type { Zone, Asset } from '../engine/world';
 import { parseCompositeSpec } from '../engine/materials';
 import { Yam, disposeMeshes } from './mesh';
 import type { Atlas } from './atlas';
+import {
+  createModelInstance,
+  type LoadedModelAsset,
+  type ModelAssetCache,
+  type ModelInstance,
+  type ModelLease,
+} from './modelCache';
 
 export type Provider = (asset: Asset, e: Entity) => T.Group;
 const signature = (e: Entity) => JSON.stringify([e.dungeon, e.solid, e.mesh, e.active, e.clip, e.light]);
+type ResourceVisual = {
+  readonly ref: string;
+  readonly signature: string;
+  readonly generation: number;
+  readonly root: T.Group;
+  placeholder?: T.Group;
+  instance?: ModelInstance;
+  lease?: ModelLease;
+  asset?: LoadedModelAsset;
+  state: 'loading' | 'failed' | 'ready';
+  disposed: boolean;
+};
 export class Visuals {
   root = new T.Group();
   private prototypes = new Map<string, T.Group>();
   private objects = new Map<string, T.Group>();
+  private resourceObjects = new Map<string, ResourceVisual>();
+  private resourceSerial = 0;
   private animated = new Set<T.Group>();
   private instances = new Map<string, { batch: T.InstancedMesh; index: number }>();
   private dungeonView: DungeonViewMode = 'interior';
@@ -26,6 +47,7 @@ export class Visuals {
     private atlas: Atlas,
     private log: (s: string) => void,
     custom: Map<string, Provider>,
+    private models?: ModelAssetCache,
   ) {
     this.providers = new Map(custom);
     this.providers.set('yam', (a, e) =>
@@ -103,6 +125,163 @@ export class Visuals {
     const box = new T.Box3().setFromObject(obj);
     return box.isEmpty() ? undefined : box;
   }
+  /** Inspection hook for resource-backed model entities (used by Studio diagnostics/tests). */
+  modelState(id: string):
+    | { ref: string; state: ResourceVisual['state']; key?: string; format?: LoadedModelAsset['format'] }
+    | undefined {
+    const record = this.resourceObjects.get(id);
+    if (!record) return undefined;
+    return {
+      ref: record.ref,
+      state: record.state,
+      ...(record.asset ? { key: record.asset.key, format: record.asset.format } : {}),
+    };
+  }
+  private modelReference(e: Entity): string | undefined {
+    const mesh = e.mesh;
+    if (!mesh || Object.hasOwn(this.zone.assets, mesh)) return undefined;
+    return /^[a-z][a-z0-9.-]*:/i.test(mesh) ? mesh : undefined;
+  }
+  private placeholder(state: 'loading' | 'failed'): T.Group {
+    const group = new T.Group();
+    const geometry = new T.BoxGeometry(0.7, 1.4, 0.7);
+    const material = new T.MeshBasicMaterial({
+      color: state === 'loading' ? 0x7aa2c8 : 0xc85a5a,
+      wireframe: true,
+      transparent: true,
+      opacity: state === 'loading' ? 0.55 : 0.8,
+      depthWrite: false,
+    });
+    const mesh = new T.Mesh(geometry, material);
+    mesh.position.y = 0.7;
+    group.add(mesh);
+    return group;
+  }
+  private disposePlaceholder(group: T.Group): void {
+    group.traverse((object) => {
+      if (!(object instanceof T.Mesh)) return;
+      object.geometry.dispose();
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
+      for (const material of materials) material?.dispose();
+    });
+    group.removeFromParent();
+    group.clear();
+  }
+  private markResourceFailed(record: ResourceVisual, e: Entity, error: Error): void {
+    if (record.disposed) return;
+    if (record.placeholder) {
+      this.disposePlaceholder(record.placeholder);
+      record.placeholder = undefined;
+    }
+    record.state = 'failed';
+    record.root.userData.modelState = 'failed';
+    record.placeholder = this.placeholder('failed');
+    record.root.add(record.placeholder);
+    this.log(`${e.name} · model ${record.ref} · ${error.message}`);
+  }
+  private startResourceLoad(record: ResourceVisual, e: Entity): void {
+    if (!this.models) {
+      this.markResourceFailed(record, e, Error('model loader is unavailable'));
+      return;
+    }
+    const entityId = e.id;
+    const generation = record.generation;
+    void this.models.acquire(record.ref).then(
+      (lease) => {
+        if (
+          record.disposed ||
+          this.resourceObjects.get(entityId) !== record ||
+          record.generation !== generation
+        ) {
+          lease.release();
+          return;
+        }
+        if (record.placeholder) {
+          this.disposePlaceholder(record.placeholder);
+          record.placeholder = undefined;
+        }
+        let instance: ModelInstance;
+        try {
+          instance = createModelInstance(lease.asset);
+        } catch (error) {
+          lease.release();
+          this.markResourceFailed(record, e, error as Error);
+          return;
+        }
+        record.lease = lease;
+        record.asset = lease.asset;
+        record.instance = instance;
+        record.state = 'ready';
+        record.root.userData.modelState = 'ready';
+        record.root.userData.modelKey = lease.asset.key;
+        record.root.userData.modelFormat = lease.asset.format;
+        record.root.add(instance.root);
+      },
+      (error) => {
+        if (
+          record.disposed ||
+          this.resourceObjects.get(entityId) !== record ||
+          record.generation !== generation
+        )
+          return;
+        this.markResourceFailed(record, e, error as Error);
+      },
+    );
+  }
+  private syncResourceModel(e: Entity, s: SceneData): void {
+    const ref = this.modelReference(e);
+    if (!ref) return;
+    let record = this.resourceObjects.get(e.id);
+    if (record && record.ref !== ref) {
+      this.removeResourceVisual(e.id);
+      record = undefined;
+    }
+    if (!record) {
+      const root = new T.Group();
+      root.userData.id = e.id;
+      root.userData.resourceModel = ref;
+      root.matrixAutoUpdate = false;
+      root.matrix.copy(s.world.get(e.id)!);
+      root.visible = s.enabled.has(e.id);
+      const placeholder = this.placeholder('loading');
+      root.add(placeholder);
+      record = {
+        ref,
+        signature: ref,
+        generation: ++this.resourceSerial,
+        root,
+        placeholder,
+        state: 'loading',
+        disposed: false,
+      };
+      root.userData.modelState = 'loading';
+      this.resourceObjects.set(e.id, record);
+      this.objects.set(e.id, root);
+      this.root.add(root);
+      this.startResourceLoad(record, e);
+    }
+    record.root.visible = s.enabled.has(e.id);
+    record.root.matrix.copy(s.world.get(e.id)!);
+    record.root.matrixWorldNeedsUpdate = true;
+  }
+  private removeResourceVisual(id: string): void {
+    const record = this.resourceObjects.get(id);
+    if (!record) return;
+    record.disposed = true;
+    this.resourceObjects.delete(id);
+    if (record.placeholder) {
+      this.disposePlaceholder(record.placeholder);
+      record.placeholder = undefined;
+    }
+    record.instance?.dispose();
+    record.instance = undefined;
+    record.lease?.release();
+    record.lease = undefined;
+    record.asset = undefined;
+    if (this.objects.get(id) === record.root) this.objects.delete(id);
+    record.root.removeFromParent();
+    record.root.clear();
+  }
   private individual(e: Entity, s: SceneData) {
     const proto = this.prototype(e);
     const o = proto.clone();
@@ -121,6 +300,10 @@ export class Visuals {
       this.graph = s;
       const groups = new Map<string, Entity[]>();
       for (const e of s.nodes.values()) {
+        if (this.modelReference(e)) {
+          this.syncResourceModel(e, s);
+          continue;
+        }
         if (!e.mesh && !e.light && !e.solid && !e.dungeon) continue;
         const k = signature(e);
         if (!groups.has(k)) groups.set(k, []);
@@ -166,8 +349,39 @@ export class Visuals {
       }
     } else
       for (const id of s.changed) {
-        const e = s.nodes.get(id)!,
-          old = this.objects.get(id),
+        const e = s.nodes.get(id);
+        if (!e) {
+          if (this.instances.has(id)) {
+            this.graph = undefined;
+            return this.sync(s, time);
+          }
+          this.removeResourceVisual(id);
+          const old = this.objects.get(id);
+          if (old) {
+            old.removeFromParent();
+            this.animated.delete(old);
+            this.objects.delete(id);
+          }
+          continue;
+        }
+        if (this.modelReference(e)) {
+          if (this.instances.has(id)) {
+            this.graph = undefined;
+            return this.sync(s, time);
+          }
+          if (!this.resourceObjects.has(id)) {
+            const old = this.objects.get(id);
+            if (old) {
+              old.removeFromParent();
+              this.animated.delete(old);
+              this.objects.delete(id);
+            }
+          }
+          this.syncResourceModel(e, s);
+          continue;
+        }
+        if (this.resourceObjects.has(id)) this.removeResourceVisual(id);
+        const old = this.objects.get(id),
           inst = this.instances.get(id);
         if (inst) {
           if (inst.batch.userData.signature !== signature(e)) {
@@ -225,6 +439,7 @@ export class Visuals {
     }
   }
   private reset() {
+    for (const id of [...this.resourceObjects.keys()]) this.removeResourceVisual(id);
     for (const child of this.root.children) if (child instanceof T.InstancedMesh) child.dispose();
     this.root.clear();
     this.objects.clear();
@@ -239,6 +454,7 @@ export class Visuals {
     }
     this.dungeonMaterials.clear();
     for (const proto of this.prototypes.values()) disposeMeshes(proto);
+    this.prototypes.clear();
     this.root.removeFromParent();
   }
 }

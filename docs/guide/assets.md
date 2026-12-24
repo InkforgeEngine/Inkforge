@@ -21,7 +21,7 @@ The generated `public/content.index.json` contains the catalog plus per-resource
 
 - Recursive paths are sorted; hidden entries (starting with `.`) are skipped and symlinks are rejected.
 - Each file is capped at 32 MiB and an engine content collection at 4,096 resources. Path segments must use `[A-Za-z0-9._-]`.
-- `.gltf` JSON and `.glb` containers are indexed without Three.js: external buffer/image URIs become declared catalog dependencies, embedded `data:` URIs and GLB `BIN` chunks are recorded in metadata, and clip names/durations plus skeleton joint names are extracted for later headless validation.
+- `.gltf` JSON and `.glb` containers are indexed without Three.js: external buffer/image URIs become declared catalog dependencies, embedded `data:` URIs and GLB `BIN` chunks are recorded in metadata, clip names/durations plus skeleton joint names are extracted, and capabilities distinguish renderable static/skinned models from animation-only libraries. `UAL1_Standard.glb` and `UAL2_Standard.glb` are indexed as `animationOnly` resources and are excluded from placeable model pickers.
 - Missing external dependencies, malformed glTF/GLB, unsafe relative paths (`..`), backslashes, query/hash suffixes, absolute paths and remote URLs fail indexing with the offending asset name.
 - Unknown formats are stored as opaque `content` resources without a loader.
 
@@ -69,7 +69,7 @@ resources:
 
 | Resource kind | Contents |
 | --- | --- |
-| `model` | YamAssetStudio YAML export or indexed `.gltf`/`.glb` model (model rendering is added in a later milestone) |
+| `model` | YamAssetStudio YAML export or indexed resource-backed `.gltf`/`.glb` model |
 | `texture` | PNG, JPEG or WebP image |
 | `binary` | External `.bin` glTF buffer dependency; never a selectable model |
 | `content` | Generic/opaque engine content without a dedicated loader |
@@ -100,6 +100,14 @@ Layers:
 ```
 
 Imported models and materials never execute embedded code automatically. Attach Lua scripts explicitly in the Inspector.
+
+## glTF/GLB models
+
+Scene Inspector **Mesh** lists both local Yam assets and placeable bundled glTF/GLB models. Selecting a bundled model stores its virtual reference (for example `engine://models/characters/SuperheroBase/Superhero_Male_FullBody.gltf`) on the entity; it never copies model bytes into the zone or prefab. `.bin` dependencies, textures and animation-only banks are not offered as placeable models.
+
+Resource-backed loading uses the normal `Resources` resolver and catalog dependency closure for buffers and textures, verifies sizes/digests, and maps relative glTF URIs to declared resources only. Models are cached by resource identity plus content digest; concurrent requests share one in-flight decode, failed loads are not cached permanently, and resource revisions use distinct cache entries. Each entity receives an independent skeleton/mixer and cloned materials while geometry, textures and immutable clips remain shared. Missing or loading models show a small wireframe placeholder and failed loads report a diagnostic without retrying every frame.
+
+The current milestone provides model loading and static rendering only. Gameplay animation ownership, modular character assembly, locomotion playback and authoritative animation state belong to later milestones.
 
 ## Sharing content across zones
 

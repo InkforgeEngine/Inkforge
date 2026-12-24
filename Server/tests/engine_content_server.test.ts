@@ -24,6 +24,10 @@ async function fixtureContent(root: string) {
     'models/item.gltf': fixtureGltf(),
     'models/item.bin': 'BIN!',
     'models/skin.png': 'PNG',
+    'animations/bank.gltf': JSON.stringify({
+      asset: { version: '2.0' },
+      animations: [{ name: 'Wave', channels: [] }],
+    }),
   })) {
     const path = join(source, name);
     await mkdir(dirname(path), { recursive: true });
@@ -105,7 +109,9 @@ test('C1 server preparation rejects missing or non-model engine references with 
     missing.mesh = 'engine:models/absent.gltf';
     const binary = entity('Binary Not Model', { x: 6, z: 4 });
     binary.mesh = 'engine:models/item.bin';
-    source.entities.push(missing, binary);
+    const animationBank = entity('Animation Bank Not Model', { x: 8, z: 4 });
+    animationBank.mesh = 'engine:animations/bank.gltf';
+    source.entities.push(missing, binary, animationBank);
     await Bun.write(join(worlds, 'bad-content.inkforge'), encode(source));
     let caught: unknown;
     try {
@@ -120,6 +126,12 @@ test('C1 server preparation rejects missing or non-model engine references with 
     const diagnostics = (caught as ValidationError).diagnostics;
     expect(diagnostics.some((line) => line.includes('engine:models/absent.gltf'))).toBe(true);
     expect(diagnostics.some((line) => line.includes('engine:models/item.bin') && line.includes('binary, not a model'))).toBe(true);
+    expect(
+      diagnostics.some(
+        (line) =>
+          line.includes('engine:animations/bank.gltf') && line.includes('animation-only'),
+      ),
+    ).toBe(true);
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
   }
@@ -163,6 +175,7 @@ test('C1 packaged server rejects missing or invalid engine content metadata whil
     const packaged = await loadServerEngineContent({ indexFile, development: false });
     expect(packaged.ref.revision).toBe(fixture.ref.revision);
     expect(packaged.index.catalog.resources.map((resource) => resource.id).sort()).toEqual([
+      'engine:animations/bank.gltf',
       'engine:models/item.bin',
       'engine:models/item.gltf',
       'engine:models/skin.png',

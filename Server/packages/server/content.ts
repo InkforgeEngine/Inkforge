@@ -64,6 +64,7 @@ function validateEngineReferences(
   label: string,
   resources: Resources,
   diagnostics: string[],
+  engineContent: EngineContentRuntime,
 ) {
   for (const [index, node] of nodes.entries()) {
     const mesh = node.mesh;
@@ -74,6 +75,13 @@ function validateEngineReferences(
       const descriptor = resources.describe(mesh);
       if (descriptor.kind !== 'model') {
         diagnostics.push(`${label}[${index}] mesh "${mesh}" is a ${descriptor.kind}, not a model`);
+        continue;
+      }
+      const metadata = engineContent.index.metadata[descriptor.id];
+      if (metadata?.gltf && !metadata.gltf.capabilities.renderable) {
+        diagnostics.push(
+          `${label}[${index}] mesh "${mesh}" is an animation-only resource, not a placeable model`,
+        );
       }
     } catch (error) {
       diagnostics.push(`${label}[${index}] mesh "${mesh}": ${(error as Error).message}`);
@@ -340,9 +348,15 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   if (serverLibraries.length) rememberLibraries(mergedZone, serverLibraries);
   const syncedInstances = syncAllPrefabInstances(mergedZone);
   if (syncedInstances.changed) mergedZone.entities = syncedInstances.entities;
-  validateEngineReferences(mergedZone.entities, 'entity', resources, diagnostics);
+  validateEngineReferences(mergedZone.entities, 'entity', resources, diagnostics, engineContent);
   for (const [id, prefab] of Object.entries(mergedZone.prefabs)) {
-    validateEngineReferences(prefab.nodes, `prefab ${id} node`, resources, diagnostics);
+    validateEngineReferences(
+      prefab.nodes,
+      `prefab ${id} node`,
+      resources,
+      diagnostics,
+      engineContent,
+    );
   }
   const publicExits = config.publicExits ?? [];
   for (const key of publicExits) {

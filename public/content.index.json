@@ -3,7 +3,7 @@
   "catalog": {
     "format": 1,
     "id": "engine:content",
-    "revision": "20cd5a58f34922b0c0acc217245e207309086a2cb4c85f1779926d93110b6934",
+    "revision": "9d7a47c958f4f2bf56bc38d8a610a92524cfe2b663d3fe426e4c1f52180996fc",
     "requires": [],
     "resources": [
       {
@@ -35,11 +35,11 @@
       },
       {
         "id": "engine:models/characters/SuperheroBase/Eyebrows_Female.gltf",
-        "revision": "ec294eb3dbe1b2027090e336255fa34ade5f2182c8964530404f3af7ad45939e",
-        "sha256": "ec294eb3dbe1b2027090e336255fa34ade5f2182c8964530404f3af7ad45939e",
+        "revision": "86f3258fc542008d811e62ecaa468baece6545e63781bd4f4cb90e1fbf6a8bde",
+        "sha256": "86f3258fc542008d811e62ecaa468baece6545e63781bd4f4cb90e1fbf6a8bde",
         "kind": "model",
         "audience": "client",
-        "size": 25053,
+        "size": 26679,
         "dependencies": [
           {
             "id": "engine:models/characters/SuperheroBase/Eyebrows_Female.bin",
@@ -69,11 +69,11 @@
       },
       {
         "id": "engine:models/characters/SuperheroBase/Eyebrows_Regular.gltf",
-        "revision": "ced6afcce12cc72a27e30fc06880401aff2b3fe883a01739299a5b49e5f7509e",
-        "sha256": "ced6afcce12cc72a27e30fc06880401aff2b3fe883a01739299a5b49e5f7509e",
+        "revision": "bf342b4baac81fc8c26b74d6c713bb77b23d8c594a0e526b88e28892bc7db27d",
+        "sha256": "bf342b4baac81fc8c26b74d6c713bb77b23d8c594a0e526b88e28892bc7db27d",
         "kind": "model",
         "audience": "client",
-        "size": 23117,
+        "size": 24636,
         "dependencies": [
           {
             "id": "engine:models/characters/SuperheroBase/Eyebrows_Regular.bin",
@@ -103,11 +103,11 @@
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_Beard.gltf",
-        "revision": "80013b9791ce12c65fbe693cf669b02ef5c38091c653bf13b9415d2d8380e0ce",
-        "sha256": "80013b9791ce12c65fbe693cf669b02ef5c38091c653bf13b9415d2d8380e0ce",
+        "revision": "de8a2aab80592da39272a80b6f1ea3c0c5ce804de245240d7dc582ce81d34eaa",
+        "sha256": "de8a2aab80592da39272a80b6f1ea3c0c5ce804de245240d7dc582ce81d34eaa",
         "kind": "model",
         "audience": "client",
-        "size": 23104,
+        "size": 24623,
         "dependencies": [
           {
             "id": "engine:models/characters/SuperheroBase/Hair_Beard.bin",
@@ -137,11 +137,11 @@
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_Buns.gltf",
-        "revision": "cbdd6f509ec8f1021361b53da6fa1a077b95762ebc8bc2d8acae59bb0cb263c1",
-        "sha256": "cbdd6f509ec8f1021361b53da6fa1a077b95762ebc8bc2d8acae59bb0cb263c1",
+        "revision": "8b305ea1c1b27f53dc97714b4989ceb140383e82ef9c511f195153824846008a",
+        "sha256": "8b305ea1c1b27f53dc97714b4989ceb140383e82ef9c511f195153824846008a",
         "kind": "model",
         "audience": "client",
-        "size": 23807,
+        "size": 25352,
         "dependencies": [
           {
             "id": "engine:models/characters/SuperheroBase/Hair_Buns.bin",
@@ -171,11 +171,11 @@
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_Buzzed.gltf",
-        "revision": "6e709c691d4feccda9788df917bf9604e751f02da21cee2bc81bcc3d26b3b580",
-        "sha256": "6e709c691d4feccda9788df917bf9604e751f02da21cee2bc81bcc3d26b3b580",
+        "revision": "051860d852e4eeaa1d2a5e79783a9e6313252ecc41ce24bdcfc9189a4f75f4d7",
+        "sha256": "051860d852e4eeaa1d2a5e79783a9e6313252ecc41ce24bdcfc9189a4f75f4d7",
         "kind": "model",
         "audience": "client",
-        "size": 23108,
+        "size": 24627,
         "dependencies": [
           {
             "id": "engine:models/characters/SuperheroBase/Hair_Buzzed.bin",
@@ -205,11 +205,11 @@
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_BuzzedFemale.gltf",
-        "revision": "096a7a4ea5bcadc588f4c1e95f04b3461f8a20f3643a0308cfd23e81e180ab32",
-        "sha256": "096a7a4ea5bcadc588f4c1e95f04b3461f8a20f3643a0308cfd23e81e180ab32",
+        "revision": "c36d9b3f28cd7feedba96e85448ec84c7679ffdbd64c6d791dfa58ac343e4a4c",
+        "sha256": "c36d9b3f28cd7feedba96e85448ec84c7679ffdbd64c6d791dfa58ac343e4a4c",
         "kind": "model",
         "audience": "client",
-        "size": 23779,
+        "size": 25323,
         "dependencies": [
           {
             "id": "engine:models/characters/SuperheroBase/Hair_BuzzedFemale.bin",
@@ -239,11 +239,11 @@
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_Long.gltf",
-        "revision": "27e2c63e8f98c79fb600268ffcc92b36c621b8653b5a7dcbadb08328f3f887a9",
-        "sha256": "27e2c63e8f98c79fb600268ffcc92b36c621b8653b5a7dcbadb08328f3f887a9",
+        "revision": "13670ac9a92d51e407a9d3df2d8497c2874a81646cdb6d5761383254f2ef51f9",
+        "sha256": "13670ac9a92d51e407a9d3df2d8497c2874a81646cdb6d5761383254f2ef51f9",
         "kind": "model",
         "audience": "client",
-        "size": 23813,
+        "size": 25358,
         "dependencies": [
           {
             "id": "engine:models/characters/SuperheroBase/Hair_Long.bin",
@@ -273,11 +273,11 @@
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_SimpleParted.gltf",
-        "revision": "fe0f354d7f95d83d38e15c60794dcc063fa4d60550706f3d7ba51491cdc07c56",
-        "sha256": "fe0f354d7f95d83d38e15c60794dcc063fa4d60550706f3d7ba51491cdc07c56",
+        "revision": "e3eb64bea94289754dca96ee585069f67ae7cbde5c942f8aedfa60b4ebf2d487",
+        "sha256": "e3eb64bea94289754dca96ee585069f67ae7cbde5c942f8aedfa60b4ebf2d487",
         "kind": "model",
         "audience": "client",
-        "size": 23114,
+        "size": 24633,
         "dependencies": [
           {
             "id": "engine:models/characters/SuperheroBase/Hair_SimpleParted.bin",
@@ -569,6 +569,14 @@
       "gltf": {
         "version": 2,
         "generator": "Khronos glTF Blender I/O v4.5.48",
+        "capabilities": {
+          "renderable": false,
+          "animationOnly": true,
+          "skinned": false,
+          "static": false,
+          "clipCount": 43,
+          "jointCount": 65
+        },
         "counts": {
           "buffers": 1,
           "bufferViews": 8087,
@@ -881,6 +889,14 @@
       "gltf": {
         "version": 2,
         "generator": "Khronos glTF Blender I/O v4.5.48",
+        "capabilities": {
+          "renderable": false,
+          "animationOnly": true,
+          "skinned": false,
+          "static": false,
+          "clipCount": 43,
+          "jointCount": 65
+        },
         "counts": {
           "buffers": 1,
           "bufferViews": 8191,
@@ -1192,13 +1208,21 @@
       "mediaType": "application/octet-stream"
     },
     "engine:models/characters/SuperheroBase/Eyebrows_Female.gltf": {
-      "sha256": "ec294eb3dbe1b2027090e336255fa34ade5f2182c8964530404f3af7ad45939e",
-      "revision": "ec294eb3dbe1b2027090e336255fa34ade5f2182c8964530404f3af7ad45939e",
+      "sha256": "86f3258fc542008d811e62ecaa468baece6545e63781bd4f4cb90e1fbf6a8bde",
+      "revision": "86f3258fc542008d811e62ecaa468baece6545e63781bd4f4cb90e1fbf6a8bde",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
         "version": 2,
         "generator": "Khronos glTF Blender I/O v4.3.47",
+        "capabilities": {
+          "renderable": true,
+          "animationOnly": false,
+          "skinned": true,
+          "static": false,
+          "clipCount": 0,
+          "jointCount": 65
+        },
         "counts": {
           "buffers": 1,
           "bufferViews": 13,
@@ -1294,13 +1318,21 @@
       "mediaType": "application/octet-stream"
     },
     "engine:models/characters/SuperheroBase/Eyebrows_Regular.gltf": {
-      "sha256": "ced6afcce12cc72a27e30fc06880401aff2b3fe883a01739299a5b49e5f7509e",
-      "revision": "ced6afcce12cc72a27e30fc06880401aff2b3fe883a01739299a5b49e5f7509e",
+      "sha256": "bf342b4baac81fc8c26b74d6c713bb77b23d8c594a0e526b88e28892bc7db27d",
+      "revision": "bf342b4baac81fc8c26b74d6c713bb77b23d8c594a0e526b88e28892bc7db27d",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
         "version": 2,
         "generator": "Khronos glTF Blender I/O v4.3.47",
+        "capabilities": {
+          "renderable": true,
+          "animationOnly": false,
+          "skinned": true,
+          "static": false,
+          "clipCount": 0,
+          "jointCount": 65
+        },
         "counts": {
           "buffers": 1,
           "bufferViews": 7,
@@ -1396,13 +1428,21 @@
       "mediaType": "application/octet-stream"
     },
     "engine:models/characters/SuperheroBase/Hair_Beard.gltf": {
-      "sha256": "80013b9791ce12c65fbe693cf669b02ef5c38091c653bf13b9415d2d8380e0ce",
-      "revision": "80013b9791ce12c65fbe693cf669b02ef5c38091c653bf13b9415d2d8380e0ce",
+      "sha256": "de8a2aab80592da39272a80b6f1ea3c0c5ce804de245240d7dc582ce81d34eaa",
+      "revision": "de8a2aab80592da39272a80b6f1ea3c0c5ce804de245240d7dc582ce81d34eaa",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
         "version": 2,
         "generator": "Khronos glTF Blender I/O v4.3.47",
+        "capabilities": {
+          "renderable": true,
+          "animationOnly": false,
+          "skinned": true,
+          "static": false,
+          "clipCount": 0,
+          "jointCount": 65
+        },
         "counts": {
           "buffers": 1,
           "bufferViews": 7,
@@ -1498,13 +1538,21 @@
       "mediaType": "application/octet-stream"
     },
     "engine:models/characters/SuperheroBase/Hair_Buns.gltf": {
-      "sha256": "cbdd6f509ec8f1021361b53da6fa1a077b95762ebc8bc2d8acae59bb0cb263c1",
-      "revision": "cbdd6f509ec8f1021361b53da6fa1a077b95762ebc8bc2d8acae59bb0cb263c1",
+      "sha256": "8b305ea1c1b27f53dc97714b4989ceb140383e82ef9c511f195153824846008a",
+      "revision": "8b305ea1c1b27f53dc97714b4989ceb140383e82ef9c511f195153824846008a",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
         "version": 2,
         "generator": "Khronos glTF Blender I/O v4.3.47",
+        "capabilities": {
+          "renderable": true,
+          "animationOnly": false,
+          "skinned": true,
+          "static": false,
+          "clipCount": 0,
+          "jointCount": 65
+        },
         "counts": {
           "buffers": 1,
           "bufferViews": 7,
@@ -1600,13 +1648,21 @@
       "mediaType": "application/octet-stream"
     },
     "engine:models/characters/SuperheroBase/Hair_Buzzed.gltf": {
-      "sha256": "6e709c691d4feccda9788df917bf9604e751f02da21cee2bc81bcc3d26b3b580",
-      "revision": "6e709c691d4feccda9788df917bf9604e751f02da21cee2bc81bcc3d26b3b580",
+      "sha256": "051860d852e4eeaa1d2a5e79783a9e6313252ecc41ce24bdcfc9189a4f75f4d7",
+      "revision": "051860d852e4eeaa1d2a5e79783a9e6313252ecc41ce24bdcfc9189a4f75f4d7",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
         "version": 2,
         "generator": "Khronos glTF Blender I/O v4.3.47",
+        "capabilities": {
+          "renderable": true,
+          "animationOnly": false,
+          "skinned": true,
+          "static": false,
+          "clipCount": 0,
+          "jointCount": 65
+        },
         "counts": {
           "buffers": 1,
           "bufferViews": 7,
@@ -1702,13 +1758,21 @@
       "mediaType": "application/octet-stream"
     },
     "engine:models/characters/SuperheroBase/Hair_BuzzedFemale.gltf": {
-      "sha256": "096a7a4ea5bcadc588f4c1e95f04b3461f8a20f3643a0308cfd23e81e180ab32",
-      "revision": "096a7a4ea5bcadc588f4c1e95f04b3461f8a20f3643a0308cfd23e81e180ab32",
+      "sha256": "c36d9b3f28cd7feedba96e85448ec84c7679ffdbd64c6d791dfa58ac343e4a4c",
+      "revision": "c36d9b3f28cd7feedba96e85448ec84c7679ffdbd64c6d791dfa58ac343e4a4c",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
         "version": 2,
         "generator": "Khronos glTF Blender I/O v4.3.47",
+        "capabilities": {
+          "renderable": true,
+          "animationOnly": false,
+          "skinned": true,
+          "static": false,
+          "clipCount": 0,
+          "jointCount": 65
+        },
         "counts": {
           "buffers": 1,
           "bufferViews": 7,
@@ -1804,13 +1868,21 @@
       "mediaType": "application/octet-stream"
     },
     "engine:models/characters/SuperheroBase/Hair_Long.gltf": {
-      "sha256": "27e2c63e8f98c79fb600268ffcc92b36c621b8653b5a7dcbadb08328f3f887a9",
-      "revision": "27e2c63e8f98c79fb600268ffcc92b36c621b8653b5a7dcbadb08328f3f887a9",
+      "sha256": "13670ac9a92d51e407a9d3df2d8497c2874a81646cdb6d5761383254f2ef51f9",
+      "revision": "13670ac9a92d51e407a9d3df2d8497c2874a81646cdb6d5761383254f2ef51f9",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
         "version": 2,
         "generator": "Khronos glTF Blender I/O v4.3.47",
+        "capabilities": {
+          "renderable": true,
+          "animationOnly": false,
+          "skinned": true,
+          "static": false,
+          "clipCount": 0,
+          "jointCount": 65
+        },
         "counts": {
           "buffers": 1,
           "bufferViews": 7,
@@ -1906,13 +1978,21 @@
       "mediaType": "application/octet-stream"
     },
     "engine:models/characters/SuperheroBase/Hair_SimpleParted.gltf": {
-      "sha256": "fe0f354d7f95d83d38e15c60794dcc063fa4d60550706f3d7ba51491cdc07c56",
-      "revision": "fe0f354d7f95d83d38e15c60794dcc063fa4d60550706f3d7ba51491cdc07c56",
+      "sha256": "e3eb64bea94289754dca96ee585069f67ae7cbde5c942f8aedfa60b4ebf2d487",
+      "revision": "e3eb64bea94289754dca96ee585069f67ae7cbde5c942f8aedfa60b4ebf2d487",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
         "version": 2,
         "generator": "Khronos glTF Blender I/O v4.3.47",
+        "capabilities": {
+          "renderable": true,
+          "animationOnly": false,
+          "skinned": true,
+          "static": false,
+          "clipCount": 0,
+          "jointCount": 65
+        },
         "counts": {
           "buffers": 1,
           "bufferViews": 7,
@@ -2015,6 +2095,14 @@
       "gltf": {
         "version": 2,
         "generator": "Khronos glTF Blender I/O v4.3.47",
+        "capabilities": {
+          "renderable": true,
+          "animationOnly": false,
+          "skinned": true,
+          "static": false,
+          "clipCount": 0,
+          "jointCount": 65
+        },
         "counts": {
           "buffers": 1,
           "bufferViews": 36,
@@ -2117,6 +2205,14 @@
       "gltf": {
         "version": 2,
         "generator": "Khronos glTF Blender I/O v4.3.47",
+        "capabilities": {
+          "renderable": true,
+          "animationOnly": false,
+          "skinned": true,
+          "static": false,
+          "clipCount": 0,
+          "jointCount": 65
+        },
         "counts": {
           "buffers": 1,
           "bufferViews": 32,
