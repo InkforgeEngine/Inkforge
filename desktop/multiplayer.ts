@@ -62,6 +62,9 @@ smokeWorld.rpg = [
   '        mesh: engine://models/characters/SuperheroBase/Hair_Long.gltf',
   '      - id: brows',
   '        mesh: engine://models/characters/SuperheroBase/Eyebrows_Female.gltf',
+  'npcs:',
+  '  runtime_scout:',
+  '    name: Runtime Scout',
   '',
 ].join('\n');
 wanderer.representation = {
@@ -70,6 +73,49 @@ wanderer.representation = {
     { id: 'hair', mesh: 'engine://models/characters/SuperheroBase/Hair_SimpleParted.gltf' },
     { id: 'brows', mesh: 'engine://models/characters/SuperheroBase/Eyebrows_Regular.gltf' },
   ],
+};
+const runtimeNpcX = start.x - 4;
+const runtimeNpcZ = start.z - 11;
+const runtimeNpcY = smokeWorld.terrain.sample(runtimeNpcX, runtimeNpcZ)?.y ?? start.y;
+smokeWorld.prefabs.runtime_scout_prefab = {
+  name: 'Runtime Scout Prefab',
+  nodes: [
+    {
+      id: 'runtime_scout_root',
+      name: 'Runtime Scout',
+      enabled: true,
+      transform: { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0, scale: 1 },
+      representation: {
+        base: 'engine://models/characters/SuperheroBase/Superhero_Female_FullBody.gltf',
+        parts: [
+          { id: 'hair', mesh: 'engine://models/characters/SuperheroBase/Hair_Buns.gltf' },
+          { id: 'brows', mesh: 'engine://models/characters/SuperheroBase/Eyebrows_Female.gltf' },
+        ],
+      },
+      npc: 'runtime_scout',
+      scripts: [],
+      wires: [],
+    },
+  ],
+};
+smokeWorld.scripts['runtime_spawner.lua'] = {
+  kind: 'main',
+  audience: 'server',
+  defaults: {},
+  source: `
+    local M = {}
+    function M:OnWorldReady()
+      Clock.after(0.8, function()
+        World.SpawnPrefab('runtime_scout_prefab', {
+          x = ${runtimeNpcX},
+          y = ${runtimeNpcY},
+          z = ${runtimeNpcZ},
+          yaw = 0,
+        })
+      end)
+    end
+    return M
+  `,
 };
 wanderer.ai = {
   enabled: true,
@@ -160,6 +206,10 @@ async function client(studio: boolean) {
     result.appearance?.modelStates?.npc !== 'ready' ||
     result.appearance?.modelStates?.peer !== 'ready' ||
     !result.npc?.representation ||
+    !result.runtimeNpc?.found ||
+    result.runtimeNpc?.represented !== true ||
+    result.runtimeNpc?.modelState !== 'ready' ||
+    (result.runtimeNpc?.parts ?? 0) < 2 ||
     result.resumed !== 'harbor' ||
     result.local !== 'amberwind'
   )
@@ -207,7 +257,11 @@ try {
       throw Error(`Could not grant hosted diagnostics permission to ${names.authorized}: ${cliOutput}`);
     }
   }
-  const results = await Promise.allSettled([client(false), client(true)]);
+  const playerResult = client(false);
+  // Let the server run the runtime spawner before Studio joins, exercising the
+  // late-join snapshot path for the runtime-spawned assembled NPC as well.
+  await Bun.sleep(2500);
+  const results = await Promise.allSettled([playerResult, client(true)]);
   for (const result of results) if (result.status === 'rejected') throw result.reason;
 } finally {
   gateway.stdin.end();

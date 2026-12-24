@@ -16,7 +16,8 @@ import {
 } from '../engine/representation';
 
 export type Provider = (asset: Asset, e: Entity) => T.Group;
-const signature = (e: Entity) => JSON.stringify([e.dungeon, e.solid, e.mesh, e.active, e.clip, e.light]);
+const signatureFor = (e: Entity, mesh: string | undefined) =>
+  JSON.stringify([e.dungeon, e.solid, mesh, e.active, e.clip, e.light]);
 type ResourceVisual = {
   readonly ref: string;
   signature: string;
@@ -53,13 +54,38 @@ export class Visuals {
       Yam.fromYaml(a.source).build(zone.library, atlas.resolve, !!e.active, e.clip),
     );
   }
+  private entityLocalMesh(e: Entity): string | undefined {
+    const base = e.representation?.base;
+    if (base && Object.hasOwn(this.zone.assets, base)) return base;
+    return e.mesh;
+  }
+  private entitySignature(e: Entity): string {
+    return signatureFor(e, this.entityLocalMesh(e));
+  }
+  visualKey(id: string): string {
+    const resource = this.resourceObjects.get(id);
+    if (resource) {
+      return [
+        'resource',
+        resource.ref,
+        resource.signature,
+        resource.generation,
+        resource.state,
+        resource.visual?.version ?? 0,
+      ].join(':');
+    }
+    const object = this.objects.get(id);
+    return object ? `object:${object.userData.signature ?? ''}:${object.uuid}` : '';
+  }
   prototype(e: Entity) {
-    const sig = signature(e);
+    const mesh = this.entityLocalMesh(e);
+    const sig = signatureFor(e, mesh);
     let source = this.prototypes.get(sig);
     if (!source) {
-      const asset = this.zone.assets[e.mesh ?? ''];
+      const asset = this.zone.assets[mesh ?? ''];
       try {
-        source = asset && this.providers.get(asset.kind)?.(asset, e);
+        const view = mesh === e.mesh ? e : { ...e, mesh };
+        source = asset && this.providers.get(asset.kind)?.(asset, view);
       } catch (error) {
         this.log(e.name + ' · ' + error);
       }
@@ -121,6 +147,11 @@ export class Visuals {
     const obj = this.objects.get(id);
     if (!obj) return undefined;
     obj.updateWorldMatrix(true, true);
+    const record = this.resourceObjects.get(id);
+    if (record?.visual) {
+      const conservative = record.visual.bounds();
+      if (conservative && !conservative.isEmpty()) return conservative;
+    }
     const box = new T.Box3().setFromObject(obj);
     return box.isEmpty() ? undefined : box;
   }
@@ -185,7 +216,10 @@ export class Visuals {
       }
       return undefined;
     }
-    if (!/^[a-z][a-z0-9.-]*:/i.test(representation.base)) return undefined;
+    if (!/^[a-z][a-z0-9.-]*:/i.test(representation.base)) {
+      this.log(`${e.name} · unknown model reference ${representation.base}`);
+      return undefined;
+    }
     return representation;
   }
   private startResourceLoad(record: ResourceVisual, e: Entity): void {
@@ -196,6 +230,8 @@ export class Visuals {
     if (!representation) return;
     const entityId = e.id;
     const generation = ++record.generation;
+    record.state = 'loading';
+    record.root.userData.modelState = 'loading';
     if (!this.models) {
       this.markResourceFailed(record, e, Error('model loader is unavailable'));
       return;
@@ -297,7 +333,7 @@ export class Visuals {
     const proto = this.prototype(e);
     const o = proto.clone();
     o.userData.id = e.id;
-    o.userData.signature = signature(e);
+    o.userData.signature = this.entitySignature(e);
     o.matrixAutoUpdate = false;
     o.matrix.copy(s.world.get(e.id)!);
     o.visible = s.enabled.has(e.id);
@@ -315,8 +351,8 @@ export class Visuals {
           this.syncResourceModel(e, s);
           continue;
         }
-        if (!e.mesh && !e.light && !e.solid && !e.dungeon) continue;
-        const k = signature(e);
+        if (!this.entityLocalMesh(e) && !e.light && !e.solid && !e.dungeon) continue;
+        const k = this.entitySignature(e);
         if (!groups.has(k)) groups.set(k, []);
         groups.get(k)!.push(e);
       }
@@ -346,7 +382,7 @@ export class Visuals {
         ) {
           const batch = new T.InstancedMesh(m.geometry, m.material, list.length);
           batch.castShadow = batch.receiveShadow = true;
-          batch.userData.signature = signature(list[0]);
+          batch.userData.signature = this.entitySignature(list[0]);
           batch.userData.ids = list.map((e) => e.id);
           list.forEach((e, index) => {
             batch.setMatrixAt(
@@ -395,7 +431,7 @@ export class Visuals {
         const old = this.objects.get(id),
           inst = this.instances.get(id);
         if (inst) {
-          if (inst.batch.userData.signature !== signature(e)) {
+          if (inst.batch.userData.signature !== this.entitySignature(e)) {
             this.graph = undefined;
             return this.sync(s, time);
           }
@@ -405,7 +441,7 @@ export class Visuals {
           );
           inst.batch.instanceMatrix.needsUpdate = true;
           inst.batch.boundingSphere = null;
-        } else if (!old || old.userData.signature !== signature(e)) {
+        } else if (!old || old.userData.signature !== this.entitySignature(e)) {
           if (old) {
             old.removeFromParent();
             this.animated.delete(old);

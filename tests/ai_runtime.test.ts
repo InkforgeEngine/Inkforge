@@ -408,17 +408,25 @@ test('Lua action callbacks run sync and deferred, time out, cancel cleanly and i
   zone.entities.push(syncEntity, deferEntity, stuck, late);
   const { bridge, sim, logs } = await createSim(zone);
   try {
+    let lateRemoved = false;
     for (let i = 0; i < 30; i++) {
       await tick(sim, 1);
+      // Cancel the late callback as soon as its action has actually started,
+      // independent of how many ticks other callbacks take to settle.
+      if (!lateRemoved && logs.some((l) => l.includes('LATE_START'))) {
+        sim.replicate([], [late.id]);
+        lateRemoved = true;
+      }
       if (
         logs.some((l) => l.includes('SYNC:SyncAction:3')) &&
         logs.some((l) => l.includes('DEFER_DONE:true')) &&
         logs.some((l) => l.includes('STUCK_CANCEL:')) &&
-        logs.some((l) => l.includes('LATE_START'))
+        lateRemoved
       ) {
         break;
       }
     }
+    expect(lateRemoved).toBe(true);
     expect(logs.some((l) => l.includes('SYNC:SyncAction:3'))).toBe(true);
     expect(logs.some((l) => l.includes('DEFER_START'))).toBe(true);
     expect(logs.some((l) => l.includes('DEFER_DONE:true'))).toBe(true);
@@ -426,9 +434,11 @@ test('Lua action callbacks run sync and deferred, time out, cancel cleanly and i
     expect(logs.some((l) => l.includes('STUCK_CANCEL:timeout')) || logs.some((l) => l.includes('STUCK_CANCEL:cancelled'))).toBe(true);
     expect(logs.some((l) => l.includes('LATE_START'))).toBe(true);
 
-    // Remove entity while deferred callback is active; the later timer must not complete anything.
-    sim.replicate([], [late.id]);
-    await tick(sim, 15);
+    // The deferred callback was removed at LATE_START; the later timer must
+    // still execute against the cancelled context without completing anything.
+    for (let i = 0; i < 15 && !logs.some((l) => l.includes('LATE_DONE:false')); i++) {
+      await tick(sim, 1);
+    }
     expect(logs.some((l) => l.includes('LATE_CANCEL:entity-destroyed'))).toBe(true);
     expect(logs.some((l) => l.includes('LATE_DONE:false'))).toBe(true);
     expect(sim.ai.getAgent(late.id)).toBeUndefined();

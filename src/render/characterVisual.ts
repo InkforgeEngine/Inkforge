@@ -3,6 +3,7 @@ import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import {
   rotationRadians,
   offsetVector,
+  validateModelRepresentation,
   type ModelPart,
   type ModelRepresentation,
 } from '../engine/representation';
@@ -14,12 +15,20 @@ import {
   type ModelInstance,
   type ModelLease,
 } from './modelCache';
+import {
+  skeletonMatchesSignature,
+  type SkeletonCompatibility,
+} from './skeletonAssembly';
 
 export interface CharacterPartAttachment {
   readonly config: ModelPart;
   readonly root: T.Group;
   readonly meshes: readonly T.SkinnedMesh[];
   dispose(): void;
+}
+
+interface PartShaderUniform {
+  value: T.Matrix4;
 }
 
 function cloneMaterialTree(root: T.Object3D): T.Material[] {
@@ -60,21 +69,82 @@ function applyPartMaterial(part: ModelPart, mesh: T.Mesh): void {
   }
 }
 
-function findPrimarySkeleton(root: T.Object3D): T.Skeleton | undefined {
-  let skeleton: T.Skeleton | undefined;
+/**
+ * Three attached SkinnedMesh skinning cancels the mesh's ancestor transform,
+ * which makes modular part offsets/rotations/scales ineffective. Apply the same
+ * part transform after skinning in the cloned part material shader; this works
+ * with skinned deformation and shared geometry without mutating either.
+ */
+function applyPartTransformShader(material: T.Material, transform: PartShaderUniform): void {
+  const previous = material.onBeforeCompile;
+  material.onBeforeCompile = (shader, renderer) => {
+    previous?.call(material, shader, renderer);
+    shader.uniforms.inkforgePartTransform = transform;
+    shader.vertexShader = `uniform mat4 inkforgePartTransform;\n${shader.vertexShader}`;
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <skinning_vertex>',
+      `#include <skinning_vertex>\n  transformed = ( inkforgePartTransform * vec4( transformed, 1.0 ) ).xyz;`,
+    );
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <skinnormal_vertex>',
+      `#include <skinnormal_vertex>\n  objectNormal = mat3( inkforgePartTransform ) * objectNormal;`,
+    );
+  };
+  material.customProgramCacheKey = () => 'inkforge-part-transform-v1';
+}
+
+function staticMeshBounds(root: T.Object3D, target: T.Box3): T.Box3 {
+  root.updateMatrixWorld(true);
   root.traverse((object) => {
-    if (!skeleton && object instanceof T.SkinnedMesh && object.skeleton) skeleton = object.skeleton;
+    if (!(object instanceof T.Mesh)) return;
+    const geometry = object.geometry;
+    if (!geometry.boundingBox) geometry.computeBoundingBox();
+    if (geometry.boundingBox && !geometry.boundingBox.isEmpty()) {
+      const bindMatrix = object.userData.partBindMatrix as T.Matrix4 | undefined;
+      const matrix = bindMatrix
+        ? object.matrixWorld.clone().multiply(bindMatrix)
+        : object.matrixWorld;
+      target.union(geometry.boundingBox.clone().applyMatrix4(matrix));
+    }
   });
-  return skeleton;
+  return target;
+}
+
+function baseSkeletonForPart(
+  baseTarget: T.Object3D | T.Skeleton,
+  baseAsset: LoadedModelAsset,
+  compatibility: SkeletonCompatibility,
+): T.Skeleton {
+  if (!compatibility.compatible) {
+    throw Error(compatibility.reason ?? 'Incompatible skeleton');
+  }
+  const index = compatibility.baseSkeletonIndex ?? 0;
+  const signature = baseAsset.skeletons[index];
+  if (!signature) throw Error('Matched base skeleton signature is unavailable');
+  if (baseTarget instanceof T.Skeleton) {
+    if (!skeletonMatchesSignature(baseTarget, signature)) {
+      throw Error('Selected base skeleton does not match the compatibility result');
+    }
+    return baseTarget;
+  }
+  const candidates = new Set<T.Skeleton>();
+  baseTarget.traverse((object) => {
+    if (object instanceof T.SkinnedMesh && object.skeleton) candidates.add(object.skeleton);
+  });
+  const matches = [...candidates].filter((skeleton) => skeletonMatchesSignature(skeleton, signature));
+  if (matches.length === 1) return matches[0]!;
+  if (matches.length > 1) throw Error('Base model has ambiguous matching skeletons');
+  throw Error('Matched base skeleton is unavailable in the model instance');
 }
 
 /**
- * Create a compatible modular skinned part bound to an existing character's
- * base skeleton. The part's duplicate armature is never added to the scene.
+ * Create a compatible modular skinned part bound to the character's actual
+ * matched base skeleton. The part's duplicate armature is never added to the
+ * scene. Unsupported multi-skeleton parts are rejected by compatibility.
  */
 export function assemblePart(
   baseAsset: LoadedModelAsset,
-  baseSkeleton: T.Skeleton,
+  baseTarget: T.Object3D | T.Skeleton,
   partAsset: LoadedModelAsset,
   config: ModelPart,
   lease?: ModelLease,
@@ -83,83 +153,110 @@ export function assemblePart(
   if (!compatibility.compatible) {
     throw Error(`Incompatible modular part ${config.mesh}: ${compatibility.reason}`);
   }
+  const baseSkeleton = baseSkeletonForPart(baseTarget, baseAsset, compatibility);
   const partClone = SkeletonUtils.clone(partAsset.template);
   const clonedSkeletons = new Set<T.Skeleton>();
   partClone.traverse((object) => {
     if (object instanceof T.SkinnedMesh && object.skeleton) clonedSkeletons.add(object.skeleton);
   });
-  const materials = cloneMaterialTree(partClone);
-  partClone.updateMatrixWorld(true);
-  const rootInverse = new T.Matrix4().copy(partClone.matrixWorld).invert();
-
-  let bindSkeleton = baseSkeleton;
+  const materials: T.Material[] = [];
   let temporarySkeleton: T.Skeleton | undefined;
-  if (compatibility.orderMatches === false && compatibility.remap) {
-    const bones = compatibility.remap.map((baseIndex) => baseSkeleton.bones[baseIndex]!);
-    const inverses = compatibility.remap.map(
-      (baseIndex) => baseSkeleton.boneInverses[baseIndex]!.clone(),
-    );
-    if (bones.some((bone) => !bone)) throw Error('Invalid skeleton remap');
-    // Keep the bone objects shared; only the part-order skeleton view is
-    // separate when source skin joint ordering differs from the base skeleton.
-    temporarySkeleton = new T.Skeleton(bones, inverses);
-    bindSkeleton = temporarySkeleton;
-  }
-
-  const partRoot = new T.Group();
-  partRoot.name = `part:${config.id ?? config.mesh}`;
-  const offset = offsetVector(config.offset);
-  const rotation = rotationRadians(config.rotation);
-  partRoot.position.set(offset[0], offset[1], offset[2]);
-  partRoot.rotation.set(rotation[0], rotation[1], rotation[2]);
-  partRoot.scale.setScalar(config.scale ?? 1);
-
-  const meshes: T.SkinnedMesh[] = [];
-  partClone.traverse((object) => {
-    if (!(object instanceof T.SkinnedMesh)) return;
-    meshes.push(object);
-  });
-  for (const mesh of meshes) {
-    const world = mesh.matrixWorld.clone();
-    const local = new T.Matrix4().multiplyMatrices(rootInverse, world);
-    mesh.removeFromParent();
-    local.decompose(mesh.position, mesh.quaternion, mesh.scale);
-    mesh.matrixAutoUpdate = true;
-    mesh.matrixWorldNeedsUpdate = true;
-    const bindMatrix = mesh.bindMatrix.clone();
-    mesh.skeleton = bindSkeleton;
-    mesh.bind(bindSkeleton, bindMatrix);
-    applyPartMaterial(config, mesh);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    partRoot.add(mesh);
-  }
-  if (!meshes.length) {
-    for (const material of materials) material.dispose();
-    temporarySkeleton?.dispose();
-    throw Error(`Modular part ${config.mesh} contains no skinned meshes`);
-  }
-  for (const skeleton of clonedSkeletons) {
-    if (skeleton !== temporarySkeleton) {
+  let partRoot: T.Group | undefined;
+  const disposeClonedSkeletons = () => {
+    for (const skeleton of clonedSkeletons) {
       (skeleton as T.Skeleton & { dispose?: () => void }).dispose?.();
     }
-  }
-  partClone.clear();
-  let disposed = false;
-  return {
-    config,
-    root: partRoot,
-    meshes,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      partRoot.removeFromParent();
-      for (const material of materials) material.dispose();
-      temporarySkeleton?.dispose();
-      partRoot.clear();
-      lease?.release();
-    },
+    clonedSkeletons.clear();
   };
+  try {
+    materials.push(...cloneMaterialTree(partClone));
+    partClone.updateMatrixWorld(true);
+
+    let bindSkeleton = baseSkeleton;
+    if (compatibility.orderMatches === false && compatibility.remap) {
+      const bones = compatibility.remap.map((baseIndex) => baseSkeleton.bones[baseIndex]!);
+      const inverses = compatibility.remap.map(
+        (baseIndex) => baseSkeleton.boneInverses[baseIndex]!.clone(),
+      );
+      if (bones.some((bone) => !bone)) throw Error('Invalid skeleton remap');
+      // Keep the bone objects shared; only the part-order skeleton view is
+      // separate when source skin joint ordering differs from the base skeleton.
+      temporarySkeleton = new T.Skeleton(bones, inverses);
+      bindSkeleton = temporarySkeleton;
+    }
+
+    const offset = offsetVector(config.offset);
+    const rotation = rotationRadians(config.rotation);
+    const scale = config.scale ?? 1;
+    const transform = new T.Matrix4().compose(
+      new T.Vector3(offset[0], offset[1], offset[2]),
+      new T.Quaternion().setFromEuler(new T.Euler(rotation[0], rotation[1], rotation[2])),
+      new T.Vector3(scale, scale, scale),
+    );
+    const shaderTransform: PartShaderUniform = { value: transform };
+    partRoot = new T.Group();
+    partRoot.name = `part:${config.id ?? config.mesh}`;
+    partRoot.position.set(offset[0], offset[1], offset[2]);
+    partRoot.rotation.set(rotation[0], rotation[1], rotation[2]);
+    partRoot.scale.setScalar(scale);
+
+    const meshes: T.SkinnedMesh[] = [];
+    partClone.traverse((object) => {
+      if (!(object instanceof T.SkinnedMesh)) return;
+      meshes.push(object);
+    });
+    for (const material of materials) {
+      applyPartTransformShader(material, shaderTransform);
+    }
+    for (const mesh of meshes) {
+      // The source bind matrix maps raw part vertices into the source model
+      // space. Mesh local transforms are intentionally identity: attached
+      // skinning cancels them, and the part shader applies the authored
+      // transform after skinning in character-root model space.
+      const bindMatrix = mesh.bindMatrix.clone();
+      mesh.removeFromParent();
+      mesh.position.set(0, 0, 0);
+      mesh.quaternion.identity();
+      mesh.scale.set(1, 1, 1);
+      mesh.matrixAutoUpdate = true;
+      mesh.matrixWorldNeedsUpdate = true;
+      mesh.frustumCulled = false;
+      mesh.userData.partTransform = transform.clone();
+      mesh.userData.partBindMatrix = bindMatrix.clone();
+      mesh.skeleton = bindSkeleton;
+      mesh.bind(bindSkeleton, bindMatrix);
+      applyPartMaterial(config, mesh);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      partRoot.add(mesh);
+    }
+    if (!meshes.length) throw Error(`Modular part ${config.mesh} contains no skinned meshes`);
+    disposeClonedSkeletons();
+    partClone.clear();
+    const attachedRoot = partRoot;
+    let disposed = false;
+    return {
+      config,
+      root: attachedRoot,
+      meshes,
+      dispose() {
+        if (disposed) return;
+        disposed = true;
+        attachedRoot.removeFromParent();
+        for (const material of materials) material.dispose();
+        temporarySkeleton?.dispose();
+        attachedRoot.clear();
+        lease?.release();
+      },
+    };
+  } catch (error) {
+    disposeClonedSkeletons();
+    for (const material of materials) material.dispose();
+    temporarySkeleton?.dispose();
+    partRoot?.removeFromParent();
+    partClone.clear();
+    throw error;
+  }
 }
 
 export interface CharacterVisualState {
@@ -178,17 +275,24 @@ export class CharacterVisual {
   state: CharacterVisualState['state'] = 'idle';
   error: string | undefined;
   partErrors: string[] = [];
+  private revision = 0;
   private generation = 0;
   private disposed = false;
   private representation?: ModelRepresentation;
   private base?: { lease: ModelLease; instance: ModelInstance };
   private parts = new Map<string, CharacterPartAttachment>();
   private partRequests = new Map<string, number>();
+  private partErrorsByKey = new Map<string, string>();
 
   constructor(
     private readonly cache: ModelAssetCache,
     private readonly log: (message: string) => void = () => {},
   ) {}
+
+  /** Monotonic version used by outline caches to detect structural visual changes. */
+  get version(): number {
+    return this.revision;
+  }
 
   get baseInstance(): ModelInstance | undefined {
     return this.base?.instance;
@@ -202,8 +306,20 @@ export class CharacterVisual {
     return this.parts.size;
   }
 
+  private bumpRevision(): void {
+    this.revision++;
+  }
+
+  private refreshPartErrors(): void {
+    this.partErrors = [...this.partErrorsByKey.values()];
+  }
+
   private partKey(part: ModelPart): string {
     return part.id ?? part.mesh;
+  }
+
+  private partSignature(part: ModelPart): string {
+    return JSON.stringify(part);
   }
 
   private setRootTransform(representation: ModelRepresentation): void {
@@ -219,6 +335,9 @@ export class CharacterVisual {
     if (!part) return;
     part.dispose();
     this.parts.delete(key);
+    this.partErrorsByKey.delete(key);
+    this.refreshPartErrors();
+    this.bumpRevision();
   }
 
   private disposeBase(): void {
@@ -231,8 +350,11 @@ export class CharacterVisual {
   private clearAll(): void {
     for (const key of [...this.parts.keys()]) this.disposePart(key);
     this.partRequests.clear();
+    this.partErrorsByKey.clear();
+    this.refreshPartErrors();
     this.disposeBase();
     this.root.clear();
+    this.bumpRevision();
   }
 
   private currentPartConfigs(rep: ModelRepresentation | undefined): Map<string, ModelPart> {
@@ -244,6 +366,24 @@ export class CharacterVisual {
     return out;
   }
 
+  private isCurrentPartRequest(
+    generation: number,
+    key: string,
+    request: number,
+    config: string,
+  ): boolean {
+    if (
+      this.disposed ||
+      generation !== this.generation ||
+      this.partRequests.get(key) !== request ||
+      !this.representation
+    ) {
+      return false;
+    }
+    const current = this.currentPartConfigs(this.representation).get(key);
+    return !!current && this.partSignature(current) === config;
+  }
+
   private startPartLoad(
     generation: number,
     part: ModelPart,
@@ -252,49 +392,38 @@ export class CharacterVisual {
     const key = this.partKey(part);
     const request = (this.partRequests.get(key) ?? 0) + 1;
     this.partRequests.set(key, request);
-    const config = JSON.stringify(part);
+    const config = this.partSignature(part);
+    this.partErrorsByKey.delete(key);
+    this.refreshPartErrors();
     void this.cache.acquire(part.mesh).then(
       (lease) => {
-        if (
-          this.disposed ||
-          generation !== this.generation ||
-          this.partRequests.get(key) !== request ||
-          !this.representation ||
-          JSON.stringify(this.currentPartConfigs(this.representation).get(key)) !== config
-        ) {
+        if (!this.isCurrentPartRequest(generation, key, request, config)) {
           lease.release();
           return;
         }
         try {
-          const baseSkeleton = findPrimarySkeleton(base.instance.root);
-          if (!baseSkeleton) throw Error('base model has no editable skeleton');
-          const attachment = assemblePart(
-            base.instance.asset,
-            baseSkeleton,
-            lease.asset,
-            part,
-            lease,
-          );
+          const attachment = assemblePart(base.instance.asset, base.instance.root, lease.asset, part, lease);
           this.parts.set(key, attachment);
+          this.partErrorsByKey.delete(key);
+          this.refreshPartErrors();
           base.instance.root.add(attachment.root);
-          this.partErrors = this.partErrors.filter((message) => !message.includes(part.mesh));
+          this.bumpRevision();
         } catch (error) {
           lease.release();
+          if (!this.isCurrentPartRequest(generation, key, request, config)) return;
           const message = `part ${part.mesh}: ${(error as Error).message}`;
-          this.partErrors.push(message);
+          this.partErrorsByKey.set(key, message);
+          this.refreshPartErrors();
+          this.bumpRevision();
           this.log(message);
         }
       },
       (error) => {
-        if (
-          this.disposed ||
-          generation !== this.generation ||
-          this.partRequests.get(key) !== request
-        ) {
-          return;
-        }
+        if (!this.isCurrentPartRequest(generation, key, request, config)) return;
         const message = `part ${part.mesh}: ${(error as Error).message}`;
-        this.partErrors.push(message);
+        this.partErrorsByKey.set(key, message);
+        this.refreshPartErrors();
+        this.bumpRevision();
         this.log(message);
       },
     );
@@ -308,15 +437,25 @@ export class CharacterVisual {
     const wanted = this.currentPartConfigs(rep);
     for (const [key, attachment] of [...this.parts.entries()]) {
       const next = wanted.get(key);
-      if (!next || JSON.stringify(next) !== JSON.stringify(attachment.config)) {
+      if (!next || this.partSignature(next) !== this.partSignature(attachment.config)) {
         attachment.dispose();
         this.parts.delete(key);
+        this.partErrorsByKey.delete(key);
+        this.partRequests.delete(key);
+        this.refreshPartErrors();
+        this.bumpRevision();
+      }
+    }
+    for (const key of [...this.partErrorsByKey.keys()]) {
+      if (!wanted.has(key)) {
+        this.partErrorsByKey.delete(key);
+        this.refreshPartErrors();
       }
     }
     for (const part of wanted.values()) {
       const key = this.partKey(part);
       const existing = this.parts.get(key);
-      if (existing && JSON.stringify(existing.config) === JSON.stringify(part)) continue;
+      if (existing && this.partSignature(existing.config) === this.partSignature(part)) continue;
       if (existing) {
         existing.dispose();
         this.parts.delete(key);
@@ -333,7 +472,7 @@ export class CharacterVisual {
   async setRepresentation(rep: ModelRepresentation | undefined | null): Promise<CharacterVisualState> {
     if (this.disposed) return { state: 'failed', error: 'Character visual disposed', partErrors: [] };
     const generation = ++this.generation;
-    if (!rep || (!rep.base && !(rep.parts?.length))) {
+    if (rep === undefined || rep === null) {
       this.representation = undefined;
       this.clearAll();
       this.state = 'idle';
@@ -341,28 +480,50 @@ export class CharacterVisual {
       this.partErrors = [];
       return { state: 'idle', partErrors: [] };
     }
-    const baseRef = rep.base;
+    let normalized: ModelRepresentation | null;
+    try {
+      normalized = validateModelRepresentation(rep);
+    } catch (error) {
+      this.representation = undefined;
+      this.clearAll();
+      this.state = 'failed';
+      this.error = (error as Error).message;
+      this.log(this.error);
+      return { state: 'failed', error: this.error, partErrors: [] };
+    }
+    if (!normalized) {
+      this.representation = undefined;
+      this.clearAll();
+      this.state = 'idle';
+      this.error = undefined;
+      this.partErrors = [];
+      return { state: 'idle', partErrors: [] };
+    }
+    const baseRef = normalized.base;
     if (!baseRef) {
-      this.representation = rep;
+      this.representation = undefined;
       this.clearAll();
       this.state = 'failed';
       this.error = 'Representation has no base model';
+      this.log(this.error);
       return { state: 'failed', error: this.error, partErrors: [] };
     }
     const sameBase =
       this.representation?.base === baseRef &&
       this.base !== undefined &&
       !this.base.instance.disposed;
-    this.representation = rep;
-    this.setRootTransform(rep);
+    this.representation = normalized;
+    this.setRootTransform(normalized);
     if (sameBase && this.base) {
       this.state = 'ready';
-      this.syncParts(generation, rep, this.base);
+      this.error = undefined;
+      this.syncParts(generation, normalized, this.base);
+      this.bumpRevision();
       return { state: 'ready', partErrors: [...this.partErrors] };
     }
     this.clearAll();
-    this.representation = rep;
-    this.setRootTransform(rep);
+    this.representation = normalized;
+    this.setRootTransform(normalized);
     this.state = 'loading';
     this.error = undefined;
     this.partErrors = [];
@@ -373,6 +534,7 @@ export class CharacterVisual {
       if (generation === this.generation && !this.disposed) {
         this.state = 'failed';
         this.error = (error as Error).message;
+        this.bumpRevision();
         this.log(`base ${baseRef}: ${this.error}`);
       }
       return { state: this.state, ...(this.error ? { error: this.error } : {}), partErrors: [] };
@@ -388,14 +550,38 @@ export class CharacterVisual {
       lease.release();
       this.state = 'failed';
       this.error = (error as Error).message;
+      this.bumpRevision();
       this.log(`base ${baseRef}: ${this.error}`);
       return { state: 'failed', error: this.error, partErrors: [] };
     }
     this.base = { lease, instance };
     this.root.add(instance.root);
     this.state = 'ready';
-    this.syncParts(generation, rep, this.base);
+    this.syncParts(generation, normalized, this.base);
+    this.bumpRevision();
     return { state: this.state, partErrors: [...this.partErrors] };
+  }
+
+  /**
+   * Conservative world-space bounds including representation transforms and
+   * optional parts. Animated limbs are covered by the asset's static envelope;
+   * C4 refines clip/root-motion bounds through the animation controller.
+   */
+  bounds(): T.Box3 | undefined {
+    const asset = this.baseAsset;
+    if (!asset) return undefined;
+    this.root.updateWorldMatrix(true, true);
+    const source = asset.animatedBounds ?? asset.bounds;
+    const box =
+      source && !source.isEmpty()
+        ? source.clone().applyMatrix4(this.root.matrixWorld)
+        : new T.Box3();
+    // SkinnedMesh.computeBoundingBox already applies bone world transforms in
+    // attached bind mode; Box3.setFromObject would double-transform the entity
+    // matrix. Project immutable geometry boxes by mesh matrices instead.
+    staticMeshBounds(this.root, box);
+    for (const part of this.parts.values()) staticMeshBounds(part.root, box);
+    return box.isEmpty() ? undefined : box;
   }
 
   update(dt: number): void {
@@ -412,5 +598,6 @@ export class CharacterVisual {
     this.error = undefined;
     this.partErrors = [];
     this.root.removeFromParent();
+    this.bumpRevision();
   }
 }

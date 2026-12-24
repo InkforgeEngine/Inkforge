@@ -1,4 +1,9 @@
 import type { Entity, InteractionAction } from '../../../src/engine/scene';
+import {
+  MAX_REPRESENTATION_BYTES,
+  validateModelRepresentation,
+  type ModelRepresentation,
+} from '../../../src/engine/representation';
 import { Op, Reader, Writer, check } from './protocol';
 
 // Never serialize the original node. Attachments, overrides and author data may be private.
@@ -30,6 +35,12 @@ export function nodePacket(index: number, node: Entity, created: boolean) {
   ]) {
     w.str(s ?? '');
   }
+  let representationJson = '';
+  if (node.representation !== undefined) {
+    const representation = validateModelRepresentation(node.representation, 'node representation');
+    representationJson = JSON.stringify(representation);
+  }
+  w.str(representationJson, MAX_REPRESENTATION_BYTES);
   const interactionsJson = node.interactions?.length ? JSON.stringify(node.interactions.slice(0, 16)) : '';
   w.str(interactionsJson, 1024);
   return w.finish();
@@ -61,8 +72,19 @@ export function readNode(r: Reader) {
   const faction = r.str() || undefined;
   const npc = r.str() || undefined;
   const prefab = r.str() || undefined;
+  const rawRepresentation = r.str(MAX_REPRESENTATION_BYTES);
   const rawInteractions = r.str(1024);
   r.end();
+  let representation: ModelRepresentation | null | undefined;
+  if (rawRepresentation) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawRepresentation);
+      representation = validateModelRepresentation(parsed, 'node representation');
+    } catch {
+      throw Error('Invalid representation');
+    }
+  }
   let interactions: InteractionAction[] | undefined;
   if (rawInteractions) {
     const parsed = JSON.parse(rawInteractions) as unknown;
@@ -87,6 +109,7 @@ export function readNode(r: Reader) {
     faction,
     npc,
     prefab,
+    representation,
     interactions,
   };
   return { index, id, patch };

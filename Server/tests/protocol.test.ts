@@ -98,6 +98,55 @@ test('movement cannot cross holes, colliders, steep slopes or map edges', () => 
   expect(advance(z, scene, p, 1, 0).x).toBe(1);
   expect(advance(z, scene, p, -3, 0).x).toBeGreaterThanOrEqual(0);
 });
+test('node lifecycle payloads carry validated bounded model representations including clearing', () => {
+  const e = entity('represented', { x: 1, y: 2, z: 3 });
+  e.representation = {
+    base: 'engine://models/base.gltf',
+    parts: [
+      {
+        id: 'hair',
+        mesh: 'engine://models/hair.gltf',
+        visible: true,
+        offset: { x: 0.25, y: 0.5 },
+        rotation: { y: 90 },
+        scale: 1.5,
+        color: '#112233',
+        opacity: 0.8,
+      },
+    ],
+    offset: { y: 0.1 },
+    scale: 1.1,
+  };
+  const created = readNode(new Reader(nodePacket(3, e, true)));
+  expect(created.patch.representation).toEqual(e.representation);
+  expect(readNode(new Reader(nodePacket(3, e, false))).patch.representation).toEqual(
+    e.representation,
+  );
+  const updated = entity('updated');
+  updated.representation = null;
+  expect(readNode(new Reader(nodePacket(3, updated, false))).patch.representation).toBeNull();
+  delete updated.representation;
+  expect(readNode(new Reader(nodePacket(3, updated, false))).patch.representation).toBeUndefined();
+
+  const invalid = entity('invalid');
+  invalid.representation = { parts: [{ mesh: 'engine://models/hair.gltf' }] } as never;
+  expect(() => nodePacket(1, invalid, true)).toThrow(/base model/);
+  const oversized = entity('oversized');
+  oversized.representation = {
+    base: 'engine://models/base.gltf',
+    parts: Array.from({ length: 32 }, (_, i) => ({
+      id: `p${i}`,
+      mesh: `engine://${'a'.repeat(450)}${i}.gltf`,
+    })),
+  };
+  expect(() => nodePacket(1, oversized, true)).toThrow(/maximum/);
+
+  // Client packets cannot be Node/Destroy packets: only the server owns node replication.
+  const net = new Network('server', [e], () => {});
+  const forged = nodePacket(1, e, false);
+  expect(() => net.receive(new Reader(forged), 'client', () => true)).toThrow();
+});
+
 test('node lifecycle payloads exclude scripts, author metadata and private props', () => {
   const e = entity('gate', { yaw: 70, pitch: 25 }, 'door');
   e.scripts = [{ script: 'private', props: { secret: 'hidden' } }];

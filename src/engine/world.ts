@@ -8,6 +8,7 @@ import type { Library } from './materials';
 import { parseAiDefinitions, validateAiEntityFields, type AiDefinitions } from './ai/definitions';
 import type { ConversationDef, EncounterDef, NarrativeDef } from './gameplay/library';
 import { diffEntityOverrides, validatePrefabOverrides } from './prefab';
+import { validateModelRepresentation } from './representation';
 export type Asset = { kind: string; source: string };
 export type Destination = {
   zone: string;
@@ -280,10 +281,19 @@ export async function decode(blob: Blob): Promise<Zone> {
   expanded.forEach((entity: Entity, index: number) => {
     validateAiEntityFields(entity, `zone.entities[${index}]`);
     validatePrefabOverrides(entity, `zone.entities[${index}]`);
+    if (entity.representation !== undefined) {
+      validateModelRepresentation(entity.representation, `zone.entities[${index}].representation`);
+    }
   });
   for (const [id, prefab] of Object.entries(data.prefabs ?? {})) {
     (prefab as Prefab).nodes.forEach((node, index) => {
       validateAiEntityFields(node, `zone.prefabs.${id}.nodes[${index}]`);
+      if (node.representation !== undefined) {
+        validateModelRepresentation(
+          node.representation,
+          `zone.prefabs.${id}.nodes[${index}].representation`,
+        );
+      }
       if (node.prefab || node.template || node.prefabOverrides !== undefined)
         throw Error('Prefab nodes cannot be prefab instances');
     });

@@ -48,6 +48,8 @@ const BAD_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 const MAX_PARTS = 32;
 const MAX_OFFSET = 1024;
 const MAX_SCALE = 1000;
+/** Upper bound for a serialized representation carried by replication packets. */
+export const MAX_REPRESENTATION_BYTES = 8192;
 const LOCATOR = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(?::|:\/\/)?[A-Za-z0-9_\/.-]*$/;
 const PART_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const COLOR = /^#[0-9a-f]{6}$/i;
@@ -169,12 +171,19 @@ export function validateModelRepresentation(
       throw Error(`Invalid ${label}.parts`);
     }
     const seenIds = new Set<string>();
+    const seenKeys = new Set<string>();
     const parts = raw.parts.map((part, index) => {
       const value = validatePart(part, index);
-      if (value.id) {
-        if (seenIds.has(value.id)) throw Error(`Duplicate ${label}.parts id "${value.id}"`);
-        seenIds.add(value.id);
+      const key = value.id ?? value.mesh;
+      if (seenKeys.has(key)) {
+        throw Error(
+          value.id && seenIds.has(value.id)
+            ? `Duplicate ${label}.parts id "${value.id}"`
+            : `Duplicate ${label}.parts key "${key}"`,
+        );
       }
+      seenKeys.add(key);
+      if (value.id) seenIds.add(value.id);
       return value;
     });
     if (parts.length) out.parts = parts;
@@ -185,6 +194,12 @@ export function validateModelRepresentation(
   if (rotation) out.rotation = rotation;
   const scale = numberIn(raw.scale, `${label}.scale`, 0.001, MAX_SCALE);
   if (scale !== undefined) out.scale = scale;
+  if (out.base === undefined) {
+    throw Error(`Invalid ${label}: base model is required`);
+  }
+  if (JSON.stringify(out).length > MAX_REPRESENTATION_BYTES) {
+    throw Error(`Invalid ${label}: exceeds maximum serialized size`);
+  }
   return out;
 }
 
@@ -194,16 +209,17 @@ export function resolveEntityRepresentation(
 ): ModelRepresentation | undefined {
   if (entity.representation === null) return undefined;
   const base = entity.representation?.base ?? entity.mesh;
+  if (!base) return undefined;
   if (entity.representation) {
     return {
-      ...(base ? { base } : {}),
+      base,
       ...(entity.representation.parts?.length ? { parts: entity.representation.parts } : {}),
       ...(entity.representation.offset ? { offset: entity.representation.offset } : {}),
       ...(entity.representation.rotation ? { rotation: entity.representation.rotation } : {}),
       ...(entity.representation.scale !== undefined ? { scale: entity.representation.scale } : {}),
     };
   }
-  return base ? { base } : undefined;
+  return { base };
 }
 
 export function representationKey(representation: ModelRepresentation | undefined | null): string {

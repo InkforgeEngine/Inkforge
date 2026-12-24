@@ -298,6 +298,39 @@ export async function exerciseRealm(
     peerParts: peerAppearance?.parts?.length ?? 0,
     modelStates,
   };
+  let runtimeNpcId = '';
+  await wait(
+    'Runtime-spawned NPC replicated',
+    () => {
+      for (const node of (s.graph?.nodes ?? new Map()).values()) {
+        if (node.name === 'Runtime Scout' && s.graph.enabled.has(node.id)) {
+          runtimeNpcId = node.id;
+          return true;
+        }
+      }
+      return false;
+    },
+    30000,
+  );
+  await wait(
+    'Runtime-spawned NPC assembled',
+    () => {
+      const state = runtimeNpcId ? s.modelState?.(runtimeNpcId) : undefined;
+      return state?.state === 'ready' && (state.parts ?? 0) >= 2;
+    },
+    30000,
+  );
+  const runtimeNode = runtimeNpcId ? s.graph.nodes.get(runtimeNpcId) : undefined;
+  const runtimeModel = runtimeNpcId ? s.modelState?.(runtimeNpcId) : undefined;
+  const runtimeNpc = {
+    found: !!runtimeNode,
+    represented:
+      runtimeNode?.representation?.base?.includes('Superhero_Female_FullBody') === true &&
+      (runtimeNode.representation?.parts?.length ?? 0) >= 2,
+    modelState: runtimeModel?.state,
+    parts: runtimeModel?.parts ?? 0,
+    rendered: !!runtimeNpcId && s.graph.nodes.has(runtimeNpcId),
+  };
   const hostedDiagnostics = await inspectHostedDiagnostics();
   document
     .querySelector('canvas')!
@@ -371,6 +404,7 @@ export async function exerciseRealm(
     signal: true,
     npc,
     appearance,
+    runtimeNpc,
     hostedDiagnostics,
     ordinaryDiagnostics,
     zones: ['amberwind', 'mill', 'harbor'],

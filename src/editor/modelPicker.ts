@@ -38,13 +38,20 @@ export function partCompatibility(
       reason: `Joint count mismatch (base ${baseJoints.length}, part ${partJoints.length})`,
     };
   }
-  const mismatch = baseJoints.findIndex((name, index) => partJoints[index] !== name);
-  if (mismatch >= 0) {
-    return {
-      compatible: false,
-      reason: `Skeleton joint ordering differs at "${baseJoints[mismatch]}"`,
-    };
+  const baseNames = new Set(baseJoints);
+  if (baseNames.size !== baseJoints.length) {
+    return { compatible: false, reason: 'Base skeleton contains duplicate joint names' };
   }
+  const partNames = new Set(partJoints);
+  if (partNames.size !== partJoints.length) {
+    return { compatible: false, reason: 'Part skeleton contains duplicate joint names' };
+  }
+  const missing = partJoints.find((name) => !baseNames.has(name));
+  if (missing) {
+    return { compatible: false, reason: `Skeleton is missing base joint "${missing}"` };
+  }
+  // Reordered joints are supported at runtime by remapping the part skeleton;
+  // the resource-backed preflight verifies exact hierarchy and bind/rest data.
   return { compatible: true };
 }
 

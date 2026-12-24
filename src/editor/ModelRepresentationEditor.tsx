@@ -49,18 +49,27 @@ export function ModelRepresentationEditor({
   const baseInfo = modelPicker.info(base);
   const parts = value?.parts ?? [];
   const meshKey = parts.map((part) => part.mesh).join('|');
+  const representationItems = useMemo(
+    () => modelPicker.items.filter((item) => !!modelPicker.info(item.id)),
+    [modelPicker],
+  );
   const candidates = useMemo(
     () =>
-      modelPicker.items.filter((item) => {
+      representationItems.filter((item) => {
         if (item.id === base) return false;
         const info = modelPicker.info(item.id);
         return !!info?.capabilities.skinned;
       }),
-    [modelPicker, base],
+    [representationItems, modelPicker, base],
   );
   const commit = (next: ModelRepresentation) => {
+    const baseModel = next.base ?? base;
+    if (!baseModel) {
+      onChange(undefined);
+      return;
+    }
     const cleaned: ModelRepresentation = {
-      ...(next.base ? { base: next.base } : {}),
+      base: baseModel,
       ...(next.parts?.length ? { parts: next.parts } : {}),
       ...(next.offset ? { offset: next.offset } : {}),
       ...(next.rotation ? { rotation: next.rotation } : {}),
@@ -151,20 +160,24 @@ export function ModelRepresentationEditor({
           label="Base model"
           value={value?.base}
           placeholder="Use simple mesh"
-          items={modelPicker.items}
+          items={representationItems}
           onChange={(nextBase) => {
             setError('');
             if (!nextBase) {
-              onChange(value ? { ...value, base: undefined } : undefined);
+              onChange(undefined);
               return;
             }
-            onChange({ ...(value ?? {}), base: nextBase });
+            onChange({
+              ...(value ?? {}),
+              base: nextBase,
+            });
           }}
         />
       )}
       {base && !baseInfo && (
         <p className="ai-help model-representation-warning" role="status">
-          Base model metadata is local or unavailable; modular parts require a resource-backed skeletal model.
+          This base is not a resource-backed model with Studio metadata. Local/Yam assets can be
+          used as a simple entity mesh; modular parts require a resource-backed skeletal model.
         </p>
       )}
       {baseInfo && !baseInfo.capabilities.skinned && (

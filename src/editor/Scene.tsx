@@ -1203,14 +1203,19 @@ export function Inspector({
           label="Mesh"
           value={e.representation?.base ?? e.mesh}
           placeholder="None"
-          items={modelPicker.items}
+          clearable={!e.representation?.parts?.length}
+          items={
+            e.representation !== undefined
+              ? modelPicker.items.filter((item) => !!modelPicker.info(item.id))
+              : modelPicker.items
+          }
           onChange={(mesh) =>
             tryEdit(() => {
               if (e.representation !== undefined) {
                 s.edit({
                   representation: mesh
                     ? { ...(e.representation ?? {}), base: mesh }
-                    : (e.representation ?? {}),
+                    : undefined,
                 });
               } else s.edit({ mesh });
             })

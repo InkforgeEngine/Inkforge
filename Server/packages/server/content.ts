@@ -21,6 +21,7 @@ import { decode } from '../../../src/engine/world';
 import { syncAllPrefabInstances } from '../../../src/engine/prefab';
 import {
   resolveEntityRepresentation,
+  validateModelRepresentation,
   type ModelRepresentation,
 } from '../../../src/engine/representation';
 import { clientZone, importContent } from '../../../src/resources/project';
@@ -69,12 +70,13 @@ function validateEngineReferences(
   resources: Resources,
   diagnostics: string[],
   engineContent: EngineContentRuntime,
+  localAssets: Record<string, unknown> = {},
 ) {
   for (const [index, node] of nodes.entries()) {
     const mesh = node.mesh;
-    if (typeof mesh !== 'string' || !(mesh.startsWith('engine:') || mesh.startsWith('engine://'))) {
-      continue;
-    }
+    if (typeof mesh !== 'string' || !mesh) continue;
+    if (Object.hasOwn(localAssets, mesh)) continue;
+    if (!/^[a-z][a-z0-9.-]*:/i.test(mesh)) continue;
     try {
       const descriptor = resources.describe(mesh);
       if (descriptor.kind !== 'model') {
@@ -112,7 +114,18 @@ function validateRepresentationReferences(
     references.push({ field: `parts[${index}].mesh`, mesh: part.mesh });
   }
   for (const { field, mesh } of references) {
-    if (Object.hasOwn(localAssets, mesh)) continue;
+    if (Object.hasOwn(localAssets, mesh)) {
+      if (field !== 'base' || (representation.parts?.length ?? 0) > 0) {
+        diagnostics.push(
+          `${label}.${field} "${mesh}": local models are only supported as a simple representation base without modular parts`,
+        );
+      }
+      continue;
+    }
+    if (!/^[a-z][a-z0-9.-]*:/i.test(mesh)) {
+      diagnostics.push(`${label}.${field} "${mesh}" is not a resource-backed model`);
+      continue;
+    }
     try {
       const descriptor = resources.describe(mesh);
       if (descriptor.kind !== 'model') {
@@ -386,9 +399,22 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   if (serverLibraries.length) rememberLibraries(mergedZone, serverLibraries);
   const syncedInstances = syncAllPrefabInstances(mergedZone);
   if (syncedInstances.changed) mergedZone.entities = syncedInstances.entities;
-  validateEngineReferences(mergedZone.entities, 'entity', resources, diagnostics, engineContent);
+  validateEngineReferences(
+    mergedZone.entities,
+    'entity',
+    resources,
+    diagnostics,
+    engineContent,
+    mergedZone.assets,
+  );
   for (const entity of mergedZone.entities) {
     if (entity.representation === undefined) continue;
+    try {
+      validateModelRepresentation(entity.representation, `entity ${entity.id} representation`);
+    } catch (error) {
+      diagnostics.push(`entity ${entity.id} representation: ${(error as Error).message}`);
+      continue;
+    }
     validateRepresentationReferences(
       resolveEntityRepresentation(entity),
       `entity ${entity.id} representation`,
@@ -405,9 +431,21 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       resources,
       diagnostics,
       engineContent,
+      mergedZone.assets,
     );
     for (const [index, node] of prefab.nodes.entries()) {
       if (node.representation === undefined) continue;
+      try {
+        validateModelRepresentation(
+          node.representation,
+          `prefab ${id} node[${index}] representation`,
+        );
+      } catch (error) {
+        diagnostics.push(
+          `prefab ${id} node[${index}] representation: ${(error as Error).message}`,
+        );
+        continue;
+      }
       validateRepresentationReferences(
         resolveEntityRepresentation(node),
         `prefab ${id} node[${index}] representation`,
@@ -441,7 +479,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       'rpg.player representation',
       resources,
       engineContent,
-      mergedZone.assets,
+      {},
       diagnostics,
     );
     for (const [id, definition] of Object.entries(rpgCatalog.npcs)) {
@@ -450,7 +488,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
         `rpg.npcs.${id} representation`,
         resources,
         engineContent,
-        mergedZone.assets,
+        {},
         diagnostics,
       );
     }

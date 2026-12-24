@@ -1,14 +1,15 @@
 import { expect, test } from 'bun:test';
 import * as T from 'three';
 import { parse } from 'yaml';
-import { entity } from '../src/engine/scene';
-import { decode, encode } from '../src/engine/world';
+import { entity, SceneData } from '../src/engine/scene';
+import { decode, encode, type Zone } from '../src/engine/world';
 import { parseCatalog, sourceFor } from '../src/engine/gameplay/catalog';
 import {
   applyNpcRepresentationDefaults,
   playerRepresentationForZone,
 } from '../src/engine/gameplay/appearance';
 import {
+  MAX_REPRESENTATION_BYTES,
   resolveEntityRepresentation,
   validateModelRepresentation,
   type ModelRepresentation,
@@ -21,19 +22,25 @@ import {
   validatePrefabEntity,
 } from '../src/engine/prefab';
 import {
+  analyzeModelSkeletons,
   checkSkeletonCompatibility,
   consolidateInstanceSkeletons,
   countModelSkeletons,
+  skeletonMatchesSignature,
+  skeletonSignature,
   type SkeletonSignature,
 } from '../src/render/skeletonAssembly';
 import {
   checkModelSkeletonCompatibility,
+  createModelInstance,
   ModelAssetCache,
   type LoadedModelAsset,
   type ModelResourceSource,
 } from '../src/render/modelCache';
 import { assemblePart, CharacterVisual } from '../src/render/characterVisual';
+import { TargetOutline } from '../src/render/outline';
 import { PlayerAvatarView } from '../src/render/playerVisual';
+import { Visuals } from '../src/render/entities';
 
 const IDS = ['Head', 'neck_01', 'thumb_01_l'] as const;
 
@@ -104,11 +111,44 @@ test('representation schema validates bounded authored fields and survives entit
       ],
     }),
   ).toThrow(/Duplicate/);
+  expect(() => validateModelRepresentation({})).toThrow(/base model is required/);
+  expect(() =>
+    validateModelRepresentation({ parts: [{ mesh: 'engine://a.gltf' }] }),
+  ).toThrow(/base model is required/);
+  expect(() =>
+    validateModelRepresentation({
+      base: 'engine://base.gltf',
+      parts: [{ mesh: 'engine://a.gltf' }, { mesh: 'engine://a.gltf' }],
+    }),
+  ).toThrow(/Duplicate/);
+  expect(() =>
+    validateModelRepresentation({
+      base: 'engine://base.gltf',
+      parts: [{ id: 'same', mesh: 'engine://a.gltf' }, { id: 'same', mesh: 'engine://b.gltf' }],
+    }),
+  ).toThrow(/Duplicate/);
   expect(() =>
     validateModelRepresentation({
       parts: Array.from({ length: 33 }, (_, i) => ({ mesh: `engine://m${i}.gltf` })),
     }),
   ).toThrow(/Invalid/);
+  const nearLimit = validateModelRepresentation({
+    base: 'engine://base.gltf',
+    parts: Array.from({ length: 12 }, (_, i) => ({
+      id: `p${i}`,
+      mesh: `engine://${'a'.repeat(450)}${i}.gltf`,
+    })),
+  });
+  expect(JSON.stringify(nearLimit).length).toBeLessThanOrEqual(MAX_REPRESENTATION_BYTES);
+  expect(() =>
+    validateModelRepresentation({
+      base: 'engine://base.gltf',
+    parts: Array.from({ length: 32 }, (_, i) => ({
+      id: `p${i}`,
+      mesh: `engine://${'a'.repeat(450)}${i}.gltf`,
+    })),
+    }),
+  ).toThrow(/exceeds maximum/);
 
   const hero = entity('Hero', { x: 2, z: 3 }, 'waypost');
   hero.representation = valid;
@@ -602,7 +642,384 @@ test('PlayerAvatarView shares the character visual path and preserves procedural
   for (let i = 0; i < 20 && !view.fallback.visible; i++) await new Promise((r) => setTimeout(r, 0));
   expect(view.fallback.visible).toBe(true);
   expect(view.modelState?.state).toBe('failed');
+  view.setRepresentation({ base: '' } as never);
+  for (let i = 0; i < 20 && (!view.fallback.visible || view.modelState?.state !== 'failed'); i++) {
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  expect(view.fallback.visible).toBe(true);
+  expect(view.modelState?.state).toBe('failed');
+  view.setRepresentation({} as never);
+  for (let i = 0; i < 20 && (!view.fallback.visible || view.modelState?.state !== 'failed'); i++) {
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  expect(view.fallback.visible).toBe(true);
+  view.setRepresentation(null);
+  expect(view.fallback.visible).toBe(true);
+  expect(view.modelState?.state).toBe('fallback');
   view.dispose();
   cache.dispose();
   expect(asset.disposed).toBe(true);
+});
+
+test('skeleton signatures remain immutable under animation and instance inverse binds are isolated', () => {
+  const asset = makeSkinnedAsset('engine:models/base.gltf');
+  const mesh = asset.template.getObjectByName('BaseMesh') as T.SkinnedMesh;
+  const before = skeletonSignature(mesh.skeleton);
+  mesh.skeleton.bones[0]!.position.set(9, 8, 7);
+  mesh.skeleton.bones[0]!.quaternion.setFromEuler(new T.Euler(0.4, 0.5, 0.6));
+  const after = skeletonSignature(mesh.skeleton);
+  expect(after).toEqual(before);
+  expect(after.rest[0]!.position).toEqual(before.rest[0]!.position);
+
+  const first = createModelInstance(asset);
+  const second = createModelInstance(asset);
+  const firstMesh = first.root.getObjectByName('BaseMesh') as T.SkinnedMesh;
+  const secondMesh = second.root.getObjectByName('BaseMesh') as T.SkinnedMesh;
+  expect(firstMesh.skeleton.boneInverses[0]).not.toBe(mesh.skeleton.boneInverses[0]);
+  expect(secondMesh.skeleton.boneInverses[0]).not.toBe(firstMesh.skeleton.boneInverses[0]);
+  const original = mesh.skeleton.boneInverses[0]!.elements.slice();
+  firstMesh.skeleton.boneInverses[0]!.elements[12] = 1234;
+  expect(mesh.skeleton.boneInverses[0]!.elements[12]).toBe(original[12]);
+  expect(secondMesh.skeleton.boneInverses[0]!.elements[12]).toBe(original[12]);
+  first.dispose();
+  second.dispose();
+  asset.dispose();
+});
+
+function makeSkeletonChain(
+  names: readonly string[],
+  weightedName: string,
+): { root: T.Group; skeleton: T.Skeleton; mesh: T.SkinnedMesh; geometries: T.BufferGeometry[]; materials: T.Material[] } {
+  const root = new T.Group();
+  const bones: T.Bone[] = [];
+  for (const [index, name] of names.entries()) {
+    const bone = new T.Bone();
+    bone.name = name;
+    const rest: [number, number, number] =
+      name === 'Head'
+        ? [0, 1, 0]
+        : name === 'neck_01'
+          ? [0, 1.2, 0]
+          : name === 'thumb_01_l'
+            ? [0.2, 0.4, 0]
+            : index === 0
+              ? [0, 0, 0]
+              : [0.2, 0.3, 0];
+    bone.position.set(rest[0], rest[1], rest[2]);
+    if (index > 0) bones[index - 1]!.add(bone);
+    else root.add(bone);
+    bones.push(bone);
+  }
+  root.updateMatrixWorld(true);
+  const inverses = bones.map((bone) => bone.matrixWorld.clone().invert());
+  const skeleton = new T.Skeleton(bones, inverses);
+  const geometry = new T.BufferGeometry();
+  geometry.setAttribute('position', new T.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+  const index = names.indexOf(weightedName);
+  const skins = new Uint16Array(12);
+  const weights = new Float32Array(12);
+  for (let vertex = 0; vertex < 3; vertex++) {
+    skins[vertex * 4] = Math.max(0, index);
+    weights[vertex * 4] = 1;
+  }
+  geometry.setAttribute('skinIndex', new T.Uint16BufferAttribute(skins, 4));
+  geometry.setAttribute('skinWeight', new T.Float32BufferAttribute(weights, 4));
+  const material = new T.MeshStandardMaterial({ color: 0xffffff });
+  const mesh = new T.SkinnedMesh(geometry, material);
+  mesh.name = `mesh:${names[0]}`;
+  mesh.skeleton = skeleton;
+  mesh.bind(skeleton, new T.Matrix4());
+  root.add(mesh);
+  root.updateMatrixWorld(true);
+  return { root, skeleton, mesh, geometries: [geometry], materials: [material] };
+}
+
+function makeTwoSkeletonBase(id: string): LoadedModelAsset {
+  const root = new T.Group();
+  const first = makeSkeletonChain(['ArmA', 'ArmB'], 'ArmA');
+  const second = makeSkeletonChain(IDS, 'Head');
+  root.add(first.root, second.root);
+  root.updateMatrixWorld(true);
+  const skeletons = analyzeModelSkeletons(root);
+  let disposed = false;
+  return {
+    ref: { id: id as `${string}:${string}`, revision: 'r1' },
+    key: `${id}@r1`,
+    format: 'gltf',
+    template: root,
+    animations: [],
+    clips: new Map(),
+    bounds: new T.Box3(),
+    skeletonCount: 2,
+    skeletons,
+    skinned: true,
+    get disposed() {
+      return disposed;
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const geometry of [...first.geometries, ...second.geometries]) geometry.dispose();
+      for (const material of [...first.materials, ...second.materials]) material.dispose();
+      root.clear();
+    },
+  };
+}
+
+test('compatibility returns the actual matched base skeleton and rejects multi-skeleton parts', () => {
+  const base = makeTwoSkeletonBase('engine:models/multi-base.gltf');
+  const part = makeSkinnedAsset('engine:models/part.gltf', { part: true });
+  const compatibility = checkModelSkeletonCompatibility(base, part);
+  expect(compatibility.compatible).toBe(true);
+  expect(compatibility.baseSkeletonIndex).toBe(1);
+  expect(compatibility.partSkeletonIndex).toBe(0);
+  const multiPart = checkModelSkeletonCompatibility(base, base);
+  expect(multiPart.compatible).toBe(false);
+  expect(multiPart.reason).toMatch(/multiple|skeletons|require/i);
+  base.dispose();
+});
+
+test('assembled parts bind the matched base skeleton and apply per-part transforms', async () => {
+  const baseId = 'engine:models/multi-base.gltf';
+  const partId = 'engine:models/part.gltf';
+  const source = new FakeModelSource();
+  source.add(baseId);
+  source.add(partId);
+  const baseAsset = makeTwoSkeletonBase(baseId);
+  const partAsset = makeSkinnedAsset(partId, { part: true });
+  const cache = makeCache(new Map([
+    [baseId, baseAsset],
+    [partId, partAsset],
+  ]), source);
+  const visual = new CharacterVisual(cache);
+  await visual.setRepresentation({
+    base: 'engine://models/multi-base.gltf',
+    parts: [{
+      id: 'hair',
+      mesh: 'engine://models/part.gltf',
+      offset: { x: 0.5, y: 1, z: -0.25 },
+      rotation: { y: 90 },
+      scale: 2,
+    }],
+  });
+  for (let i = 0; i < 20 && visual.partCount < 1; i++) await new Promise((r) => setTimeout(r, 0));
+  expect(visual.partCount).toBe(1);
+  const baseRoot = visual.baseInstance!.root;
+  const baseSkeletons = new Set<T.Skeleton>();
+  baseRoot.traverse((object) => {
+    if (object instanceof T.SkinnedMesh && object.skeleton) baseSkeletons.add(object.skeleton);
+  });
+  expect(baseSkeletons.size).toBe(2);
+  const matched = [...baseSkeletons].find((skeleton) =>
+    skeletonMatchesSignature(skeleton, baseAsset.skeletons[1]!),
+  );
+  expect(matched).toBeDefined();
+  let partRoot: T.Object3D | undefined;
+  let partMesh: T.SkinnedMesh | undefined;
+  visual.root.traverse((object) => {
+    if (object.name === 'part:hair') partRoot = object;
+    if (object instanceof T.SkinnedMesh && object.name === 'PartMesh') partMesh = object;
+  });
+  expect(partRoot).toBeDefined();
+  expect(partMesh!).toBeDefined();
+  expect(partMesh!.skeleton).toBe(matched!);
+  expect(partRoot!.position.toArray()).toEqual([0.5, 1, -0.25]);
+  expect(partRoot!.rotation.y).toBeCloseTo(Math.PI / 2);
+  expect(partRoot!.scale.x).toBe(2);
+  expect(partMesh!.position.toArray()).toEqual([0, 0, 0]);
+  const material = partMesh!.material as T.MeshStandardMaterial;
+  const shader = {
+    uniforms: {} as Record<string, { value: unknown }>,
+    vertexShader: '#include <skinning_vertex>\n#include <skinnormal_vertex>',
+  };
+  material.onBeforeCompile(shader as never, {} as never);
+  expect(shader.uniforms.inkforgePartTransform?.value).toBeInstanceOf(T.Matrix4);
+  expect((shader.uniforms.inkforgePartTransform!.value as T.Matrix4).elements[0]).toBeCloseTo(
+    Math.cos(Math.PI / 2) * 2,
+  );
+  expect(shader.vertexShader).toContain('inkforgePartTransform');
+  const outline = new TargetOutline();
+  outline.update('assembled', visual.root);
+  const partProxy = outline.root.children.find((child) => child.name === 'outline:PartMesh');
+  expect(partProxy).toBeDefined();
+  expect(
+    ((partProxy as T.Mesh).material as T.MeshBasicMaterial).customProgramCacheKey(),
+  ).toBe('inkforge-target-outline-part-v1');
+  outline.dispose();
+  visual.dispose();
+  cache.dispose();
+});
+
+test('part diagnostics clear on replacement/removal and assembly failures release cloned resources', async () => {
+  const baseId = 'engine:models/base.gltf';
+  const badId = 'engine:models/bad.gltf';
+  const goodId = 'engine:models/good.gltf';
+  const source = new FakeModelSource();
+  for (const id of [baseId, badId, goodId]) source.add(id);
+  const baseAsset = makeSkinnedAsset(baseId, { sharedSkeleton: true });
+  const badAsset = makeSkinnedAsset(badId, { part: true, incompatible: true });
+  const goodAsset = makeSkinnedAsset(goodId, { part: true });
+  const cache = makeCache(new Map([
+    [baseId, baseAsset],
+    [badId, badAsset],
+    [goodId, goodAsset],
+  ]), source);
+  const visual = new CharacterVisual(cache);
+  await visual.setRepresentation({
+    base: 'engine://models/base.gltf',
+    parts: [{ id: 'hair', mesh: 'engine://models/bad.gltf' }],
+  });
+  for (let i = 0; i < 20 && visual.partErrors.length === 0; i++) await new Promise((r) => setTimeout(r, 0));
+  expect(visual.partErrors.length).toBe(1);
+  await visual.setRepresentation({
+    base: 'engine://models/base.gltf',
+    parts: [{ id: 'hair', mesh: 'engine://models/good.gltf' }],
+  });
+  for (let i = 0; i < 20 && visual.partCount < 1; i++) await new Promise((r) => setTimeout(r, 0));
+  expect(visual.partCount).toBe(1);
+  expect(visual.partErrors).toEqual([]);
+  await visual.setRepresentation({ base: 'engine://models/base.gltf', parts: [] });
+  expect(visual.partCount).toBe(0);
+  expect(visual.partErrors).toEqual([]);
+
+  // A malformed part clones materials before discovering there are no skinned
+  // meshes; the exceptional path must dispose them and keep the base healthy.
+  const disposable = new T.MeshStandardMaterial();
+  let disposed = 0;
+  disposable.addEventListener('dispose', () => disposed++);
+  const emptyPartRoot = new T.Group();
+  emptyPartRoot.add(new T.Mesh(new T.BufferGeometry(), disposable));
+  const emptyPart: LoadedModelAsset = {
+    ...goodAsset,
+    template: emptyPartRoot,
+    dispose() {},
+  };
+  const emptyCache = makeCache(new Map([[baseId, baseAsset], [badId, emptyPart]]), source);
+  const emptyVisual = new CharacterVisual(emptyCache);
+  await emptyVisual.setRepresentation({
+    base: 'engine://models/base.gltf',
+    parts: [{ id: 'empty', mesh: 'engine://models/bad.gltf' }],
+  });
+  for (let i = 0; i < 20 && emptyVisual.partErrors.length === 0; i++) await new Promise((r) => setTimeout(r, 0));
+  expect(emptyVisual.baseInstance?.disposed).toBe(false);
+  expect(emptyVisual.partErrors.join(' ')).toMatch(/no skinned|incompatible|mismatch/i);
+  emptyVisual.dispose();
+  emptyCache.dispose();
+  visual.dispose();
+  cache.dispose();
+});
+
+test('target outline mirrors nested transforms, shares live skeletons and rebuilds for visual changes', () => {
+  const sourceRoot = new T.Group();
+  const nested = new T.Group();
+  nested.position.set(1, 2, 3);
+  nested.rotation.y = 0.35;
+  sourceRoot.add(nested);
+  const bone = new T.Bone();
+  bone.position.set(0, 1, 0);
+  nested.add(bone);
+  const geometry = new T.BufferGeometry();
+  geometry.setAttribute('position', new T.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+  const material = new T.MeshStandardMaterial();
+  const skeleton = new T.Skeleton([bone]);
+  const mesh = new T.SkinnedMesh(geometry, material);
+  mesh.skeleton = skeleton;
+  mesh.bind(skeleton, new T.Matrix4());
+  nested.add(mesh);
+  sourceRoot.updateMatrixWorld(true);
+
+  const outline = new TargetOutline();
+  const sceneRoot = new T.Group();
+  sceneRoot.add(sourceRoot, outline.root);
+  sceneRoot.updateMatrixWorld(true);
+  outline.update('v1', sourceRoot);
+  expect(outline.root.visible).toBe(true);
+  const proxy = outline.root.children.find((child) => child instanceof T.SkinnedMesh) as T.SkinnedMesh;
+  expect(proxy).toBeDefined();
+  expect(proxy.geometry).toBe(geometry);
+  expect(proxy.skeleton).toBe(skeleton);
+  expect(proxy.matrixWorld.elements[12]).toBeCloseTo(mesh.matrixWorld.elements[12]);
+  expect(proxy.matrixWorld.elements[13]).toBeCloseTo(mesh.matrixWorld.elements[13]);
+  expect(proxy.matrixWorld.elements[14]).toBeCloseTo(mesh.matrixWorld.elements[14]);
+
+  nested.position.x += 2;
+  sourceRoot.updateMatrixWorld(true);
+  outline.update('v1', sourceRoot);
+  expect((outline.root.children[0] as T.Mesh).matrixWorld.elements[12]).toBeCloseTo(
+    mesh.matrixWorld.elements[12],
+  );
+
+  nested.remove(mesh);
+  const replacementGeometry = new T.BufferGeometry();
+  replacementGeometry.setAttribute(
+    'position',
+    new T.Float32BufferAttribute([0, 0, 0, 2, 0, 0, 0, 2, 0], 3),
+  );
+  nested.add(new T.Mesh(replacementGeometry, material));
+  sourceRoot.updateMatrixWorld(true);
+  outline.update('v2', sourceRoot);
+  expect(outline.root.children).toHaveLength(1);
+  expect((outline.root.children[0] as T.Mesh).geometry).toBe(replacementGeometry);
+  expect('skeleton' in (outline.root.children[0] as object)).toBe(false);
+  outline.hide();
+  expect(outline.root.visible).toBe(false);
+  outline.dispose();
+  geometry.dispose();
+  replacementGeometry.dispose();
+  material.dispose();
+});
+
+test('Visuals supports local simple representations, changing model keys and conservative bounds', async () => {
+  const source = new FakeModelSource();
+  const modelId = 'engine:models/base.gltf';
+  source.add(modelId);
+  const asset = makeSkinnedAsset(modelId);
+  const cache = makeCache(new Map([[modelId, asset]]), source);
+  const zone = {
+    assets: {
+      waypost: { kind: 'mock', source: 'local' },
+    },
+    library: { surfaces: [], images: {} },
+  } as unknown as Zone;
+  const visuals = new Visuals(zone, {} as never, () => {}, new Map([
+    ['mock', () => {
+      const group = new T.Group();
+      const meshGeometry = new T.BufferGeometry();
+      meshGeometry.setAttribute(
+        'position',
+        new T.Float32BufferAttribute([-0.5, 0, -0.5, 0.5, 0, -0.5, 0, 1, 0.5], 3),
+      );
+      group.add(new T.Mesh(meshGeometry, new T.MeshStandardMaterial()));
+      return group;
+    }],
+  ]), cache);
+
+  const local = entity('Local', { x: 2, y: 0, z: 3 });
+  local.representation = { base: 'waypost' };
+  const localGraph = new SceneData([local]);
+  visuals.sync(localGraph, 0);
+  expect(visuals.modelState(local.id)).toBeUndefined();
+  expect(visuals.objectFor(local.id)).toBeDefined();
+  expect(visuals.boundsFor(local.id)).toBeDefined();
+
+  const resource = entity('Resource', { x: 5, y: 0, z: 6 });
+  resource.representation = { base: 'engine://models/base.gltf' };
+  const resourceGraph = new SceneData([resource]);
+  visuals.sync(resourceGraph, 0.01);
+  expect(visuals.modelState(resource.id)?.state).toBe('loading');
+  const loadingKey = visuals.visualKey(resource.id);
+  for (let i = 0; i < 20 && visuals.modelState(resource.id)?.state !== 'ready'; i++) {
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  expect(visuals.modelState(resource.id)?.state).toBe('ready');
+  expect(visuals.visualKey(resource.id)).not.toBe(loadingKey);
+  const bounds = visuals.boundsFor(resource.id);
+  expect(bounds).toBeDefined();
+  expect(bounds!.min.x).toBeLessThanOrEqual(5);
+  expect(bounds!.max.x).toBeGreaterThanOrEqual(5);
+  const ray = new T.Raycaster(new T.Vector3(5.2, 0.4, 10), new T.Vector3(0, 0, -1));
+  expect(visuals.pick(ray)).toBe(resource.id);
+  visuals.dispose();
+  cache.dispose();
+  asset.dispose();
 });

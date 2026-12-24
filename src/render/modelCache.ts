@@ -39,6 +39,8 @@ export interface LoadedModelAsset {
   readonly animations: readonly T.AnimationClip[];
   readonly clips: ReadonlyMap<string, ModelClip>;
   readonly bounds: T.Box3;
+  /** Conservative bind/animation envelope; C4 may refine with clip-specific bounds. */
+  readonly animatedBounds?: T.Box3;
   readonly skeletonCount: number;
   readonly skeletons: readonly SkeletonSignature[];
   readonly skinned: boolean;
@@ -75,16 +77,41 @@ export function checkModelSkeletonCompatibility(
   if (!part.skinned || part.skeletons.length === 0) {
     return { compatible: false, reason: 'part model has no skinned skeleton' };
   }
-  if (base.skeletons.length > 1) {
-    const matches = base.skeletons
-      .map((signature) => checkSkeletonCompatibility(signature, part.skeletons[0]!))
-      .filter((result) => result.compatible);
-    if (matches.length === 1) return matches[0]!;
-    if (matches.length > 1) {
-      return { compatible: false, reason: 'part matches multiple base skeletons ambiguously' };
-    }
+  if (part.skeletons.length !== 1) {
+    return {
+      compatible: false,
+      reason: `part model has ${part.skeletons.length} skeletons; modular parts require exactly one`,
+    };
   }
-  return checkSkeletonCompatibility(base.skeletons[0]!, part.skeletons[0]!);
+  const partSignature = part.skeletons[0]!;
+  if (base.skeletons.length === 1) {
+    return {
+      ...checkSkeletonCompatibility(base.skeletons[0]!, partSignature),
+      baseSkeletonIndex: 0,
+      partSkeletonIndex: 0,
+    };
+  }
+  const matches: { index: number; result: SkeletonCompatibility }[] = [];
+  let firstFailure: SkeletonCompatibility | undefined;
+  for (const [index, signature] of base.skeletons.entries()) {
+    const result = checkSkeletonCompatibility(signature, partSignature);
+    if (result.compatible) matches.push({ index, result });
+    else firstFailure ??= result;
+  }
+  if (matches.length === 1) {
+    return {
+      ...matches[0]!.result,
+      baseSkeletonIndex: matches[0]!.index,
+      partSkeletonIndex: 0,
+    };
+  }
+  if (matches.length > 1) {
+    return { compatible: false, reason: 'part matches multiple base skeletons ambiguously' };
+  }
+  return {
+    compatible: false,
+    reason: `no base skeleton matches part (${firstFailure?.reason ?? 'no compatible skeleton'})`,
+  };
 }
 
 export interface ModelLease {
@@ -396,7 +423,7 @@ export async function loadGltfModel(
     for (const url of createdUrls) URL.revokeObjectURL(url);
   }
   scene.updateMatrixWorld(true);
-  const bounds = new T.Box3().setFromObject(scene);
+  const bounds = modelGeometryBounds(scene);
   const clips = new Map<string, ModelClip>();
   let unnamed = 0;
   for (const clip of animations) {
@@ -414,6 +441,7 @@ export async function loadGltfModel(
     if (object.skeleton) skeletonCount++;
   });
   const skeletons = analyzeModelSkeletons(scene);
+  const animatedBounds = conservativeAnimatedBounds(scene, bounds, skeletons);
   const ref = reference({
     id: descriptor.id,
     revision: descriptor.revision,
@@ -428,6 +456,7 @@ export async function loadGltfModel(
     animations,
     clips,
     bounds,
+    animatedBounds,
     skeletonCount,
     skeletons,
     skinned,
@@ -445,6 +474,20 @@ export async function loadGltfModel(
   return asset;
 }
 
+function modelGeometryBounds(root: T.Object3D): T.Box3 {
+  const box = new T.Box3();
+  root.updateMatrixWorld(true);
+  root.traverse((object) => {
+    if (!(object instanceof T.Mesh)) return;
+    const geometry = object.geometry;
+    if (!geometry.boundingBox) geometry.computeBoundingBox();
+    if (geometry.boundingBox && !geometry.boundingBox.isEmpty()) {
+      box.union(geometry.boundingBox.clone().applyMatrix4(object.matrixWorld));
+    }
+  });
+  return box;
+}
+
 function cloneInstanceMaterials(root: T.Object3D): T.Material[] {
   const cloned = new Set<T.Material>();
   root.traverse((object) => {
@@ -457,7 +500,70 @@ function cloneInstanceMaterials(root: T.Object3D): T.Material[] {
     if (Array.isArray(object.material)) object.material = object.material.map(cloneOne);
     else if (object.material) object.material = cloneOne(object.material);
   });
-  return [...cloned];
+   return [...cloned];
+}
+
+/**
+ * Give every runtime skeleton its own inverse-bind matrix array. Three's
+ * Skeleton.clone() and SkeletonUtils.clone() share the template's array of
+ * Matrix4 objects, so rebinds/inversions must not mutate the cached asset or
+ * sibling character instances.
+ */
+function isolateInstanceSkeletonBinds(root: T.Object3D): void {
+  const skeletons = new Set<T.Skeleton>();
+  root.traverse((object) => {
+    if (object instanceof T.SkinnedMesh && object.skeleton) skeletons.add(object.skeleton);
+  });
+  for (const skeleton of skeletons) {
+    skeleton.boneInverses = skeleton.boneInverses.map((matrix) => matrix.clone());
+  }
+}
+
+/**
+ * Conservative static envelope for skeletal poses. Horizontal reach uses the
+ * furthest weighted bone from the skeleton root, independent of the current
+ * animation clip. C4 must refine per-clip/root-motion bounds with its animation
+ * controller rather than doing full per-frame CPU skinning here.
+ */
+function conservativeAnimatedBounds(
+  scene: T.Object3D,
+  bindBounds: T.Box3,
+  skeletons: readonly SkeletonSignature[],
+): T.Box3 {
+  const box = bindBounds.clone();
+  if (box.isEmpty() || skeletons.length === 0) return box;
+  scene.updateMatrixWorld(true);
+  const point = new T.Vector3();
+  const origin = new T.Vector3();
+  let rootX = (box.min.x + box.max.x) / 2;
+  let rootZ = (box.min.z + box.max.z) / 2;
+  let reach = 0;
+  let foundRoot = false;
+  scene.traverse((object) => {
+    if (!(object instanceof T.SkinnedMesh) || !object.skeleton) return;
+    const root = object.skeleton.bones[0];
+    if (!root) return;
+    root.getWorldPosition(origin);
+    if (!foundRoot) {
+      rootX = origin.x;
+      rootZ = origin.z;
+      foundRoot = true;
+    }
+    for (const bone of object.skeleton.bones) {
+      bone.getWorldPosition(point);
+      reach = Math.max(reach, Math.hypot(point.x - origin.x, point.y - origin.y, point.z - origin.z));
+    }
+  });
+  const halfX = Math.max(box.max.x - rootX, rootX - box.min.x);
+  const halfZ = Math.max(box.max.z - rootZ, rootZ - box.min.z);
+  const radius = Math.max(0.25, reach + 0.25, halfX, halfZ);
+  box.min.x = Math.min(box.min.x, rootX - radius);
+  box.max.x = Math.max(box.max.x, rootX + radius);
+  box.min.z = Math.min(box.min.z, rootZ - radius);
+  box.max.z = Math.max(box.max.z, rootZ + radius);
+  box.min.y -= 0.1;
+  box.max.y = Math.max(box.max.y, box.min.y + radius * 1.15);
+  return box;
 }
 
 /** Create an independent render instance from a cached model template. */
@@ -468,6 +574,7 @@ export function createModelInstance(asset: LoadedModelAsset): ModelInstance {
     : asset.template.clone(true);
   const materials = cloneInstanceMaterials(root);
   const skeletonCount = consolidateInstanceSkeletons(root);
+  isolateInstanceSkeletonBinds(root);
   const mixer = new T.AnimationMixer(root);
   let disposed = false;
   const instance: ModelInstance = {

@@ -18,6 +18,7 @@ import { Visuals, type Provider } from '../render/entities';
 import { Landscape } from '../render/landscape';
 import { ModelAssetCache } from '../render/modelCache';
 import { PlayerAvatarView } from '../render/playerVisual';
+import { TargetOutline } from '../render/outline';
 
 import { disposeMeshes } from '../render/mesh';
 import { clamp, type Point } from './terrain';
@@ -85,15 +86,7 @@ export class EngineViewport {
     new T.BufferGeometry(),
     new T.LineBasicMaterial({ color: 0xef4444, depthTest: false, transparent: true, opacity: 0.92 }),
   );
-  private targetOutline = new T.Group();
-  private targetOutlineMat = new T.MeshBasicMaterial({
-    color: 0xef4444,
-    side: T.BackSide,
-    transparent: true,
-    opacity: 0.78,
-    depthWrite: false,
-  });
-  private targetOutlineKey = '';
+  private targetOutline = new TargetOutline();
   private dungeonOverlay = new T.Group();
   private dungeonHover?: { entityId: string; kind: 'section' | 'tunnel'; id: string };
   private dungeonOverlaySig = '';
@@ -186,16 +179,13 @@ export class EngineViewport {
     this.targetRing.renderOrder = 6;
     this.targetRing.frustumCulled = false;
     this.targetRing.visible = false;
-    this.targetOutline.renderOrder = 4;
-    this.targetOutline.matrixAutoUpdate = false;
-    this.targetOutline.visible = false;
     this.dungeonOverlay.renderOrder = 10;
     this.navOverlay.renderOrder = 10;
     this.scene.add(
       this.avatar,
       this.circle,
       this.targetRing,
-      this.targetOutline,
+      this.targetOutline.root,
       this.dungeonOverlay,
       this.navOverlay,
       this.ghost,
@@ -421,8 +411,10 @@ export class EngineViewport {
       const bounds = new T.Box3();
       for (const node of s.scene.branch(s.selected)) {
         const matrix = s.scene.world.get(node.id)!;
-        const box = new T.Box3().setFromObject(this.visuals.prototype(node));
+        const visualBox = this.visuals.boundsFor(node.id);
+        const box = visualBox ?? new T.Box3().setFromObject(this.visuals.prototype(node));
         if (box.isEmpty()) bounds.expandByPoint(new T.Vector3().setFromMatrixPosition(matrix));
+        else if (visualBox) bounds.union(box);
         else bounds.union(box.applyMatrix4(matrix));
       }
       const { center, radius } = bounds.getBoundingSphere(new T.Sphere());
@@ -2034,11 +2026,7 @@ export class EngineViewport {
       }
       if (!target || !s.graph.enabled.has(target.id)) {
         this.targetRing.visible = false;
-        this.targetOutline.visible = false;
-        if (this.targetOutlineKey) {
-          this.targetOutline.clear();
-          this.targetOutlineKey = '';
-        }
+        this.targetOutline.clear();
         return;
       }
       const hostile = s.sim.isFactionHostile('player', target.faction);
@@ -2060,39 +2048,15 @@ export class EngineViewport {
 
       const obj = this.visuals.objectFor(target.id);
       if (obj) {
-        const key = `${target.id}:${obj.userData.signature ?? ''}`;
-        if (this.targetOutlineKey !== key) {
-          this.targetOutline.clear();
-          this.targetOutlineKey = key;
-          obj.traverse((child) => {
-            if (!(child instanceof T.Mesh)) return;
-            const geo = child.geometry;
-            if (!geo.boundingBox) geo.computeBoundingBox();
-            const c = geo.boundingBox ? geo.boundingBox.getCenter(new T.Vector3()) : new T.Vector3();
-            const m = new T.Mesh(geo, this.targetOutlineMat);
-            m.renderOrder = 4;
-            const sLocal = 1.07;
-            m.position.copy(child.position).add(c.clone().multiplyScalar(1 - sLocal));
-            m.quaternion.copy(child.quaternion);
-            m.scale.copy(child.scale).multiplyScalar(sLocal);
-            this.targetOutline.add(m);
-          });
-        }
-        this.targetOutlineMat.color.setHex(hex);
-        this.targetOutline.matrix.copy(obj.matrix);
-        this.targetOutline.matrixWorldNeedsUpdate = true;
-        this.targetOutline.visible = true;
+        this.targetOutline.update(this.visuals.visualKey(target.id), obj);
+        this.targetOutline.setColor(hex);
       } else {
-        this.targetOutline.visible = false;
+        this.targetOutline.clear();
       }
       return;
     }
     this.targetRing.visible = false;
-    this.targetOutline.visible = false;
-    if (this.targetOutlineKey) {
-      this.targetOutline.clear();
-      this.targetOutlineKey = '';
-    }
+    this.targetOutline.hide();
     if (!p) return;
     if (placing) {
       this.ghostMat.color.setHex(0xffda89);
@@ -2273,8 +2237,7 @@ export class EngineViewport {
     this.circle.material.dispose();
     this.targetRing.geometry.dispose();
     this.targetRing.material.dispose();
-    this.targetOutline.clear();
-    this.targetOutlineMat.dispose();
+    this.targetOutline.dispose();
     this.clearDungeonOverlay();
     this.nav?.dispose();
     this.nav = undefined;

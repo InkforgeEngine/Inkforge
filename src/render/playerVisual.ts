@@ -39,11 +39,13 @@ export class PlayerAvatarView {
       );
       this.root.add(this.visual.root);
     }
+    // A pending valid model may hide the fallback, but failed, invalid or
+    // empty representations restore it as soon as their state is known.
     this.fallback.visible = false;
     const requestKey = key;
     void this.visual.setRepresentation(representation).then((result) => {
       if (this.key !== requestKey) return;
-      if (result.state === 'failed') this.fallback.visible = true;
+      this.fallback.visible = result.state !== 'ready';
     });
   }
 

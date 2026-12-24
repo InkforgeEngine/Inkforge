@@ -23,6 +23,10 @@ export interface SkeletonCompatibility {
   /** Part joint index → base joint index; identity when orders already match. */
   readonly remap?: readonly number[];
   readonly orderMatches?: boolean;
+  /** Index of the matched base asset skeleton when resolved through a LoadedModelAsset. */
+  readonly baseSkeletonIndex?: number;
+  /** Index of the matched part asset skeleton (currently only one skeleton is supported). */
+  readonly partSkeletonIndex?: number;
 }
 
 function matrixValues(matrix: T.Matrix4): number[] {
@@ -87,11 +91,74 @@ function sameSignatureStructure(a: SkeletonSignature, b: SkeletonSignature): boo
   return true;
 }
 
+function freezeSignature(signature: SkeletonSignature): SkeletonSignature {
+  const jointNames = Object.freeze([...signature.jointNames]);
+  const parentNames = Object.freeze([...signature.parentNames]);
+  const boneInverses = Object.freeze(
+    signature.boneInverses.map((matrix) => Object.freeze([...matrix])),
+  );
+  const rest = Object.freeze(
+    signature.rest.map((transform) =>
+      Object.freeze({
+        position: Object.freeze([...transform.position]) as readonly [number, number, number],
+        quaternion: Object.freeze([...transform.quaternion]) as readonly [
+          number,
+          number,
+          number,
+          number,
+        ],
+        scale: Object.freeze([...transform.scale]) as readonly [number, number, number],
+      }),
+    ),
+  );
+  const weightedJoints = signature.weightedJoints
+    ? Object.freeze([...signature.weightedJoints])
+    : undefined;
+  return Object.freeze({
+    jointNames,
+    parentNames,
+    boneInverses,
+    rest,
+    ...(weightedJoints ? { weightedJoints } : {}),
+  });
+}
+
+/**
+ * Derive rest local transforms from the immutable inverse bind matrices rather
+ * than current bone local transforms. This keeps compatibility independent of
+ * any animation pose already applied to the live skeleton.
+ */
+function restTransformsFromBind(skeleton: T.Skeleton): SkeletonRestTransform[] {
+  const world = skeleton.bones.map((_, index) => {
+    const inverse = skeleton.boneInverses[index];
+    return inverse ? inverse.clone().invert() : new T.Matrix4();
+  });
+  const boneIndices = new Map<T.Object3D, number>();
+  skeleton.bones.forEach((bone, index) => boneIndices.set(bone, index));
+  const position = new T.Vector3();
+  const quaternion = new T.Quaternion();
+  const scale = new T.Vector3();
+  return skeleton.bones.map((bone, index) => {
+    const local = world[index]!.clone();
+    const parent = bone.parent;
+    const parentIndex = parent ? boneIndices.get(parent) : undefined;
+    if (parentIndex !== undefined) {
+      local.premultiply(world[parentIndex]!.clone().invert());
+    }
+    local.decompose(position, quaternion, scale);
+    return {
+      position: [position.x, position.y, position.z],
+      quaternion: [quaternion.x, quaternion.y, quaternion.z, quaternion.w],
+      scale: [scale.x, scale.y, scale.z],
+    };
+  });
+}
+
 export function skeletonSignature(skeleton: T.Skeleton): SkeletonSignature {
   const jointNames: string[] = [];
   const parentNames: (string | null)[] = [];
   const boneInverses: number[][] = [];
-  const rest: SkeletonRestTransform[] = [];
+  const rest = restTransformsFromBind(skeleton);
   skeleton.bones.forEach((bone, index) => {
     const name = bone.name || `joint_${index}`;
     jointNames.push(name);
@@ -99,13 +166,8 @@ export function skeletonSignature(skeleton: T.Skeleton): SkeletonSignature {
       bone.parent && bone.parent instanceof T.Bone ? bone.parent.name || null : null,
     );
     boneInverses.push(matrixValues(skeleton.boneInverses[index] ?? new T.Matrix4()));
-    rest.push({
-      position: [bone.position.x, bone.position.y, bone.position.z],
-      quaternion: [bone.quaternion.x, bone.quaternion.y, bone.quaternion.z, bone.quaternion.w],
-      scale: [bone.scale.x, bone.scale.y, bone.scale.z],
-    });
   });
-  return { jointNames, parentNames, boneInverses, rest };
+  return freezeSignature({ jointNames, parentNames, boneInverses, rest });
 }
 
 /** Extract the distinct skeleton bind/rest signatures from a model scene graph. */
@@ -115,10 +177,7 @@ export function analyzeModelSkeletons(root: T.Object3D): SkeletonSignature[] {
     if (!(object instanceof T.SkinnedMesh) || !object.skeleton) return;
     const base = skeletonSignature(object.skeleton);
     const weighted = weightedJointNames(object, object.skeleton, base);
-    const signature: SkeletonSignature = {
-      ...base,
-      weightedJoints: weighted,
-    };
+    const signature = freezeSignature({ ...base, weightedJoints: weighted });
     const duplicate = out.find((existing) => sameSignatureStructure(existing, signature));
     if (!duplicate) {
       out.push(signature);
@@ -126,9 +185,27 @@ export function analyzeModelSkeletons(root: T.Object3D): SkeletonSignature[] {
     }
     const merged = new Set([...(duplicate.weightedJoints ?? []), ...weighted]);
     const index = out.indexOf(duplicate);
-    out[index] = { ...duplicate, weightedJoints: [...merged].sort() };
+    out[index] = freezeSignature({ ...duplicate, weightedJoints: [...merged].sort() });
   });
   return out;
+}
+
+function skeletonBindingMatches(signature: SkeletonSignature, skeleton: T.Skeleton): boolean {
+  if (skeleton.bones.length !== signature.jointNames.length) return false;
+  for (let index = 0; index < signature.jointNames.length; index++) {
+    const bone = skeleton.bones[index];
+    if (!bone) return false;
+    const name = bone.name || `joint_${index}`;
+    if (name !== signature.jointNames[index]) return false;
+    const parent =
+      bone.parent && bone.parent instanceof T.Bone ? bone.parent.name || null : null;
+    if (parent !== (signature.parentNames[index] ?? null)) return false;
+    const inverse = skeleton.boneInverses[index];
+    if (!inverse || !closeValues(matrixValues(inverse), signature.boneInverses[index] ?? [])) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -173,6 +250,11 @@ export function checkSkeletonCompatibility(
     }
   }
   const used = new Set(part.weightedJoints?.length ? part.weightedJoints : part.jointNames);
+  for (const name of used) {
+    if (!part.jointNames.includes(name)) {
+      return { compatible: false, reason: `weighted joint "${name}" is not present in part skeleton` };
+    }
+  }
   for (let partIndex = 0; partIndex < part.jointNames.length; partIndex++) {
     const name = part.jointNames[partIndex]!;
     if (!used.has(name)) continue;
@@ -243,6 +325,11 @@ export function consolidateInstanceSkeletons(root: T.Object3D): number {
   });
   for (const skeleton of redundant) disposeSkeletonOnce(skeleton);
   return canonical.length;
+}
+
+ /** True when an instantiated skeleton has the same immutable bind structure as an asset signature. */
+export function skeletonMatchesSignature(skeleton: T.Skeleton, signature: SkeletonSignature): boolean {
+  return skeletonBindingMatches(signature, skeleton);
 }
 
 export function disposeSkinnedSkeletonResources(root: T.Object3D): void {
