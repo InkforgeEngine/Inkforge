@@ -2,6 +2,10 @@ import { Database } from 'bun:sqlite';
 import type { ZoneConfig } from '@inkforge/shared/deployment';
 import { expandLocations } from '@inkforge/shared/deployment';
 import { existsSync, mkdirSync } from 'node:fs';
+import type { EngineContentRuntime } from '../../../src/resources/engineContent';
+import { emptyEngineContentRuntime, metadataOnlyEngineContent } from '../../../src/resources/engineContent';
+import { readEngineContentIndexFile, serverEngineContentIndexPath } from '../../../src/resources/engineContentNode';
+import { matches, type Ref } from '../../../src/resources/catalog';
 import { dirname, join, resolve } from 'node:path';
 import type { ServerWebSocket } from 'bun';
 import {
@@ -127,6 +131,21 @@ const maintenanceZones = new Set<string>();
 const worlds = new Map<string, World>();
 const rooms = new Map<string, AuthorRoom>();
 const aiDiagnostics = new HostedAiDiagnosticsManager({ serverNode: config.id });
+const engineContentIndexPath = process.env.INK_ENGINE_CONTENT
+  ? resolve(cwd, process.env.INK_ENGINE_CONTENT)
+  : serverEngineContentIndexPath(env.installDir);
+let engineContent: EngineContentRuntime;
+if (existsSync(engineContentIndexPath)) {
+  engineContent = metadataOnlyEngineContent(await readEngineContentIndexFile(engineContentIndexPath));
+  log.info(
+    'Engine content',
+    engineContent.ref.revision.slice(0, 12),
+    `${engineContent.index.catalog.resources.length} resources`,
+  );
+} else {
+  engineContent = await emptyEngineContentRuntime();
+  log.warn('Engine content metadata index unavailable', engineContentIndexPath);
+}
 
 for (const zone of config.zones) await mount(zone);
 const locks = new Map<string, Database>();
@@ -144,6 +163,7 @@ async function mount(zone: ZoneConfig) {
     settings: settings.server,
     logger: log,
     maintenanceZones,
+    engineContent,
     onAiDiagnosticRequest: (p, event, data) => aiDiagnostics.handleRequest(p, event, data, worlds.values()),
     onWorldUnloaded: (zoneId, w) => aiDiagnostics.onZoneUnloaded(zoneId, w),
   });
@@ -156,6 +176,7 @@ async function mount(zone: ZoneConfig) {
       worldsDir: env.worldsDir,
       assetsDir: env.assetsDir,
       sharedAssets,
+      engineContent,
       blobDir: join(worldDataDir, 'blobs'),
       onSaved: (revision, authoredHash) => {
         void gatewayRef
@@ -746,7 +767,7 @@ const http = Bun.serve<PlayPeerData | AuthorPeerData>({
           check(typeof raw === 'string' && raw.length <= 256);
           const hello = JSON.parse(raw);
           check(hello.version === version && typeof hello.ticket === 'string');
-          void admit(pws, hello.ticket);
+          void admit(pws, hello.ticket, hello.engineContent);
           return;
         }
         check(typeof raw !== 'string');
@@ -807,8 +828,33 @@ async function admitAuthor(ws: ServerWebSocket<AuthorPeerData>, raw: string) {
   }
 }
 
-async function admit(ws: PlayPeer, ticket: string) {
+async function admit(ws: PlayPeer, ticket: string, requestedContent?: unknown) {
   const d = ws.data;
+  if (requestedContent !== undefined) {
+    try {
+      if (
+        typeof requestedContent !== 'object' ||
+        requestedContent === null ||
+        !matches(requestedContent as Ref, engineContent.ref)
+      ) {
+        throw Error('mismatch');
+      }
+    } catch {
+      if (!d.closed) {
+        ws.send(
+          JSON.stringify({
+            op: 'error',
+            reason:
+              'Bundled engine content is incompatible with this server ' +
+              `(client ${(requestedContent as { revision?: unknown })?.revision ?? 'unknown'}, ` +
+              `server ${engineContent.ref.revision}). Update Inkforge to a matching version.`,
+          }),
+        );
+      }
+      ws.close(1008, 'Engine content revision mismatch');
+      return;
+    }
+  }
   d.busy = true;
   try {
     const grant = (await gateway.call({ op: 'claim', ticket })) as Grant;
@@ -846,6 +892,7 @@ async function admit(ws: PlayPeer, ticket: string) {
       access: d.access,
       root,
       catalogs: Array.from(catalogs.values(), reference),
+      engineContent: world.content.engineContent,
       exits: world.availableMenuExits(p),
       capabilities: p.capabilities,
     };

@@ -6,7 +6,22 @@ Both client and server share the same unified resource resolver (`src/resources/
 
 - Resource IDs use `<namespace>:<logical-path>` (lowercase namespace, case-sensitive path). `engine:` and `project:` are reserved.
 - One resolver instance selects exactly one revision per ID. Conflicts, missing dependencies and cycles fail atomically before mutating the index.
+- Resource kinds are `model`, `texture`, `material`, `script`, `prefab`, `zone`, `library`, `binary` and generic `content`. `binary` is used for `.bin` glTF buffers and is never a model selection.
+- Engine content has canonical virtual paths: `engine://models/example.gltf` and internal `engine:models/example.gltf` resolve to the same descriptor. Use `resolveResourceId()`, `contentPath()` and `relativeContentPath()` from `src/resources/catalog.ts`; catalog documents store internal IDs.
 - ZIP packs are capped at **128 MiB** compressed, **256 MiB** expanded, **32 MiB** per entry, **1 MiB** manifest and **4,096** resources. Traversal, duplicates, unindexed files, encrypted entries and symlinks are rejected.
+
+## Engine content collection
+
+Engine source files live in `public/content/` and are discovered recursively without manual TypeScript registration. `src/resources/engineContentNode.ts` generates the deterministic index at `public/content.index.json`; Vite regenerates it during development/build and `Server/build.ts` writes a metadata-only copy to `Server/build/content/index.json`.
+
+- Paths preserve relative folders/filenames using `[A-Za-z0-9._-]` segments; hidden entries, symlinks, files over 32 MiB and collections over 4,096 entries are rejected.
+- Each descriptor carries size, SHA-256 digest and a content revision. The catalog revision is computed over normalized descriptors and metadata so stale/tampered metadata fails validation.
+- `.gltf` and `.glb` are inspected headlessly (no Three.js/DOM): external buffer/image URIs become declared dependencies, embedded `data:` URIs and GLB binary chunks are recorded, and clip durations plus skeleton joint names populate metadata. Missing deps, path traversal, absolute/remote URIs, malformed documents and unsupported path names fail indexing.
+- Unknown formats are indexed as opaque `content`. `engineContentCollection()` loads bytes lazily through the resolver, verifies digest/size on read, and caches immutable bytes once verified.
+- The client mount loads the generated index and lazily fetches `/content/<relative-path>` on first read. The dedicated server mounts a `metadataOnlyEngineContent()` collection: `describe()`/`plan()` and reference validation work, payload reads fail explicitly, and engine entries never enter downloadable world catalogs.
+- Publication/import preserves `engine:` references in zones, prefabs and shared libraries without copying bytes. `importContent()` skips engine dependency payloads; importing an engine resource directly is rejected. External packs cannot use the reserved engine namespace and must declare `engine:content` in `requires` when depending on bundled resources.
+- Multiplayer admission sends the client's `engine:content` reference; the server rejects a mismatched hello and the client also compares the `Welcome.engineContent` revision before downloading a zone. Missing/incompatible bundled content produces an explicit error instead of a silent render mismatch.
+- Generated asset provenance and CC0 licensing are recorded in `THIRD-PARTY-NOTICES.md`.
 
 ```ts
 import { Resources } from '../src/resources/resolver'

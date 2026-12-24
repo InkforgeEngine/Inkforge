@@ -403,6 +403,7 @@ export type ServerEnvironment = {
   settings: ServerSettings;
   settingsPath?: string;
   baseDir: string;
+  installDir: string;
   realmFile: string;
   nodeFile: string;
   worldsDir: string;
@@ -536,6 +537,7 @@ export function resolveServerEnvironment(input: {
     settings,
     settingsPath,
     baseDir,
+    installDir,
     realmFile,
     nodeFile,
     worldsDir,

@@ -73,4 +73,4 @@ Local development grants editor access. Set `VITE_INKFORGE_EDITOR=0` before star
 
 Keep gameplay in project resources. The example's art and model provider live in `src/project`. Engine state, simulation, rendering and authoring have separate modules. Add a focused test when changing terrain, resource formats, lifecycle or permissions. Run the checks above and exercise the affected workflow.
 
-The copied TypeScript SDK retains its [LunarRayEngine MIT license](src/vendor/yam/LICENSE). WebLuaBridge is distributed under GPL-3.0. Review dependency notices and the rights to your own assets when preparing a release. The starter contains original project art and no external LunarRay atlas images.
+The copied TypeScript SDK retains its [LunarRayEngine MIT license](src/vendor/yam/LICENSE). WebLuaBridge is distributed under GPL-3.0. Bundled engine character/animation reference assets are recorded in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Review dependency notices and the rights to your own assets when preparing a release. The starter contains original project art and no external LunarRay atlas images.

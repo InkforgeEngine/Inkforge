@@ -19,6 +19,18 @@ Default user directories (when `paths.cache` / `paths.zones` are empty in `setti
 - Saved zones: `~/InkforgeEngine/Zones/`
 - Download cache: `~/InkforgeEngine/Cache/downloads.sqlite`
 
+## Repository content
+
+```text
+public/
+  content/                  # Engine-bundled content source (recursive, read-only mount)
+    models/                 # Example reference assets
+    animations/
+  content.index.json        # Generated engine content catalog + metadata
+```
+
+`bun run content:index` regenerates `public/content.index.json`; Vite dev/build also regenerates it automatically.
+
 ## Server installation
 
 Windows and Linux x64 binaries share one set of config, runtime, worlds, assets and persistent data:
@@ -36,6 +48,9 @@ Server/build/
     glue.wasm               Wasmoon WebAssembly runtime
     scene.lua               Engine Lua bootstrap
     lua/                    Bundled stdlib (engine/*, lib/*, core/*)
+
+  content/
+    index.json              Engine content metadata and descriptors (no asset binaries)
 
   worlds/
     *.inkforge              Authoritative world files (keep private)

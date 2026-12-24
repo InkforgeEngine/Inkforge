@@ -34,6 +34,10 @@ import {
   type Descriptor,
   type ResourceId,
 } from '../../../src/resources/catalog';
+import {
+  emptyEngineContentRuntime,
+  type EngineContentRuntime,
+} from '../../../src/resources/engineContent';
 import { check } from '@inkforge/shared/protocol';
 import { resolvePackPath, resolveWorldFile } from '@inkforge/shared/settings';
 import type { ZoneConfig } from '@inkforge/shared/deployment';
@@ -51,7 +55,31 @@ export type PrepareOptions = {
   worldsDir?: string;
   assetsDir?: string;
   sharedAssets?: readonly Collection[];
+  /** Server-side metadata collection for globally bundled engine content. */
+  engineContent?: EngineContentRuntime;
 };
+
+function validateEngineReferences(
+  nodes: readonly { mesh?: string }[],
+  label: string,
+  resources: Resources,
+  diagnostics: string[],
+) {
+  for (const [index, node] of nodes.entries()) {
+    const mesh = node.mesh;
+    if (typeof mesh !== 'string' || !(mesh.startsWith('engine:') || mesh.startsWith('engine://'))) {
+      continue;
+    }
+    try {
+      const descriptor = resources.describe(mesh);
+      if (descriptor.kind !== 'model') {
+        diagnostics.push(`${label}[${index}] mesh "${mesh}" is a ${descriptor.kind}, not a model`);
+      }
+    } catch (error) {
+      diagnostics.push(`${label}[${index}] mesh "${mesh}": ${(error as Error).message}`);
+    }
+  }
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -59,6 +87,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) {
   const diagnostics: string[] = [];
+  const engineContent = options.engineContent ?? (await emptyEngineContentRuntime());
   const worldPath = options.worldsDir ? resolveWorldFile(options.worldsDir, config.file) : config.file;
   const file = new Blob([await Bun.file(worldPath).arrayBuffer()]);
   let zone;
@@ -104,7 +133,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     combined.set(col.catalog.id, col);
   }
 
-  const ordered = orderCollections([...combined.values()]);
+  const ordered = orderCollections([...combined.values()], ['engine:foundation', 'engine:content']);
   const resources = new Resources('server'),
     catalogs = new Map<string, Catalog>(),
     downloads = new Map<string, () => Promise<Blob>>();
@@ -112,6 +141,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   const base = await foundation();
   resources.mount(base);
   for (const d of base.catalog.resources) resourceOwner.set(d.id, base);
+  resources.mount(engineContent.collection);
 
   for (const col of ordered) {
     resources.mount(col);
@@ -123,7 +153,12 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
 
   async function expose(collection: Collection) {
     const catalog = collection.catalog;
-    if (catalogs.has(catalog.id) || catalog.id === 'engine:foundation') return;
+    if (
+      catalogs.has(catalog.id) ||
+      catalog.id === 'engine:foundation' ||
+      catalog.id === 'engine:content'
+    )
+      return;
     for (const req of catalog.requires) {
       const parent = combined.get(req.id);
       if (parent) await expose(parent);
@@ -212,7 +247,12 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   for (const dep of dependencies) {
     for (const item of resources.plan(dep)) {
       const owner = resourceOwner.get(item.id);
-      if (owner && owner.catalog.id !== 'engine:foundation') await expose(owner);
+      if (
+        owner &&
+        owner.catalog.id !== 'engine:foundation' &&
+        owner.catalog.id !== 'engine:content'
+      )
+        await expose(owner);
     }
   }
 
@@ -277,7 +317,10 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   const zoneCollection = await publish(
     { id: resourceId('world:packages/' + zone.id), revision },
     [...clientLibResources, { ...root, kind: 'zone', audience: 'client', data, dependencies: zoneDeps }],
-    Array.from(catalogs.values(), reference).concat({ id: 'engine:foundation', revision: '1' }),
+    Array.from(catalogs.values(), reference).concat(
+      { id: 'engine:foundation', revision: '1' },
+      engineContent.ref,
+    ),
   );
   resources.mount(zoneCollection);
   catalogs.set(zoneCollection.catalog.id, zoneCollection.catalog);
@@ -297,6 +340,10 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   if (serverLibraries.length) rememberLibraries(mergedZone, serverLibraries);
   const syncedInstances = syncAllPrefabInstances(mergedZone);
   if (syncedInstances.changed) mergedZone.entities = syncedInstances.entities;
+  validateEngineReferences(mergedZone.entities, 'entity', resources, diagnostics);
+  for (const [id, prefab] of Object.entries(mergedZone.prefabs)) {
+    validateEngineReferences(prefab.nodes, `prefab ${id} node`, resources, diagnostics);
+  }
   const publicExits = config.publicExits ?? [];
   for (const key of publicExits) {
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(key) || !Object.hasOwn(mergedZone.transitions, key)) {
@@ -341,6 +388,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     catalogs,
     downloads,
     root,
+    engineContent: engineContent.ref,
   };
 }
 export type Content = Awaited<ReturnType<typeof prepare>>;

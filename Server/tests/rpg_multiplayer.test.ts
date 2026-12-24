@@ -14,6 +14,7 @@ import type { Deployment } from '../packages/shared/deployment';
 import { DEFAULT_SERVER_SETTINGS, stringifyServerSettings } from '../packages/shared/settings';
 import type { Route } from '../packages/shared/protocol';
 import { readFileSync } from 'node:fs';
+import { serverEngineContentResources } from './engineContentHelper';
 
 const base = resolve(import.meta.dir, '..');
 const sceneLua = readFileSync(resolve(base, '../src/scripting/lua/engine/scene.lua'), 'utf8');
@@ -121,6 +122,7 @@ test('multiplayer RPG foundation: shared library, per-actor dialogue/journal, re
     });
     const access = new Modes([]);
     const dummyZone = await (await import('../../src/engine/world')).decode(Bun.file(join(worldsDir, 'amberwind.inkforge')));
+    const resources = await serverEngineContentResources(build);
     const s = new Session(
       dummyZone,
       access,
@@ -128,6 +130,7 @@ test('multiplayer RPG foundation: shared library, per-actor dialogue/journal, re
       sceneLua,
       { load: async () => dummyZone, save: async () => {} },
       () => {},
+      resources,
     );
     s.connect(
       { name: 'test', url },

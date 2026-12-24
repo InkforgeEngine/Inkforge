@@ -23,6 +23,9 @@ Server/build/
     nav-worker.js     Bundled navigation tile-generation worker (loaded via INK_RUNTIME_DIR)
     lua/              Bundled Lua stdlib (engine/*, lib/*, core/*)
 
+  content/
+    index.json        Engine content metadata/descriptors (no model, texture or buffer bytes)
+
   worlds/
     *.inkforge        Authoritative world files (private server scripts kept here)
 
@@ -38,6 +41,7 @@ Server/build/
 ```
 
 - **Shared cross-platform layout:** Do not duplicate `runtime/`, `worlds/`, `assets/`, or `data/` per platform. On Linux x64, ensure `./gateway` and `./server` are executable (`chmod +x gateway server`).
+- **Engine content metadata:** `content/index.json` is generated from `public/content/` during `Server/build.ts` rebuilds. Dedicated servers validate bundled `engine:` references from metadata and never serve engine asset binaries; clients carry the bundled bytes. Rebuilds preserve `server.yaml`, `realm.json`, `worlds/`, `assets/` and `data/`. Client/server engine content revisions must match at gameplay admission.
 - **World-owned, digest-independent persistence:** Persistent declared Lua properties (`properties`), world-scoped `PlayerData.World` (`world_player_data`), `GameKeys` (`game_keys`), and NPC AI minds (`npc_state`) live in `data/<world-id>/properties.sqlite`. Ordinary edits preserve surviving entity properties across reloads; deleted entities and detached scripts are pruned on activation. Reassigning a world from one server process to another preserves its persisted data automatically.
 - **Realm-owned persistence:** Accounts, character locations, realm-scoped `PlayerData` (`player_data` — inventory, stats, vitals, progression, relationships, lore keys, narrative history carried in the character lease across zones/servers), roles, permission overrides, access audit logs, and `world_lifecycle` maintenance states live in `data/accounts.sqlite` (or the path configured by `realm.json`'s `database` field).
 
@@ -252,9 +256,13 @@ logging:
 | `file`         | Authoritative `.inkforge` file path relative to `paths.worlds` (or absolute)                                                                                                                             |
 | `publicExits`  | Transition keys players may trigger directly from the client **Online** menu                                                                                                                             |
 | `packs`        | Optional explicit asset packs (`.zip` or folder paths relative to `paths.assets`) always exposed for this zone                                                                                           |
-| `dependencies` | Optional namespaced root resource IDs (`namespace:path`) resolved and imported into the zone                                                                                                             |
+| `dependencies` | Optional namespaced root resource IDs (`namespace:path`) resolved and imported into the zone. Engine content references remain global references rather than being copied into the zone                                                                                                             |
 | `channels`     | Map of channel name → allowed event names clients may send to the server                                                                                                                                 |
 | `space`        | Optional player-owned space config (`owner`, `collaborators`, `bounds`, `limits`, `prefabs`, `allowTerrain`, `allowScripts`) using the same remote authoring & maintenance lifecycle with restricted Lua |
+
+## Engine-bundled assets
+
+Authored zones, prefabs and shared libraries can reference engine content IDs such as `engine:models/characters/SuperheroBase/Superhero_Male_FullBody.gltf` or their canonical virtual path `engine://models/characters/SuperheroBase/Superhero_Male_FullBody.gltf`. The repository source directory is `public/content/`; its generated client index is `public/content.index.json`, and server builds emit metadata-only `content/index.json`. External packs in `assets/` cannot use the reserved `engine:` namespace and must declare `engine:content` in `requires` when depending on bundled resources. See [Assets & packs](../docs/guide/assets.md) and `THIRD-PARTY-NOTICES.md`.
 
 ## Remote world authoring & maintenance lifecycle
 

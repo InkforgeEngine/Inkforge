@@ -1,0 +1,226 @@
+import { existsSync } from 'node:fs';
+import { lstat, mkdir, readdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import {
+  contentResourceId,
+  reference,
+  sha256,
+  validateCatalog,
+  type Descriptor,
+} from './catalog.ts';
+import {
+  ENGINE_CONTENT_ID,
+  computeEngineContentRevision,
+  inspectEngineContent,
+  parseEngineContentIndex,
+  parseEngineContentIndexText,
+  type EngineContentIndex,
+  type EngineContentResourceMetadata,
+} from './engineContent.ts';
+
+export const MAX_ENGINE_CONTENT_FILE_BYTES = 32 * 1024 * 1024;
+export const MAX_ENGINE_CONTENT_RESOURCES = 4096;
+
+type PendingResource = {
+  relativePath: string;
+  id: Descriptor['id'];
+  size: number;
+  sha256: string;
+  inspection: ReturnType<typeof inspectEngineContent>;
+};
+
+export interface EngineContentBuildOptions {
+  sourceDir?: string;
+  /** Optional generated index path; avoided when scanning sourceDir recursively. */
+  outputFile?: string;
+}
+
+export interface EngineContentWriteResult {
+  index: EngineContentIndex;
+  outputFile: string;
+  changed: boolean;
+}
+
+function posixPath(value: string) {
+  return value.split(sep).join('/');
+}
+
+function compareAscii(a: string, b: string) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Build the deterministic engine content index from a recursive source
+ * directory. Files are discovered without explicit registration; hidden entries,
+ * the output index itself and unsupported path names are rejected or excluded.
+ */
+export async function buildEngineContentIndex(
+  options: EngineContentBuildOptions = {},
+): Promise<EngineContentIndex> {
+  const source = resolve(options.sourceDir ?? 'public/content');
+  const output = options.outputFile ? resolve(options.outputFile) : undefined;
+  if (!existsSync(source)) {
+    const metadata: Record<string, EngineContentResourceMetadata> = {};
+    const revision = await computeEngineContentRevision([], metadata);
+    return {
+      schema: 1,
+      catalog: {
+        format: 1,
+        id: ENGINE_CONTENT_ID,
+        revision,
+        requires: [],
+        resources: [],
+      },
+      metadata,
+    };
+  }
+  const base = await realpath(source);
+  const pending: PendingResource[] = [];
+  const seen = new Set<string>();
+
+  async function walk(dir: string, relDir: string) {
+    const entries = await readdir(dir, { withFileTypes: true });
+    entries.sort((a, b) => compareAscii(a.name, b.name));
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = join(dir, entry.name);
+      const rel = relDir ? relDir + '/' + entry.name : entry.name;
+      const info = await lstat(full);
+      if (info.isSymbolicLink()) {
+        throw Error(`Engine content symbolic links are not supported: ${rel}`);
+      }
+      if (output && (await realpath(full).catch(() => full)) === output) continue;
+      const normalized = posixPath(relative(base, full));
+      if (normalized === '..' || normalized.startsWith('../')) {
+        throw Error(`Engine content path escapes source directory: ${rel}`);
+      }
+      if (info.isDirectory()) {
+        await walk(full, normalized);
+        continue;
+      }
+      if (!info.isFile()) {
+        throw Error(`Unsupported engine content entry: ${rel}`);
+      }
+      if (pending.length >= MAX_ENGINE_CONTENT_RESOURCES) {
+        throw Error(`Engine content exceeds ${MAX_ENGINE_CONTENT_RESOURCES} resources`);
+      }
+      if (info.size > MAX_ENGINE_CONTENT_FILE_BYTES) {
+        throw Error(
+          `Engine content file exceeds ${MAX_ENGINE_CONTENT_FILE_BYTES} bytes: ${normalized}`,
+        );
+      }
+      if (seen.has(normalized)) throw Error(`Duplicate engine content path: ${normalized}`);
+      seen.add(normalized);
+      let id: Descriptor['id'];
+      try {
+        id = contentResourceId(normalized);
+      } catch {
+        throw Error(
+          `Engine content path "${normalized}" is not a valid resource path; ` +
+            'use [A-Za-z0-9._-] path segments and filenames',
+        );
+      }
+      const bytes = new Uint8Array(await readFile(full));
+      const digest = await sha256(new Blob([bytes]));
+      let inspection;
+      try {
+        inspection = inspectEngineContent(normalized, bytes);
+      } catch (error) {
+        throw Error(`Engine content indexing failed for ${normalized}: ${(error as Error).message}`);
+      }
+      pending.push({ relativePath: normalized, id, size: bytes.byteLength, sha256: digest, inspection });
+    }
+  }
+
+  await walk(base, '');
+  pending.sort((a, b) => compareAscii(a.relativePath, b.relativePath));
+  const byPath = new Map(pending.map((item) => [item.relativePath, item]));
+  const metadata: Record<string, EngineContentResourceMetadata> = {};
+  const descriptors: Descriptor[] = [];
+  for (const item of pending) {
+    const dependencies = item.inspection.dependencies.map((relativePath) => {
+      const target = byPath.get(relativePath);
+      if (!target) {
+        throw Error(
+          `Engine content dependency missing: ${item.relativePath} references "${relativePath}"`,
+        );
+      }
+      if (target.relativePath === item.relativePath) {
+        throw Error(`Engine content self-dependency: ${item.relativePath}`);
+      }
+      return reference({
+        id: target.id,
+        revision: target.sha256,
+        sha256: target.sha256,
+      });
+    });
+    dependencies.sort((a, b) => compareAscii(a.id, b.id));
+    if (new Set(dependencies.map((dep) => dep.id)).size !== dependencies.length) {
+      throw Error(`Duplicate engine content dependency in ${item.relativePath}`);
+    }
+    const descriptor: Descriptor = Object.freeze({
+      id: item.id,
+      revision: item.sha256,
+      sha256: item.sha256,
+      kind: item.inspection.kind,
+      audience: 'client',
+      size: item.size,
+      dependencies: Object.freeze(dependencies),
+    });
+    descriptors.push(descriptor);
+    metadata[item.id] = {
+      sha256: item.sha256,
+      revision: item.sha256,
+      format: item.inspection.format,
+      mediaType: item.inspection.mediaType,
+      ...(item.inspection.gltf ? { gltf: item.inspection.gltf } : {}),
+    };
+  }
+  const revision = await computeEngineContentRevision(descriptors, metadata);
+  const catalog = validateCatalog({
+    format: 1,
+    id: ENGINE_CONTENT_ID,
+    revision,
+    requires: [],
+    resources: descriptors,
+  });
+  return parseEngineContentIndex({ schema: 1, catalog, metadata });
+}
+
+/** Generate the engine content index, writing only when its canonical JSON changes. */
+export async function writeEngineContentIndex(
+  options: EngineContentBuildOptions & { outputFile: string },
+): Promise<EngineContentWriteResult> {
+  const index = await buildEngineContentIndex(options);
+  const outputFile = resolve(options.outputFile);
+  await mkdir(dirname(outputFile), { recursive: true });
+  const next = JSON.stringify(index, null, 2) + '\n';
+  let existing: string | undefined;
+  try {
+    existing = await readFile(outputFile, 'utf8');
+  } catch {
+    existing = undefined;
+  }
+  const changed = existing !== next;
+  if (changed) {
+    const temporary = `${outputFile}.${process.pid}.tmp`;
+    await writeFile(temporary, next, 'utf8');
+    await rename(temporary, outputFile);
+  }
+  return { index, outputFile, changed };
+}
+
+export async function readEngineContentIndexFile(path: string): Promise<EngineContentIndex> {
+  let text: string;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (error) {
+    throw Error(`Engine content index unavailable at ${path}: ${(error as Error).message}`);
+  }
+  return parseEngineContentIndexText(text);
+}
+
+/** Resolve the packaged server metadata index path next to the executable. */
+export function serverEngineContentIndexPath(installDir: string): string {
+  return join(installDir, 'content', 'index.json');
+}

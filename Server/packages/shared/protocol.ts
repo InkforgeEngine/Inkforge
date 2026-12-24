@@ -26,6 +26,8 @@ export type Welcome = {
   access: string;
   root: Ref;
   catalogs: Ref[];
+  /** Bundled engine content collection the server validates against. */
+  engineContent: Ref;
   exits: string[];
   capabilities: Capabilities;
 };

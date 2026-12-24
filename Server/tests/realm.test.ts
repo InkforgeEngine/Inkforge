@@ -17,6 +17,7 @@ import { socketURL, version, type Route, Op, Writer, movement } from '../package
 import { channel } from '../packages/shared/network';
 import { DEFAULT_SERVER_SETTINGS, stringifyServerSettings } from '../packages/shared/settings';
 import type { Deployment } from '../packages/shared/deployment';
+import { serverEngineContentResources } from './engineContentHelper';
 
 const base = resolve(import.meta.dir, '..');
 async function until(condition: () => unknown | Promise<unknown>, label: string) {
@@ -65,6 +66,9 @@ test('compiled realm: admission, HTTP cache, loose & ZIP assets, world persisten
   expect(existsSync(join(build, 'runtime', 'scene.lua'))).toBe(true);
   expect(existsSync(join(build, 'runtime', 'glue.wasm'))).toBe(true);
   expect(existsSync(join(build, 'worlds', 'amberwind.inkforge'))).toBe(true);
+  expect(existsSync(join(build, 'content', 'index.json'))).toBe(true);
+  expect(existsSync(join(build, 'content', 'models'))).toBe(false);
+  expect(existsSync(join(build, 'content', 'animations'))).toBe(false);
 
   const realmDir = join(dir, 'realm');
   const worldsDir = join(realmDir, 'worlds');
@@ -193,6 +197,7 @@ resources:
     const local = await decode(Bun.file(join(base, '../public/starter.inkforge')));
     local.scripts = {};
     local.entities = [];
+    const resources = await serverEngineContentResources(build);
     const s = new Session(
       local,
       new Modes(grants),
@@ -200,6 +205,7 @@ resources:
       await Bun.file(join(build, 'runtime', 'scene.lua')).text(),
       { load: async () => local, save: async () => {} },
       () => {},
+      resources,
     );
     sessions.push(s);
     s.connect(gateway, route, cache);
@@ -243,6 +249,58 @@ resources:
     await expect(enter(url, auth.session)).rejects.toThrow();
     expect(await refused({ ...route, ticket: 'invalid' })).toBe(1008);
     expect(await refused({ ...route, endpoint: config.nodes[1].endpoint })).toBe(1008);
+    const mismatchAuth = await account(url, 'register', 'compat_server', password);
+    const mismatchRoute = await enter(url, mismatchAuth.session);
+    const mismatchReason = await new Promise<string>((resolve, reject) => {
+      const ws = new WebSocket(socketURL(mismatchRoute.endpoint, '/play'));
+      const timer = setTimeout(() => {
+        ws.close();
+        reject(Error('Timed out waiting for engine content mismatch'));
+      }, 5000);
+      ws.onopen = () =>
+        ws.send(
+          JSON.stringify({
+            version,
+            ticket: mismatchRoute.ticket,
+            engineContent: { id: 'engine:content', revision: '0'.repeat(64) },
+          }),
+        );
+      ws.onmessage = ({ data }) => {
+        if (typeof data !== 'string') return;
+        const message = JSON.parse(data) as { op?: string; reason?: string };
+        if (message.op === 'error') {
+          clearTimeout(timer);
+          ws.close();
+          resolve(message.reason ?? '');
+        }
+      };
+      ws.onerror = () => {
+        clearTimeout(timer);
+        reject(Error('Engine content mismatch socket failed'));
+      };
+    });
+    expect(mismatchReason).toContain('Bundled engine content is incompatible');
+    expect(mismatchReason).toMatch(/client 0{64}.*server [0-9a-f]{64}/);
+    const missingAuth = await account(url, 'register', 'compat_client', password);
+    const missingRoute = await enter(url, missingAuth.session);
+    const missingBridge = (await createLuaBridge()) as unknown as EngineBridge;
+    bridges.push(missingBridge);
+    const missingLocal = await decode(Bun.file(join(base, '../public/starter.inkforge')));
+    missingLocal.scripts = {};
+    missingLocal.entities = [];
+    const missingClient = new Session(
+      missingLocal,
+      new Modes(grants),
+      missingBridge,
+      await Bun.file(join(build, 'runtime', 'scene.lua')).text(),
+      { load: async () => missingLocal, save: async () => {} },
+      () => {},
+    );
+    sessions.push(missingClient);
+    missingClient.connect(gateway, missingRoute, cache);
+    await until(() => !missingClient.loading, 'missing engine content rejected');
+    expect(missingClient.remote).toBeUndefined();
+    expect(missingClient.message).toContain('Bundled engine content is missing');
     const a = await client(route);
     expect(await refused(route)).toBe(1008);
     await expect(enter(url, auth.session)).rejects.toThrow();

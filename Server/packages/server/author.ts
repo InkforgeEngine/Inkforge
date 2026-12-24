@@ -16,6 +16,7 @@ import {
 import type { AuthorGrant, NodeActionResult, ZoneConfig } from '@inkforge/shared/deployment';
 import type { WorldStatus } from '@inkforge/shared/protocol';
 import type { Collection } from '../../../src/resources/catalog';
+import type { EngineContentRuntime } from '../../../src/resources/engineContent';
 import { resolveWorldFile } from '@inkforge/shared/settings';
 import { prepare, ValidationError } from './content';
 import type { World } from './world';
@@ -35,6 +36,7 @@ export type AuthorRoomOptions = {
   worldsDir: string;
   assetsDir: string;
   sharedAssets: readonly Collection[];
+  engineContent?: EngineContentRuntime;
   blobDir: string;
   onSaved: (revision: number, authoredHash: string) => void;
 };
@@ -407,6 +409,7 @@ export class AuthorRoom {
         worldsDir: this.opts.worldsDir,
         assetsDir: this.opts.assetsDir,
         sharedAssets: this.opts.sharedAssets,
+        engineContent: this.opts.engineContent,
       });
       await this.opts.world.reload(nextContent);
       const bytes = new Uint8Array(await Bun.file(this.worldPath).arrayBuffer());

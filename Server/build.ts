@@ -1,4 +1,5 @@
 import { existsSync, readdirSync } from 'node:fs';
+import { writeEngineContentIndex } from '../src/resources/engineContentNode';
 import { mkdir, copyFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { decode, encode } from '../src/engine/world';
@@ -39,6 +40,14 @@ async function copyTree(src: string, dst: string) {
 await copyFile('../src/scripting/lua/engine/scene.lua', join(runtimeDir, 'scene.lua'));
 await copyTree('../src/scripting/lua', join(runtimeDir, 'lua'));
 await copyFile('../node_modules/wasmoon/dist/glue.wasm', join(runtimeDir, 'glue.wasm'));
+const content = await writeEngineContentIndex({
+  sourceDir: '../public/content',
+  outputFile: join(output, 'content', 'index.json'),
+});
+console.log(
+  `${content.changed ? 'Updated' : 'Preserved'} engine content metadata ${join(output, 'content', 'index.json')} ` +
+    `(${content.index.catalog.resources.length} resources)`,
+);
 
 // Always re-emit the bundled navigation worker beside the other runtime files
 // (the server resolves it from the runtime dir via INK_RUNTIME_DIR).
