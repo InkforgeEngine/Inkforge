@@ -2,9 +2,8 @@ import { Database } from 'bun:sqlite';
 import type { ZoneConfig } from '@inkforge/shared/deployment';
 import { expandLocations } from '@inkforge/shared/deployment';
 import { existsSync, mkdirSync } from 'node:fs';
-import type { EngineContentRuntime } from '../../../src/resources/engineContent';
-import { emptyEngineContentRuntime, metadataOnlyEngineContent } from '../../../src/resources/engineContent';
-import { readEngineContentIndexFile, serverEngineContentIndexPath } from '../../../src/resources/engineContentNode';
+import { serverEngineContentIndexPath } from '../../../src/resources/engineContentNode';
+import { loadServerEngineContent } from './engineContent';
 import { matches, type Ref } from '../../../src/resources/catalog';
 import { dirname, join, resolve } from 'node:path';
 import type { ServerWebSocket } from 'bun';
@@ -134,18 +133,16 @@ const aiDiagnostics = new HostedAiDiagnosticsManager({ serverNode: config.id });
 const engineContentIndexPath = process.env.INK_ENGINE_CONTENT
   ? resolve(cwd, process.env.INK_ENGINE_CONTENT)
   : serverEngineContentIndexPath(env.installDir);
-let engineContent: EngineContentRuntime;
-if (existsSync(engineContentIndexPath)) {
-  engineContent = metadataOnlyEngineContent(await readEngineContentIndexFile(engineContentIndexPath));
-  log.info(
-    'Engine content',
-    engineContent.ref.revision.slice(0, 12),
-    `${engineContent.index.catalog.resources.length} resources`,
-  );
-} else {
-  engineContent = await emptyEngineContentRuntime();
-  log.warn('Engine content metadata index unavailable', engineContentIndexPath);
-}
+const engineContent = await loadServerEngineContent({
+  indexFile: engineContentIndexPath,
+  development: source,
+  onFallback: (message) => log.warn(message),
+});
+log.info(
+  'Engine content',
+  engineContent.ref.revision.slice(0, 12),
+  `${engineContent.index.catalog.resources.length} resources`,
+);
 
 for (const zone of config.zones) await mount(zone);
 const locks = new Map<string, Database>();

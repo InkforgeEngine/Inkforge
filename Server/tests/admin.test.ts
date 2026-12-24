@@ -126,6 +126,11 @@ describe('Comprehensive Realm Administration & RCON', () => {
 
     try {
       const runtimeDir = stageRuntime(join(dir, 'runtime'));
+      mkdirSync(join(dir, 'content'), { recursive: true });
+      copyFileSync(
+        join(repoRoot, 'public/content.index.json'),
+        join(dir, 'content', 'index.json'),
+      );
       const worldsDir = join(dir, 'worlds');
       const assetsDir = join(dir, 'assets');
       const dataDir = join(dir, 'data');

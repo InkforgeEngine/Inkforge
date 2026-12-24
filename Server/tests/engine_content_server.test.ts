@@ -7,6 +7,7 @@ import { decode, encode } from '../../src/engine/world';
 import { metadataOnlyEngineContent } from '../../src/resources/engineContent';
 import { buildEngineContentIndex } from '../../src/resources/engineContentNode';
 import { ValidationError, prepare } from '../packages/server/content';
+import { loadServerEngineContent } from '../packages/server/engineContent';
 
 function fixtureGltf() {
   return JSON.stringify({
@@ -119,6 +120,53 @@ test('C1 server preparation rejects missing or non-model engine references with 
     const diagnostics = (caught as ValidationError).diagnostics;
     expect(diagnostics.some((line) => line.includes('engine:models/absent.gltf'))).toBe(true);
     expect(diagnostics.some((line) => line.includes('engine:models/item.bin') && line.includes('binary, not a model'))).toBe(true);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('C1 packaged server rejects missing or invalid engine content metadata while development may fall back', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'inkforge-server-content-load-'));
+  const indexFile = join(root, 'content', 'index.json');
+  try {
+    const warnings: string[] = [];
+    const devMissing = await loadServerEngineContent({
+      indexFile,
+      development: true,
+      onFallback: (message) => warnings.push(message),
+    });
+    expect(devMissing.index.catalog.resources).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(indexFile);
+    expect(warnings[0]).toContain('development fallback');
+
+    await expect(
+      loadServerEngineContent({ indexFile, development: false }),
+    ).rejects.toThrow(/Engine content metadata index .* is missing or invalid/);
+
+    await mkdir(dirname(indexFile), { recursive: true });
+    await writeFile(indexFile, '{"schema":1,"catalog":{},"metadata":{}}');
+    const devInvalid = await loadServerEngineContent({
+      indexFile,
+      development: true,
+      onFallback: (message) => warnings.push(message),
+    });
+    expect(devInvalid.index.catalog.resources).toEqual([]);
+    expect(warnings).toHaveLength(2);
+    await expect(
+      loadServerEngineContent({ indexFile, development: false }),
+    ).rejects.toThrow(/Engine content metadata index .* is missing or invalid/);
+
+    await rm(join(root, 'content'), { recursive: true, force: true });
+    const fixture = await fixtureContent(root);
+    await Bun.write(indexFile, JSON.stringify(fixture.index));
+    const packaged = await loadServerEngineContent({ indexFile, development: false });
+    expect(packaged.ref.revision).toBe(fixture.ref.revision);
+    expect(packaged.index.catalog.resources.map((resource) => resource.id).sort()).toEqual([
+      'engine:models/item.bin',
+      'engine:models/item.gltf',
+      'engine:models/skin.png',
+    ]);
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
   }

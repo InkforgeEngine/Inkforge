@@ -25,7 +25,7 @@ The generated `public/content.index.json` contains the catalog plus per-resource
 - Missing external dependencies, malformed glTF/GLB, unsafe relative paths (`..`), backslashes, query/hash suffixes, absolute paths and remote URLs fail indexing with the offending asset name.
 - Unknown formats are stored as opaque `content` resources without a loader.
 
-Dedicated servers receive only metadata and descriptors; they validate/resolve engine references but never advertise engine binary resources as downloadable. Rebuilds preserve `worlds/`, `assets/`, `data/`, `server.yaml` and `realm.json`.
+Dedicated servers receive only metadata and descriptors; they validate/resolve engine references but never advertise engine binary resources as downloadable. Packaged servers require a valid `content/index.json` and fail startup with its path and parser diagnostic when it is missing or invalid; only direct TypeScript development runs fall back to empty metadata with a warning. Rebuilds preserve `worlds/`, `assets/`, `data/`, `server.yaml` and `realm.json`.
 
 Client and server exchange their engine content revision during multiplayer admission. A missing index or mismatched revision fails with an engine-content compatibility message instead of rendering an incorrect asset. Referencing engine content from an authored pack requires declaring `engine:content` in that pack's `requires` list (matching the server/client bundled revision); package publication and prefabs preserve the engine reference rather than copying its bytes.
 
