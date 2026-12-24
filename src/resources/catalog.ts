@@ -1,3 +1,5 @@
+import type { DownloadCache } from './cache';
+
 /** Only identifiers and metadata cross this boundary. Providers own all storage locators. */
 export type ResourceId = `${string}:${string}`;
 /** Canonical creator-facing virtual path for engine-bundled content. */
@@ -13,6 +15,77 @@ export type Kind =
   | 'binary'
   | 'content';
 export type Audience = 'client' | 'server';
+export type PublisherId = string;
+export type CollectionVisibility = 'public' | 'restricted' | 'private';
+export type ResourceFormat = 'gltf' | 'glb' | 'yam' | 'image' | 'binary' | 'text' | 'unknown';
+
+export interface CollectionAccess {
+  readonly visibility: CollectionVisibility;
+  readonly accounts?: readonly string[];
+  readonly realms?: readonly string[];
+  readonly deployments?: readonly string[];
+}
+
+export interface ResourceModelCapabilities {
+  readonly renderable: boolean;
+  readonly animationOnly: boolean;
+  readonly skinned: boolean;
+  readonly static: boolean;
+  readonly clipCount: number;
+  readonly jointCount: number;
+}
+
+export interface ResourceClipMetadata {
+  readonly name: string | null;
+  readonly duration: number | null;
+  readonly channels: number;
+}
+
+export interface ResourceBounds {
+  readonly min: readonly [number, number, number];
+  readonly max: readonly [number, number, number];
+}
+
+export interface ResourceGltfCounts {
+  readonly buffers: number;
+  readonly bufferViews: number;
+  readonly accessors: number;
+  readonly images: number;
+  readonly textures: number;
+  readonly materials: number;
+  readonly meshes: number;
+  readonly nodes: number;
+  readonly skins: number;
+  readonly animations: number;
+}
+
+/** Headless, renderer-independent glTF/GLB metadata. */
+export interface ResourceGltfMetadata {
+  readonly version: 2;
+  readonly generator?: string;
+  readonly extensionsUsed?: readonly string[];
+  readonly capabilities: ResourceModelCapabilities;
+  readonly counts: ResourceGltfCounts;
+  readonly clips: readonly ResourceClipMetadata[];
+  /** Joint names in skin order. */
+  readonly skeletons: readonly (readonly string[])[];
+  /** Node parent names parallel to `skeletons`, when supplied by the inspector. */
+  readonly skeletonParents?: readonly (readonly (string | null)[])[];
+  /**
+   * Conservative union of glTF POSITION accessor min/max bounds in mesh-local
+   * space. Animation deformation is refined by the animation runtime/C4.
+   */
+  readonly bounds?: ResourceBounds;
+  readonly embedded: Readonly<{ buffers: number; images: number }>;
+}
+
+/** Format-neutral, headless capability metadata used by any content publisher. */
+export interface ResourceCapabilities {
+  readonly format: ResourceFormat;
+  readonly mediaType: string;
+  readonly gltf?: ResourceGltfMetadata;
+}
+
 export type Ref = Readonly<{ id: ResourceId; revision: string; sha256?: string }>;
 export type Descriptor = Ref &
   Readonly<{
@@ -20,25 +93,29 @@ export type Descriptor = Ref &
     audience: Audience;
     size?: number;
     dependencies: readonly Ref[];
+    capabilities?: ResourceCapabilities;
   }>;
+
 export interface Catalog {
   readonly format: 1;
   readonly id: ResourceId;
   readonly revision: string;
   readonly requires: readonly Ref[];
   readonly resources: readonly Descriptor[];
+  /** Publisher claim. Trusted source/operator configuration proves authority. */
+  readonly publisher?: PublisherId;
+  readonly title?: string;
+  readonly description?: string;
+  /** Defaults to public when omitted. */
+  readonly access?: CollectionAccess;
 }
+
 export interface Collection {
   readonly catalog: Catalog;
   readonly retention?: 'transient';
   read(ref: Ref): Promise<Blob>;
 }
-/** Host policy for collections mounted alongside bundled and editable project IDs. */
-export function checkExternalNamespaces(catalog: Catalog) {
-  if ([catalog, ...catalog.resources].some(({ id }) => /^(engine|project):/.test(id)))
-    throw Error('Reserved namespace in ' + catalog.id);
-}
-export type Draft = Omit<Descriptor, 'size' | 'sha256'> & { data: Blob };
+
 const kinds: Kind[] = [
   'model',
   'texture',
@@ -50,6 +127,25 @@ const kinds: Kind[] = [
   'binary',
   'content',
 ];
+export const resourceKinds: readonly Kind[] = kinds;
+export const resourceFormats: readonly ResourceFormat[] = [
+  'gltf',
+  'glb',
+  'yam',
+  'image',
+  'binary',
+  'text',
+  'unknown',
+];
+const visibilityValues: readonly CollectionVisibility[] = ['public', 'restricted', 'private'];
+
+/** Host policy for collections mounted alongside bundled and editable project IDs. */
+export function checkExternalNamespaces(catalog: Catalog) {
+  if ([catalog, ...catalog.resources].some(({ id }) => /^(engine|project):/.test(id)))
+    throw Error('Reserved namespace in ' + catalog.id);
+}
+export type Draft = Omit<Descriptor, 'size' | 'sha256'> & { data: Blob };
+
 export function resourceId(value: string): ResourceId {
   if (
     typeof value !== 'string' ||
@@ -59,6 +155,24 @@ export function resourceId(value: string): ResourceId {
     throw Error('Invalid namespaced resource ID: ' + value);
   return value as ResourceId;
 }
+
+export function namespaceOf(value: string): string {
+  const id = resourceId(value);
+  return id.slice(0, id.indexOf(':'));
+}
+
+export function publisherId(value: string): PublisherId {
+  if (
+    typeof value !== 'string' ||
+    value.length < 2 ||
+    value.length > 120 ||
+    !/^[a-z0-9][a-z0-9._-]*$/.test(value)
+  ) {
+    throw Error('Invalid publisher identity: ' + String(value));
+  }
+  return value;
+}
+
 /**
  * Resolve an internal resource ID or its canonical engine virtual path.
  * `engine://models/example.gltf` and `engine:models/example.gltf` identify the
@@ -111,14 +225,266 @@ function references(refs: readonly Ref[]) {
   if (new Set(list.map((r) => r.id)).size !== list.length) throw Error('Duplicate dependency');
   return Object.freeze(list);
 }
+
+function stringList(value: unknown, label: string, max = 512): readonly string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > max) throw Error(`Invalid ${label}`);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (
+      typeof item !== 'string' ||
+      !item ||
+      item.length > 128 ||
+      !/^[A-Za-z0-9@._-]+$/.test(item)
+    ) {
+      throw Error(`Invalid ${label}`);
+    }
+    if (seen.has(item)) throw Error(`Duplicate entry in ${label}`);
+    seen.add(item);
+    out.push(item);
+  }
+  return Object.freeze(out);
+}
+
+export function validateCollectionAccess(raw: unknown, label = 'collection access'): CollectionAccess {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    throw Error(`Invalid ${label}`);
+  const value = raw as Record<string, unknown>;
+  if (!visibilityValues.includes(value.visibility as CollectionVisibility)) {
+    throw Error(`Invalid ${label} visibility`);
+  }
+  const accounts = stringList(value.accounts, `${label}.accounts`);
+  const realms = stringList(value.realms, `${label}.realms`);
+  const deployments = stringList(value.deployments, `${label}.deployments`);
+  return Object.freeze({
+    visibility: value.visibility as CollectionVisibility,
+    ...(accounts ? { accounts } : {}),
+    ...(realms ? { realms } : {}),
+    ...(deployments ? { deployments } : {}),
+  });
+}
+
+export function deriveModelCapabilities(
+  counts: ResourceGltfCounts,
+  clipCount: number,
+  skeletons: readonly (readonly string[])[],
+): ResourceModelCapabilities {
+  // A textured multi-mesh asset is a renderable model. A single untextured
+  // mesh accompanying animation tracks is the conventional animation-bank
+  // layout (the mannequin/skeleton carrier is not a placeable character).
+  const animationOnly =
+    counts.animations > 0 &&
+    (counts.meshes === 0 ||
+      (counts.meshes <= 1 && counts.images === 0 && counts.textures === 0));
+  const renderable = counts.meshes > 0 && !animationOnly;
+  return Object.freeze({
+    renderable,
+    animationOnly,
+    skinned: renderable && counts.skins > 0,
+    static: renderable && counts.skins === 0,
+    clipCount,
+    jointCount: skeletons[0]?.length ?? 0,
+  });
+}
+
+function count(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw Error(`Invalid ${label}`);
+  }
+  return value;
+}
+
+function triple(value: unknown, label: string): [number, number, number] {
+  if (
+    !Array.isArray(value) ||
+    value.length !== 3 ||
+    value.some((entry) => typeof entry !== 'number' || !Number.isFinite(entry))
+  ) {
+    throw Error(`Invalid ${label}`);
+  }
+  return [value[0], value[1], value[2]];
+}
+
+function normalizeGltfCapabilities(raw: unknown, label: string): ResourceGltfMetadata {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error(`Invalid ${label}`);
+  const metadata = raw as Record<string, unknown>;
+  if (metadata.version !== 2) throw Error(`Invalid glTF metadata version in ${label}`);
+  const countsRaw = metadata.counts;
+  if (!countsRaw || typeof countsRaw !== 'object' || Array.isArray(countsRaw)) {
+    throw Error(`Invalid metadata counts in ${label}`);
+  }
+  const c = countsRaw as Record<string, unknown>;
+  const counts: ResourceGltfCounts = Object.freeze({
+    buffers: count(c.buffers, `metadata count buffers in ${label}`),
+    bufferViews: count(c.bufferViews, `metadata count bufferViews in ${label}`),
+    accessors: count(c.accessors, `metadata count accessors in ${label}`),
+    images: count(c.images, `metadata count images in ${label}`),
+    textures: count(c.textures, `metadata count textures in ${label}`),
+    materials: count(c.materials, `metadata count materials in ${label}`),
+    meshes: count(c.meshes, `metadata count meshes in ${label}`),
+    nodes: count(c.nodes, `metadata count nodes in ${label}`),
+    skins: count(c.skins, `metadata count skins in ${label}`),
+    animations: count(c.animations, `metadata count animations in ${label}`),
+  });
+  if (!Array.isArray(metadata.clips) || metadata.clips.length > 4096) {
+    throw Error(`Invalid animation clip metadata in ${label}`);
+  }
+  const clips: ResourceClipMetadata[] = metadata.clips.map((rawClip, index) => {
+    if (!rawClip || typeof rawClip !== 'object' || Array.isArray(rawClip)) {
+      throw Error(`Invalid clip metadata[${index}] in ${label}`);
+    }
+    const clip = rawClip as Record<string, unknown>;
+    const duration = clip.duration;
+    if (duration !== null && (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0)) {
+      throw Error(`Invalid clip duration for ${label}`);
+    }
+    if (clip.name !== null && (typeof clip.name !== 'string' || clip.name.length > 512)) {
+      throw Error(`Invalid clip name for ${label}`);
+    }
+    return Object.freeze({
+      name: clip.name as string | null,
+      duration: duration as number | null,
+      channels: count(clip.channels, `clip channels in ${label}`),
+    });
+  });
+  if (!Array.isArray(metadata.skeletons) || metadata.skeletons.length > 256) {
+    throw Error(`Invalid skeleton metadata in ${label}`);
+  }
+  const skeletons = metadata.skeletons.map((joints, index) => {
+    if (!Array.isArray(joints) || joints.length > 4096) {
+      throw Error(`Invalid skeleton[${index}] metadata in ${label}`);
+    }
+    return Object.freeze(
+      joints.map((joint) => {
+        if (typeof joint !== 'string' || !joint || joint.length > 256) {
+          throw Error(`Invalid skeleton joint name in ${label}`);
+        }
+        return joint;
+      }),
+    );
+  });
+
+  let skeletonParents: readonly (readonly (string | null)[])[] | undefined;
+  if (metadata.skeletonParents !== undefined) {
+    if (!Array.isArray(metadata.skeletonParents) || metadata.skeletonParents.length !== skeletons.length) {
+      throw Error(`Invalid skeleton parent metadata in ${label}`);
+    }
+    skeletonParents = metadata.skeletonParents.map((parents, index) => {
+      const joints = skeletons[index]!;
+      if (!Array.isArray(parents) || parents.length !== joints.length || parents.length > 4096) {
+        throw Error(`Invalid skeleton[${index}] parent metadata in ${label}`);
+      }
+      return Object.freeze(
+        parents.map((parent) => {
+          if (parent === null) return null;
+          if (typeof parent !== 'string' || !parent || parent.length > 256) {
+            throw Error(`Invalid skeleton[${index}] parent name in ${label}`);
+          }
+          // The parent may be a non-joint scene node above the skeleton root.
+          return parent;
+        }),
+      );
+    });
+  }
+
+  let bounds: ResourceBounds | undefined;
+  if (metadata.bounds !== undefined) {
+    if (!metadata.bounds || typeof metadata.bounds !== 'object' || Array.isArray(metadata.bounds)) {
+      throw Error(`Invalid bounds metadata in ${label}`);
+    }
+    const rawBounds = metadata.bounds as Record<string, unknown>;
+    const min = triple(rawBounds.min, `bounds.min in ${label}`);
+    const max = triple(rawBounds.max, `bounds.max in ${label}`);
+    if (min.some((value, index) => value > max[index]!)) {
+      throw Error(`Invalid bounds range in ${label}`);
+    }
+    bounds = Object.freeze({
+      min: Object.freeze(min) as readonly [number, number, number],
+      max: Object.freeze(max) as readonly [number, number, number],
+    });
+  }
+
+  if (!metadata.embedded || typeof metadata.embedded !== 'object' || Array.isArray(metadata.embedded)) {
+    throw Error(`Invalid embedded metadata in ${label}`);
+  }
+  const embeddedRaw = metadata.embedded as Record<string, unknown>;
+  const embedded = Object.freeze({
+    buffers: count(embeddedRaw.buffers, `embedded buffers in ${label}`),
+    images: count(embeddedRaw.images, `embedded images in ${label}`),
+  });
+  if (metadata.generator !== undefined && (typeof metadata.generator !== 'string' || metadata.generator.length > 512)) {
+    throw Error(`Invalid glTF generator metadata in ${label}`);
+  }
+  const extensionsUsed = stringList(metadata.extensionsUsed, `metadata extensionsUsed in ${label}`, 512);
+
+  const derived = deriveModelCapabilities(counts, clips.length, skeletons);
+  if (!metadata.capabilities || typeof metadata.capabilities !== 'object' || Array.isArray(metadata.capabilities)) {
+    throw Error(`Invalid model capabilities in ${label}`);
+  }
+  const caps = metadata.capabilities as Record<string, unknown>;
+  if (
+    typeof caps.renderable !== 'boolean' ||
+    typeof caps.animationOnly !== 'boolean' ||
+    typeof caps.skinned !== 'boolean' ||
+    typeof caps.static !== 'boolean' ||
+    caps.clipCount !== derived.clipCount ||
+    caps.jointCount !== derived.jointCount ||
+    caps.renderable !== derived.renderable ||
+    caps.animationOnly !== derived.animationOnly ||
+    caps.skinned !== derived.skinned ||
+    caps.static !== derived.static
+  ) {
+    throw Error(`Invalid model capabilities in ${label}`);
+  }
+  return Object.freeze({
+    version: 2,
+    ...(metadata.generator !== undefined ? { generator: metadata.generator as string } : {}),
+    ...(extensionsUsed ? { extensionsUsed } : {}),
+    capabilities: derived,
+    counts,
+    clips: Object.freeze(clips),
+    skeletons: Object.freeze(skeletons),
+    ...(skeletonParents ? { skeletonParents } : {}),
+    ...(bounds ? { bounds } : {}),
+    embedded,
+  });
+}
+
+export function validateResourceCapabilities(
+  raw: unknown,
+  label = 'resource capabilities',
+): ResourceCapabilities {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error(`Invalid ${label}`);
+  const value = raw as Record<string, unknown>;
+  if (!resourceFormats.includes(value.format as ResourceFormat)) {
+    throw Error(`Invalid ${label} format`);
+  }
+  if (typeof value.mediaType !== 'string' || !value.mediaType || value.mediaType.length > 128) {
+    throw Error(`Invalid ${label} mediaType`);
+  }
+  const format = value.format as ResourceFormat;
+  const hasGltf = value.gltf !== undefined;
+  if ((format === 'gltf' || format === 'glb') !== hasGltf) {
+    throw Error(`Invalid ${label} glTF metadata mismatch`);
+  }
+  return Object.freeze({
+    format,
+    mediaType: value.mediaType,
+    ...(hasGltf ? { gltf: normalizeGltfCapabilities(value.gltf, label) } : {}),
+  });
+}
+
 /** Rebuild from allowed fields. Do not forward filenames or transport metadata. */
 export function validateCatalog(input: Catalog, editable = false): Catalog {
+  if (!input || typeof input !== 'object') throw Error('Invalid catalog');
   if (input.format !== 1 || !Array.isArray(input.resources) || input.resources.length > 4096)
     throw Error('Invalid catalog format');
   const { id, revision } = reference(input);
   const requires = references(input.requires);
   if (requires.some((ref) => ref.id === id || ref.sha256)) throw Error('Invalid collection dependency');
   const resources = input.resources.map((d: Descriptor) => {
+    if (!d || typeof d !== 'object') throw Error('Invalid descriptor');
     const ref = reference(d);
     if (!kinds.includes(d.kind) || !['client', 'server'].includes(d.audience))
       throw Error('Invalid descriptor ' + ref.id);
@@ -126,17 +492,54 @@ export function validateCatalog(input: Catalog, editable = false): Catalog {
       throw Error('Published resource needs digest and size ' + ref.id);
     if (d.size !== undefined && (!Number.isSafeInteger(d.size) || d.size < 0))
       throw Error('Invalid byte length ' + ref.id);
+    const capabilities =
+      d.capabilities === undefined
+        ? undefined
+        : validateResourceCapabilities(d.capabilities, `capabilities for ${ref.id}`);
+    if (capabilities) {
+      if (capabilities.format === 'gltf' || capabilities.format === 'glb') {
+        if (d.kind !== 'model') {
+          throw Error(`Model capabilities require kind "model" for ${ref.id}`);
+        }
+      } else if (d.kind === 'model') {
+        throw Error(`Model resources require glTF/GLB capabilities for ${ref.id}`);
+      } else if (d.kind !== 'texture' && d.kind !== 'binary' && d.kind !== 'content') {
+        throw Error(`Capabilities are not supported for ${d.kind} resource ${ref.id}`);
+      }
+    }
     return Object.freeze({
       ...ref,
       kind: d.kind,
       audience: d.audience,
       size: d.size,
       dependencies: references(d.dependencies),
+      ...(capabilities ? { capabilities } : {}),
     });
   });
   if (new Set(resources.map((d) => d.id)).size !== resources.length)
     throw Error('Duplicate resource ID');
-  return Object.freeze({ format: 1, id, revision, requires, resources: Object.freeze(resources) });
+
+  const publisher =
+    input.publisher === undefined ? undefined : publisherId(input.publisher);
+  for (const key of ['title', 'description'] as const) {
+    const value = input[key];
+    if (value !== undefined && (typeof value !== 'string' || value.length > 512)) {
+      throw Error(`Invalid catalog ${key}`);
+    }
+  }
+  const access =
+    input.access === undefined ? undefined : validateCollectionAccess(input.access);
+  return Object.freeze({
+    format: 1,
+    id,
+    revision,
+    requires,
+    resources: Object.freeze(resources),
+    ...(publisher ? { publisher } : {}),
+    ...(input.title !== undefined ? { title: input.title } : {}),
+    ...(input.description !== undefined ? { description: input.description } : {}),
+    ...(access ? { access } : {}),
+  });
 }
 export function matches(ref: Ref, actual: Ref) {
   return (
@@ -170,6 +573,24 @@ export function forClients(source: Collection): Collection {
     throw Error('Client resource depends on private resource');
   return collection(validateCatalog({ ...catalog, resources }), (ref) => source.read(ref));
 }
+/**
+ * Stable canonical catalog metadata used to detect two sources claiming the
+ * same collection identity/revision with differing contents.
+ */
+export function catalogMetadataKey(catalog: Catalog): string {
+  const canonical = {
+    format: 1,
+    id: catalog.id,
+    revision: catalog.revision,
+    publisher: catalog.publisher ?? null,
+    title: catalog.title ?? null,
+    description: catalog.description ?? null,
+    access: catalog.access ?? null,
+    requires: catalog.requires,
+    resources: catalog.resources,
+  };
+  return JSON.stringify(canonical);
+}
 export interface Transport {
   catalog(identity: Ref): Promise<Catalog>;
   download(resource: Ref): Promise<Blob>;
@@ -177,7 +598,7 @@ export interface Transport {
 export async function discover(
   transport: Transport,
   identity: Ref,
-  cache?: import('./cache').DownloadCache,
+  cache?: DownloadCache,
 ): Promise<Collection> {
   const catalog = validateCatalog(await transport.catalog(identity));
   if (!matches(identity, catalog)) throw Error('Unexpected collection revision');

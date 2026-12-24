@@ -159,6 +159,7 @@ export default defineConfig({
             { text: 'Overview', link: '/engine/' },
             { text: 'Architecture & measurements', link: '/engine/implementation' },
             { text: 'Resource system & caching', link: '/engine/resources' },
+            { text: 'Independent content sources', link: '/engine/content-sources' },
             { text: 'CI & rolling releases', link: '/engine/ci' }
           ]
         }

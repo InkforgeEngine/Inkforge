@@ -1,73 +1,41 @@
 import {
   collection,
+  deriveModelCapabilities,
   reference,
   relativeContentPath,
   resourceId,
   sha256,
   validateCatalog,
+  validateResourceCapabilities,
   contentPath,
   type Catalog,
   type Collection,
   type Descriptor,
   type Kind,
   type Ref,
+  type ResourceCapabilities,
+  type ResourceClipMetadata,
+  type ResourceFormat,
+  type ResourceGltfCounts,
+  type ResourceGltfMetadata,
   type ResourceId,
+  type ResourceModelCapabilities,
 } from './catalog.ts';
 import type { Resources } from './resolver';
 
 export const ENGINE_CONTENT_ID = 'engine:content' as const;
 export const ENGINE_CONTENT_INDEX_PATH = 'content.index.json' as const;
+export const ENGINE_CONTENT_PUBLISHER = 'inkforge' as const;
 
-export type EngineContentFormat = 'gltf' | 'glb' | 'image' | 'binary' | 'text' | 'unknown';
-
-export interface EngineContentClipMetadata {
-  readonly name: string | null;
-  readonly duration: number | null;
-  readonly channels: number;
-}
-
-export interface EngineContentModelCapabilities {
-  /** A renderable mesh is present and may be used as a placeable model. */
-  readonly renderable: boolean;
-  /** Contains animation data but no placeable mesh (for example an animation bank). */
-  readonly animationOnly: boolean;
-  /** Renderable model contains skinned geometry. */
-  readonly skinned: boolean;
-  /** Renderable model contains only non-skinned geometry. */
-  readonly static: boolean;
-  readonly clipCount: number;
-  readonly jointCount: number;
-}
-
-export interface EngineContentGltfMetadata {
-  readonly version: 2;
-  readonly generator?: string;
-  readonly extensionsUsed?: readonly string[];
-  readonly capabilities: EngineContentModelCapabilities;
-  readonly counts: Readonly<{
-    buffers: number;
-    bufferViews: number;
-    accessors: number;
-    images: number;
-    textures: number;
-    materials: number;
-    meshes: number;
-    nodes: number;
-    skins: number;
-    animations: number;
-  }>;
-  readonly clips: readonly EngineContentClipMetadata[];
-  readonly skeletons: readonly (readonly string[])[];
-  readonly embedded: Readonly<{ buffers: number; images: number }>;
-}
-
-export interface EngineContentResourceMetadata {
+export type EngineContentFormat = Exclude<ResourceFormat, 'yam'>;
+export type EngineContentClipMetadata = ResourceClipMetadata;
+export type EngineContentModelCapabilities = ResourceModelCapabilities;
+export type EngineContentGltfMetadata = ResourceGltfMetadata;
+export type EngineContentResourceMetadata = ResourceCapabilities & {
   readonly sha256: string;
   readonly revision: string;
-  readonly format: EngineContentFormat;
-  readonly mediaType: string;
-  readonly gltf?: EngineContentGltfMetadata;
-}
+};
+export type EngineContentCounts = ResourceGltfCounts;
 
 export interface EngineContentIndex {
   readonly schema: 1;
@@ -351,23 +319,91 @@ function inspectGltfDocument(
       channels: channels.length,
     };
   });
-  const skeletons: string[][] = optionalArray(
-    document.skins,
-    `gltf.skins in ${ownerRelativePath}`,
-  ).map((raw, index) => {
+  const nodeLabel = (index: number) => {
+    const node = nodes[index];
+    return objectValue(node) && typeof node.name === 'string' && node.name
+      ? node.name
+      : `node[${index}]`;
+  };
+  const parents = new Array<number>(nodes.length).fill(-1);
+  nodes.forEach((rawNode, parentIndex) => {
+    if (!objectValue(rawNode)) return;
+    for (const rawChild of optionalArray(
+      rawNode.children,
+      `gltf node[${parentIndex}].children in ${ownerRelativePath}`,
+    )) {
+      if (typeof rawChild !== 'number' || !Number.isSafeInteger(rawChild) || !nodes[rawChild]) {
+        throw Error(`Invalid gltf node child in ${ownerRelativePath}`);
+      }
+      if (parents[rawChild] !== -1) {
+        throw Error(`gltf node ${rawChild} has multiple parents in ${ownerRelativePath}`);
+      }
+      parents[rawChild] = parentIndex;
+    }
+  });
+  const skins = optionalArray(document.skins, `gltf.skins in ${ownerRelativePath}`);
+  const skeletons: string[][] = [];
+  const skeletonParents: (string | null)[][] = [];
+  skins.forEach((raw, index) => {
     const skin = record(raw, `gltf skin[${index}] in ${ownerRelativePath}`);
-    return optionalArray(
+    const joints = optionalArray(
       skin.joints,
       `gltf skin[${index}].joints in ${ownerRelativePath}`,
-    ).map((joint) => {
+    );
+    const names: string[] = [];
+    const parentsForSkin: (string | null)[] = [];
+    for (const joint of joints) {
       if (typeof joint !== 'number' || !Number.isSafeInteger(joint) || !nodes[joint]) {
         throw Error(`Invalid gltf skin[${index}] joint in ${ownerRelativePath}`);
       }
-      const node = nodes[joint];
-      if (!objectValue(node)) return `node[${joint}]`;
-      return typeof node.name === 'string' && node.name ? node.name : `node[${joint}]`;
-    });
+      names.push(nodeLabel(joint));
+      const parent = parents[joint]!;
+      parentsForSkin.push(parent >= 0 ? nodeLabel(parent) : null);
+    }
+    skeletons.push(names);
+    skeletonParents.push(parentsForSkin);
   });
+  let bounds: { min: [number, number, number]; max: [number, number, number] } | undefined;
+  const meshes = optionalArray(document.meshes, `gltf.meshes in ${ownerRelativePath}`);
+  for (const rawMesh of meshes) {
+    if (!objectValue(rawMesh)) continue;
+    for (const rawPrimitive of optionalArray(
+      rawMesh.primitives,
+      `gltf mesh primitives in ${ownerRelativePath}`,
+    )) {
+      if (!objectValue(rawPrimitive) || !objectValue(rawPrimitive.attributes)) continue;
+      const position = rawPrimitive.attributes.POSITION;
+      if (typeof position !== 'number' || !Number.isSafeInteger(position)) continue;
+      const accessor = accessors[position];
+      if (!objectValue(accessor)) continue;
+      const min = accessor.min;
+      const max = accessor.max;
+      if (
+        !Array.isArray(min) ||
+        min.length < 3 ||
+        !Array.isArray(max) ||
+        max.length < 3 ||
+        ![...min.slice(0, 3), ...max.slice(0, 3)].every(
+          (entry) => typeof entry === 'number' && Number.isFinite(entry),
+        )
+      ) {
+        continue;
+      }
+      const lo: [number, number, number] = [min[0], min[1], min[2]];
+      const hi: [number, number, number] = [max[0], max[1], max[2]];
+      if (lo.some((value, axis) => value > hi[axis]!)) {
+        throw Error(`Invalid POSITION accessor bounds in ${ownerRelativePath}`);
+      }
+      if (!bounds) {
+        bounds = { min: lo, max: hi };
+      } else {
+        for (let axis = 0; axis < 3; axis++) {
+          bounds.min[axis] = Math.min(bounds.min[axis]!, lo[axis]!);
+          bounds.max[axis] = Math.max(bounds.max[axis]!, hi[axis]!);
+        }
+      }
+    }
+  }
   const extensionsUsed = optionalStringArray(document.extensionsUsed, `gltf.extensionsUsed`);
   const generator =
     asset.generator === undefined
@@ -386,6 +422,8 @@ function inspectGltfDocument(
       counts,
       clips,
       skeletons,
+      skeletonParents,
+      ...(bounds ? { bounds } : {}),
       embedded: { buffers: embeddedBuffers, images: embeddedImages },
     },
     dependencies,
@@ -504,109 +542,7 @@ function modelCapabilities(
   clipCount: number,
   skeletons: readonly (readonly string[])[],
 ): EngineContentModelCapabilities {
-  // A textured multi-mesh asset is a renderable model. A single untextured
-  // mesh accompanying animation tracks is the conventional animation-bank
-  // layout (the mannequin/skeleton carrier is not a placeable character).
-  const animationOnly =
-    counts.animations > 0 &&
-    (counts.meshes === 0 ||
-      (counts.meshes <= 1 && counts.images === 0 && counts.textures === 0));
-  const renderable = counts.meshes > 0 && !animationOnly;
-  return {
-    renderable,
-    animationOnly,
-    skinned: renderable && counts.skins > 0,
-    static: renderable && counts.skins === 0,
-    clipCount,
-    jointCount: skeletons[0]?.length ?? 0,
-  };
-}
-
-function normalizeGltfMetadata(value: unknown, owner: string): EngineContentGltfMetadata {
-  const metadata = record(value, `glTF metadata in ${owner}`);
-  if (metadata.version !== 2) throw Error(`Invalid glTF metadata version in ${owner}`);
-  const countsRaw = record(metadata.counts, `metadata counts in ${owner}`);
-  const countKey = (key: string) =>
-    integer(countsRaw[key], `metadata count ${key} in ${owner}`);
-  const clipsRaw = metadata.clips;
-  if (!Array.isArray(clipsRaw) || clipsRaw.length > 4096)
-    throw Error(`Invalid animation clip metadata in ${owner}`);
-  const clips: EngineContentClipMetadata[] = clipsRaw.map((raw, index) => {
-    const clip = record(raw, `clip metadata[${index}] in ${owner}`);
-    const duration = clip.duration;
-    if (duration !== null && (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0)) {
-      throw Error(`Invalid clip duration for ${owner}`);
-    }
-    if (clip.name !== null && (typeof clip.name !== 'string' || clip.name.length > 512)) {
-      throw Error(`Invalid clip name for ${owner}`);
-    }
-    return {
-      name: clip.name as string | null,
-      duration: duration as number | null,
-      channels: integer(clip.channels, `clip channels in ${owner}`),
-    };
-  });
-  const skeletonsRaw = metadata.skeletons;
-  if (!Array.isArray(skeletonsRaw) || skeletonsRaw.length > 256)
-    throw Error(`Invalid skeleton metadata in ${owner}`);
-  const skeletons = skeletonsRaw.map((joints, index) => {
-    if (!Array.isArray(joints) || joints.length > 4096)
-      throw Error(`Invalid skeleton[${index}] metadata in ${owner}`);
-    return joints.map((joint) => {
-      if (typeof joint !== 'string' || !joint || joint.length > 256) {
-        throw Error(`Invalid skeleton joint name in ${owner}`);
-      }
-      return joint;
-    });
-  });
-  const embeddedRaw = record(metadata.embedded, `embedded metadata in ${owner}`);
-  const embedded = {
-    buffers: integer(embeddedRaw.buffers, `embedded buffers in ${owner}`),
-    images: integer(embeddedRaw.images, `embedded images in ${owner}`),
-  };
-  const counts = {
-    buffers: countKey('buffers'),
-    bufferViews: countKey('bufferViews'),
-    accessors: countKey('accessors'),
-    images: countKey('images'),
-    textures: countKey('textures'),
-    materials: countKey('materials'),
-    meshes: countKey('meshes'),
-    nodes: countKey('nodes'),
-    skins: countKey('skins'),
-    animations: countKey('animations'),
-  };
-  const capabilities = modelCapabilities(counts, clips.length, skeletons);
-  const capabilitiesValue = record(metadata.capabilities, `model capabilities in ${owner}`);
-  if (
-    typeof capabilitiesValue.renderable !== 'boolean' ||
-    typeof capabilitiesValue.animationOnly !== 'boolean' ||
-    typeof capabilitiesValue.skinned !== 'boolean' ||
-    typeof capabilitiesValue.static !== 'boolean' ||
-    capabilitiesValue.clipCount !== capabilities.clipCount ||
-    capabilitiesValue.jointCount !== capabilities.jointCount ||
-    capabilitiesValue.renderable !== capabilities.renderable ||
-    capabilitiesValue.animationOnly !== capabilities.animationOnly ||
-    capabilitiesValue.skinned !== capabilities.skinned ||
-    capabilitiesValue.static !== capabilities.static
-  ) {
-    throw Error(`Invalid model capabilities in ${owner}`);
-  }
-  const generator = metadata.generator;
-  if (generator !== undefined && (typeof generator !== 'string' || generator.length > 512)) {
-    throw Error(`Invalid glTF generator metadata in ${owner}`);
-  }
-  const extensionsUsed = optionalStringArray(metadata.extensionsUsed, `metadata extensionsUsed in ${owner}`);
-  return {
-    version: 2,
-    ...(generator !== undefined ? { generator } : {}),
-    ...(extensionsUsed ? { extensionsUsed } : {}),
-    capabilities,
-    counts,
-    clips,
-    skeletons,
-    embedded,
-  };
+  return deriveModelCapabilities(counts, clipCount, skeletons);
 }
 
 function normalizeResourceMetadata(
@@ -619,24 +555,18 @@ function normalizeResourceMetadata(
   }
   const sha = descriptor.sha256;
   if (!sha) throw Error(`Engine content descriptor lacks digest for ${descriptor.id}`);
-  const format = metadata.format;
-  if (!['gltf', 'glb', 'image', 'binary', 'text', 'unknown'].includes(format as string)) {
-    throw Error(`Invalid engine content format for ${descriptor.id}`);
-  }
-  const mediaType = metadata.mediaType;
-  if (typeof mediaType !== 'string' || !mediaType || mediaType.length > 128) {
-    throw Error(`Invalid engine content media type for ${descriptor.id}`);
-  }
-  const hasGltf = metadata.gltf !== undefined;
-  if ((format === 'gltf' || format === 'glb') !== hasGltf) {
-    throw Error(`Engine content glTF metadata mismatch for ${descriptor.id}`);
+  if (metadata.format === 'yam') throw Error(`Invalid engine content format for ${descriptor.id}`);
+  const capabilities = validateResourceCapabilities(
+    { format: metadata.format, mediaType: metadata.mediaType, gltf: metadata.gltf },
+    `engine content metadata for ${descriptor.id}`,
+  );
+  if (descriptor.capabilities && JSON.stringify(descriptor.capabilities) !== JSON.stringify(capabilities)) {
+    throw Error(`Engine content descriptor capabilities mismatch for ${descriptor.id}`);
   }
   return {
+    ...capabilities,
     sha256: sha,
     revision: descriptor.revision,
-    format: format as EngineContentFormat,
-    mediaType,
-    ...(hasGltf ? { gltf: normalizeGltfMetadata(metadata.gltf, descriptor.id) } : {}),
   };
 }
 
@@ -653,6 +583,12 @@ function canonicalGltf(gltf: EngineContentGltfMetadata) {
       channels: clip.channels,
     })),
     skeletons: gltf.skeletons.map((joints) => [...joints]),
+    ...(gltf.skeletonParents
+      ? { skeletonParents: gltf.skeletonParents.map((parents) => [...parents]) }
+      : {}),
+    ...(gltf.bounds
+      ? { bounds: { min: [...gltf.bounds.min], max: [...gltf.bounds.max] } }
+      : {}),
     embedded: { ...gltf.embedded },
   };
 }
@@ -669,9 +605,16 @@ function sortedResources(resources: readonly Descriptor[]): Descriptor[] {
 export async function computeEngineContentRevision(
   resources: readonly Descriptor[],
   metadata: Readonly<Record<string, EngineContentResourceMetadata>>,
+  catalogMeta: Pick<Catalog, 'publisher' | 'title' | 'description' | 'access'> = {},
 ): Promise<string> {
   const canonical = {
-    version: 1,
+    version: 2,
+    catalog: {
+      publisher: catalogMeta.publisher ?? null,
+      title: catalogMeta.title ?? null,
+      description: catalogMeta.description ?? null,
+      access: catalogMeta.access ?? null,
+    },
     resources: sortedResources(resources).map((d) => ({
       id: d.id,
       revision: d.revision,
@@ -679,6 +622,7 @@ export async function computeEngineContentRevision(
       kind: d.kind,
       audience: d.audience,
       size: d.size,
+      capabilities: d.capabilities ?? null,
       dependencies: d.dependencies.map((dep) => ({
         id: dep.id,
         revision: dep.revision,
@@ -725,7 +669,7 @@ export async function parseEngineContentIndex(raw: unknown): Promise<EngineConte
     }
     metadata[descriptor.id] = normalizeResourceMetadata(metadataMap[descriptor.id], descriptor);
   }
-  const expected = await computeEngineContentRevision(catalog.resources, metadata);
+  const expected = await computeEngineContentRevision(catalog.resources, metadata, catalog);
   if (expected !== catalog.revision) {
     throw Error(
       `Engine content index revision mismatch: expected ${expected}, found ${catalog.revision}`,
@@ -746,7 +690,11 @@ export async function parseEngineContentIndexText(text: string): Promise<EngineC
 
 export async function emptyEngineContentIndex(): Promise<EngineContentIndex> {
   const metadata: Record<string, EngineContentResourceMetadata> = {};
-  const revision = await computeEngineContentRevision([], metadata);
+  const catalogMeta = {
+    publisher: ENGINE_CONTENT_PUBLISHER,
+    access: { visibility: 'public' as const },
+  };
+  const revision = await computeEngineContentRevision([], metadata, catalogMeta);
   return {
     schema: 1,
     catalog: {
@@ -755,6 +703,7 @@ export async function emptyEngineContentIndex(): Promise<EngineContentIndex> {
       revision,
       requires: [],
       resources: [],
+      ...catalogMeta,
     },
     metadata,
   };

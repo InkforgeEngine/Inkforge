@@ -19,12 +19,15 @@ import {
   resourceId,
   reference,
   sha256,
+  validateCatalog,
   type Audience,
+  type CollectionAccess,
   type Ref,
   type ResourceId,
   type Descriptor,
   type Kind,
 } from './catalog';
+import { verifyDescriptorCapabilities } from './capabilities';
 import { Resources, type Resolved } from './resolver';
 
 export const zoneId = (id: string) => resourceId('project:zones/' + id);
@@ -60,19 +63,37 @@ export async function loadZone(resources: Resources, id: string) {
  */
 export async function projectPack(manifestUrl: string) {
   const baseUrl = manifestUrl.slice(0, manifestUrl.lastIndexOf('/') + 1);
-  const fetchText = async (rel: string) => {
+  const fetchBlob = async (rel: string): Promise<Blob> => {
     const clean = rel.replace(/^\/+/, '').replace(/\\/g, '/');
-    if (clean.split('/').some((p) => !p || p === '..' || p === '.')) {
+    if (
+      !clean ||
+      clean.length > 512 ||
+      clean.includes('\0') ||
+      clean.includes('?') ||
+      clean.includes('#') ||
+      clean.split('/').some((p) => !p || p === '..' || p === '.')
+    ) {
       throw Error('Invalid pack member path: ' + rel);
     }
     const r = await fetch(baseUrl + clean);
     if (!r.ok) throw Error('Cannot load ' + baseUrl + clean);
-    return r.text();
+    const declared = r.headers.get('content-length');
+    if (declared !== null && Number(declared) > 32 * 1024 * 1024) {
+      throw Error('Pack member too large: ' + clean);
+    }
+    const blob = await r.blob();
+    if (blob.size > 32 * 1024 * 1024) throw Error('Pack member too large: ' + clean);
+    return blob;
   };
+  const fetchText = async (rel: string) => (await fetchBlob(rel)).text();
   const doc = parse(await (await fetch(manifestUrl)).text(), { maxAliasCount: 50 }) as {
     id: ResourceId;
     revision: string;
     requires?: Ref[];
+    publisher?: string;
+    title?: string;
+    description?: string;
+    access?: CollectionAccess;
     resources: (Omit<Descriptor, 'size' | 'sha256' | 'dependencies' | 'audience'> & {
       file: string;
       audience?: Audience;
@@ -81,47 +102,49 @@ export async function projectPack(manifestUrl: string) {
   };
   if (!doc || !Array.isArray(doc.resources)) throw Error('Invalid pack.yaml: ' + manifestUrl);
   const preloaded = new Map<ResourceId, Blob>();
-  const files = new Map<ResourceId, string>();
   const descriptors: Descriptor[] = [];
   for (const entry of doc.resources) {
     const { file, ...item } = entry;
     const ref = reference(item);
-    files.set(ref.id, file);
+    let data: Blob;
     if (item.kind === 'library') {
       const lib = parseLibrary(await fetchText(file));
       const relDir = file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '';
       const resolved = await resolvePackLibrary(lib, (sub) =>
         fetchText(relDir ? `${relDir}/${sub}` : sub),
       );
-      const blob = new Blob([JSON.stringify(resolved)]);
-      preloaded.set(ref.id, blob);
-      descriptors.push({
-        ...ref,
-        kind: 'library',
-        audience: item.audience ?? 'client',
-        dependencies: item.dependencies ?? [],
-        size: blob.size,
-        sha256: await sha256(blob),
-      });
+      data = new Blob([JSON.stringify(resolved)]);
+      preloaded.set(ref.id, data);
     } else {
-      descriptors.push({
-        ...ref,
-        kind: item.kind,
-        audience: item.audience ?? 'client',
-        dependencies: item.dependencies ?? [],
-      });
+      data = await fetchBlob(file);
     }
+    preloaded.set(ref.id, data);
+    const capabilities = await verifyDescriptorCapabilities(
+      { id: ref.id, kind: item.kind, capabilities: item.capabilities },
+      data,
+    );
+    descriptors.push({
+      ...ref,
+      kind: item.kind,
+      audience: item.audience ?? 'client',
+      dependencies: item.dependencies ?? [],
+      ...(capabilities ? { capabilities } : {}),
+      size: data.size,
+      sha256: await sha256(data),
+    });
   }
-  return collection(
-    { format: 1, id: doc.id, revision: doc.revision, requires: doc.requires ?? [], resources: descriptors },
-    async (d) => {
-      const cached = preloaded.get(d.id);
-      if (cached) return cached;
-      const r = await fetch(baseUrl + files.get(d.id)!);
-      if (!r.ok) throw Error('Cannot load ' + files.get(d.id));
-      return r.blob();
-    },
-  );
+  const catalog = validateCatalog({
+    format: 1,
+    id: doc.id,
+    revision: doc.revision,
+    requires: doc.requires ?? [],
+    resources: descriptors,
+    ...(doc.publisher !== undefined ? { publisher: doc.publisher } : {}),
+    ...(doc.title !== undefined ? { title: doc.title } : {}),
+    ...(doc.description !== undefined ? { description: doc.description } : {}),
+    ...(doc.access !== undefined ? { access: doc.access } : {}),
+  });
+  return collection(catalog, async (d) => preloaded.get(d.id)!);
 }
 
 /** Export only the client projection. Full author saves are kept separately. */

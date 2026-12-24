@@ -6,6 +6,7 @@ import {
   sha256,
   type Collection,
 } from './catalog';
+import { verifyDescriptorCapabilities } from './capabilities';
 const manifest = 'manifest.json';
 const MiB = 1024 * 1024;
 const options = { useWebWorkers: false };
@@ -90,6 +91,7 @@ export async function writePack(source: Collection) {
     const data = await source.read(d);
     if (data.size !== d.size || (await sha256(data)) !== d.sha256)
       throw Error('Invalid published bytes ' + d.id);
+    await verifyDescriptorCapabilities(d, data);
     await writer.add(d.file, new BlobReader(data));
   }
   await writer.add(

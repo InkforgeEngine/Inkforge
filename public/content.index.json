@@ -3,7 +3,7 @@
   "catalog": {
     "format": 1,
     "id": "engine:content",
-    "revision": "9d7a47c958f4f2bf56bc38d8a610a92524cfe2b663d3fe426e4c1f52180996fc",
+    "revision": "26aeed17ac25cc2c64ec6287d3f2d7ef5e781b0c17229ed39c6063a8c5cd0a2d",
     "requires": [],
     "resources": [
       {
@@ -13,7 +13,406 @@
         "kind": "model",
         "audience": "client",
         "size": 7618436,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "glb",
+          "mediaType": "model/gltf-binary",
+          "gltf": {
+            "version": 2,
+            "generator": "Khronos glTF Blender I/O v4.5.48",
+            "capabilities": {
+              "renderable": false,
+              "animationOnly": true,
+              "skinned": false,
+              "static": false,
+              "clipCount": 43,
+              "jointCount": 65
+            },
+            "counts": {
+              "buffers": 1,
+              "bufferViews": 8087,
+              "accessors": 8087,
+              "images": 0,
+              "textures": 0,
+              "materials": 2,
+              "meshes": 1,
+              "nodes": 67,
+              "skins": 1,
+              "animations": 43
+            },
+            "clips": [
+              {
+                "name": "A_TPose",
+                "duration": 2.5,
+                "channels": 195
+              },
+              {
+                "name": "Crouch_Fwd_Loop",
+                "duration": 2,
+                "channels": 195
+              },
+              {
+                "name": "Crouch_Idle_Loop",
+                "duration": 2.933333333333333,
+                "channels": 195
+              },
+              {
+                "name": "Dance_Loop",
+                "duration": 1,
+                "channels": 195
+              },
+              {
+                "name": "Death01",
+                "duration": 2.4,
+                "channels": 195
+              },
+              {
+                "name": "Driving_Loop",
+                "duration": 1.6666666666666667,
+                "channels": 195
+              },
+              {
+                "name": "Fixing_Kneeling",
+                "duration": 5.2,
+                "channels": 195
+              },
+              {
+                "name": "Hit_Chest",
+                "duration": 0.3333333333333333,
+                "channels": 195
+              },
+              {
+                "name": "Hit_Head",
+                "duration": 0.43333333333333335,
+                "channels": 195
+              },
+              {
+                "name": "Idle_Loop",
+                "duration": 2.5,
+                "channels": 195
+              },
+              {
+                "name": "Idle_Talking_Loop",
+                "duration": 2.933333333333333,
+                "channels": 195
+              },
+              {
+                "name": "Idle_Torch_Loop",
+                "duration": 1.2666666666666666,
+                "channels": 195
+              },
+              {
+                "name": "Interact",
+                "duration": 2,
+                "channels": 195
+              },
+              {
+                "name": "Jog_Fwd_Loop",
+                "duration": 0.9333333333333333,
+                "channels": 195
+              },
+              {
+                "name": "Jump_Land",
+                "duration": 1.2666666666666666,
+                "channels": 195
+              },
+              {
+                "name": "Jump_Loop",
+                "duration": 2.5,
+                "channels": 195
+              },
+              {
+                "name": "Jump_Start",
+                "duration": 1.3333333333333333,
+                "channels": 195
+              },
+              {
+                "name": "PickUp_Table",
+                "duration": 0.8333333333333334,
+                "channels": 195
+              },
+              {
+                "name": "Pistol_Aim_Down",
+                "duration": 0.16666666666666666,
+                "channels": 195
+              },
+              {
+                "name": "Pistol_Aim_Neutral",
+                "duration": 0.16666666666666666,
+                "channels": 195
+              },
+              {
+                "name": "Pistol_Aim_Up",
+                "duration": 0.16666666666666666,
+                "channels": 195
+              },
+              {
+                "name": "Pistol_Idle_Loop",
+                "duration": 1.6666666666666667,
+                "channels": 195
+              },
+              {
+                "name": "Pistol_Reload",
+                "duration": 1.6666666666666667,
+                "channels": 195
+              },
+              {
+                "name": "Pistol_Shoot",
+                "duration": 0.6333333333333333,
+                "channels": 195
+              },
+              {
+                "name": "Punch_Cross",
+                "duration": 1,
+                "channels": 195
+              },
+              {
+                "name": "Punch_Jab",
+                "duration": 0.8666666666666667,
+                "channels": 195
+              },
+              {
+                "name": "Push_Loop",
+                "duration": 2.6666666666666665,
+                "channels": 195
+              },
+              {
+                "name": "Roll",
+                "duration": 1.4666666666666666,
+                "channels": 195
+              },
+              {
+                "name": "Sitting_Enter",
+                "duration": 1.3,
+                "channels": 195
+              },
+              {
+                "name": "Sitting_Exit",
+                "duration": 1.0333333333333334,
+                "channels": 195
+              },
+              {
+                "name": "Sitting_Idle_Loop",
+                "duration": 1.6666666666666667,
+                "channels": 195
+              },
+              {
+                "name": "Sitting_Talking_Loop",
+                "duration": 2.933333333333333,
+                "channels": 195
+              },
+              {
+                "name": "Spell_Simple_Enter",
+                "duration": 0.5333333333333333,
+                "channels": 195
+              },
+              {
+                "name": "Spell_Simple_Exit",
+                "duration": 0.43333333333333335,
+                "channels": 195
+              },
+              {
+                "name": "Spell_Simple_Idle_Loop",
+                "duration": 2.1,
+                "channels": 195
+              },
+              {
+                "name": "Spell_Simple_Shoot",
+                "duration": 0.5,
+                "channels": 195
+              },
+              {
+                "name": "Sprint_Loop",
+                "duration": 0.6666666666666666,
+                "channels": 195
+              },
+              {
+                "name": "Swim_Fwd_Loop",
+                "duration": 1.3333333333333333,
+                "channels": 195
+              },
+              {
+                "name": "Swim_Idle_Loop",
+                "duration": 3.3333333333333335,
+                "channels": 195
+              },
+              {
+                "name": "Sword_Attack",
+                "duration": 1.5333333333333334,
+                "channels": 195
+              },
+              {
+                "name": "Sword_Idle",
+                "duration": 1.6666666666666667,
+                "channels": 195
+              },
+              {
+                "name": "Walk_Formal_Loop",
+                "duration": 1.3333333333333333,
+                "channels": 195
+              },
+              {
+                "name": "Walk_Loop",
+                "duration": 1.3333333333333333,
+                "channels": 195
+              }
+            ],
+            "skeletons": [
+              [
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "Head",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "index_04_leaf_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "middle_04_leaf_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "pinky_04_leaf_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "ring_04_leaf_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "thumb_04_leaf_l",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "index_04_leaf_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "middle_04_leaf_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "pinky_04_leaf_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "ring_04_leaf_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "thumb_04_leaf_r",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "ball_leaf_l",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r",
+                "ball_leaf_r"
+              ]
+            ],
+            "skeletonParents": [
+              [
+                "Armature",
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "spine_03",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "hand_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "hand_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "hand_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "hand_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "spine_03",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "hand_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "hand_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "hand_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "hand_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "pelvis",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "pelvis",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r"
+              ]
+            ],
+            "bounds": {
+              "min": [
+                -0.9722270965576172,
+                0.0004614409990608692,
+                -0.164154052734375
+              ],
+              "max": [
+                0.9722270965576172,
+                1.829177975654602,
+                0.2054443359375
+              ]
+            },
+            "embedded": {
+              "buffers": 1,
+              "images": 0
+            }
+          }
+        }
       },
       {
         "id": "engine:animations/characters/UAL2_Standard.glb",
@@ -22,7 +421,406 @@
         "kind": "model",
         "audience": "client",
         "size": 8091444,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "glb",
+          "mediaType": "model/gltf-binary",
+          "gltf": {
+            "version": 2,
+            "generator": "Khronos glTF Blender I/O v4.5.48",
+            "capabilities": {
+              "renderable": false,
+              "animationOnly": true,
+              "skinned": false,
+              "static": false,
+              "clipCount": 43,
+              "jointCount": 65
+            },
+            "counts": {
+              "buffers": 1,
+              "bufferViews": 8191,
+              "accessors": 8191,
+              "images": 0,
+              "textures": 0,
+              "materials": 2,
+              "meshes": 1,
+              "nodes": 67,
+              "skins": 1,
+              "animations": 43
+            },
+            "clips": [
+              {
+                "name": "A_TPose",
+                "duration": 2.5,
+                "channels": 195
+              },
+              {
+                "name": "Chest_Open",
+                "duration": 1.3666666666666667,
+                "channels": 195
+              },
+              {
+                "name": "ClimbUp_1m",
+                "duration": 0.6666666666666666,
+                "channels": 195
+              },
+              {
+                "name": "Consume",
+                "duration": 1.3333333333333333,
+                "channels": 195
+              },
+              {
+                "name": "Farm_Harvest",
+                "duration": 2.5,
+                "channels": 195
+              },
+              {
+                "name": "Farm_PlantSeed",
+                "duration": 2.7666666666666666,
+                "channels": 195
+              },
+              {
+                "name": "Farm_Watering",
+                "duration": 3.8,
+                "channels": 195
+              },
+              {
+                "name": "Hit_Knockback",
+                "duration": 0.8333333333333334,
+                "channels": 195
+              },
+              {
+                "name": "Idle_FoldArms_Loop",
+                "duration": 2.5,
+                "channels": 195
+              },
+              {
+                "name": "Idle_Lantern_Loop",
+                "duration": 2.5,
+                "channels": 195
+              },
+              {
+                "name": "Idle_No_Loop",
+                "duration": 2.5,
+                "channels": 195
+              },
+              {
+                "name": "Idle_Rail_Call",
+                "duration": 2.5,
+                "channels": 195
+              },
+              {
+                "name": "Idle_Rail_Loop",
+                "duration": 2.5,
+                "channels": 195
+              },
+              {
+                "name": "Idle_Shield_Break",
+                "duration": 1.0666666666666667,
+                "channels": 195
+              },
+              {
+                "name": "Idle_Shield_Loop",
+                "duration": 2.5,
+                "channels": 195
+              },
+              {
+                "name": "Idle_TalkingPhone_Loop",
+                "duration": 2.933333333333333,
+                "channels": 195
+              },
+              {
+                "name": "LayToIdle",
+                "duration": 1.5333333333333334,
+                "channels": 195
+              },
+              {
+                "name": "Melee_Hook",
+                "duration": 0.4666666666666667,
+                "channels": 195
+              },
+              {
+                "name": "Melee_Hook_Rec",
+                "duration": 0.6,
+                "channels": 195
+              },
+              {
+                "name": "NinjaJump_Idle_Loop",
+                "duration": 2,
+                "channels": 195
+              },
+              {
+                "name": "NinjaJump_Land",
+                "duration": 1.2666666666666666,
+                "channels": 195
+              },
+              {
+                "name": "NinjaJump_Start",
+                "duration": 0.9666666666666667,
+                "channels": 195
+              },
+              {
+                "name": "OverhandThrow",
+                "duration": 1.3333333333333333,
+                "channels": 195
+              },
+              {
+                "name": "Shield_Dash",
+                "duration": 1.1,
+                "channels": 195
+              },
+              {
+                "name": "Shield_OneShot",
+                "duration": 0.8333333333333334,
+                "channels": 195
+              },
+              {
+                "name": "Slide_Exit",
+                "duration": 0.5,
+                "channels": 195
+              },
+              {
+                "name": "Slide_Loop",
+                "duration": 2,
+                "channels": 195
+              },
+              {
+                "name": "Slide_Start",
+                "duration": 0.8333333333333334,
+                "channels": 195
+              },
+              {
+                "name": "Sword_Block",
+                "duration": 1.2333333333333334,
+                "channels": 195
+              },
+              {
+                "name": "Sword_Dash",
+                "duration": 1.5666666666666667,
+                "channels": 195
+              },
+              {
+                "name": "Sword_Heavy_Combo",
+                "duration": 4.333333333333333,
+                "channels": 195
+              },
+              {
+                "name": "Sword_Regular_A",
+                "duration": 0.43333333333333335,
+                "channels": 195
+              },
+              {
+                "name": "Sword_Regular_A_Rec",
+                "duration": 0.9666666666666667,
+                "channels": 195
+              },
+              {
+                "name": "Sword_Regular_B",
+                "duration": 0.5333333333333333,
+                "channels": 195
+              },
+              {
+                "name": "Sword_Regular_B_Rec",
+                "duration": 1.0333333333333334,
+                "channels": 195
+              },
+              {
+                "name": "Sword_Regular_C",
+                "duration": 2,
+                "channels": 195
+              },
+              {
+                "name": "Sword_Regular_Combo",
+                "duration": 3,
+                "channels": 195
+              },
+              {
+                "name": "TreeChopping_Loop",
+                "duration": 0.9666666666666667,
+                "channels": 195
+              },
+              {
+                "name": "Walk_Carry_Loop",
+                "duration": 2,
+                "channels": 195
+              },
+              {
+                "name": "Yes",
+                "duration": 2.5,
+                "channels": 195
+              },
+              {
+                "name": "Zombie_Idle_Loop",
+                "duration": 1.3333333333333333,
+                "channels": 195
+              },
+              {
+                "name": "Zombie_Scratch",
+                "duration": 1.8,
+                "channels": 195
+              },
+              {
+                "name": "Zombie_Walk_Fwd_Loop",
+                "duration": 1.3333333333333333,
+                "channels": 195
+              }
+            ],
+            "skeletons": [
+              [
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "Head",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "index_04_leaf_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "middle_04_leaf_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "pinky_04_leaf_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "ring_04_leaf_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "thumb_04_leaf_l",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "index_04_leaf_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "middle_04_leaf_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "pinky_04_leaf_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "ring_04_leaf_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "thumb_04_leaf_r",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "ball_leaf_l",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r",
+                "ball_leaf_r"
+              ]
+            ],
+            "skeletonParents": [
+              [
+                "Armature",
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "spine_03",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "hand_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "hand_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "hand_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "hand_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "spine_03",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "hand_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "hand_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "hand_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "hand_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "pelvis",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "pelvis",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r"
+              ]
+            ],
+            "bounds": {
+              "min": [
+                -0.9722270965576172,
+                0.0004614409990608692,
+                -0.164154052734375
+              ],
+              "max": [
+                0.9722270965576172,
+                1.829177975654602,
+                0.2054443359375
+              ]
+            },
+            "embedded": {
+              "buffers": 1,
+              "images": 0
+            }
+          }
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Eyebrows_Female.bin",
@@ -31,7 +829,11 @@
         "kind": "binary",
         "audience": "client",
         "size": 100592,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "binary",
+          "mediaType": "application/octet-stream"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Eyebrows_Female.gltf",
@@ -56,7 +858,190 @@
             "revision": "94950201a8e683c6ea84f7bdbf9ca1d90f284243a795395895078c409f5383b8",
             "sha256": "94950201a8e683c6ea84f7bdbf9ca1d90f284243a795395895078c409f5383b8"
           }
-        ]
+        ],
+        "capabilities": {
+          "format": "gltf",
+          "mediaType": "model/gltf+json",
+          "gltf": {
+            "version": 2,
+            "generator": "Khronos glTF Blender I/O v4.3.47",
+            "capabilities": {
+              "renderable": true,
+              "animationOnly": false,
+              "skinned": true,
+              "static": false,
+              "clipCount": 0,
+              "jointCount": 65
+            },
+            "counts": {
+              "buffers": 1,
+              "bufferViews": 13,
+              "accessors": 13,
+              "images": 2,
+              "textures": 2,
+              "materials": 1,
+              "meshes": 1,
+              "nodes": 67,
+              "skins": 1,
+              "animations": 0
+            },
+            "clips": [],
+            "skeletons": [
+              [
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "Head",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "index_04_leaf_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "middle_04_leaf_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "pinky_04_leaf_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "ring_04_leaf_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "thumb_04_leaf_l",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "index_04_leaf_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "middle_04_leaf_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "pinky_04_leaf_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "ring_04_leaf_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "thumb_04_leaf_r",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "ball_leaf_l",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r",
+                "ball_leaf_r"
+              ]
+            ],
+            "skeletonParents": [
+              [
+                "Armature",
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "spine_03",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "hand_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "hand_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "hand_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "hand_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "spine_03",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "hand_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "hand_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "hand_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "hand_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "pelvis",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "pelvis",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r"
+              ]
+            ],
+            "bounds": {
+              "min": [
+                -0.06299881637096405,
+                1.6492890119552612,
+                0.051284290850162506
+              ],
+              "max": [
+                0.06299881637096405,
+                1.6869006156921387,
+                0.0915706604719162
+              ]
+            },
+            "embedded": {
+              "buffers": 0,
+              "images": 0
+            }
+          }
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Eyebrows_Regular.bin",
@@ -65,7 +1050,11 @@
         "kind": "binary",
         "audience": "client",
         "size": 43656,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "binary",
+          "mediaType": "application/octet-stream"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Eyebrows_Regular.gltf",
@@ -90,7 +1079,190 @@
             "revision": "d7b5a1903a6d393d3bf8395259deb6ce13cfc0974919e1cda9c0d4638bdf08f5",
             "sha256": "d7b5a1903a6d393d3bf8395259deb6ce13cfc0974919e1cda9c0d4638bdf08f5"
           }
-        ]
+        ],
+        "capabilities": {
+          "format": "gltf",
+          "mediaType": "model/gltf+json",
+          "gltf": {
+            "version": 2,
+            "generator": "Khronos glTF Blender I/O v4.3.47",
+            "capabilities": {
+              "renderable": true,
+              "animationOnly": false,
+              "skinned": true,
+              "static": false,
+              "clipCount": 0,
+              "jointCount": 65
+            },
+            "counts": {
+              "buffers": 1,
+              "bufferViews": 7,
+              "accessors": 7,
+              "images": 2,
+              "textures": 2,
+              "materials": 1,
+              "meshes": 1,
+              "nodes": 67,
+              "skins": 1,
+              "animations": 0
+            },
+            "clips": [],
+            "skeletons": [
+              [
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "Head",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "index_04_leaf_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "middle_04_leaf_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "pinky_04_leaf_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "ring_04_leaf_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "thumb_04_leaf_l",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "index_04_leaf_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "middle_04_leaf_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "pinky_04_leaf_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "ring_04_leaf_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "thumb_04_leaf_r",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "ball_leaf_l",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r",
+                "ball_leaf_r"
+              ]
+            ],
+            "skeletonParents": [
+              [
+                "Armature",
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "spine_03",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "hand_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "hand_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "hand_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "hand_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "spine_03",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "hand_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "hand_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "hand_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "hand_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "pelvis",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "pelvis",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r"
+              ]
+            ],
+            "bounds": {
+              "min": [
+                -0.062340568751096725,
+                1.6948596239089966,
+                0.0569210946559906
+              ],
+              "max": [
+                0.062340568751096725,
+                1.7254674434661865,
+                0.09447739273309708
+              ]
+            },
+            "embedded": {
+              "buffers": 0,
+              "images": 0
+            }
+          }
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_Beard.bin",
@@ -99,7 +1271,11 @@
         "kind": "binary",
         "audience": "client",
         "size": 41356,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "binary",
+          "mediaType": "application/octet-stream"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_Beard.gltf",
@@ -124,7 +1300,190 @@
             "revision": "d7b5a1903a6d393d3bf8395259deb6ce13cfc0974919e1cda9c0d4638bdf08f5",
             "sha256": "d7b5a1903a6d393d3bf8395259deb6ce13cfc0974919e1cda9c0d4638bdf08f5"
           }
-        ]
+        ],
+        "capabilities": {
+          "format": "gltf",
+          "mediaType": "model/gltf+json",
+          "gltf": {
+            "version": 2,
+            "generator": "Khronos glTF Blender I/O v4.3.47",
+            "capabilities": {
+              "renderable": true,
+              "animationOnly": false,
+              "skinned": true,
+              "static": false,
+              "clipCount": 0,
+              "jointCount": 65
+            },
+            "counts": {
+              "buffers": 1,
+              "bufferViews": 7,
+              "accessors": 7,
+              "images": 2,
+              "textures": 2,
+              "materials": 1,
+              "meshes": 1,
+              "nodes": 67,
+              "skins": 1,
+              "animations": 0
+            },
+            "clips": [],
+            "skeletons": [
+              [
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "Head",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "index_04_leaf_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "middle_04_leaf_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "pinky_04_leaf_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "ring_04_leaf_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "thumb_04_leaf_l",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "index_04_leaf_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "middle_04_leaf_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "pinky_04_leaf_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "ring_04_leaf_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "thumb_04_leaf_r",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "ball_leaf_l",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r",
+                "ball_leaf_r"
+              ]
+            ],
+            "skeletonParents": [
+              [
+                "Armature",
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "spine_03",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "hand_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "hand_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "hand_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "hand_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "spine_03",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "hand_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "hand_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "hand_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "hand_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "pelvis",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "pelvis",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r"
+              ]
+            ],
+            "bounds": {
+              "min": [
+                -0.08075305074453354,
+                1.549536108970642,
+                -0.008104397915303707
+              ],
+              "max": [
+                0.08075305074453354,
+                1.6893515586853027,
+                0.0968303382396698
+              ]
+            },
+            "embedded": {
+              "buffers": 0,
+              "images": 0
+            }
+          }
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_Buns.bin",
@@ -133,7 +1492,11 @@
         "kind": "binary",
         "audience": "client",
         "size": 205916,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "binary",
+          "mediaType": "application/octet-stream"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_Buns.gltf",
@@ -158,7 +1521,190 @@
             "revision": "94950201a8e683c6ea84f7bdbf9ca1d90f284243a795395895078c409f5383b8",
             "sha256": "94950201a8e683c6ea84f7bdbf9ca1d90f284243a795395895078c409f5383b8"
           }
-        ]
+        ],
+        "capabilities": {
+          "format": "gltf",
+          "mediaType": "model/gltf+json",
+          "gltf": {
+            "version": 2,
+            "generator": "Khronos glTF Blender I/O v4.3.47",
+            "capabilities": {
+              "renderable": true,
+              "animationOnly": false,
+              "skinned": true,
+              "static": false,
+              "clipCount": 0,
+              "jointCount": 65
+            },
+            "counts": {
+              "buffers": 1,
+              "bufferViews": 7,
+              "accessors": 7,
+              "images": 2,
+              "textures": 2,
+              "materials": 1,
+              "meshes": 1,
+              "nodes": 67,
+              "skins": 1,
+              "animations": 0
+            },
+            "clips": [],
+            "skeletons": [
+              [
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "Head",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "index_04_leaf_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "middle_04_leaf_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "pinky_04_leaf_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "ring_04_leaf_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "thumb_04_leaf_l",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "index_04_leaf_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "middle_04_leaf_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "pinky_04_leaf_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "ring_04_leaf_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "thumb_04_leaf_r",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "ball_leaf_l",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r",
+                "ball_leaf_r"
+              ]
+            ],
+            "skeletonParents": [
+              [
+                "Armature",
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "spine_03",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "hand_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "hand_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "hand_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "hand_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "spine_03",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "hand_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "hand_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "hand_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "hand_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "pelvis",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "pelvis",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r"
+              ]
+            ],
+            "bounds": {
+              "min": [
+                -0.1507568359375,
+                1.5300521850585938,
+                -0.13409538567066193
+              ],
+              "max": [
+                0.1507568359375,
+                1.7791515588760376,
+                0.10265952348709106
+              ]
+            },
+            "embedded": {
+              "buffers": 0,
+              "images": 0
+            }
+          }
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_Buzzed.bin",
@@ -167,7 +1713,11 @@
         "kind": "binary",
         "audience": "client",
         "size": 33372,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "binary",
+          "mediaType": "application/octet-stream"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_Buzzed.gltf",
@@ -192,7 +1742,190 @@
             "revision": "d7b5a1903a6d393d3bf8395259deb6ce13cfc0974919e1cda9c0d4638bdf08f5",
             "sha256": "d7b5a1903a6d393d3bf8395259deb6ce13cfc0974919e1cda9c0d4638bdf08f5"
           }
-        ]
+        ],
+        "capabilities": {
+          "format": "gltf",
+          "mediaType": "model/gltf+json",
+          "gltf": {
+            "version": 2,
+            "generator": "Khronos glTF Blender I/O v4.3.47",
+            "capabilities": {
+              "renderable": true,
+              "animationOnly": false,
+              "skinned": true,
+              "static": false,
+              "clipCount": 0,
+              "jointCount": 65
+            },
+            "counts": {
+              "buffers": 1,
+              "bufferViews": 7,
+              "accessors": 7,
+              "images": 2,
+              "textures": 2,
+              "materials": 1,
+              "meshes": 1,
+              "nodes": 67,
+              "skins": 1,
+              "animations": 0
+            },
+            "clips": [],
+            "skeletons": [
+              [
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "Head",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "index_04_leaf_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "middle_04_leaf_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "pinky_04_leaf_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "ring_04_leaf_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "thumb_04_leaf_l",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "index_04_leaf_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "middle_04_leaf_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "pinky_04_leaf_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "ring_04_leaf_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "thumb_04_leaf_r",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "ball_leaf_l",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r",
+                "ball_leaf_r"
+              ]
+            ],
+            "skeletonParents": [
+              [
+                "Armature",
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "spine_03",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "hand_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "hand_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "hand_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "hand_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "spine_03",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "hand_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "hand_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "hand_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "hand_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "pelvis",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "pelvis",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r"
+              ]
+            ],
+            "bounds": {
+              "min": [
+                -0.07729528844356537,
+                1.6441489458084106,
+                -0.10803250223398209
+              ],
+              "max": [
+                0.0772952064871788,
+                1.813513159751892,
+                0.08289127051830292
+              ]
+            },
+            "embedded": {
+              "buffers": 0,
+              "images": 0
+            }
+          }
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_BuzzedFemale.bin",
@@ -201,7 +1934,11 @@
         "kind": "binary",
         "audience": "client",
         "size": 33372,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "binary",
+          "mediaType": "application/octet-stream"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_BuzzedFemale.gltf",
@@ -226,7 +1963,190 @@
             "revision": "d7b5a1903a6d393d3bf8395259deb6ce13cfc0974919e1cda9c0d4638bdf08f5",
             "sha256": "d7b5a1903a6d393d3bf8395259deb6ce13cfc0974919e1cda9c0d4638bdf08f5"
           }
-        ]
+        ],
+        "capabilities": {
+          "format": "gltf",
+          "mediaType": "model/gltf+json",
+          "gltf": {
+            "version": 2,
+            "generator": "Khronos glTF Blender I/O v4.3.47",
+            "capabilities": {
+              "renderable": true,
+              "animationOnly": false,
+              "skinned": true,
+              "static": false,
+              "clipCount": 0,
+              "jointCount": 65
+            },
+            "counts": {
+              "buffers": 1,
+              "bufferViews": 7,
+              "accessors": 7,
+              "images": 2,
+              "textures": 2,
+              "materials": 1,
+              "meshes": 1,
+              "nodes": 67,
+              "skins": 1,
+              "animations": 0
+            },
+            "clips": [],
+            "skeletons": [
+              [
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "Head",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "index_04_leaf_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "middle_04_leaf_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "pinky_04_leaf_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "ring_04_leaf_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "thumb_04_leaf_l",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "index_04_leaf_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "middle_04_leaf_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "pinky_04_leaf_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "ring_04_leaf_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "thumb_04_leaf_r",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "ball_leaf_l",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r",
+                "ball_leaf_r"
+              ]
+            ],
+            "skeletonParents": [
+              [
+                "Armature",
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "spine_03",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "hand_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "hand_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "hand_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "hand_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "spine_03",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "hand_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "hand_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "hand_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "hand_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "pelvis",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "pelvis",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r"
+              ]
+            ],
+            "bounds": {
+              "min": [
+                -0.07933114469051361,
+                1.600769281387329,
+                -0.11473648250102997
+              ],
+              "max": [
+                0.07933114469051361,
+                1.7709248065948486,
+                0.08289240300655365
+              ]
+            },
+            "embedded": {
+              "buffers": 0,
+              "images": 0
+            }
+          }
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_Long.bin",
@@ -235,7 +2155,11 @@
         "kind": "binary",
         "audience": "client",
         "size": 181756,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "binary",
+          "mediaType": "application/octet-stream"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_Long.gltf",
@@ -260,7 +2184,190 @@
             "revision": "94950201a8e683c6ea84f7bdbf9ca1d90f284243a795395895078c409f5383b8",
             "sha256": "94950201a8e683c6ea84f7bdbf9ca1d90f284243a795395895078c409f5383b8"
           }
-        ]
+        ],
+        "capabilities": {
+          "format": "gltf",
+          "mediaType": "model/gltf+json",
+          "gltf": {
+            "version": 2,
+            "generator": "Khronos glTF Blender I/O v4.3.47",
+            "capabilities": {
+              "renderable": true,
+              "animationOnly": false,
+              "skinned": true,
+              "static": false,
+              "clipCount": 0,
+              "jointCount": 65
+            },
+            "counts": {
+              "buffers": 1,
+              "bufferViews": 7,
+              "accessors": 7,
+              "images": 2,
+              "textures": 2,
+              "materials": 1,
+              "meshes": 1,
+              "nodes": 67,
+              "skins": 1,
+              "animations": 0
+            },
+            "clips": [],
+            "skeletons": [
+              [
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "Head",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "index_04_leaf_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "middle_04_leaf_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "pinky_04_leaf_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "ring_04_leaf_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "thumb_04_leaf_l",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "index_04_leaf_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "middle_04_leaf_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "pinky_04_leaf_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "ring_04_leaf_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "thumb_04_leaf_r",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "ball_leaf_l",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r",
+                "ball_leaf_r"
+              ]
+            ],
+            "skeletonParents": [
+              [
+                "Armature",
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "spine_03",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "hand_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "hand_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "hand_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "hand_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "spine_03",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "hand_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "hand_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "hand_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "hand_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "pelvis",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "pelvis",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r"
+              ]
+            ],
+            "bounds": {
+              "min": [
+                -0.12235528230667114,
+                1.5008693933486938,
+                -0.1615893542766571
+              ],
+              "max": [
+                0.12235528230667114,
+                1.7772293090820312,
+                0.10885592550039291
+              ]
+            },
+            "embedded": {
+              "buffers": 0,
+              "images": 0
+            }
+          }
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_SimpleParted.bin",
@@ -269,7 +2376,11 @@
         "kind": "binary",
         "audience": "client",
         "size": 51332,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "binary",
+          "mediaType": "application/octet-stream"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Hair_SimpleParted.gltf",
@@ -294,7 +2405,190 @@
             "revision": "d7b5a1903a6d393d3bf8395259deb6ce13cfc0974919e1cda9c0d4638bdf08f5",
             "sha256": "d7b5a1903a6d393d3bf8395259deb6ce13cfc0974919e1cda9c0d4638bdf08f5"
           }
-        ]
+        ],
+        "capabilities": {
+          "format": "gltf",
+          "mediaType": "model/gltf+json",
+          "gltf": {
+            "version": 2,
+            "generator": "Khronos glTF Blender I/O v4.3.47",
+            "capabilities": {
+              "renderable": true,
+              "animationOnly": false,
+              "skinned": true,
+              "static": false,
+              "clipCount": 0,
+              "jointCount": 65
+            },
+            "counts": {
+              "buffers": 1,
+              "bufferViews": 7,
+              "accessors": 7,
+              "images": 2,
+              "textures": 2,
+              "materials": 1,
+              "meshes": 1,
+              "nodes": 67,
+              "skins": 1,
+              "animations": 0
+            },
+            "clips": [],
+            "skeletons": [
+              [
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "Head",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "index_04_leaf_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "middle_04_leaf_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "pinky_04_leaf_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "ring_04_leaf_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "thumb_04_leaf_l",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "index_04_leaf_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "middle_04_leaf_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "pinky_04_leaf_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "ring_04_leaf_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "thumb_04_leaf_r",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "ball_leaf_l",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r",
+                "ball_leaf_r"
+              ]
+            ],
+            "skeletonParents": [
+              [
+                "Armature",
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "spine_03",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "hand_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "hand_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "hand_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "hand_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "spine_03",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "hand_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "hand_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "hand_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "hand_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "pelvis",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "pelvis",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r"
+              ]
+            ],
+            "bounds": {
+              "min": [
+                -0.08542495965957642,
+                1.660560131072998,
+                -0.10815342515707016
+              ],
+              "max": [
+                0.089996337890625,
+                1.8397216796875,
+                0.07879609614610672
+              ]
+            },
+            "embedded": {
+              "buffers": 0,
+              "images": 0
+            }
+          }
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Superhero_Female_FullBody.bin",
@@ -303,7 +2597,11 @@
         "kind": "binary",
         "audience": "client",
         "size": 990808,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "binary",
+          "mediaType": "application/octet-stream"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Superhero_Female_FullBody.gltf",
@@ -353,7 +2651,190 @@
             "revision": "c432bdf006da6bffbb663917a9c500be0ef067f2fd40f0acc4ddc8b2a7ca0c50",
             "sha256": "c432bdf006da6bffbb663917a9c500be0ef067f2fd40f0acc4ddc8b2a7ca0c50"
           }
-        ]
+        ],
+        "capabilities": {
+          "format": "gltf",
+          "mediaType": "model/gltf+json",
+          "gltf": {
+            "version": 2,
+            "generator": "Khronos glTF Blender I/O v4.3.47",
+            "capabilities": {
+              "renderable": true,
+              "animationOnly": false,
+              "skinned": true,
+              "static": false,
+              "clipCount": 0,
+              "jointCount": 65
+            },
+            "counts": {
+              "buffers": 1,
+              "bufferViews": 36,
+              "accessors": 36,
+              "images": 7,
+              "textures": 7,
+              "materials": 3,
+              "meshes": 3,
+              "nodes": 69,
+              "skins": 1,
+              "animations": 0
+            },
+            "clips": [],
+            "skeletons": [
+              [
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "Head",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "index_04_leaf_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "middle_04_leaf_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "pinky_04_leaf_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "ring_04_leaf_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "thumb_04_leaf_l",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "index_04_leaf_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "middle_04_leaf_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "pinky_04_leaf_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "ring_04_leaf_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "thumb_04_leaf_r",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "ball_leaf_l",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r",
+                "ball_leaf_r"
+              ]
+            ],
+            "skeletonParents": [
+              [
+                "Armature",
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "spine_03",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "hand_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "hand_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "hand_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "hand_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "spine_03",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "hand_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "hand_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "hand_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "hand_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "pelvis",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "pelvis",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r"
+              ]
+            ],
+            "bounds": {
+              "min": [
+                -0.8344329595565796,
+                -0.008407175540924072,
+                -0.1624695360660553
+              ],
+              "max": [
+                0.83443284034729,
+                1.7666438817977905,
+                0.1402275115251541
+              ]
+            },
+            "embedded": {
+              "buffers": 0,
+              "images": 0
+            }
+          }
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Superhero_Male_FullBody.bin",
@@ -362,7 +2843,11 @@
         "kind": "binary",
         "audience": "client",
         "size": 720076,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "binary",
+          "mediaType": "application/octet-stream"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/Superhero_Male_FullBody.gltf",
@@ -412,7 +2897,190 @@
             "revision": "6bdb3906201cc8ec3bb56d19e33f8353703afdb0da68a0db14ac017b9354e127",
             "sha256": "6bdb3906201cc8ec3bb56d19e33f8353703afdb0da68a0db14ac017b9354e127"
           }
-        ]
+        ],
+        "capabilities": {
+          "format": "gltf",
+          "mediaType": "model/gltf+json",
+          "gltf": {
+            "version": 2,
+            "generator": "Khronos glTF Blender I/O v4.3.47",
+            "capabilities": {
+              "renderable": true,
+              "animationOnly": false,
+              "skinned": true,
+              "static": false,
+              "clipCount": 0,
+              "jointCount": 65
+            },
+            "counts": {
+              "buffers": 1,
+              "bufferViews": 32,
+              "accessors": 32,
+              "images": 7,
+              "textures": 7,
+              "materials": 3,
+              "meshes": 3,
+              "nodes": 69,
+              "skins": 1,
+              "animations": 0
+            },
+            "clips": [],
+            "skeletons": [
+              [
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "Head",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "index_04_leaf_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "middle_04_leaf_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "pinky_04_leaf_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "ring_04_leaf_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "thumb_04_leaf_l",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "index_04_leaf_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "middle_04_leaf_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "pinky_04_leaf_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "ring_04_leaf_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "thumb_04_leaf_r",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "ball_leaf_l",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r",
+                "ball_leaf_r"
+              ]
+            ],
+            "skeletonParents": [
+              [
+                "Armature",
+                "root",
+                "pelvis",
+                "spine_01",
+                "spine_02",
+                "spine_03",
+                "neck_01",
+                "spine_03",
+                "clavicle_l",
+                "upperarm_l",
+                "lowerarm_l",
+                "hand_l",
+                "index_01_l",
+                "index_02_l",
+                "index_03_l",
+                "hand_l",
+                "middle_01_l",
+                "middle_02_l",
+                "middle_03_l",
+                "hand_l",
+                "pinky_01_l",
+                "pinky_02_l",
+                "pinky_03_l",
+                "hand_l",
+                "ring_01_l",
+                "ring_02_l",
+                "ring_03_l",
+                "hand_l",
+                "thumb_01_l",
+                "thumb_02_l",
+                "thumb_03_l",
+                "spine_03",
+                "clavicle_r",
+                "upperarm_r",
+                "lowerarm_r",
+                "hand_r",
+                "index_01_r",
+                "index_02_r",
+                "index_03_r",
+                "hand_r",
+                "middle_01_r",
+                "middle_02_r",
+                "middle_03_r",
+                "hand_r",
+                "pinky_01_r",
+                "pinky_02_r",
+                "pinky_03_r",
+                "hand_r",
+                "ring_01_r",
+                "ring_02_r",
+                "ring_03_r",
+                "hand_r",
+                "thumb_01_r",
+                "thumb_02_r",
+                "thumb_03_r",
+                "pelvis",
+                "thigh_l",
+                "calf_l",
+                "foot_l",
+                "ball_l",
+                "pelvis",
+                "thigh_r",
+                "calf_r",
+                "foot_r",
+                "ball_r"
+              ]
+            ],
+            "bounds": {
+              "min": [
+                -0.9294325113296509,
+                -0.009509669616818428,
+                -0.16345079243183136
+              ],
+              "max": [
+                0.9294325113296509,
+                1.8100767135620117,
+                0.12803764641284943
+              ]
+            },
+            "embedded": {
+              "buffers": 0,
+              "images": 0
+            }
+          }
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/T_Eye_Brown.png",
@@ -421,7 +3089,11 @@
         "kind": "texture",
         "audience": "client",
         "size": 35958,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "image",
+          "mediaType": "image/png"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/T_Eye_Normal.png",
@@ -430,7 +3102,11 @@
         "kind": "texture",
         "audience": "client",
         "size": 15097,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "image",
+          "mediaType": "image/png"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/T_Hair_1_BaseColor.png",
@@ -439,7 +3115,11 @@
         "kind": "texture",
         "audience": "client",
         "size": 998391,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "image",
+          "mediaType": "image/png"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/T_Hair_1_BaseColor_png.png",
@@ -448,7 +3128,11 @@
         "kind": "texture",
         "audience": "client",
         "size": 998391,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "image",
+          "mediaType": "image/png"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/T_Hair_1_Normal.png",
@@ -457,7 +3141,11 @@
         "kind": "texture",
         "audience": "client",
         "size": 1784438,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "image",
+          "mediaType": "image/png"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/T_Hair_2_BaseColor.png",
@@ -466,7 +3154,11 @@
         "kind": "texture",
         "audience": "client",
         "size": 1138836,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "image",
+          "mediaType": "image/png"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/T_Hair_2_BaseColor_png.png",
@@ -475,7 +3167,11 @@
         "kind": "texture",
         "audience": "client",
         "size": 1138836,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "image",
+          "mediaType": "image/png"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/T_Hair_2_Normal.png",
@@ -484,7 +3180,11 @@
         "kind": "texture",
         "audience": "client",
         "size": 2034639,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "image",
+          "mediaType": "image/png"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/T_Superhero_Female_Dark_BaseColor.png",
@@ -493,7 +3193,11 @@
         "kind": "texture",
         "audience": "client",
         "size": 710631,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "image",
+          "mediaType": "image/png"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/T_Superhero_Female_Light_BaseColor.png",
@@ -502,7 +3206,11 @@
         "kind": "texture",
         "audience": "client",
         "size": 709591,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "image",
+          "mediaType": "image/png"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/T_Superhero_Female_Normal.png",
@@ -511,7 +3219,11 @@
         "kind": "texture",
         "audience": "client",
         "size": 1489355,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "image",
+          "mediaType": "image/png"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/T_Superhero_Female_Roughness.png",
@@ -520,7 +3232,11 @@
         "kind": "texture",
         "audience": "client",
         "size": 914257,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "image",
+          "mediaType": "image/png"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/T_Superhero_Male_Dark.png",
@@ -529,7 +3245,11 @@
         "kind": "texture",
         "audience": "client",
         "size": 767881,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "image",
+          "mediaType": "image/png"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/T_Superhero_Male_Ligh.png",
@@ -538,7 +3258,11 @@
         "kind": "texture",
         "audience": "client",
         "size": 770734,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "image",
+          "mediaType": "image/png"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/T_Superhero_Male_Normal.png",
@@ -547,7 +3271,11 @@
         "kind": "texture",
         "audience": "client",
         "size": 1841569,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "image",
+          "mediaType": "image/png"
+        }
       },
       {
         "id": "engine:models/characters/SuperheroBase/T_Superhero_Male_Roughness.png",
@@ -556,14 +3284,20 @@
         "kind": "texture",
         "audience": "client",
         "size": 875265,
-        "dependencies": []
+        "dependencies": [],
+        "capabilities": {
+          "format": "image",
+          "mediaType": "image/png"
+        }
       }
-    ]
+    ],
+    "publisher": "inkforge",
+    "access": {
+      "visibility": "public"
+    }
   },
   "metadata": {
     "engine:animations/characters/UAL1_Standard.glb": {
-      "sha256": "69591853d817488edaa8fd9bf8fc1d821eaeaf789f8627b3cd23b41c4ed67997",
-      "revision": "69591853d817488edaa8fd9bf8fc1d821eaeaf789f8627b3cd23b41c4ed67997",
       "format": "glb",
       "mediaType": "model/gltf-binary",
       "gltf": {
@@ -875,15 +3609,96 @@
             "ball_leaf_r"
           ]
         ],
+        "skeletonParents": [
+          [
+            "Armature",
+            "root",
+            "pelvis",
+            "spine_01",
+            "spine_02",
+            "spine_03",
+            "neck_01",
+            "spine_03",
+            "clavicle_l",
+            "upperarm_l",
+            "lowerarm_l",
+            "hand_l",
+            "index_01_l",
+            "index_02_l",
+            "index_03_l",
+            "hand_l",
+            "middle_01_l",
+            "middle_02_l",
+            "middle_03_l",
+            "hand_l",
+            "pinky_01_l",
+            "pinky_02_l",
+            "pinky_03_l",
+            "hand_l",
+            "ring_01_l",
+            "ring_02_l",
+            "ring_03_l",
+            "hand_l",
+            "thumb_01_l",
+            "thumb_02_l",
+            "thumb_03_l",
+            "spine_03",
+            "clavicle_r",
+            "upperarm_r",
+            "lowerarm_r",
+            "hand_r",
+            "index_01_r",
+            "index_02_r",
+            "index_03_r",
+            "hand_r",
+            "middle_01_r",
+            "middle_02_r",
+            "middle_03_r",
+            "hand_r",
+            "pinky_01_r",
+            "pinky_02_r",
+            "pinky_03_r",
+            "hand_r",
+            "ring_01_r",
+            "ring_02_r",
+            "ring_03_r",
+            "hand_r",
+            "thumb_01_r",
+            "thumb_02_r",
+            "thumb_03_r",
+            "pelvis",
+            "thigh_l",
+            "calf_l",
+            "foot_l",
+            "ball_l",
+            "pelvis",
+            "thigh_r",
+            "calf_r",
+            "foot_r",
+            "ball_r"
+          ]
+        ],
+        "bounds": {
+          "min": [
+            -0.9722270965576172,
+            0.0004614409990608692,
+            -0.164154052734375
+          ],
+          "max": [
+            0.9722270965576172,
+            1.829177975654602,
+            0.2054443359375
+          ]
+        },
         "embedded": {
           "buffers": 1,
           "images": 0
         }
-      }
+      },
+      "sha256": "69591853d817488edaa8fd9bf8fc1d821eaeaf789f8627b3cd23b41c4ed67997",
+      "revision": "69591853d817488edaa8fd9bf8fc1d821eaeaf789f8627b3cd23b41c4ed67997"
     },
     "engine:animations/characters/UAL2_Standard.glb": {
-      "sha256": "8cee20ab1bc55130092447e810e26df22dd2803eccc54f52137a7d54d7ab88a8",
-      "revision": "8cee20ab1bc55130092447e810e26df22dd2803eccc54f52137a7d54d7ab88a8",
       "format": "glb",
       "mediaType": "model/gltf-binary",
       "gltf": {
@@ -1195,21 +4010,102 @@
             "ball_leaf_r"
           ]
         ],
+        "skeletonParents": [
+          [
+            "Armature",
+            "root",
+            "pelvis",
+            "spine_01",
+            "spine_02",
+            "spine_03",
+            "neck_01",
+            "spine_03",
+            "clavicle_l",
+            "upperarm_l",
+            "lowerarm_l",
+            "hand_l",
+            "index_01_l",
+            "index_02_l",
+            "index_03_l",
+            "hand_l",
+            "middle_01_l",
+            "middle_02_l",
+            "middle_03_l",
+            "hand_l",
+            "pinky_01_l",
+            "pinky_02_l",
+            "pinky_03_l",
+            "hand_l",
+            "ring_01_l",
+            "ring_02_l",
+            "ring_03_l",
+            "hand_l",
+            "thumb_01_l",
+            "thumb_02_l",
+            "thumb_03_l",
+            "spine_03",
+            "clavicle_r",
+            "upperarm_r",
+            "lowerarm_r",
+            "hand_r",
+            "index_01_r",
+            "index_02_r",
+            "index_03_r",
+            "hand_r",
+            "middle_01_r",
+            "middle_02_r",
+            "middle_03_r",
+            "hand_r",
+            "pinky_01_r",
+            "pinky_02_r",
+            "pinky_03_r",
+            "hand_r",
+            "ring_01_r",
+            "ring_02_r",
+            "ring_03_r",
+            "hand_r",
+            "thumb_01_r",
+            "thumb_02_r",
+            "thumb_03_r",
+            "pelvis",
+            "thigh_l",
+            "calf_l",
+            "foot_l",
+            "ball_l",
+            "pelvis",
+            "thigh_r",
+            "calf_r",
+            "foot_r",
+            "ball_r"
+          ]
+        ],
+        "bounds": {
+          "min": [
+            -0.9722270965576172,
+            0.0004614409990608692,
+            -0.164154052734375
+          ],
+          "max": [
+            0.9722270965576172,
+            1.829177975654602,
+            0.2054443359375
+          ]
+        },
         "embedded": {
           "buffers": 1,
           "images": 0
         }
-      }
+      },
+      "sha256": "8cee20ab1bc55130092447e810e26df22dd2803eccc54f52137a7d54d7ab88a8",
+      "revision": "8cee20ab1bc55130092447e810e26df22dd2803eccc54f52137a7d54d7ab88a8"
     },
     "engine:models/characters/SuperheroBase/Eyebrows_Female.bin": {
-      "sha256": "7a450832ca276c3d8299acaf78cd83c53b4290d79375c85266286ef617932e46",
-      "revision": "7a450832ca276c3d8299acaf78cd83c53b4290d79375c85266286ef617932e46",
       "format": "binary",
-      "mediaType": "application/octet-stream"
+      "mediaType": "application/octet-stream",
+      "sha256": "7a450832ca276c3d8299acaf78cd83c53b4290d79375c85266286ef617932e46",
+      "revision": "7a450832ca276c3d8299acaf78cd83c53b4290d79375c85266286ef617932e46"
     },
     "engine:models/characters/SuperheroBase/Eyebrows_Female.gltf": {
-      "sha256": "86f3258fc542008d811e62ecaa468baece6545e63781bd4f4cb90e1fbf6a8bde",
-      "revision": "86f3258fc542008d811e62ecaa468baece6545e63781bd4f4cb90e1fbf6a8bde",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
@@ -1305,21 +4201,102 @@
             "ball_leaf_r"
           ]
         ],
+        "skeletonParents": [
+          [
+            "Armature",
+            "root",
+            "pelvis",
+            "spine_01",
+            "spine_02",
+            "spine_03",
+            "neck_01",
+            "spine_03",
+            "clavicle_l",
+            "upperarm_l",
+            "lowerarm_l",
+            "hand_l",
+            "index_01_l",
+            "index_02_l",
+            "index_03_l",
+            "hand_l",
+            "middle_01_l",
+            "middle_02_l",
+            "middle_03_l",
+            "hand_l",
+            "pinky_01_l",
+            "pinky_02_l",
+            "pinky_03_l",
+            "hand_l",
+            "ring_01_l",
+            "ring_02_l",
+            "ring_03_l",
+            "hand_l",
+            "thumb_01_l",
+            "thumb_02_l",
+            "thumb_03_l",
+            "spine_03",
+            "clavicle_r",
+            "upperarm_r",
+            "lowerarm_r",
+            "hand_r",
+            "index_01_r",
+            "index_02_r",
+            "index_03_r",
+            "hand_r",
+            "middle_01_r",
+            "middle_02_r",
+            "middle_03_r",
+            "hand_r",
+            "pinky_01_r",
+            "pinky_02_r",
+            "pinky_03_r",
+            "hand_r",
+            "ring_01_r",
+            "ring_02_r",
+            "ring_03_r",
+            "hand_r",
+            "thumb_01_r",
+            "thumb_02_r",
+            "thumb_03_r",
+            "pelvis",
+            "thigh_l",
+            "calf_l",
+            "foot_l",
+            "ball_l",
+            "pelvis",
+            "thigh_r",
+            "calf_r",
+            "foot_r",
+            "ball_r"
+          ]
+        ],
+        "bounds": {
+          "min": [
+            -0.06299881637096405,
+            1.6492890119552612,
+            0.051284290850162506
+          ],
+          "max": [
+            0.06299881637096405,
+            1.6869006156921387,
+            0.0915706604719162
+          ]
+        },
         "embedded": {
           "buffers": 0,
           "images": 0
         }
-      }
+      },
+      "sha256": "86f3258fc542008d811e62ecaa468baece6545e63781bd4f4cb90e1fbf6a8bde",
+      "revision": "86f3258fc542008d811e62ecaa468baece6545e63781bd4f4cb90e1fbf6a8bde"
     },
     "engine:models/characters/SuperheroBase/Eyebrows_Regular.bin": {
-      "sha256": "11b8092c27f17b329210d057eb69019d73130154b45a396b32801975099ffdf5",
-      "revision": "11b8092c27f17b329210d057eb69019d73130154b45a396b32801975099ffdf5",
       "format": "binary",
-      "mediaType": "application/octet-stream"
+      "mediaType": "application/octet-stream",
+      "sha256": "11b8092c27f17b329210d057eb69019d73130154b45a396b32801975099ffdf5",
+      "revision": "11b8092c27f17b329210d057eb69019d73130154b45a396b32801975099ffdf5"
     },
     "engine:models/characters/SuperheroBase/Eyebrows_Regular.gltf": {
-      "sha256": "bf342b4baac81fc8c26b74d6c713bb77b23d8c594a0e526b88e28892bc7db27d",
-      "revision": "bf342b4baac81fc8c26b74d6c713bb77b23d8c594a0e526b88e28892bc7db27d",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
@@ -1415,21 +4392,102 @@
             "ball_leaf_r"
           ]
         ],
+        "skeletonParents": [
+          [
+            "Armature",
+            "root",
+            "pelvis",
+            "spine_01",
+            "spine_02",
+            "spine_03",
+            "neck_01",
+            "spine_03",
+            "clavicle_l",
+            "upperarm_l",
+            "lowerarm_l",
+            "hand_l",
+            "index_01_l",
+            "index_02_l",
+            "index_03_l",
+            "hand_l",
+            "middle_01_l",
+            "middle_02_l",
+            "middle_03_l",
+            "hand_l",
+            "pinky_01_l",
+            "pinky_02_l",
+            "pinky_03_l",
+            "hand_l",
+            "ring_01_l",
+            "ring_02_l",
+            "ring_03_l",
+            "hand_l",
+            "thumb_01_l",
+            "thumb_02_l",
+            "thumb_03_l",
+            "spine_03",
+            "clavicle_r",
+            "upperarm_r",
+            "lowerarm_r",
+            "hand_r",
+            "index_01_r",
+            "index_02_r",
+            "index_03_r",
+            "hand_r",
+            "middle_01_r",
+            "middle_02_r",
+            "middle_03_r",
+            "hand_r",
+            "pinky_01_r",
+            "pinky_02_r",
+            "pinky_03_r",
+            "hand_r",
+            "ring_01_r",
+            "ring_02_r",
+            "ring_03_r",
+            "hand_r",
+            "thumb_01_r",
+            "thumb_02_r",
+            "thumb_03_r",
+            "pelvis",
+            "thigh_l",
+            "calf_l",
+            "foot_l",
+            "ball_l",
+            "pelvis",
+            "thigh_r",
+            "calf_r",
+            "foot_r",
+            "ball_r"
+          ]
+        ],
+        "bounds": {
+          "min": [
+            -0.062340568751096725,
+            1.6948596239089966,
+            0.0569210946559906
+          ],
+          "max": [
+            0.062340568751096725,
+            1.7254674434661865,
+            0.09447739273309708
+          ]
+        },
         "embedded": {
           "buffers": 0,
           "images": 0
         }
-      }
+      },
+      "sha256": "bf342b4baac81fc8c26b74d6c713bb77b23d8c594a0e526b88e28892bc7db27d",
+      "revision": "bf342b4baac81fc8c26b74d6c713bb77b23d8c594a0e526b88e28892bc7db27d"
     },
     "engine:models/characters/SuperheroBase/Hair_Beard.bin": {
-      "sha256": "bf2f46ef5808665ef31082f787bc68c51ff063e81b76ca1a51ac86a9ae723be7",
-      "revision": "bf2f46ef5808665ef31082f787bc68c51ff063e81b76ca1a51ac86a9ae723be7",
       "format": "binary",
-      "mediaType": "application/octet-stream"
+      "mediaType": "application/octet-stream",
+      "sha256": "bf2f46ef5808665ef31082f787bc68c51ff063e81b76ca1a51ac86a9ae723be7",
+      "revision": "bf2f46ef5808665ef31082f787bc68c51ff063e81b76ca1a51ac86a9ae723be7"
     },
     "engine:models/characters/SuperheroBase/Hair_Beard.gltf": {
-      "sha256": "de8a2aab80592da39272a80b6f1ea3c0c5ce804de245240d7dc582ce81d34eaa",
-      "revision": "de8a2aab80592da39272a80b6f1ea3c0c5ce804de245240d7dc582ce81d34eaa",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
@@ -1525,21 +4583,102 @@
             "ball_leaf_r"
           ]
         ],
+        "skeletonParents": [
+          [
+            "Armature",
+            "root",
+            "pelvis",
+            "spine_01",
+            "spine_02",
+            "spine_03",
+            "neck_01",
+            "spine_03",
+            "clavicle_l",
+            "upperarm_l",
+            "lowerarm_l",
+            "hand_l",
+            "index_01_l",
+            "index_02_l",
+            "index_03_l",
+            "hand_l",
+            "middle_01_l",
+            "middle_02_l",
+            "middle_03_l",
+            "hand_l",
+            "pinky_01_l",
+            "pinky_02_l",
+            "pinky_03_l",
+            "hand_l",
+            "ring_01_l",
+            "ring_02_l",
+            "ring_03_l",
+            "hand_l",
+            "thumb_01_l",
+            "thumb_02_l",
+            "thumb_03_l",
+            "spine_03",
+            "clavicle_r",
+            "upperarm_r",
+            "lowerarm_r",
+            "hand_r",
+            "index_01_r",
+            "index_02_r",
+            "index_03_r",
+            "hand_r",
+            "middle_01_r",
+            "middle_02_r",
+            "middle_03_r",
+            "hand_r",
+            "pinky_01_r",
+            "pinky_02_r",
+            "pinky_03_r",
+            "hand_r",
+            "ring_01_r",
+            "ring_02_r",
+            "ring_03_r",
+            "hand_r",
+            "thumb_01_r",
+            "thumb_02_r",
+            "thumb_03_r",
+            "pelvis",
+            "thigh_l",
+            "calf_l",
+            "foot_l",
+            "ball_l",
+            "pelvis",
+            "thigh_r",
+            "calf_r",
+            "foot_r",
+            "ball_r"
+          ]
+        ],
+        "bounds": {
+          "min": [
+            -0.08075305074453354,
+            1.549536108970642,
+            -0.008104397915303707
+          ],
+          "max": [
+            0.08075305074453354,
+            1.6893515586853027,
+            0.0968303382396698
+          ]
+        },
         "embedded": {
           "buffers": 0,
           "images": 0
         }
-      }
+      },
+      "sha256": "de8a2aab80592da39272a80b6f1ea3c0c5ce804de245240d7dc582ce81d34eaa",
+      "revision": "de8a2aab80592da39272a80b6f1ea3c0c5ce804de245240d7dc582ce81d34eaa"
     },
     "engine:models/characters/SuperheroBase/Hair_Buns.bin": {
-      "sha256": "811606cc84f0bfdefa2e6f1396f3d94c35138308a96d78a4f447b2e7dfc6ed6c",
-      "revision": "811606cc84f0bfdefa2e6f1396f3d94c35138308a96d78a4f447b2e7dfc6ed6c",
       "format": "binary",
-      "mediaType": "application/octet-stream"
+      "mediaType": "application/octet-stream",
+      "sha256": "811606cc84f0bfdefa2e6f1396f3d94c35138308a96d78a4f447b2e7dfc6ed6c",
+      "revision": "811606cc84f0bfdefa2e6f1396f3d94c35138308a96d78a4f447b2e7dfc6ed6c"
     },
     "engine:models/characters/SuperheroBase/Hair_Buns.gltf": {
-      "sha256": "8b305ea1c1b27f53dc97714b4989ceb140383e82ef9c511f195153824846008a",
-      "revision": "8b305ea1c1b27f53dc97714b4989ceb140383e82ef9c511f195153824846008a",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
@@ -1635,21 +4774,102 @@
             "ball_leaf_r"
           ]
         ],
+        "skeletonParents": [
+          [
+            "Armature",
+            "root",
+            "pelvis",
+            "spine_01",
+            "spine_02",
+            "spine_03",
+            "neck_01",
+            "spine_03",
+            "clavicle_l",
+            "upperarm_l",
+            "lowerarm_l",
+            "hand_l",
+            "index_01_l",
+            "index_02_l",
+            "index_03_l",
+            "hand_l",
+            "middle_01_l",
+            "middle_02_l",
+            "middle_03_l",
+            "hand_l",
+            "pinky_01_l",
+            "pinky_02_l",
+            "pinky_03_l",
+            "hand_l",
+            "ring_01_l",
+            "ring_02_l",
+            "ring_03_l",
+            "hand_l",
+            "thumb_01_l",
+            "thumb_02_l",
+            "thumb_03_l",
+            "spine_03",
+            "clavicle_r",
+            "upperarm_r",
+            "lowerarm_r",
+            "hand_r",
+            "index_01_r",
+            "index_02_r",
+            "index_03_r",
+            "hand_r",
+            "middle_01_r",
+            "middle_02_r",
+            "middle_03_r",
+            "hand_r",
+            "pinky_01_r",
+            "pinky_02_r",
+            "pinky_03_r",
+            "hand_r",
+            "ring_01_r",
+            "ring_02_r",
+            "ring_03_r",
+            "hand_r",
+            "thumb_01_r",
+            "thumb_02_r",
+            "thumb_03_r",
+            "pelvis",
+            "thigh_l",
+            "calf_l",
+            "foot_l",
+            "ball_l",
+            "pelvis",
+            "thigh_r",
+            "calf_r",
+            "foot_r",
+            "ball_r"
+          ]
+        ],
+        "bounds": {
+          "min": [
+            -0.1507568359375,
+            1.5300521850585938,
+            -0.13409538567066193
+          ],
+          "max": [
+            0.1507568359375,
+            1.7791515588760376,
+            0.10265952348709106
+          ]
+        },
         "embedded": {
           "buffers": 0,
           "images": 0
         }
-      }
+      },
+      "sha256": "8b305ea1c1b27f53dc97714b4989ceb140383e82ef9c511f195153824846008a",
+      "revision": "8b305ea1c1b27f53dc97714b4989ceb140383e82ef9c511f195153824846008a"
     },
     "engine:models/characters/SuperheroBase/Hair_Buzzed.bin": {
-      "sha256": "5d4b5452ff879ed1d516694be57d1106c070c7133e747a8c9432b01ebf20e908",
-      "revision": "5d4b5452ff879ed1d516694be57d1106c070c7133e747a8c9432b01ebf20e908",
       "format": "binary",
-      "mediaType": "application/octet-stream"
+      "mediaType": "application/octet-stream",
+      "sha256": "5d4b5452ff879ed1d516694be57d1106c070c7133e747a8c9432b01ebf20e908",
+      "revision": "5d4b5452ff879ed1d516694be57d1106c070c7133e747a8c9432b01ebf20e908"
     },
     "engine:models/characters/SuperheroBase/Hair_Buzzed.gltf": {
-      "sha256": "051860d852e4eeaa1d2a5e79783a9e6313252ecc41ce24bdcfc9189a4f75f4d7",
-      "revision": "051860d852e4eeaa1d2a5e79783a9e6313252ecc41ce24bdcfc9189a4f75f4d7",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
@@ -1745,21 +4965,102 @@
             "ball_leaf_r"
           ]
         ],
+        "skeletonParents": [
+          [
+            "Armature",
+            "root",
+            "pelvis",
+            "spine_01",
+            "spine_02",
+            "spine_03",
+            "neck_01",
+            "spine_03",
+            "clavicle_l",
+            "upperarm_l",
+            "lowerarm_l",
+            "hand_l",
+            "index_01_l",
+            "index_02_l",
+            "index_03_l",
+            "hand_l",
+            "middle_01_l",
+            "middle_02_l",
+            "middle_03_l",
+            "hand_l",
+            "pinky_01_l",
+            "pinky_02_l",
+            "pinky_03_l",
+            "hand_l",
+            "ring_01_l",
+            "ring_02_l",
+            "ring_03_l",
+            "hand_l",
+            "thumb_01_l",
+            "thumb_02_l",
+            "thumb_03_l",
+            "spine_03",
+            "clavicle_r",
+            "upperarm_r",
+            "lowerarm_r",
+            "hand_r",
+            "index_01_r",
+            "index_02_r",
+            "index_03_r",
+            "hand_r",
+            "middle_01_r",
+            "middle_02_r",
+            "middle_03_r",
+            "hand_r",
+            "pinky_01_r",
+            "pinky_02_r",
+            "pinky_03_r",
+            "hand_r",
+            "ring_01_r",
+            "ring_02_r",
+            "ring_03_r",
+            "hand_r",
+            "thumb_01_r",
+            "thumb_02_r",
+            "thumb_03_r",
+            "pelvis",
+            "thigh_l",
+            "calf_l",
+            "foot_l",
+            "ball_l",
+            "pelvis",
+            "thigh_r",
+            "calf_r",
+            "foot_r",
+            "ball_r"
+          ]
+        ],
+        "bounds": {
+          "min": [
+            -0.07729528844356537,
+            1.6441489458084106,
+            -0.10803250223398209
+          ],
+          "max": [
+            0.0772952064871788,
+            1.813513159751892,
+            0.08289127051830292
+          ]
+        },
         "embedded": {
           "buffers": 0,
           "images": 0
         }
-      }
+      },
+      "sha256": "051860d852e4eeaa1d2a5e79783a9e6313252ecc41ce24bdcfc9189a4f75f4d7",
+      "revision": "051860d852e4eeaa1d2a5e79783a9e6313252ecc41ce24bdcfc9189a4f75f4d7"
     },
     "engine:models/characters/SuperheroBase/Hair_BuzzedFemale.bin": {
-      "sha256": "48fcdac8751e85c1d08ac9ff25b5c4d649e5b5d450d37ad8743b9f111a3a7e04",
-      "revision": "48fcdac8751e85c1d08ac9ff25b5c4d649e5b5d450d37ad8743b9f111a3a7e04",
       "format": "binary",
-      "mediaType": "application/octet-stream"
+      "mediaType": "application/octet-stream",
+      "sha256": "48fcdac8751e85c1d08ac9ff25b5c4d649e5b5d450d37ad8743b9f111a3a7e04",
+      "revision": "48fcdac8751e85c1d08ac9ff25b5c4d649e5b5d450d37ad8743b9f111a3a7e04"
     },
     "engine:models/characters/SuperheroBase/Hair_BuzzedFemale.gltf": {
-      "sha256": "c36d9b3f28cd7feedba96e85448ec84c7679ffdbd64c6d791dfa58ac343e4a4c",
-      "revision": "c36d9b3f28cd7feedba96e85448ec84c7679ffdbd64c6d791dfa58ac343e4a4c",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
@@ -1855,21 +5156,102 @@
             "ball_leaf_r"
           ]
         ],
+        "skeletonParents": [
+          [
+            "Armature",
+            "root",
+            "pelvis",
+            "spine_01",
+            "spine_02",
+            "spine_03",
+            "neck_01",
+            "spine_03",
+            "clavicle_l",
+            "upperarm_l",
+            "lowerarm_l",
+            "hand_l",
+            "index_01_l",
+            "index_02_l",
+            "index_03_l",
+            "hand_l",
+            "middle_01_l",
+            "middle_02_l",
+            "middle_03_l",
+            "hand_l",
+            "pinky_01_l",
+            "pinky_02_l",
+            "pinky_03_l",
+            "hand_l",
+            "ring_01_l",
+            "ring_02_l",
+            "ring_03_l",
+            "hand_l",
+            "thumb_01_l",
+            "thumb_02_l",
+            "thumb_03_l",
+            "spine_03",
+            "clavicle_r",
+            "upperarm_r",
+            "lowerarm_r",
+            "hand_r",
+            "index_01_r",
+            "index_02_r",
+            "index_03_r",
+            "hand_r",
+            "middle_01_r",
+            "middle_02_r",
+            "middle_03_r",
+            "hand_r",
+            "pinky_01_r",
+            "pinky_02_r",
+            "pinky_03_r",
+            "hand_r",
+            "ring_01_r",
+            "ring_02_r",
+            "ring_03_r",
+            "hand_r",
+            "thumb_01_r",
+            "thumb_02_r",
+            "thumb_03_r",
+            "pelvis",
+            "thigh_l",
+            "calf_l",
+            "foot_l",
+            "ball_l",
+            "pelvis",
+            "thigh_r",
+            "calf_r",
+            "foot_r",
+            "ball_r"
+          ]
+        ],
+        "bounds": {
+          "min": [
+            -0.07933114469051361,
+            1.600769281387329,
+            -0.11473648250102997
+          ],
+          "max": [
+            0.07933114469051361,
+            1.7709248065948486,
+            0.08289240300655365
+          ]
+        },
         "embedded": {
           "buffers": 0,
           "images": 0
         }
-      }
+      },
+      "sha256": "c36d9b3f28cd7feedba96e85448ec84c7679ffdbd64c6d791dfa58ac343e4a4c",
+      "revision": "c36d9b3f28cd7feedba96e85448ec84c7679ffdbd64c6d791dfa58ac343e4a4c"
     },
     "engine:models/characters/SuperheroBase/Hair_Long.bin": {
-      "sha256": "268fd531d2c2ac321783d36fcf106d15c5c76e8923eec2c8704d5fe9de953589",
-      "revision": "268fd531d2c2ac321783d36fcf106d15c5c76e8923eec2c8704d5fe9de953589",
       "format": "binary",
-      "mediaType": "application/octet-stream"
+      "mediaType": "application/octet-stream",
+      "sha256": "268fd531d2c2ac321783d36fcf106d15c5c76e8923eec2c8704d5fe9de953589",
+      "revision": "268fd531d2c2ac321783d36fcf106d15c5c76e8923eec2c8704d5fe9de953589"
     },
     "engine:models/characters/SuperheroBase/Hair_Long.gltf": {
-      "sha256": "13670ac9a92d51e407a9d3df2d8497c2874a81646cdb6d5761383254f2ef51f9",
-      "revision": "13670ac9a92d51e407a9d3df2d8497c2874a81646cdb6d5761383254f2ef51f9",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
@@ -1965,21 +5347,102 @@
             "ball_leaf_r"
           ]
         ],
+        "skeletonParents": [
+          [
+            "Armature",
+            "root",
+            "pelvis",
+            "spine_01",
+            "spine_02",
+            "spine_03",
+            "neck_01",
+            "spine_03",
+            "clavicle_l",
+            "upperarm_l",
+            "lowerarm_l",
+            "hand_l",
+            "index_01_l",
+            "index_02_l",
+            "index_03_l",
+            "hand_l",
+            "middle_01_l",
+            "middle_02_l",
+            "middle_03_l",
+            "hand_l",
+            "pinky_01_l",
+            "pinky_02_l",
+            "pinky_03_l",
+            "hand_l",
+            "ring_01_l",
+            "ring_02_l",
+            "ring_03_l",
+            "hand_l",
+            "thumb_01_l",
+            "thumb_02_l",
+            "thumb_03_l",
+            "spine_03",
+            "clavicle_r",
+            "upperarm_r",
+            "lowerarm_r",
+            "hand_r",
+            "index_01_r",
+            "index_02_r",
+            "index_03_r",
+            "hand_r",
+            "middle_01_r",
+            "middle_02_r",
+            "middle_03_r",
+            "hand_r",
+            "pinky_01_r",
+            "pinky_02_r",
+            "pinky_03_r",
+            "hand_r",
+            "ring_01_r",
+            "ring_02_r",
+            "ring_03_r",
+            "hand_r",
+            "thumb_01_r",
+            "thumb_02_r",
+            "thumb_03_r",
+            "pelvis",
+            "thigh_l",
+            "calf_l",
+            "foot_l",
+            "ball_l",
+            "pelvis",
+            "thigh_r",
+            "calf_r",
+            "foot_r",
+            "ball_r"
+          ]
+        ],
+        "bounds": {
+          "min": [
+            -0.12235528230667114,
+            1.5008693933486938,
+            -0.1615893542766571
+          ],
+          "max": [
+            0.12235528230667114,
+            1.7772293090820312,
+            0.10885592550039291
+          ]
+        },
         "embedded": {
           "buffers": 0,
           "images": 0
         }
-      }
+      },
+      "sha256": "13670ac9a92d51e407a9d3df2d8497c2874a81646cdb6d5761383254f2ef51f9",
+      "revision": "13670ac9a92d51e407a9d3df2d8497c2874a81646cdb6d5761383254f2ef51f9"
     },
     "engine:models/characters/SuperheroBase/Hair_SimpleParted.bin": {
-      "sha256": "ecd7c81959f3985d6254458a440daaaa18a8bfbb1dbe111c68a04a72374d54db",
-      "revision": "ecd7c81959f3985d6254458a440daaaa18a8bfbb1dbe111c68a04a72374d54db",
       "format": "binary",
-      "mediaType": "application/octet-stream"
+      "mediaType": "application/octet-stream",
+      "sha256": "ecd7c81959f3985d6254458a440daaaa18a8bfbb1dbe111c68a04a72374d54db",
+      "revision": "ecd7c81959f3985d6254458a440daaaa18a8bfbb1dbe111c68a04a72374d54db"
     },
     "engine:models/characters/SuperheroBase/Hair_SimpleParted.gltf": {
-      "sha256": "e3eb64bea94289754dca96ee585069f67ae7cbde5c942f8aedfa60b4ebf2d487",
-      "revision": "e3eb64bea94289754dca96ee585069f67ae7cbde5c942f8aedfa60b4ebf2d487",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
@@ -2075,21 +5538,102 @@
             "ball_leaf_r"
           ]
         ],
+        "skeletonParents": [
+          [
+            "Armature",
+            "root",
+            "pelvis",
+            "spine_01",
+            "spine_02",
+            "spine_03",
+            "neck_01",
+            "spine_03",
+            "clavicle_l",
+            "upperarm_l",
+            "lowerarm_l",
+            "hand_l",
+            "index_01_l",
+            "index_02_l",
+            "index_03_l",
+            "hand_l",
+            "middle_01_l",
+            "middle_02_l",
+            "middle_03_l",
+            "hand_l",
+            "pinky_01_l",
+            "pinky_02_l",
+            "pinky_03_l",
+            "hand_l",
+            "ring_01_l",
+            "ring_02_l",
+            "ring_03_l",
+            "hand_l",
+            "thumb_01_l",
+            "thumb_02_l",
+            "thumb_03_l",
+            "spine_03",
+            "clavicle_r",
+            "upperarm_r",
+            "lowerarm_r",
+            "hand_r",
+            "index_01_r",
+            "index_02_r",
+            "index_03_r",
+            "hand_r",
+            "middle_01_r",
+            "middle_02_r",
+            "middle_03_r",
+            "hand_r",
+            "pinky_01_r",
+            "pinky_02_r",
+            "pinky_03_r",
+            "hand_r",
+            "ring_01_r",
+            "ring_02_r",
+            "ring_03_r",
+            "hand_r",
+            "thumb_01_r",
+            "thumb_02_r",
+            "thumb_03_r",
+            "pelvis",
+            "thigh_l",
+            "calf_l",
+            "foot_l",
+            "ball_l",
+            "pelvis",
+            "thigh_r",
+            "calf_r",
+            "foot_r",
+            "ball_r"
+          ]
+        ],
+        "bounds": {
+          "min": [
+            -0.08542495965957642,
+            1.660560131072998,
+            -0.10815342515707016
+          ],
+          "max": [
+            0.089996337890625,
+            1.8397216796875,
+            0.07879609614610672
+          ]
+        },
         "embedded": {
           "buffers": 0,
           "images": 0
         }
-      }
+      },
+      "sha256": "e3eb64bea94289754dca96ee585069f67ae7cbde5c942f8aedfa60b4ebf2d487",
+      "revision": "e3eb64bea94289754dca96ee585069f67ae7cbde5c942f8aedfa60b4ebf2d487"
     },
     "engine:models/characters/SuperheroBase/Superhero_Female_FullBody.bin": {
-      "sha256": "3a8220a485b33d05d879115a50697728b45a151781106033afb8b8c243fca208",
-      "revision": "3a8220a485b33d05d879115a50697728b45a151781106033afb8b8c243fca208",
       "format": "binary",
-      "mediaType": "application/octet-stream"
+      "mediaType": "application/octet-stream",
+      "sha256": "3a8220a485b33d05d879115a50697728b45a151781106033afb8b8c243fca208",
+      "revision": "3a8220a485b33d05d879115a50697728b45a151781106033afb8b8c243fca208"
     },
     "engine:models/characters/SuperheroBase/Superhero_Female_FullBody.gltf": {
-      "sha256": "ecd7b3e6af3a29b7d5fe0de66c41c0130668c97758c0d5922b2e47588bb4830b",
-      "revision": "ecd7b3e6af3a29b7d5fe0de66c41c0130668c97758c0d5922b2e47588bb4830b",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
@@ -2185,21 +5729,102 @@
             "ball_leaf_r"
           ]
         ],
+        "skeletonParents": [
+          [
+            "Armature",
+            "root",
+            "pelvis",
+            "spine_01",
+            "spine_02",
+            "spine_03",
+            "neck_01",
+            "spine_03",
+            "clavicle_l",
+            "upperarm_l",
+            "lowerarm_l",
+            "hand_l",
+            "index_01_l",
+            "index_02_l",
+            "index_03_l",
+            "hand_l",
+            "middle_01_l",
+            "middle_02_l",
+            "middle_03_l",
+            "hand_l",
+            "pinky_01_l",
+            "pinky_02_l",
+            "pinky_03_l",
+            "hand_l",
+            "ring_01_l",
+            "ring_02_l",
+            "ring_03_l",
+            "hand_l",
+            "thumb_01_l",
+            "thumb_02_l",
+            "thumb_03_l",
+            "spine_03",
+            "clavicle_r",
+            "upperarm_r",
+            "lowerarm_r",
+            "hand_r",
+            "index_01_r",
+            "index_02_r",
+            "index_03_r",
+            "hand_r",
+            "middle_01_r",
+            "middle_02_r",
+            "middle_03_r",
+            "hand_r",
+            "pinky_01_r",
+            "pinky_02_r",
+            "pinky_03_r",
+            "hand_r",
+            "ring_01_r",
+            "ring_02_r",
+            "ring_03_r",
+            "hand_r",
+            "thumb_01_r",
+            "thumb_02_r",
+            "thumb_03_r",
+            "pelvis",
+            "thigh_l",
+            "calf_l",
+            "foot_l",
+            "ball_l",
+            "pelvis",
+            "thigh_r",
+            "calf_r",
+            "foot_r",
+            "ball_r"
+          ]
+        ],
+        "bounds": {
+          "min": [
+            -0.8344329595565796,
+            -0.008407175540924072,
+            -0.1624695360660553
+          ],
+          "max": [
+            0.83443284034729,
+            1.7666438817977905,
+            0.1402275115251541
+          ]
+        },
         "embedded": {
           "buffers": 0,
           "images": 0
         }
-      }
+      },
+      "sha256": "ecd7b3e6af3a29b7d5fe0de66c41c0130668c97758c0d5922b2e47588bb4830b",
+      "revision": "ecd7b3e6af3a29b7d5fe0de66c41c0130668c97758c0d5922b2e47588bb4830b"
     },
     "engine:models/characters/SuperheroBase/Superhero_Male_FullBody.bin": {
-      "sha256": "459003f9745853ae562a85506a2b94dd56515c1f37728f9fa3d2ce1a3e4cd92f",
-      "revision": "459003f9745853ae562a85506a2b94dd56515c1f37728f9fa3d2ce1a3e4cd92f",
       "format": "binary",
-      "mediaType": "application/octet-stream"
+      "mediaType": "application/octet-stream",
+      "sha256": "459003f9745853ae562a85506a2b94dd56515c1f37728f9fa3d2ce1a3e4cd92f",
+      "revision": "459003f9745853ae562a85506a2b94dd56515c1f37728f9fa3d2ce1a3e4cd92f"
     },
     "engine:models/characters/SuperheroBase/Superhero_Male_FullBody.gltf": {
-      "sha256": "60e2cfcc608977cf0bf0437f0db1094b4de6d22fe3d7c7e6c17ef4cac1610fc9",
-      "revision": "60e2cfcc608977cf0bf0437f0db1094b4de6d22fe3d7c7e6c17ef4cac1610fc9",
       "format": "gltf",
       "mediaType": "model/gltf+json",
       "gltf": {
@@ -2295,107 +5920,190 @@
             "ball_leaf_r"
           ]
         ],
+        "skeletonParents": [
+          [
+            "Armature",
+            "root",
+            "pelvis",
+            "spine_01",
+            "spine_02",
+            "spine_03",
+            "neck_01",
+            "spine_03",
+            "clavicle_l",
+            "upperarm_l",
+            "lowerarm_l",
+            "hand_l",
+            "index_01_l",
+            "index_02_l",
+            "index_03_l",
+            "hand_l",
+            "middle_01_l",
+            "middle_02_l",
+            "middle_03_l",
+            "hand_l",
+            "pinky_01_l",
+            "pinky_02_l",
+            "pinky_03_l",
+            "hand_l",
+            "ring_01_l",
+            "ring_02_l",
+            "ring_03_l",
+            "hand_l",
+            "thumb_01_l",
+            "thumb_02_l",
+            "thumb_03_l",
+            "spine_03",
+            "clavicle_r",
+            "upperarm_r",
+            "lowerarm_r",
+            "hand_r",
+            "index_01_r",
+            "index_02_r",
+            "index_03_r",
+            "hand_r",
+            "middle_01_r",
+            "middle_02_r",
+            "middle_03_r",
+            "hand_r",
+            "pinky_01_r",
+            "pinky_02_r",
+            "pinky_03_r",
+            "hand_r",
+            "ring_01_r",
+            "ring_02_r",
+            "ring_03_r",
+            "hand_r",
+            "thumb_01_r",
+            "thumb_02_r",
+            "thumb_03_r",
+            "pelvis",
+            "thigh_l",
+            "calf_l",
+            "foot_l",
+            "ball_l",
+            "pelvis",
+            "thigh_r",
+            "calf_r",
+            "foot_r",
+            "ball_r"
+          ]
+        ],
+        "bounds": {
+          "min": [
+            -0.9294325113296509,
+            -0.009509669616818428,
+            -0.16345079243183136
+          ],
+          "max": [
+            0.9294325113296509,
+            1.8100767135620117,
+            0.12803764641284943
+          ]
+        },
         "embedded": {
           "buffers": 0,
           "images": 0
         }
-      }
+      },
+      "sha256": "60e2cfcc608977cf0bf0437f0db1094b4de6d22fe3d7c7e6c17ef4cac1610fc9",
+      "revision": "60e2cfcc608977cf0bf0437f0db1094b4de6d22fe3d7c7e6c17ef4cac1610fc9"
     },
     "engine:models/characters/SuperheroBase/T_Eye_Brown.png": {
-      "sha256": "d08e3356a83211bc6ca21fe3a8e39f4b5c1a3b8f85457fc2c0fb57be09935025",
-      "revision": "d08e3356a83211bc6ca21fe3a8e39f4b5c1a3b8f85457fc2c0fb57be09935025",
       "format": "image",
-      "mediaType": "image/png"
+      "mediaType": "image/png",
+      "sha256": "d08e3356a83211bc6ca21fe3a8e39f4b5c1a3b8f85457fc2c0fb57be09935025",
+      "revision": "d08e3356a83211bc6ca21fe3a8e39f4b5c1a3b8f85457fc2c0fb57be09935025"
     },
     "engine:models/characters/SuperheroBase/T_Eye_Normal.png": {
-      "sha256": "a74aa37050f26fe336e7dbe5d1e9f01942879dd541c67be2f836633529bc68b7",
-      "revision": "a74aa37050f26fe336e7dbe5d1e9f01942879dd541c67be2f836633529bc68b7",
       "format": "image",
-      "mediaType": "image/png"
+      "mediaType": "image/png",
+      "sha256": "a74aa37050f26fe336e7dbe5d1e9f01942879dd541c67be2f836633529bc68b7",
+      "revision": "a74aa37050f26fe336e7dbe5d1e9f01942879dd541c67be2f836633529bc68b7"
     },
     "engine:models/characters/SuperheroBase/T_Hair_1_BaseColor.png": {
-      "sha256": "8b7c7fe673ce1400377f0cf70a3c109f7b840938083f95986c68fb70d6642aff",
-      "revision": "8b7c7fe673ce1400377f0cf70a3c109f7b840938083f95986c68fb70d6642aff",
       "format": "image",
-      "mediaType": "image/png"
+      "mediaType": "image/png",
+      "sha256": "8b7c7fe673ce1400377f0cf70a3c109f7b840938083f95986c68fb70d6642aff",
+      "revision": "8b7c7fe673ce1400377f0cf70a3c109f7b840938083f95986c68fb70d6642aff"
     },
     "engine:models/characters/SuperheroBase/T_Hair_1_BaseColor_png.png": {
-      "sha256": "8b7c7fe673ce1400377f0cf70a3c109f7b840938083f95986c68fb70d6642aff",
-      "revision": "8b7c7fe673ce1400377f0cf70a3c109f7b840938083f95986c68fb70d6642aff",
       "format": "image",
-      "mediaType": "image/png"
+      "mediaType": "image/png",
+      "sha256": "8b7c7fe673ce1400377f0cf70a3c109f7b840938083f95986c68fb70d6642aff",
+      "revision": "8b7c7fe673ce1400377f0cf70a3c109f7b840938083f95986c68fb70d6642aff"
     },
     "engine:models/characters/SuperheroBase/T_Hair_1_Normal.png": {
-      "sha256": "d7b5a1903a6d393d3bf8395259deb6ce13cfc0974919e1cda9c0d4638bdf08f5",
-      "revision": "d7b5a1903a6d393d3bf8395259deb6ce13cfc0974919e1cda9c0d4638bdf08f5",
       "format": "image",
-      "mediaType": "image/png"
+      "mediaType": "image/png",
+      "sha256": "d7b5a1903a6d393d3bf8395259deb6ce13cfc0974919e1cda9c0d4638bdf08f5",
+      "revision": "d7b5a1903a6d393d3bf8395259deb6ce13cfc0974919e1cda9c0d4638bdf08f5"
     },
     "engine:models/characters/SuperheroBase/T_Hair_2_BaseColor.png": {
-      "sha256": "a586bc20ecd92af59c7e19fa214e8e79548ffe4d3f7d7ccc377b07254fb973d9",
-      "revision": "a586bc20ecd92af59c7e19fa214e8e79548ffe4d3f7d7ccc377b07254fb973d9",
       "format": "image",
-      "mediaType": "image/png"
+      "mediaType": "image/png",
+      "sha256": "a586bc20ecd92af59c7e19fa214e8e79548ffe4d3f7d7ccc377b07254fb973d9",
+      "revision": "a586bc20ecd92af59c7e19fa214e8e79548ffe4d3f7d7ccc377b07254fb973d9"
     },
     "engine:models/characters/SuperheroBase/T_Hair_2_BaseColor_png.png": {
-      "sha256": "a586bc20ecd92af59c7e19fa214e8e79548ffe4d3f7d7ccc377b07254fb973d9",
-      "revision": "a586bc20ecd92af59c7e19fa214e8e79548ffe4d3f7d7ccc377b07254fb973d9",
       "format": "image",
-      "mediaType": "image/png"
+      "mediaType": "image/png",
+      "sha256": "a586bc20ecd92af59c7e19fa214e8e79548ffe4d3f7d7ccc377b07254fb973d9",
+      "revision": "a586bc20ecd92af59c7e19fa214e8e79548ffe4d3f7d7ccc377b07254fb973d9"
     },
     "engine:models/characters/SuperheroBase/T_Hair_2_Normal.png": {
-      "sha256": "94950201a8e683c6ea84f7bdbf9ca1d90f284243a795395895078c409f5383b8",
-      "revision": "94950201a8e683c6ea84f7bdbf9ca1d90f284243a795395895078c409f5383b8",
       "format": "image",
-      "mediaType": "image/png"
+      "mediaType": "image/png",
+      "sha256": "94950201a8e683c6ea84f7bdbf9ca1d90f284243a795395895078c409f5383b8",
+      "revision": "94950201a8e683c6ea84f7bdbf9ca1d90f284243a795395895078c409f5383b8"
     },
     "engine:models/characters/SuperheroBase/T_Superhero_Female_Dark_BaseColor.png": {
-      "sha256": "b1a1b3cce9b28bccdd6225c9fc826192e92311d3c8ba7ff0418b0c3732bc5cbb",
-      "revision": "b1a1b3cce9b28bccdd6225c9fc826192e92311d3c8ba7ff0418b0c3732bc5cbb",
       "format": "image",
-      "mediaType": "image/png"
+      "mediaType": "image/png",
+      "sha256": "b1a1b3cce9b28bccdd6225c9fc826192e92311d3c8ba7ff0418b0c3732bc5cbb",
+      "revision": "b1a1b3cce9b28bccdd6225c9fc826192e92311d3c8ba7ff0418b0c3732bc5cbb"
     },
     "engine:models/characters/SuperheroBase/T_Superhero_Female_Light_BaseColor.png": {
-      "sha256": "ad26d2b0340e3736a1080382a4a9192d06d05a3d7934f11e7f3a19995c49d861",
-      "revision": "ad26d2b0340e3736a1080382a4a9192d06d05a3d7934f11e7f3a19995c49d861",
       "format": "image",
-      "mediaType": "image/png"
+      "mediaType": "image/png",
+      "sha256": "ad26d2b0340e3736a1080382a4a9192d06d05a3d7934f11e7f3a19995c49d861",
+      "revision": "ad26d2b0340e3736a1080382a4a9192d06d05a3d7934f11e7f3a19995c49d861"
     },
     "engine:models/characters/SuperheroBase/T_Superhero_Female_Normal.png": {
-      "sha256": "ac18048d59ac336fa06c53c527d2c3691bf4e5ad32a55cf1743449af8e3502fb",
-      "revision": "ac18048d59ac336fa06c53c527d2c3691bf4e5ad32a55cf1743449af8e3502fb",
       "format": "image",
-      "mediaType": "image/png"
+      "mediaType": "image/png",
+      "sha256": "ac18048d59ac336fa06c53c527d2c3691bf4e5ad32a55cf1743449af8e3502fb",
+      "revision": "ac18048d59ac336fa06c53c527d2c3691bf4e5ad32a55cf1743449af8e3502fb"
     },
     "engine:models/characters/SuperheroBase/T_Superhero_Female_Roughness.png": {
-      "sha256": "c432bdf006da6bffbb663917a9c500be0ef067f2fd40f0acc4ddc8b2a7ca0c50",
-      "revision": "c432bdf006da6bffbb663917a9c500be0ef067f2fd40f0acc4ddc8b2a7ca0c50",
       "format": "image",
-      "mediaType": "image/png"
+      "mediaType": "image/png",
+      "sha256": "c432bdf006da6bffbb663917a9c500be0ef067f2fd40f0acc4ddc8b2a7ca0c50",
+      "revision": "c432bdf006da6bffbb663917a9c500be0ef067f2fd40f0acc4ddc8b2a7ca0c50"
     },
     "engine:models/characters/SuperheroBase/T_Superhero_Male_Dark.png": {
-      "sha256": "f2e374ef79079911f69829d9243a1fdceda721b02990dafeb89c3dc14a482d35",
-      "revision": "f2e374ef79079911f69829d9243a1fdceda721b02990dafeb89c3dc14a482d35",
       "format": "image",
-      "mediaType": "image/png"
+      "mediaType": "image/png",
+      "sha256": "f2e374ef79079911f69829d9243a1fdceda721b02990dafeb89c3dc14a482d35",
+      "revision": "f2e374ef79079911f69829d9243a1fdceda721b02990dafeb89c3dc14a482d35"
     },
     "engine:models/characters/SuperheroBase/T_Superhero_Male_Ligh.png": {
-      "sha256": "e8fdae7bb270ad5a32756fa49cb351a9c544477438259bd86665956c5d4b4fab",
-      "revision": "e8fdae7bb270ad5a32756fa49cb351a9c544477438259bd86665956c5d4b4fab",
       "format": "image",
-      "mediaType": "image/png"
+      "mediaType": "image/png",
+      "sha256": "e8fdae7bb270ad5a32756fa49cb351a9c544477438259bd86665956c5d4b4fab",
+      "revision": "e8fdae7bb270ad5a32756fa49cb351a9c544477438259bd86665956c5d4b4fab"
     },
     "engine:models/characters/SuperheroBase/T_Superhero_Male_Normal.png": {
-      "sha256": "51ce9c8a39c1877d8339b057a1873056e5b068e6e3f93f3392d490d3927b208a",
-      "revision": "51ce9c8a39c1877d8339b057a1873056e5b068e6e3f93f3392d490d3927b208a",
       "format": "image",
-      "mediaType": "image/png"
+      "mediaType": "image/png",
+      "sha256": "51ce9c8a39c1877d8339b057a1873056e5b068e6e3f93f3392d490d3927b208a",
+      "revision": "51ce9c8a39c1877d8339b057a1873056e5b068e6e3f93f3392d490d3927b208a"
     },
     "engine:models/characters/SuperheroBase/T_Superhero_Male_Roughness.png": {
-      "sha256": "6bdb3906201cc8ec3bb56d19e33f8353703afdb0da68a0db14ac017b9354e127",
-      "revision": "6bdb3906201cc8ec3bb56d19e33f8353703afdb0da68a0db14ac017b9354e127",
       "format": "image",
-      "mediaType": "image/png"
+      "mediaType": "image/png",
+      "sha256": "6bdb3906201cc8ec3bb56d19e33f8353703afdb0da68a0db14ac017b9354e127",
+      "revision": "6bdb3906201cc8ec3bb56d19e33f8353703afdb0da68a0db14ac017b9354e127"
     }
   }
 }

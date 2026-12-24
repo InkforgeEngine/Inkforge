@@ -3,32 +3,70 @@ import { clientZone, importContent, loadPublishedZone, type Content } from './pr
 import {
   collection,
   validateCatalog,
+  validateResourceCapabilities,
   sha256,
-  type Ref,
+  type CollectionAccess,
   type Draft,
   type Collection,
+  type PublisherId,
+  type Ref,
   type ResourceId,
 } from './catalog';
+import {
+  capabilitiesForBlob,
+  capabilitiesEqual,
+  verifyDescriptorCapabilities,
+} from './capabilities';
 import { Resources } from './resolver';
+
+export interface PublishMetadata {
+  readonly publisher?: PublisherId;
+  readonly title?: string;
+  readonly description?: string;
+  readonly access?: CollectionAccess;
+}
+
 /** Snapshot bytes independently of subsequent edits, even for a file-backed Blob. */
 export async function publish(
   identity: Ref,
   drafts: readonly Draft[],
   requires: readonly Ref[] = [],
+  metadata: PublishMetadata = {},
 ): Promise<Collection> {
   const bytes = new Map<ResourceId, Blob>();
   const resources = await Promise.all(
     drafts.map(async (draft) => {
-      const { data, ...descriptor } = draft;
+      const { data, capabilities, ...descriptor } = draft;
       let copy = new Blob([await data.arrayBuffer()]);
       if (descriptor.kind === 'zone' && descriptor.audience === 'client') {
         copy = clientZone(await decode(copy));
       }
       bytes.set(descriptor.id, copy);
-      return { ...descriptor, sha256: await sha256(copy), size: copy.size };
+      const computed = await capabilitiesForBlob(descriptor.id, descriptor.kind, copy);
+      if (capabilities !== undefined) {
+        const claimed = validateResourceCapabilities(
+          capabilities,
+          `capabilities for ${descriptor.id}`,
+        );
+        if (!computed || !capabilitiesEqual(claimed, computed)) {
+          throw Error(`Capability metadata mismatch for ${descriptor.id}`);
+        }
+      }
+      return {
+        ...descriptor,
+        ...(computed ? { capabilities: computed } : capabilities ? { capabilities } : {}),
+        sha256: await sha256(copy),
+        size: copy.size,
+      };
     }),
   );
-  const catalog = validateCatalog({ ...identity, format: 1, requires, resources });
+  const catalog = validateCatalog({
+    ...identity,
+    format: 1,
+    requires,
+    resources,
+    ...metadata,
+  });
   return collection(catalog, async (d) => bytes.get(d.id)!);
 }
 /** Storage must atomically reject overwriting any existing ID and revision. */
@@ -60,6 +98,14 @@ export async function stageRevision(source: Collection, dependencies: readonly C
     if (d.kind === 'zone') {
       if (d.audience === 'client') await loadPublishedZone(registry, d);
       else await decode(payloads.get(d.id)!);
+    } else if (
+      d.kind === 'model' &&
+      (d.capabilities?.format === 'gltf' || d.capabilities?.format === 'glb')
+    ) {
+      // glTF/GLB models are resource-backed content, not legacy Yam packs.
+      await verifyDescriptorCapabilities(d, payloads.get(d.id)!);
+    } else if (d.kind === 'binary' || d.kind === 'content') {
+      await verifyDescriptorCapabilities(d, payloads.get(d.id)!);
     } else if (d.audience === 'client') content = await importContent(content, registry, d);
     else if (d.kind !== 'script') throw Error('Unsupported private asset ' + d.id);
   }

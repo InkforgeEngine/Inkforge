@@ -10,6 +10,7 @@ import {
 } from './catalog.ts';
 import {
   ENGINE_CONTENT_ID,
+  ENGINE_CONTENT_PUBLISHER,
   computeEngineContentRevision,
   inspectEngineContent,
   parseEngineContentIndex,
@@ -61,7 +62,11 @@ export async function buildEngineContentIndex(
   const output = options.outputFile ? resolve(options.outputFile) : undefined;
   if (!existsSync(source)) {
     const metadata: Record<string, EngineContentResourceMetadata> = {};
-    const revision = await computeEngineContentRevision([], metadata);
+    const catalogMeta = {
+      publisher: ENGINE_CONTENT_PUBLISHER,
+      access: { visibility: 'public' as const },
+    };
+    const revision = await computeEngineContentRevision([], metadata, catalogMeta);
     return {
       schema: 1,
       catalog: {
@@ -70,6 +75,7 @@ export async function buildEngineContentIndex(
         revision,
         requires: [],
         resources: [],
+        ...catalogMeta,
       },
       metadata,
     };
@@ -158,6 +164,11 @@ export async function buildEngineContentIndex(
     if (new Set(dependencies.map((dep) => dep.id)).size !== dependencies.length) {
       throw Error(`Duplicate engine content dependency in ${item.relativePath}`);
     }
+    const capabilities = {
+      format: item.inspection.format,
+      mediaType: item.inspection.mediaType,
+      ...(item.inspection.gltf ? { gltf: item.inspection.gltf } : {}),
+    };
     const descriptor: Descriptor = Object.freeze({
       id: item.id,
       revision: item.sha256,
@@ -166,23 +177,27 @@ export async function buildEngineContentIndex(
       audience: 'client',
       size: item.size,
       dependencies: Object.freeze(dependencies),
+      capabilities,
     });
     descriptors.push(descriptor);
     metadata[item.id] = {
       sha256: item.sha256,
       revision: item.sha256,
-      format: item.inspection.format,
-      mediaType: item.inspection.mediaType,
-      ...(item.inspection.gltf ? { gltf: item.inspection.gltf } : {}),
+      ...capabilities,
     };
   }
-  const revision = await computeEngineContentRevision(descriptors, metadata);
+  const catalogMeta = {
+    publisher: ENGINE_CONTENT_PUBLISHER,
+    access: { visibility: 'public' as const },
+  };
+  const revision = await computeEngineContentRevision(descriptors, metadata, catalogMeta);
   const catalog = validateCatalog({
     format: 1,
     id: ENGINE_CONTENT_ID,
     revision,
     requires: [],
     resources: descriptors,
+    ...catalogMeta,
   });
   return parseEngineContentIndex({ schema: 1, catalog, metadata });
 }

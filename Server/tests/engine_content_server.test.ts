@@ -8,6 +8,9 @@ import { metadataOnlyEngineContent } from '../../src/resources/engineContent';
 import { buildEngineContentIndex } from '../../src/resources/engineContentNode';
 import { ValidationError, prepare } from '../packages/server/content';
 import { loadServerEngineContent } from '../packages/server/engineContent';
+import { ContentScope } from '../../src/resources/contentScope';
+import { localPackSource } from '../../src/resources/sources';
+import { resourceId } from '../../src/resources/catalog';
 
 function fixtureGltf() {
   return JSON.stringify({
@@ -256,6 +259,80 @@ test('C1 packaged server rejects missing or invalid engine content metadata whil
       'engine:models/item.gltf',
       'engine:models/skin.png',
     ]);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('R1 server preparation optionally verifies explicit packs through an authorized client scope', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'inkforge-server-scope-'));
+  const worlds = join(root, 'worlds');
+  const packDir = join(root, 'pack');
+  try {
+    await mkdir(worlds, { recursive: true });
+    await mkdir(packDir, { recursive: true });
+    await writeFile(
+      join(packDir, 'pack.yaml'),
+      [
+        'format: 1',
+        'id: fixtures:scope-pack',
+        'revision: "1"',
+        'publisher: fixture.publisher',
+        'access:',
+        '  visibility: public',
+        'resources:',
+        '  - id: fixtures:scripts/client',
+        '    revision: "1"',
+        '    kind: script',
+        '    audience: client',
+        '    file: client.lua',
+        '    dependencies: []',
+        '',
+      ].join('\n'),
+    );
+    await writeFile(join(packDir, 'client.lua'), 'return {}');
+    const source = await decode(Bun.file('public/starter.inkforge'));
+    source.id = 'scope-world';
+    source.entities = [];
+    source.prefabs = {};
+    source.scripts = {};
+    source.libraryRefs = [];
+    await Bun.write(join(worlds, 'scope-world.inkforge'), encode(source));
+    const engineContent = await fixtureContent(join(root, 'engine'));
+    const trust = {
+      publisher: 'fixture.publisher',
+      namespaces: ['fixtures'],
+    } as const;
+    const allowedScope = new ContentScope({
+      sources: [localPackSource({ id: 'pack', path: packDir, trust })],
+    });
+    const prepared = await prepare(
+      { id: 'scope-world', file: 'scope-world.inkforge', packs: [packDir] },
+      { worldsDir: worlds, engineContent, contentScope: allowedScope },
+    );
+    expect(prepared.catalogs.has('fixtures:scope-pack')).toBe(true);
+    allowedScope.dispose();
+
+    const deniedScope = new ContentScope({
+      sources: [localPackSource({ id: 'pack', path: packDir, trust })],
+      policy: { deniedCollections: [resourceId('fixtures:scope-pack')] },
+    });
+    let caught: unknown;
+    try {
+      await prepare(
+        { id: 'scope-world', file: 'scope-world.inkforge', packs: [packDir] },
+        { worldsDir: worlds, engineContent, contentScope: deniedScope },
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ValidationError);
+    expect(
+      (caught as ValidationError).diagnostics.some((line) =>
+        line.includes('client content closure failed'),
+      ),
+    ).toBe(true);
+    deniedScope.dispose();
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
   }

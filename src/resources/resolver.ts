@@ -10,11 +10,73 @@ import {
   type Descriptor,
   type Kind,
   type Ref,
+  type ResourceCapabilities,
   type ResourceId,
 } from './catalog';
+import { capabilitiesForBlob, capabilitiesEqual } from './capabilities';
 type Entry = { descriptor: Descriptor; source: Collection };
 export type Resolved = { descriptor: Descriptor; data: Blob };
 export type Decoder<T> = (resource: Resolved) => Promise<T>;
+
+/**
+ * Optional memory cache shared by multiple scoped resolvers. Keys are verified
+ * content digests, so consumers resolving different collection revisions but
+ * identical bytes share the same cached value. Bytes are bounded by maxBytes;
+ * in-flight loads are coalesced and failures are never retained.
+ */
+export class ResourceSharedCache {
+  private inflight = new Map<string, Promise<Blob>>();
+  private values = new Map<string, { data: Blob; size: number }>();
+  private used = 0;
+  constructor(readonly maxBytes = 64 * 1024 * 1024) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+      throw Error('Shared resource cache maxBytes must be a non-negative integer');
+    }
+  }
+  get(key: string, load: () => Promise<Blob>, expectedSize?: number): Promise<Blob> {
+    const hit = this.values.get(key);
+    if (hit) {
+      // LRU refresh.
+      this.values.delete(key);
+      this.values.set(key, hit);
+      return Promise.resolve(hit.data);
+    }
+    const pending = this.inflight.get(key);
+    if (pending) return pending;
+    const result = load()
+      .then((data) => {
+        if (expectedSize !== undefined && data.size !== expectedSize) {
+          throw Error('Size mismatch ' + key);
+        }
+        if (data.size > 0 && data.size <= this.maxBytes) {
+          const existing = this.values.get(key);
+          if (existing) this.used -= existing.size;
+          this.values.set(key, { data, size: data.size });
+          this.used += data.size;
+          while (this.used > this.maxBytes) {
+            const oldest = this.values.entries().next().value as [string, { data: Blob; size: number }] | undefined;
+            if (!oldest) break;
+            this.values.delete(oldest[0]);
+            this.used -= oldest[1].size;
+          }
+        }
+        return data;
+      })
+      .finally(() => {
+        if (this.inflight.get(key) === result) this.inflight.delete(key);
+      });
+    this.inflight.set(key, result);
+    return result;
+  }
+  stats() {
+    return { used: this.used, maxBytes: this.maxBytes, entries: this.values.size, inflight: this.inflight.size };
+  }
+  clear() {
+    this.inflight.clear();
+    this.values.clear();
+    this.used = 0;
+  }
+}
 
 /** One selected revision per ID per resolver. Build a fresh resolver to switch a published snapshot. */
 export class Resources {
@@ -22,7 +84,11 @@ export class Resources {
   private entries = new Map<ResourceId, Entry>();
   private bytes = new Map<string, Promise<Blob>>();
   private decoded = new Map<Decoder<unknown>, Map<ResourceId, Promise<unknown>>>();
-  constructor(readonly audience: Audience = 'client') {}
+  private verifiedCapabilities = new Map<string, Promise<ResourceCapabilities | undefined>>();
+  constructor(
+    readonly audience: Audience = 'client',
+    readonly shared?: ResourceSharedCache,
+  ) {}
   list(kind?: Kind) {
     return Array.from(this.entries.values(), (e) => e.descriptor).filter(
       (d) => !kind || d.kind === kind,
@@ -111,22 +177,61 @@ export class Resources {
     const key = d.sha256;
     let result = this.bytes.get(key);
     if (!result) {
-      result = load().catch((err) => {
-        if (this.bytes.get(key) === result) this.bytes.delete(key);
-        throw err;
-      });
-      this.bytes.set(key, result);
-      if (entry.source.retention === 'transient')
-        void result.then(
-          () => {
-            if (this.bytes.get(key) === result) this.bytes.delete(key);
-          },
-          () => {},
-        );
+      if (this.shared) {
+        result = this.shared.get(key, load, d.size);
+      } else {
+        result = load().catch((err) => {
+          if (this.bytes.get(key) === result) this.bytes.delete(key);
+          throw err;
+        });
+        this.bytes.set(key, result);
+        if (entry.source.retention === 'transient')
+          void result.then(
+            () => {
+              if (this.bytes.get(key) === result) this.bytes.delete(key);
+            },
+            () => {},
+          );
+      }
     }
     const data = await result;
-    if (data.size !== d.size) throw Error('Size mismatch ' + d.id);
+    if (d.size !== undefined && data.size !== d.size) throw Error('Size mismatch ' + d.id);
     return data;
+  }
+  /**
+   * Return declared capability metadata, optionally recomputing it from the
+   * payload. `trusted` lets hosts skip payload reads only for sources whose
+   * metadata is already bound by a trusted index (for example engine content).
+   */
+  async capabilities(
+    ref: Ref | ResourceId | string,
+    options: { verify?: boolean; trusted?: (descriptor: Descriptor) => boolean } = {},
+  ): Promise<ResourceCapabilities | undefined> {
+    const d = this.describe(ref);
+    if (!options.verify) return d.capabilities;
+    if (d.capabilities && options.trusted?.(d)) return d.capabilities;
+    const verifiable =
+      d.kind === 'model' ||
+      d.kind === 'texture' ||
+      d.kind === 'binary' ||
+      d.kind === 'content';
+    if (!verifiable) return d.capabilities;
+    const key = `${d.id}@${d.sha256 ?? d.revision}`;
+    const cached = this.verifiedCapabilities.get(key);
+    if (cached) return cached;
+    const check = (async () => {
+      const blob = await this.read(d);
+      const computed = await capabilitiesForBlob(d.id, d.kind, blob);
+      if (d.capabilities && (!computed || !capabilitiesEqual(d.capabilities, computed))) {
+        throw Error(`Capability metadata mismatch for ${d.id}`);
+      }
+      return computed ?? d.capabilities;
+    })().catch((error) => {
+      this.verifiedCapabilities.delete(key);
+      throw error;
+    });
+    this.verifiedCapabilities.set(key, check);
+    return check;
   }
   async resolve(root: Ref | ResourceId | string) {
     return Promise.all(
@@ -156,5 +261,6 @@ export class Resources {
   clearCache() {
     this.bytes.clear();
     this.decoded.clear();
+    this.verifiedCapabilities.clear();
   }
 }

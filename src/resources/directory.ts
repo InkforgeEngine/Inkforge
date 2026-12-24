@@ -10,11 +10,13 @@ import {
   validateCatalog,
   type Audience,
   type Collection,
+  type CollectionAccess,
   type Descriptor,
   type Draft,
   type Ref,
   type ResourceId,
 } from './catalog';
+import { verifyDescriptorCapabilities } from './capabilities';
 import { parseLibrary, resolvePackLibrary } from '../engine/gameplay/library';
 import { openPack } from './zip';
 
@@ -23,7 +25,14 @@ const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_RESOURCES = 4096;
 
 type PackYamlSource = Omit<Draft, 'data' | 'audience'> & { file: string; audience?: Audience };
-type PackYamlDoc = Ref & { requires?: Ref[]; resources: PackYamlSource[] };
+type PackYamlDoc = Ref & {
+  requires?: Ref[];
+  publisher?: string;
+  title?: string;
+  description?: string;
+  access?: CollectionAccess;
+  resources: PackYamlSource[];
+};
 
 export type OpenPackOptions = {
   /** Allow `audience: 'server'` script and library resources (for server-side `assets/` loading). */
@@ -106,6 +115,10 @@ export async function openDirectoryPack(
       } else {
         data = new Blob([await Bun.file(resolved.path).arrayBuffer()]);
       }
+      const capabilities = await verifyDescriptorCapabilities(
+        { id: ref.id, kind: item.kind, capabilities: item.capabilities },
+        data,
+      );
       const digest = await sha256(data);
       members.set(ref.id, resolved.path);
       descriptors.push({
@@ -113,6 +126,7 @@ export async function openDirectoryPack(
         kind: item.kind,
         audience,
         dependencies: item.dependencies ?? [],
+        ...(capabilities ? { capabilities } : {}),
         size: data.size,
         sha256: digest,
       });
@@ -123,6 +137,10 @@ export async function openDirectoryPack(
       revision: doc.revision,
       requires: doc.requires ?? [],
       resources: descriptors,
+      ...(doc.publisher !== undefined ? { publisher: doc.publisher } : {}),
+      ...(doc.title !== undefined ? { title: doc.title } : {}),
+      ...(doc.description !== undefined ? { description: doc.description } : {}),
+      ...(doc.access !== undefined ? { access: doc.access } : {}),
     });
     checkExternalNamespaces(catalog);
     return collection(catalog, async (d) => {

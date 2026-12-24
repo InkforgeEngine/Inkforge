@@ -9,6 +9,7 @@ import {
 import { validateZoneAi } from '../../../src/engine/ai/content';
 import { stripAuthoritativeAiFields } from '../../../src/engine/ai/definitions';
 import type { AiAgentConfig } from '../../../src/engine/ai/types';
+import type { ContentScope } from '../../../src/resources/contentScope';
 import { parse } from 'yaml';
 import {
   applyLibraries,
@@ -62,14 +63,19 @@ export type PrepareOptions = {
   sharedAssets?: readonly Collection[];
   /** Server-side metadata collection for globally bundled engine content. */
   engineContent?: EngineContentRuntime;
+  /**
+   * Authorized content scope used to verify the client-visible dependency
+   * closure of explicitly configured packs. When omitted, the legacy ambient
+   * asset directory path remains for R2 migration.
+   */
+  contentScope?: ContentScope;
 };
 
-function validateEngineReferences(
+async function validateEngineReferences(
   nodes: readonly { mesh?: string }[],
   label: string,
   resources: Resources,
   diagnostics: string[],
-  engineContent: EngineContentRuntime,
   localAssets: Record<string, unknown> = {},
 ) {
   for (const [index, node] of nodes.entries()) {
@@ -83,8 +89,11 @@ function validateEngineReferences(
         diagnostics.push(`${label}[${index}] mesh "${mesh}" is a ${descriptor.kind}, not a model`);
         continue;
       }
-      const metadata = engineContent.index.metadata[descriptor.id];
-      if (metadata?.gltf && !metadata.gltf.capabilities.renderable) {
+      const capabilities = await resources.capabilities(descriptor, {
+        verify: true,
+        trusted: (entry) => entry.id.startsWith('engine:'),
+      });
+      if (capabilities?.gltf && !capabilities.gltf.capabilities.renderable) {
         diagnostics.push(
           `${label}[${index}] mesh "${mesh}" is an animation-only resource, not a placeable model`,
         );
@@ -99,11 +108,10 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-function validateRepresentationReferences(
+async function validateRepresentationReferences(
   representation: ModelRepresentation | undefined | null,
   label: string,
   resources: Resources,
-  engineContent: EngineContentRuntime,
   localAssets: Record<string, unknown>,
   diagnostics: string[],
 ) {
@@ -132,8 +140,11 @@ function validateRepresentationReferences(
         diagnostics.push(`${label}.${field} "${mesh}" is a ${descriptor.kind}, not a model`);
         continue;
       }
-      const metadata = engineContent.index.metadata[descriptor.id];
-      if (metadata?.gltf && !metadata.gltf.capabilities.renderable) {
+      const capabilities = await resources.capabilities(descriptor, {
+        verify: true,
+        trusted: (entry) => entry.id.startsWith('engine:'),
+      });
+      if (capabilities?.gltf && !capabilities.gltf.capabilities.renderable) {
         diagnostics.push(
           `${label}.${field} "${mesh}" is an animation-only resource, not a placeable model`,
         );
@@ -281,23 +292,42 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     }
     const clientResources: Descriptor[] = projectedResources.map((resource) => ({
       ...resource,
-      dependencies: resource.dependencies
-        .filter((dependency) => {
-          try {
-            return resources.describe(dependency.id).audience !== 'server';
-          } catch {
-            return true;
-          }
-        })
-        .map((dependency) => {
-          const digest = projectedDigests.get(dependency.id);
-          return digest && dependency.sha256 ? { ...dependency, sha256: digest } : dependency;
-        }),
+      dependencies: resource.dependencies.map((dependency) => {
+        let target: Descriptor;
+        try {
+          target = resources.describe(dependency);
+        } catch (error) {
+          throw Error(
+            `Client resource ${resource.id} has unresolved dependency ${dependency.id}: ${(error as Error).message}`,
+          );
+        }
+        if (target.audience === 'server') {
+          throw Error(
+            `Client resource ${resource.id} depends on private server resource ${dependency.id}`,
+          );
+        }
+        const digest = projectedDigests.get(dependency.id);
+        return digest ? { ...dependency, sha256: digest } : dependency;
+      }),
     }));
     const projectedCatalog = validateCatalog({ ...catalog, resources: clientResources });
     catalogs.set(catalog.id, projectedCatalog);
   }
 
+  if (options.contentScope) {
+    for (const col of explicitPacks) {
+      try {
+        const closure = await options.contentScope.validateClientClosure(
+          reference(col.catalog),
+        );
+        closure.release();
+      } catch (error) {
+        diagnostics.push(
+          `Pack "${col.catalog.id}" client content closure failed: ${(error as Error).message}`,
+        );
+      }
+    }
+  }
   for (const col of explicitPacks) await expose(col);
 
   const dependencies = (config.dependencies ?? []).map((id) =>
@@ -399,12 +429,11 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   if (serverLibraries.length) rememberLibraries(mergedZone, serverLibraries);
   const syncedInstances = syncAllPrefabInstances(mergedZone);
   if (syncedInstances.changed) mergedZone.entities = syncedInstances.entities;
-  validateEngineReferences(
+  await validateEngineReferences(
     mergedZone.entities,
     'entity',
     resources,
     diagnostics,
-    engineContent,
     mergedZone.assets,
   );
   for (const entity of mergedZone.entities) {
@@ -415,22 +444,20 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       diagnostics.push(`entity ${entity.id} representation: ${(error as Error).message}`);
       continue;
     }
-    validateRepresentationReferences(
+    await validateRepresentationReferences(
       resolveEntityRepresentation(entity),
       `entity ${entity.id} representation`,
       resources,
-      engineContent,
       mergedZone.assets,
       diagnostics,
     );
   }
   for (const [id, prefab] of Object.entries(mergedZone.prefabs)) {
-    validateEngineReferences(
+    await validateEngineReferences(
       prefab.nodes,
       `prefab ${id} node`,
       resources,
       diagnostics,
-      engineContent,
       mergedZone.assets,
     );
     for (const [index, node] of prefab.nodes.entries()) {
@@ -446,11 +473,10 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
         );
         continue;
       }
-      validateRepresentationReferences(
+      await validateRepresentationReferences(
         resolveEntityRepresentation(node),
         `prefab ${id} node[${index}] representation`,
         resources,
-        engineContent,
         mergedZone.assets,
         diagnostics,
       );
@@ -474,20 +500,18 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     }
   }
   if (rpgCatalog) {
-    validateRepresentationReferences(
+    await validateRepresentationReferences(
       rpgCatalog.player.representation,
       'rpg.player representation',
       resources,
-      engineContent,
       {},
       diagnostics,
     );
     for (const [id, definition] of Object.entries(rpgCatalog.npcs)) {
-      validateRepresentationReferences(
+      await validateRepresentationReferences(
         definition.representation,
         `rpg.npcs.${id} representation`,
         resources,
-        engineContent,
         {},
         diagnostics,
       );

@@ -1,6 +1,6 @@
 # Resource system & caching
 
-Both client and server share the same unified resource resolver (`src/resources/catalog.ts`, `resolver.ts`, `zip.ts`, `directory.ts`, `project.ts`).
+Both client and server share the same unified resource resolver (`src/resources/catalog.ts`, `resolver.ts`, `zip.ts`, `directory.ts`, `project.ts`). Catalog metadata, publisher authority, independent HTTP/portable sources, revision-aware scopes and generalized capability metadata are documented in [Independent content sources](/engine/content-sources). R1 keeps the legacy ambient `assets/` and per-zone library projection paths until R2 replaces them.
 
 ## Resolver & ZIP adapter contract
 
@@ -16,7 +16,8 @@ Engine source files live in `public/content/` and are discovered recursively wit
 
 - Paths preserve relative folders/filenames using `[A-Za-z0-9._-]` segments; hidden entries, symlinks, files over 32 MiB and collections over 4,096 entries are rejected.
 - Each descriptor carries size, SHA-256 digest and a content revision. The catalog revision is computed over normalized descriptors and metadata so stale/tampered metadata fails validation.
-- `.gltf` and `.glb` are inspected headlessly (no Three.js/DOM): external buffer/image URIs become declared dependencies, embedded `data:` URIs and GLB binary chunks are recorded, and clip durations plus skeleton joint names populate metadata. Missing deps, path traversal, absolute/remote URIs, malformed documents and unsupported path names fail indexing.
+- `.gltf` and `.glb` are inspected headlessly (no Three.js/DOM): external buffer/image URIs become declared dependencies, embedded `data:` URIs and GLB binary chunks are recorded, clip durations, skeleton hierarchy (`skeletonParents`), geometry bounds and model capabilities populate metadata. Missing deps, path traversal, absolute/remote URIs, malformed documents and unsupported path names fail indexing. The same generic `ResourceCapabilities` contract is now attached to descriptors from all publishers, not only engine content.
+- `engine:content` is published with publisher `inkforge`, public access and descriptor capabilities; it is exposed to scopes through the normal trusted-source provider (`engineSource`) rather than being the only origin supporting capability metadata.
 - Unknown formats are indexed as opaque `content`. `engineContentCollection()` loads bytes lazily through the resolver, verifies digest/size on read, and caches immutable bytes once verified.
 - The client mount loads the generated index and lazily fetches `/content/<relative-path>` on first read. The dedicated server mounts a `metadataOnlyEngineContent()` collection: `describe()`/`plan()` and reference validation work, payload reads fail explicitly, and engine entries never enter downloadable world catalogs.
 - Publication/import preserves `engine:` references in zones, prefabs and shared libraries without copying bytes. `importContent()` skips engine dependency payloads; importing an engine resource directly is rejected. External packs cannot use the reserved engine namespace and must declare `engine:content` in `requires` when depending on bundled resources.
