@@ -890,6 +890,7 @@ async function admit(ws: PlayPeer, ticket: string, requestedContent?: unknown) {
       root,
       catalogs: Array.from(catalogs.values(), reference),
       engineContent: world.content.engineContent,
+      playerAppearance: world.playerAppearance,
       exits: world.availableMenuExits(p),
       capabilities: p.capabilities,
     };

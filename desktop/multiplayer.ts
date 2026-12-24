@@ -53,6 +53,24 @@ const wanderer = entity('Wandering Scout', {
   y: smokeWorld.terrain.sample(npcX, npcZ)?.y ?? start.y,
   z: npcZ,
 });
+smokeWorld.rpg = [
+  'player:',
+  '  representation:',
+  '    base: engine://models/characters/SuperheroBase/Superhero_Female_FullBody.gltf',
+  '    parts:',
+  '      - id: hair',
+  '        mesh: engine://models/characters/SuperheroBase/Hair_Long.gltf',
+  '      - id: brows',
+  '        mesh: engine://models/characters/SuperheroBase/Eyebrows_Female.gltf',
+  '',
+].join('\n');
+wanderer.representation = {
+  base: 'engine://models/characters/SuperheroBase/Superhero_Male_FullBody.gltf',
+  parts: [
+    { id: 'hair', mesh: 'engine://models/characters/SuperheroBase/Hair_SimpleParted.gltf' },
+    { id: 'brows', mesh: 'engine://models/characters/SuperheroBase/Eyebrows_Regular.gltf' },
+  ],
+};
 wanderer.ai = {
   enabled: true,
   role: 'scout',
@@ -136,6 +154,12 @@ async function client(studio: boolean) {
     !result.ordinaryDiagnostics?.denied ||
     !result.ordinaryDiagnostics?.uiHidden ||
     result.ordinaryDiagnostics?.snapshots !== 0 ||
+    !result.appearance?.local ||
+    !result.appearance?.peer ||
+    result.appearance?.modelStates?.local !== 'ready' ||
+    result.appearance?.modelStates?.npc !== 'ready' ||
+    result.appearance?.modelStates?.peer !== 'ready' ||
+    !result.npc?.representation ||
     result.resumed !== 'harbor' ||
     result.local !== 'amberwind'
   )

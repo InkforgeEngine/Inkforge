@@ -17,6 +17,7 @@ import { Atlas } from '../render/atlas';
 import { Visuals, type Provider } from '../render/entities';
 import { Landscape } from '../render/landscape';
 import { ModelAssetCache } from '../render/modelCache';
+import { PlayerAvatarView } from '../render/playerVisual';
 
 import { disposeMeshes } from '../render/mesh';
 import { clamp, type Point } from './terrain';
@@ -136,9 +137,10 @@ export class EngineViewport {
     depthWrite: false,
   });
   private ghostSource?: Session['placement'] | string;
-  private replicas = new Map<number, T.Group>();
+  private replicas = new Map<number, PlayerAvatarView>();
   private lantern = new T.PointLight(0xffbd78, 13, 6.8, 1.85);
   private avatar: T.Group;
+  private avatarView: PlayerAvatarView;
   private lastStats = performance.now();
   private frames = 0;
   private time = 0;
@@ -161,8 +163,17 @@ export class EngineViewport {
     initialSettings?: ClientSettings,
   ) {
     if (initialSettings) this.settings = initialSettings;
-    this.avatar = presentation.avatar;
     this.models = new ModelAssetCache(this.session.resources);
+    this.avatarView = new PlayerAvatarView(this.models, presentation.avatar, (message) =>
+      session.log(message),
+    );
+    session.modelState = (target) =>
+      target === 'local'
+        ? this.avatarView.modelState
+        : typeof target === 'string'
+          ? this.visuals?.modelState(target)
+          : this.replicas.get(target)?.modelState;
+    this.avatar = this.avatarView.root;
     this.scene.add(this.lantern);
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: false });
     this.renderer.setPixelRatio(
@@ -886,6 +897,8 @@ export class EngineViewport {
         sim.transfer = undefined;
         void s.transition(dest);
       }
+      this.avatarView.setRepresentation(s.playerAppearance ?? null);
+      this.avatarView.update(dt);
       const p = sim.player;
       if (this.lastPlayer.distanceToSquared(p as T.Vector3) > 0.00001) {
         this.avatar.rotation.y = Math.atan2(this.lastPlayer.x - p.x, this.lastPlayer.z - p.z);
@@ -901,25 +914,32 @@ export class EngineViewport {
       );
     }
     const players = s.remote?.others;
-    for (const [id, avatar] of this.replicas)
+    for (const [id, view] of this.replicas)
       if (!players?.has(id)) {
-        this.scene.remove(avatar);
+        this.scene.remove(view.root);
+        view.dispose();
         this.replicas.delete(id);
       }
     if (players)
       for (const [id, p] of players) {
-        let avatar = this.replicas.get(id);
-        if (!avatar) {
-          avatar = this.avatar.clone();
-          avatar.position.copy(p);
-          this.replicas.set(id, avatar);
-          this.scene.add(avatar);
+        let view = this.replicas.get(id);
+        if (!view) {
+          view = new PlayerAvatarView(this.models, this.presentation.avatar, (message) =>
+            this.report(message),
+          );
+          view.root.position.copy(p);
+          this.replicas.set(id, view);
+          this.scene.add(view.root);
         }
-        avatar.position.lerp(
+        view.setRepresentation(s.remote?.appearances.get(id) ?? null);
+        view.update(dt);
+        view.root.position.lerp(
           p,
-          Math.hypot(avatar.position.x - p.x, avatar.position.z - p.z) > 5 ? 1 : 1 - Math.exp(-dt * 18),
+          Math.hypot(view.root.position.x - p.x, view.root.position.z - p.z) > 5
+            ? 1
+            : 1 - Math.exp(-dt * 18),
         );
-        avatar.rotation.y = p.yaw;
+        view.root.rotation.y = p.yaw;
       }
     const h = Math.cos(c.pitch) * c.distance;
     this.camera.position
@@ -2239,10 +2259,14 @@ export class EngineViewport {
   dispose() {
     this.stopped = true;
     this.session.projectWorld = undefined;
+    this.session.modelState = undefined;
     cancelAnimationFrame(this.frame);
     this.abort.abort();
     this.resizeObserver.disconnect();
     this.release();
+    this.avatarView.dispose();
+    for (const view of this.replicas.values()) view.dispose();
+    this.replicas.clear();
     this.models.dispose();
     this.controls.dispose();
     this.circle.geometry.dispose();
@@ -2266,6 +2290,7 @@ export class EngineViewport {
     this.clearNavOverlay();
     this.ghostMat.dispose();
     disposeMeshes(this.avatar);
+    disposeMeshes(this.presentation.avatar);
     this.presentation.dispose();
     this.renderer.resetState();
     this.renderer.dispose();

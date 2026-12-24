@@ -1,0 +1,73 @@
+import * as T from 'three';
+import type { ModelRepresentation } from '../engine/representation';
+import type { ModelAssetCache } from './modelCache';
+import { CharacterVisual } from './characterVisual';
+
+/**
+ * Shared local/remote player representation view. The procedural/Yam avatar
+ * remains the fallback when no authored representation is configured; an
+ * authored representation uses the same CharacterVisual factory as entities.
+ */
+export class PlayerAvatarView {
+  readonly root = new T.Group();
+  readonly fallback: T.Group;
+  private visual?: CharacterVisual;
+  private key = '__unset__';
+
+  constructor(
+    private readonly cache: ModelAssetCache,
+    fallbackTemplate: T.Group,
+    private readonly log: (message: string) => void = () => {},
+  ) {
+    this.fallback = fallbackTemplate.clone(true) as T.Group;
+    this.root.add(this.fallback);
+  }
+
+  setRepresentation(representation: ModelRepresentation | null | undefined): void {
+    const key = representation ? JSON.stringify(representation) : '__fallback__';
+    if (key === this.key) return;
+    this.key = key;
+    if (!representation) {
+      this.visual?.dispose();
+      this.visual = undefined;
+      this.fallback.visible = true;
+      return;
+    }
+    if (!this.visual) {
+      this.visual = new CharacterVisual(this.cache, (message) =>
+        this.log('player · ' + message),
+      );
+      this.root.add(this.visual.root);
+    }
+    this.fallback.visible = false;
+    const requestKey = key;
+    void this.visual.setRepresentation(representation).then((result) => {
+      if (this.key !== requestKey) return;
+      if (result.state === 'failed') this.fallback.visible = true;
+    });
+  }
+
+  get modelState():
+    | { state: 'fallback' | 'idle' | 'loading' | 'ready' | 'failed'; key?: string; format?: string; parts?: number }
+    | undefined {
+    if (!this.visual) return { state: 'fallback', parts: 0 };
+    return {
+      state: this.visual.state,
+      ...(this.visual.baseAsset
+        ? { key: this.visual.baseAsset.key, format: this.visual.baseAsset.format }
+        : {}),
+      parts: this.visual.partCount,
+    };
+  }
+
+  update(dt: number): void {
+    this.visual?.update(dt);
+  }
+
+  dispose(): void {
+    this.visual?.dispose();
+    this.visual = undefined;
+    this.root.removeFromParent();
+    this.root.clear();
+  }
+}

@@ -9,6 +9,8 @@ import type { Destination } from '../../../src/engine/world';
 import { Sectors } from '../../../src/engine/scene';
 import { advance } from '../../../src/engine/movement';
 import { PlayerDataStore } from '../../../src/engine/gameplay/playerData';
+import { playerRepresentationForZone } from '../../../src/engine/gameplay/appearance';
+import type { ModelRepresentation } from '../../../src/engine/representation';
 import { GameKeyStore, type GameKeyState } from '../../../src/engine/gameplay/gameKeys';
 import type { SavedNpcState } from '../../../src/engine/ai/types';
 import { createClock } from '../../../src/scripting/clock';
@@ -152,9 +154,11 @@ export class World {
   private runtimeDir!: string;
   private config!: ZoneConfig;
   content: Content;
+  readonly playerAppearance: ModelRepresentation | null;
 
   private constructor(content: Content, options: WorldLoadOptions) {
     this.content = content;
+    this.playerAppearance = playerRepresentationForZone(content.zone);
     this.settings = options.settings ?? DEFAULT_SERVER_SETTINGS.server;
     this.log = options.logger ?? createLogger('info');
     this.maintenanceZones = options.maintenanceZones ?? new Set();
@@ -729,6 +733,26 @@ export class World {
     p.ready = true;
     for (const packet of this.latest.values()) p.send(packet);
     this.net.snapshot(p.send);
+    for (const [id, other] of this.byId) {
+      if (id === p.avatar.id) continue;
+      p.sendControl(
+        JSON.stringify({
+          op: 'playerAppearance',
+          playerId: other.avatar.id,
+          representation: other.world.playerAppearance,
+        }),
+      );
+    }
+    for (const other of this.peers.values()) {
+      if (other === p || !other.ready) continue;
+      other.sendControl(
+        JSON.stringify({
+          op: 'playerAppearance',
+          playerId: p.avatar.id,
+          representation: this.playerAppearance,
+        }),
+      );
+    }
     this.dirty.add(p.avatar.id);
     this.sim.playerJoined(p.grant.account);
     p.send(new Writer(Op.Sync).finish());
@@ -914,6 +938,18 @@ export class World {
       for (const key of this.spatial.near(p.avatar.x, p.avatar.z, this.settings.visibilityRadius)) {
         const id = Number(key);
         visible.add(id);
+        if (!p.seen.has(id)) {
+          const target = this.byId.get(id);
+          if (target) {
+            p.sendControl(
+              JSON.stringify({
+                op: 'playerAppearance',
+                playerId: target.avatar.id,
+                representation: target.world.playerAppearance,
+              }),
+            );
+          }
+        }
         if (!this.dirty.has(id) && p.seen.has(id)) continue;
         if (!packets.has(id)) packets.set(id, player(this.byId.get(id)!.avatar));
         p.send(packets.get(id)!);

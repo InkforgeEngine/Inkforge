@@ -10,6 +10,14 @@ import {
   type ResourceId,
 } from '../resources/catalog';
 import type { Resources } from '../resources/resolver';
+import {
+  analyzeModelSkeletons,
+  checkSkeletonCompatibility,
+  consolidateInstanceSkeletons,
+  disposeSkinnedSkeletonResources,
+  type SkeletonCompatibility,
+  type SkeletonSignature,
+} from './skeletonAssembly';
 
 /** Minimal resolver surface consumed by the render-side model cache. */
 export type ModelResourceSource = Pick<Resources, 'describe' | 'read'>;
@@ -32,6 +40,7 @@ export interface LoadedModelAsset {
   readonly clips: ReadonlyMap<string, ModelClip>;
   readonly bounds: T.Box3;
   readonly skeletonCount: number;
+  readonly skeletons: readonly SkeletonSignature[];
   readonly skinned: boolean;
   readonly disposed: boolean;
   dispose(): void;
@@ -42,6 +51,7 @@ export interface ModelInstance {
   readonly asset: LoadedModelAsset;
   readonly clips: ReadonlyMap<string, ModelClip>;
   readonly mixer: T.AnimationMixer;
+  readonly skeletonCount: number;
   readonly disposed: boolean;
   playClip(name: string, options?: { loop?: boolean }): T.AnimationAction | undefined;
   stopClip(name?: string): void;
@@ -53,6 +63,29 @@ export type ModelLoader = (
   resources: ModelResourceSource,
   descriptor: Descriptor,
 ) => Promise<LoadedModelAsset>;
+
+/** Compare a modular part's skeleton against a character's base skeleton. */
+export function checkModelSkeletonCompatibility(
+  base: LoadedModelAsset,
+  part: LoadedModelAsset,
+): SkeletonCompatibility {
+  if (!base.skinned || base.skeletons.length === 0) {
+    return { compatible: false, reason: 'base model has no skinned skeleton' };
+  }
+  if (!part.skinned || part.skeletons.length === 0) {
+    return { compatible: false, reason: 'part model has no skinned skeleton' };
+  }
+  if (base.skeletons.length > 1) {
+    const matches = base.skeletons
+      .map((signature) => checkSkeletonCompatibility(signature, part.skeletons[0]!))
+      .filter((result) => result.compatible);
+    if (matches.length === 1) return matches[0]!;
+    if (matches.length > 1) {
+      return { compatible: false, reason: 'part matches multiple base skeletons ambiguously' };
+    }
+  }
+  return checkSkeletonCompatibility(base.skeletons[0]!, part.skeletons[0]!);
+}
 
 export interface ModelLease {
   readonly asset: LoadedModelAsset;
@@ -315,18 +348,9 @@ function collectSceneResources(root: T.Object3D): {
   return { geometries, materials, textures };
 }
 
-function disposeSkinnedSkeletons(root: T.Object3D): void {
-  root.traverse((object) => {
-    if (object instanceof T.SkinnedMesh) {
-      const skeleton = object.skeleton as T.Skeleton & { dispose?: () => void };
-      skeleton.dispose?.();
-    }
-  });
-}
-
 function disposeSceneResources(root: T.Object3D): void {
   const { geometries, materials, textures } = collectSceneResources(root);
-  disposeSkinnedSkeletons(root);
+  disposeSkinnedSkeletonResources(root);
   for (const geometry of geometries) geometry.dispose();
   for (const material of materials) material.dispose();
   for (const texture of textures) texture.dispose();
@@ -389,6 +413,7 @@ export async function loadGltfModel(
     skinned = true;
     if (object.skeleton) skeletonCount++;
   });
+  const skeletons = analyzeModelSkeletons(scene);
   const ref = reference({
     id: descriptor.id,
     revision: descriptor.revision,
@@ -404,6 +429,7 @@ export async function loadGltfModel(
     clips,
     bounds,
     skeletonCount,
+    skeletons,
     skinned,
     get disposed() {
       return disposed;
@@ -441,6 +467,7 @@ export function createModelInstance(asset: LoadedModelAsset): ModelInstance {
     ? SkeletonUtils.clone(asset.template)
     : asset.template.clone(true);
   const materials = cloneInstanceMaterials(root);
+  const skeletonCount = consolidateInstanceSkeletons(root);
   const mixer = new T.AnimationMixer(root);
   let disposed = false;
   const instance: ModelInstance = {
@@ -448,6 +475,7 @@ export function createModelInstance(asset: LoadedModelAsset): ModelInstance {
     asset,
     clips: asset.clips,
     mixer,
+    skeletonCount,
     get disposed() {
       return disposed;
     },
@@ -480,7 +508,7 @@ export function createModelInstance(asset: LoadedModelAsset): ModelInstance {
       disposed = true;
       mixer.stopAllAction();
       mixer.uncacheRoot(root);
-      disposeSkinnedSkeletons(root);
+      disposeSkinnedSkeletonResources(root);
       for (const material of materials) material.dispose();
       root.removeFromParent();
       root.clear();

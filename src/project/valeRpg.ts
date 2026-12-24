@@ -1,6 +1,13 @@
 // Starter RPG definitions for Amberwind Vale.
 export const valeRpg = `player:
   class: warden
+  representation:
+    base: engine://models/characters/SuperheroBase/Superhero_Female_FullBody.gltf
+    parts:
+      - id: hair
+        mesh: engine://models/characters/SuperheroBase/Hair_Long.gltf
+      - id: brows
+        mesh: engine://models/characters/SuperheroBase/Eyebrows_Female.gltf
   items: { duskblade: 1, helm: 1, pilgrim: 1, shield: 1, pendant: 1, boots: 1, ember: 5, tome: 1, shard: 12 }
   equip: [helm, pilgrim, duskblade]
 classes:

@@ -19,6 +19,10 @@ import {
 } from '../../../src/engine/gameplay/library';
 import { decode } from '../../../src/engine/world';
 import { syncAllPrefabInstances } from '../../../src/engine/prefab';
+import {
+  resolveEntityRepresentation,
+  type ModelRepresentation,
+} from '../../../src/engine/representation';
 import { clientZone, importContent } from '../../../src/resources/project';
 import { openAssetPack, orderCollections } from '../../../src/resources/directory';
 import { foundation } from '../../../src/resources/foundation';
@@ -91,6 +95,40 @@ function validateEngineReferences(
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validateRepresentationReferences(
+  representation: ModelRepresentation | undefined | null,
+  label: string,
+  resources: Resources,
+  engineContent: EngineContentRuntime,
+  localAssets: Record<string, unknown>,
+  diagnostics: string[],
+) {
+  if (!representation) return;
+  const references: { field: string; mesh: string }[] = [];
+  if (representation.base) references.push({ field: 'base', mesh: representation.base });
+  for (const [index, part] of (representation.parts ?? []).entries()) {
+    references.push({ field: `parts[${index}].mesh`, mesh: part.mesh });
+  }
+  for (const { field, mesh } of references) {
+    if (Object.hasOwn(localAssets, mesh)) continue;
+    try {
+      const descriptor = resources.describe(mesh);
+      if (descriptor.kind !== 'model') {
+        diagnostics.push(`${label}.${field} "${mesh}" is a ${descriptor.kind}, not a model`);
+        continue;
+      }
+      const metadata = engineContent.index.metadata[descriptor.id];
+      if (metadata?.gltf && !metadata.gltf.capabilities.renderable) {
+        diagnostics.push(
+          `${label}.${field} "${mesh}" is an animation-only resource, not a placeable model`,
+        );
+      }
+    } catch (error) {
+      diagnostics.push(`${label}.${field} "${mesh}": ${(error as Error).message}`);
+    }
+  }
 }
 
 export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) {
@@ -349,6 +387,17 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   const syncedInstances = syncAllPrefabInstances(mergedZone);
   if (syncedInstances.changed) mergedZone.entities = syncedInstances.entities;
   validateEngineReferences(mergedZone.entities, 'entity', resources, diagnostics, engineContent);
+  for (const entity of mergedZone.entities) {
+    if (entity.representation === undefined) continue;
+    validateRepresentationReferences(
+      resolveEntityRepresentation(entity),
+      `entity ${entity.id} representation`,
+      resources,
+      engineContent,
+      mergedZone.assets,
+      diagnostics,
+    );
+  }
   for (const [id, prefab] of Object.entries(mergedZone.prefabs)) {
     validateEngineReferences(
       prefab.nodes,
@@ -357,6 +406,17 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       diagnostics,
       engineContent,
     );
+    for (const [index, node] of prefab.nodes.entries()) {
+      if (node.representation === undefined) continue;
+      validateRepresentationReferences(
+        resolveEntityRepresentation(node),
+        `prefab ${id} node[${index}] representation`,
+        resources,
+        engineContent,
+        mergedZone.assets,
+        diagnostics,
+      );
+    }
   }
   const publicExits = config.publicExits ?? [];
   for (const key of publicExits) {
@@ -373,6 +433,26 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       validateBindings(catalog, mergedZone);
     } catch (e) {
       diagnostics.push('RPG catalog: ' + (e as Error).message);
+    }
+  }
+  if (rpgCatalog) {
+    validateRepresentationReferences(
+      rpgCatalog.player.representation,
+      'rpg.player representation',
+      resources,
+      engineContent,
+      mergedZone.assets,
+      diagnostics,
+    );
+    for (const [id, definition] of Object.entries(rpgCatalog.npcs)) {
+      validateRepresentationReferences(
+        definition.representation,
+        `rpg.npcs.${id} representation`,
+        resources,
+        engineContent,
+        mergedZone.assets,
+        diagnostics,
+      );
     }
   }
   try {

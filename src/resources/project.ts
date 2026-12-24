@@ -2,6 +2,7 @@ import { parse } from 'yaml';
 import { parseModel } from '../vendor/yam';
 import { hasAuthoritativeAiFields, stripAuthoritativeAiFields, validateAiEntityFields } from '../engine/ai/definitions';
 import { syncAllPrefabInstances } from '../engine/prefab';
+import { validateModelRepresentation } from '../engine/representation';
 import { readMaterials, rectangle, type Surface } from '../engine/materials';
 import { SceneData, type Prefab, type Script } from '../engine/scene';
 import { decode, encode, type Zone, type Asset } from '../engine/world';
@@ -294,6 +295,9 @@ export function validatePrefab(prefab: Prefab) {
       throw Error('Invalid template node');
     try {
       validateAiEntityFields(n, 'template node');
+      if (n.representation !== undefined) {
+        validateModelRepresentation(n.representation, 'template node representation');
+      }
     } catch {
       throw Error('Invalid template node');
     }

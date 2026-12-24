@@ -7,25 +7,24 @@ import type { Zone, Asset } from '../engine/world';
 import { parseCompositeSpec } from '../engine/materials';
 import { Yam, disposeMeshes } from './mesh';
 import type { Atlas } from './atlas';
+import { type ModelAssetCache } from './modelCache';
+import { CharacterVisual } from './characterVisual';
 import {
-  createModelInstance,
-  type LoadedModelAsset,
-  type ModelAssetCache,
-  type ModelInstance,
-  type ModelLease,
-} from './modelCache';
+  representationKey,
+  resolveEntityRepresentation,
+  type ModelRepresentation,
+} from '../engine/representation';
 
 export type Provider = (asset: Asset, e: Entity) => T.Group;
 const signature = (e: Entity) => JSON.stringify([e.dungeon, e.solid, e.mesh, e.active, e.clip, e.light]);
 type ResourceVisual = {
   readonly ref: string;
-  readonly signature: string;
-  readonly generation: number;
+  signature: string;
+  generation: number;
   readonly root: T.Group;
   placeholder?: T.Group;
-  instance?: ModelInstance;
-  lease?: ModelLease;
-  asset?: LoadedModelAsset;
+  visual?: CharacterVisual;
+  representation?: ModelRepresentation;
   state: 'loading' | 'failed' | 'ready';
   disposed: boolean;
 };
@@ -127,20 +126,17 @@ export class Visuals {
   }
   /** Inspection hook for resource-backed model entities (used by Studio diagnostics/tests). */
   modelState(id: string):
-    | { ref: string; state: ResourceVisual['state']; key?: string; format?: LoadedModelAsset['format'] }
+    | { ref: string; state: ResourceVisual['state']; key?: string; format?: string; parts?: number }
     | undefined {
     const record = this.resourceObjects.get(id);
     if (!record) return undefined;
+    const base = record.visual?.baseAsset;
     return {
       ref: record.ref,
       state: record.state,
-      ...(record.asset ? { key: record.asset.key, format: record.asset.format } : {}),
+      ...(base ? { key: base.key, format: base.format } : {}),
+      ...(record.visual ? { parts: record.visual.partCount } : {}),
     };
-  }
-  private modelReference(e: Entity): string | undefined {
-    const mesh = e.mesh;
-    if (!mesh || Object.hasOwn(this.zone.assets, mesh)) return undefined;
-    return /^[a-z][a-z0-9.-]*:/i.test(mesh) ? mesh : undefined;
   }
   private placeholder(state: 'loading' | 'failed'): T.Group {
     const group = new T.Group();
@@ -179,58 +175,71 @@ export class Visuals {
     record.root.add(record.placeholder);
     this.log(`${e.name} · model ${record.ref} · ${error.message}`);
   }
+  private entityRepresentation(e: Entity): ModelRepresentation | undefined {
+    const representation = resolveEntityRepresentation(e);
+    if (!representation?.base) return undefined;
+    const baseLocal = Object.hasOwn(this.zone.assets, representation.base);
+    if (baseLocal) {
+      if (representation.parts?.length) {
+        this.log(`${e.name} · modular parts require a resource-backed base model`);
+      }
+      return undefined;
+    }
+    if (!/^[a-z][a-z0-9.-]*:/i.test(representation.base)) return undefined;
+    return representation;
+  }
   private startResourceLoad(record: ResourceVisual, e: Entity): void {
+    this.applyResourceRepresentation(record, e);
+  }
+  private applyResourceRepresentation(record: ResourceVisual, e: Entity): void {
+    const representation = record.representation;
+    if (!representation) return;
+    const entityId = e.id;
+    const generation = ++record.generation;
     if (!this.models) {
       this.markResourceFailed(record, e, Error('model loader is unavailable'));
       return;
     }
-    const entityId = e.id;
-    const generation = record.generation;
-    void this.models.acquire(record.ref).then(
-      (lease) => {
-        if (
-          record.disposed ||
-          this.resourceObjects.get(entityId) !== record ||
-          record.generation !== generation
-        ) {
-          lease.release();
-          return;
-        }
+    if (!record.visual) {
+      record.visual = new CharacterVisual(this.models, (message) =>
+        this.log(`${e.name} · ${message}`),
+      );
+      record.root.add(record.visual.root);
+    }
+    void record.visual.setRepresentation(representation).then((result) => {
+      if (
+        record.disposed ||
+        this.resourceObjects.get(entityId) !== record ||
+        record.generation !== generation
+      ) {
+        if (record.disposed) record.visual?.dispose();
+        return;
+      }
+      if (result.state === 'ready') {
         if (record.placeholder) {
           this.disposePlaceholder(record.placeholder);
           record.placeholder = undefined;
         }
-        let instance: ModelInstance;
-        try {
-          instance = createModelInstance(lease.asset);
-        } catch (error) {
-          lease.release();
-          this.markResourceFailed(record, e, error as Error);
-          return;
-        }
-        record.lease = lease;
-        record.asset = lease.asset;
-        record.instance = instance;
         record.state = 'ready';
         record.root.userData.modelState = 'ready';
-        record.root.userData.modelKey = lease.asset.key;
-        record.root.userData.modelFormat = lease.asset.format;
-        record.root.add(instance.root);
-      },
-      (error) => {
-        if (
-          record.disposed ||
-          this.resourceObjects.get(entityId) !== record ||
-          record.generation !== generation
-        )
-          return;
-        this.markResourceFailed(record, e, error as Error);
-      },
-    );
+        const base = record.visual?.baseAsset;
+        if (base) {
+          record.root.userData.modelKey = base.key;
+          record.root.userData.modelFormat = base.format;
+        }
+      } else if (result.state === 'failed') {
+        this.markResourceFailed(record, e, Error(result.error ?? 'model load failed'));
+      }
+    });
   }
   private syncResourceModel(e: Entity, s: SceneData): void {
-    const ref = this.modelReference(e);
-    if (!ref) return;
+    const representation = this.entityRepresentation(e);
+    if (!representation) {
+      this.removeResourceVisual(e.id);
+      return;
+    }
+    const ref = representation.base!;
+    const key = representationKey(representation);
     let record = this.resourceObjects.get(e.id);
     if (record && record.ref !== ref) {
       this.removeResourceVisual(e.id);
@@ -247,10 +256,11 @@ export class Visuals {
       root.add(placeholder);
       record = {
         ref,
-        signature: ref,
+        signature: key,
         generation: ++this.resourceSerial,
         root,
         placeholder,
+        representation,
         state: 'loading',
         disposed: false,
       };
@@ -259,6 +269,10 @@ export class Visuals {
       this.objects.set(e.id, root);
       this.root.add(root);
       this.startResourceLoad(record, e);
+    } else if (record.signature !== key) {
+      record.signature = key;
+      record.representation = representation;
+      this.applyResourceRepresentation(record, e);
     }
     record.root.visible = s.enabled.has(e.id);
     record.root.matrix.copy(s.world.get(e.id)!);
@@ -273,11 +287,8 @@ export class Visuals {
       this.disposePlaceholder(record.placeholder);
       record.placeholder = undefined;
     }
-    record.instance?.dispose();
-    record.instance = undefined;
-    record.lease?.release();
-    record.lease = undefined;
-    record.asset = undefined;
+    record.visual?.dispose();
+    record.visual = undefined;
     if (this.objects.get(id) === record.root) this.objects.delete(id);
     record.root.removeFromParent();
     record.root.clear();
@@ -300,7 +311,7 @@ export class Visuals {
       this.graph = s;
       const groups = new Map<string, Entity[]>();
       for (const e of s.nodes.values()) {
-        if (this.modelReference(e)) {
+        if (this.entityRepresentation(e)) {
           this.syncResourceModel(e, s);
           continue;
         }
@@ -364,7 +375,7 @@ export class Visuals {
           }
           continue;
         }
-        if (this.modelReference(e)) {
+        if (this.entityRepresentation(e)) {
           if (this.instances.has(id)) {
             this.graph = undefined;
             return this.sync(s, time);

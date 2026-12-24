@@ -36,6 +36,7 @@ import { uniqueKey } from './Markers';
 import { endDrag, getDrag, readDrag, startDrag } from './dnd';
 import { groupFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
 import { useModelPicker } from './modelPicker';
+import { ModelRepresentationEditor } from './ModelRepresentationEditor';
 import { attachScriptToEntity, baseName } from './vfs';
 import { AffordancesSection } from './Affordances';
 import { effectiveStudioAi } from './AiDefinitionEditors';
@@ -911,8 +912,16 @@ export function Inspector({
         <p>Select an entity in the scene or hierarchy to edit its components.</p>
       </>
     );
-  const selectedModelInfo = modelPicker.info(e.mesh);
   const npcArchetype = e.npc ? rpgCatalog?.npcs[e.npc] : undefined;
+  const archetypeRepresentation = npcArchetype?.representation;
+  const shownRepresentation =
+    e.representation === null ? null : (e.representation ?? archetypeRepresentation);
+  const selectedModelId = shownRepresentation?.base ?? e.mesh;
+  const selectedModelInfo = modelPicker.info(selectedModelId);
+  const showRepresentationEditor =
+    e.representation !== undefined ||
+    !!archetypeRepresentation ||
+    !!selectedModelInfo?.capabilities.skinned;
   const archetypeHasAi = !!npcArchetype?.ai?.enabled;
   const behaviourItems: PickerItem[] = Object.entries({
     ...(ENGINE_AI_DEFINITIONS.behaviours ?? {}),
@@ -1192,10 +1201,20 @@ export function Inspector({
         <ResourcePicker
           compact
           label="Mesh"
-          value={e.mesh}
+          value={e.representation?.base ?? e.mesh}
           placeholder="None"
           items={modelPicker.items}
-          onChange={(mesh) => tryEdit(() => s.edit({ mesh }))}
+          onChange={(mesh) =>
+            tryEdit(() => {
+              if (e.representation !== undefined) {
+                s.edit({
+                  representation: mesh
+                    ? { ...(e.representation ?? {}), base: mesh }
+                    : (e.representation ?? {}),
+                });
+              } else s.edit({ mesh });
+            })
+          }
         />
         <OverrideReset s={s} e={e} path={['mesh']} label="mesh" />
       </div>
@@ -1207,6 +1226,40 @@ export function Inspector({
           {selectedModelInfo.capabilities.clipCount} clips ·{' '}
           {selectedModelInfo.dependencies.length} dependencies
         </p>
+      )}
+      {showRepresentationEditor && (
+        <div className={hasOverride(e, ['representation']) ? 'prefab-override-field' : ''}>
+          {archetypeRepresentation && e.representation === undefined && (
+            <p className="ai-help model-representation-inherited" role="status">
+              Representation inherited from NPC archetype {npcArchetype?.name ?? e.npc}. Editing
+              creates an entity-level override.
+            </p>
+          )}
+          <ModelRepresentationEditor
+            value={shownRepresentation}
+            fallbackBase={e.mesh}
+            modelPicker={modelPicker}
+            resources={s.resources}
+            onChange={(representation) => tryEdit(() => s.edit({ representation }))}
+          />
+          {archetypeRepresentation && e.representation !== undefined && (
+            <div className="row model-representation-actions">
+              <button
+                type="button"
+                onClick={() => tryEdit(() => s.edit({ representation: undefined }))}
+              >
+                Use archetype default
+              </button>
+              <button
+                type="button"
+                onClick={() => tryEdit(() => s.edit({ representation: null }))}
+              >
+                No representation
+              </button>
+            </div>
+          )}
+          <OverrideReset s={s} e={e} path={['representation']} label="representation" />
+        </div>
       )}
       {e.mesh && s.zone.assets[e.mesh]?.kind === 'yam' && (
         <div className={hasOverride(e, ['clip']) ? 'prefab-override-field' : ''}>

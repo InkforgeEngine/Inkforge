@@ -33,13 +33,9 @@ import { isCallbackModule } from '../engine/callbackModule';
 import { listIconOptions, resolveIconUrl } from '../resources/icons';
 import { LuaModuleField } from './LuaModuleField';
 import { DialogueTab, EncountersTab, NarrativeTab } from './NarrativeTabs';
-import {
-  assetPickerItems,
-  groupFromId,
-  labelFromId,
-  ResourcePicker,
-  type PickerItem,
-} from './ResourcePicker';
+import { groupFromId, labelFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
+import { useModelPicker } from './modelPicker';
+import { ModelRepresentationEditor } from './ModelRepresentationEditor';
 import { formatSlot, LoadoutTable } from './RpgTable';
 import { AssignedList, RecordPreviewPane } from './RpgPreviews';
 import { DescriptionField, Entry } from './fields';
@@ -293,7 +289,8 @@ export function RpgEditor({
   const activePrefabs = activeScope === 'local' ? effectiveZone.prefabs : (sharedLib?.prefabs ?? effectiveZone.prefabs);
 
   const iconOptions = useMemo(() => listIconOptions(zone.library.images), [zone.library.images]);
-  const modelOptions = useMemo(() => assetPickerItems(zone.assets), [zone.assets]);
+  const modelPicker = useModelPicker(zone.assets);
+  const modelOptions = modelPicker.items;
   const studioAi = useMemo(
     () => effectiveStudioAi(s),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1159,6 +1156,13 @@ export function RpgEditor({
               spec={catalog.player}
               baseSource="player"
             />
+            <ModelRepresentationEditor
+              value={catalog.player.representation}
+              showBasePicker
+              modelPicker={modelPicker}
+              resources={s.resources}
+              onChange={(representation) => updateRecord({ representation })}
+            />
             <LoadoutTable
               title="Starting inventory"
               itemsCatalog={catalog.items}
@@ -1419,6 +1423,14 @@ export function RpgEditor({
                             save={(v) => updateRecord({ description: v || undefined })}
                           />
                         </div>
+
+                        <ModelRepresentationEditor
+                          value={d.representation}
+                          showBasePicker
+                          modelPicker={modelPicker}
+                          resources={s.resources}
+                          onChange={(representation) => updateRecord({ representation })}
+                        />
 
                         <div className="rpg-tags-inline">
                           <span className="obj-picker-label">Default tags</span>

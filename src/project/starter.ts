@@ -148,8 +148,11 @@ return Signal`,
   a.scripts = [{ script: 'Signal.lua', props: { label: 'West' } }];
   b.scripts = [{ script: 'Signal.lua', props: { label: 'East', lift: 1.7 } }];
   a.wires = [{ signal: 'changed', target: b.id, method: 'SetLit' }];
-  const mira = place('waypost', 82.5, 84.8, 0.92, 160);
-  mira.name = 'Warden Mira';
+  const mira = entity(
+    'Warden Mira',
+    { x: 82.5, y: t.sample(82.5, 84.8)!.y, z: 84.8, scale: 0.92, yaw: 160 },
+  );
+  z.entities.push(mira);
   mira.npc = 'warden_mira';
   mira.faction = 'vale';
   mira.collider = 0.55;
@@ -256,11 +259,13 @@ export function oldMill() {
     startNode.transform.z = 84;
     startNode.transform.y = t.sample(75.5, 84)!.y;
   }
-  const miller = entity(
-    'Old Miller',
-    { x: 70.5, y: t.sample(70.5, 76.2)!.y, z: 76.2, yaw: 180, scale: 0.9 },
-    'waypost',
-  );
+  const miller = entity('Old Miller', {
+    x: 70.5,
+    y: t.sample(70.5, 76.2)!.y,
+    z: 76.2,
+    yaw: 180,
+    scale: 0.9,
+  });
   miller.npc = 'old_miller';
   miller.faction = 'vale';
   miller.collider = 0.55;

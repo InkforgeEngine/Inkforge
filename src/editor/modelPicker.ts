@@ -13,7 +13,39 @@ export interface ModelPickerInfo {
   readonly resourceId: Descriptor['id'];
   readonly format: 'gltf' | 'glb';
   readonly capabilities: NonNullable<EngineContentGltfMetadata['capabilities']>;
+  readonly skeletons: readonly (readonly string[])[];
+  readonly clipNames: readonly string[];
   readonly dependencies: readonly string[];
+}
+
+/** Studio-side preliminary compatibility check; runtime validates full bind/rest data. */
+export function partCompatibility(
+  base: ModelPickerInfo | undefined,
+  part: ModelPickerInfo | undefined,
+): { compatible: boolean; reason?: string } {
+  if (!base) return { compatible: false, reason: 'Select a base model first' };
+  if (!part) return { compatible: false, reason: 'Unknown part model' };
+  if (!part.capabilities.skinned) return { compatible: false, reason: 'Part is not a skinned mesh' };
+  if (!base.capabilities.skinned) return { compatible: false, reason: 'Base is not a skinned model' };
+  const baseJoints = base.skeletons[0];
+  const partJoints = part.skeletons[0];
+  if (!baseJoints?.length || !partJoints?.length) {
+    return { compatible: false, reason: 'Skeleton metadata is unavailable' };
+  }
+  if (baseJoints.length !== partJoints.length) {
+    return {
+      compatible: false,
+      reason: `Joint count mismatch (base ${baseJoints.length}, part ${partJoints.length})`,
+    };
+  }
+  const mismatch = baseJoints.findIndex((name, index) => partJoints[index] !== name);
+  if (mismatch >= 0) {
+    return {
+      compatible: false,
+      reason: `Skeleton joint ordering differs at "${baseJoints[mismatch]}"`,
+    };
+  }
+  return { compatible: true };
 }
 
 function engineModelEntries(index: EngineContentIndex): {
@@ -53,6 +85,8 @@ function engineModelEntries(index: EngineContentIndex): {
       resourceId: descriptor.id,
       format: metadata.format as 'gltf' | 'glb',
       capabilities: gltf.capabilities,
+      skeletons: gltf.skeletons,
+      clipNames: gltf.clips.map((clip) => clip.name).filter((name): name is string => !!name),
       dependencies: descriptor.dependencies.map((dependency) => dependency.id),
     });
   }

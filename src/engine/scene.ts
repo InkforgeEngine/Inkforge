@@ -2,6 +2,7 @@ import { validateDungeon, type Dungeon } from './dungeon';
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import { key, type Point } from './terrain';
 import type { AffordanceValues, AiAgentConfig, NpcTraitBiases, NpcTraits } from './ai/types';
+import type { ModelRepresentation } from './representation';
 
 export type { AffordanceValues, AiAgentConfig, NpcTraitBiases, NpcTraits };
 
@@ -43,6 +44,8 @@ export interface Entity {
   transform: Transform;
   mesh?: string;
   clip?: string;
+  /** Optional modular model representation; null explicitly clears an inherited default. */
+  representation?: ModelRepresentation | null;
   active?: boolean;
   /** Projected interaction target, even if only a private behaviour is attached. */
   interactive?: boolean;

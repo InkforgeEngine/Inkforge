@@ -3,6 +3,8 @@ import { valeRpg } from '../../project/valeRpg';
 import { validateAiAgentConfig } from '../ai/definitions';
 import { isCallbackModule } from '../callbackModule';
 import type { AiAgentConfig } from '../ai/types';
+import type { ModelRepresentation } from '../representation';
+import { validateModelRepresentation } from '../representation';
 import type { Entity } from '../scene';
 import type { Zone } from '../world';
 
@@ -26,6 +28,8 @@ export type Definition = {
   description?: string;
   icon?: string;
   model?: string;
+  /** Reusable modular model representation for player/NPC archetypes. */
+  representation?: ModelRepresentation | null;
   equipSlot?: string;
   kind?: 'skill' | 'feat' | 'ability';
   stats?: Stats;
@@ -254,6 +258,13 @@ export function parseCatalog(src: string): Catalog {
         fail('tags');
     }
     if (d.ai !== undefined) validateAiSpec(d.ai, fail);
+    if (d.representation !== undefined) {
+      try {
+        validateModelRepresentation(d.representation, group + '.' + id + ' representation');
+      } catch {
+        fail('representation');
+      }
+    }
   }
   check(data.player, 'default', 'player');
   for (const group of groups) for (const [id, d] of Object.entries(data[group])) check(d, id, group);

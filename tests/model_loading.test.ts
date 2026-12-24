@@ -206,6 +206,7 @@ function fakeAsset(
     clips: new Map(),
     bounds: new T.Box3(new T.Vector3(0, 0, 0), new T.Vector3(1, 1, 1)),
     skeletonCount: skinned ? 1 : 0,
+    skeletons: [],
     skinned,
     get disposed() {
       return disposed;

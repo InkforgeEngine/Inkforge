@@ -3,6 +3,8 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { discoverAssetDirectory, openDirectoryPack, orderCollections } from '../../src/resources/directory';
+import { metadataOnlyEngineContent } from '../../src/resources/engineContent';
+import { readEngineContentIndexFile } from '../../src/resources/engineContentNode';
 import { publish } from '../../src/resources/publication';
 import { writePack } from '../../src/resources/zip';
 import { prepare } from '../packages/server/content';
@@ -150,13 +152,16 @@ resources:
     const starter = resolve(import.meta.dir, '../../public/starter.inkforge');
     await Bun.write(join(worldsDir, 'amberwind.inkforge'), Bun.file(starter));
 
+    const engineContent = metadataOnlyEngineContent(
+      await readEngineContentIndexFile(resolve(import.meta.dir, '../../public/content.index.json')),
+    );
     const prepared = await prepare(
       {
         id: 'amberwind',
         file: 'amberwind.inkforge',
         dependencies: ['shared:top/script'],
       },
-      { worldsDir, assetsDir, sharedAssets: discovered },
+      { worldsDir, assetsDir, sharedAssets: discovered, engineContent },
     );
     expect(prepared.scriptDigests.get('shared:top/script')).toMatch(/^[0-9a-f]{64}$/);
     expect(prepared.scriptDigests.get('shared:base/script')).toMatch(/^[0-9a-f]{64}$/);

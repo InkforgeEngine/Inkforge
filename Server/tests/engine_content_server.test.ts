@@ -137,6 +137,82 @@ test('C1 server preparation rejects missing or non-model engine references with 
   }
 });
 
+test('C3 server preparation validates authored representation references including RPG defaults and prefab nodes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'inkforge-server-representation-'));
+  const worlds = join(root, 'worlds');
+  try {
+    await mkdir(worlds, { recursive: true });
+    const engineContent = await fixtureContent(root);
+    const source = await decode(Bun.file('public/starter.inkforge'));
+    source.id = 'representation-bad';
+    source.entities = [];
+    source.prefabs = {};
+    source.scripts = {};
+    source.libraryRefs = [];
+    const nodeEntity = entity('Bad Representation Entity', { x: 1, z: 1 });
+    nodeEntity.representation = {
+      base: 'engine:models/item.gltf',
+      parts: [{ id: 'bad', mesh: 'engine:animations/bank.gltf' }],
+    };
+    source.entities.push(nodeEntity);
+    source.prefabs.bad = {
+      name: 'Bad Representation Prefab',
+      nodes: [
+        {
+          id: 'root',
+          name: 'Bad Representation Prefab',
+          enabled: true,
+          transform: { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0, scale: 1 },
+          representation: { base: 'engine:models/absent.gltf' },
+          scripts: [],
+          wires: [],
+        },
+      ],
+    };
+    source.rpg = [
+      'npcs:',
+      '  bad_npc:',
+      '    name: Bad NPC',
+      '    representation:',
+      '      base: engine:animations/bank.gltf',
+      '',
+    ].join('\n');
+    await Bun.write(join(worlds, 'representation-bad.inkforge'), encode(source));
+    let caught: unknown;
+    try {
+      await prepare(
+        { id: 'representation-bad', file: 'representation-bad.inkforge' },
+        { worldsDir: worlds, engineContent },
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ValidationError);
+    const diagnostics = (caught as ValidationError).diagnostics;
+    expect(
+      diagnostics.some(
+        (line) =>
+          line.includes('representation-bad') ||
+          line.includes('animation-only') ||
+          line.includes('absent.gltf'),
+      ),
+    ).toBe(true);
+    expect(
+      diagnostics.some(
+        (line) => line.includes('parts[0].mesh') && line.includes('animation-only'),
+      ),
+    ).toBe(true);
+    expect(
+      diagnostics.some(
+        (line) => line.includes('rpg.npcs.bad_npc') && line.includes('animation-only'),
+      ),
+    ).toBe(true);
+    expect(diagnostics.some((line) => line.includes('absent.gltf'))).toBe(true);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
 test('C1 packaged server rejects missing or invalid engine content metadata while development may fall back', async () => {
   const root = await mkdtemp(join(tmpdir(), 'inkforge-server-content-load-'));
   const indexFile = join(root, 'content', 'index.json');

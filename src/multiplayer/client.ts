@@ -1,4 +1,5 @@
 import type { Verb, Sheet } from '../engine/gameplay/catalog';
+import type { ModelRepresentation } from '../engine/representation';
 import {
   can,
   canInspectHostedAi,
@@ -261,6 +262,8 @@ export class Multiplayer {
 
   private generation = 0;
   readonly others = new Map<number, Avatar>();
+  readonly appearances = new Map<number, ModelRepresentation | null>();
+  playerAppearance: ModelRepresentation | null = null;
   exits: string[] = [];
   notice?: {
     message: string;
@@ -383,6 +386,9 @@ export class Multiplayer {
             this.session.setHudConfig(c.config);
           } else if (c.op === 'chat') {
             this.session.handleChatMessage(c.message);
+          } else if (c.op === 'playerAppearance') {
+            this.appearances.set(c.playerId, c.representation);
+            this.session.notify();
           } else if (c.op === 'ai_diag') {
             for (const listener of this.diagListeners) listener(c);
           } else if (c.op === 'zone')
@@ -417,6 +423,9 @@ export class Multiplayer {
     this.ready = false;
     this.buffered = [];
     this.others.clear();
+    this.appearances.clear();
+    this.playerAppearance = null;
+    this.session.playerAppearance = null;
     this.session.loading = true;
     this.session.notify();
     clearTimeout(this.timeout);
@@ -445,6 +454,8 @@ export class Multiplayer {
     }
     if (prevZone && prevZone !== w.zone) this.emitDiagEvent('zone_changed');
     this.wait();
+    this.playerAppearance = w.playerAppearance ?? null;
+    this.session.playerAppearance = this.playerAppearance;
     const generation = ++this.generation;
     const zone = await downloadZone(
       endpoint,
@@ -476,6 +487,7 @@ export class Multiplayer {
         );
       }
     });
+    this.session.playerAppearance = this.playerAppearance;
     this.send(new Writer(Op.Ready).finish());
   }
   private send(data: Uint8Array<ArrayBuffer>) {
@@ -535,6 +547,7 @@ export class Multiplayer {
         const id = r.u32();
         r.end();
         this.others.delete(id);
+        this.appearances.delete(id);
         break;
       }
       default:
@@ -598,6 +611,9 @@ export class Multiplayer {
     this.ws = undefined;
     socket?.close();
     this.others.clear();
+    this.appearances.clear();
+    this.playerAppearance = null;
+    this.session.playerAppearance = null;
     this.net = undefined;
   }
 }

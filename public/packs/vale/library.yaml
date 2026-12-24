@@ -306,6 +306,13 @@ prefabFiles:
 rpg: |
   player:
     class: warden
+    representation:
+      base: engine://models/characters/SuperheroBase/Superhero_Female_FullBody.gltf
+      parts:
+        - id: hair
+          mesh: engine://models/characters/SuperheroBase/Hair_Long.gltf
+        - id: brows
+          mesh: engine://models/characters/SuperheroBase/Eyebrows_Female.gltf
     items:
       duskblade: 1
       helm: 1
@@ -348,6 +355,13 @@ rpg: |
       name: Warden Mira
       description: Keeper of the western watch along the Briar Road.
       class: warden
+      representation:
+        base: engine://models/characters/SuperheroBase/Superhero_Female_FullBody.gltf
+        parts:
+          - id: hair
+            mesh: engine://models/characters/SuperheroBase/Hair_Long.gltf
+          - id: brows
+            mesh: engine://models/characters/SuperheroBase/Eyebrows_Female.gltf
       stats: { Insight: 5, Guard: 3 }
       tags: [vale, questgiver]
       ai:
@@ -365,6 +379,13 @@ rpg: |
       name: Old Miller
       description: Tends the creaking sails overlooking the eastern valley.
       class: warden
+      representation:
+        base: engine://models/characters/SuperheroBase/Superhero_Male_FullBody.gltf
+        parts:
+          - id: hair
+            mesh: engine://models/characters/SuperheroBase/Hair_SimpleParted.gltf
+          - id: brows
+            mesh: engine://models/characters/SuperheroBase/Eyebrows_Regular.gltf
       stats: { Insight: 4 }
       tags: [vale, villager]
       ai:

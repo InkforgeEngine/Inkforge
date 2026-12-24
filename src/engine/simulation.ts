@@ -26,6 +26,7 @@ import {
 import type { Zone, Destination } from './world';
 import type { Point } from './terrain';
 import { PlayerDataStore, type PlayerDataScope } from './gameplay/playerData';
+import { applyNpcRepresentationDefaults } from './gameplay/appearance';
 import { GameKeyStore } from './gameplay/gameKeys';
 import {
   AiSimulationManager,
@@ -271,12 +272,13 @@ export class Simulation {
     this.player.y = support(zone, this.scene, spawn) ?? spawn.y;
     if (context.side === 'server') this.scene.changed.clear();
 
+    const catalog = parseCatalog(sourceFor(zone));
+    this.rpgCatalog = catalog;
+    applyNpcRepresentationDefaults(this.zone, catalog);
     if (this.isAuthoritative) {
-      const cat = parseCatalog(sourceFor(zone));
-      this.rpgCatalog = cat;
       // Merge archetype default tags onto placed NPC entities before AI sync.
       for (const e of this.scene.nodes.values()) {
-        const archTags = e.npc ? cat.npcs[e.npc]?.tags : undefined;
+        const archTags = e.npc ? catalog.npcs[e.npc]?.tags : undefined;
         if (!archTags?.length) continue;
         const merged = [...(e.tags ?? [])];
         for (const t of archTags) {

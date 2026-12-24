@@ -7,6 +7,8 @@ import {
   type Verb,
 } from './gameplay/catalog';
 import { PlayerDataStore } from './gameplay/playerData';
+import { playerRepresentationForZone } from './gameplay/appearance';
+import type { ModelRepresentation } from './representation';
 import {
   captureLocalDocument,
   hydrateLocalDocument,
@@ -266,6 +268,12 @@ export class Session extends EventTarget {
   targetId = '';
   aimPoint?: Point;
   playerYaw = 0;
+  /** Authoritative appearance for the local player (null means procedural fallback). */
+  playerAppearance: ModelRepresentation | null = null;
+  /** Read-only visual model state hook installed by the active viewport. */
+  modelState?: (
+    target: string | number,
+  ) => { state: string; key?: string; format?: string; parts?: number } | undefined;
   readonly actorVitals = new Map<string, Record<string, { current: number; max: number }>>();
   dialogue: DialogueView | null = null;
   journal: JournalView = [];
@@ -596,6 +604,7 @@ export class Session extends EventTarget {
         this.access.can('developer.execute') &&
         this.approvals.get(id) === script.source,
     });
+    this.playerAppearance = playerRepresentationForZone(this.sim.zone);
     this.refreshCharacter();
     this.requestJournalSync();
   }
@@ -607,6 +616,7 @@ export class Session extends EventTarget {
     }
     this.sim?.dispose();
     this.sim = undefined;
+    this.playerAppearance = null;
     this.localSheet = undefined;
     this.characterError = '';
     this.selectedWeapon = undefined;

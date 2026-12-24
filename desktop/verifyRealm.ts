@@ -231,10 +231,14 @@ export async function exerciseRealm(
   if (!projected || !Number.isFinite(projected.x) || !Number.isFinite(projected.y))
     throw Error('Moved NPC position did not project through the client viewport');
   const canvas = document.querySelector('canvas');
+  const npcNode = s.sim?.scene.nodes.get(npcId);
   const npc = {
     name: npcName,
     distance: Math.hypot(npcMoved!.x - npcStart!.x, npcMoved!.z - npcStart!.z),
     rendered: true,
+    representation:
+      npcNode?.representation?.base?.includes('Superhero_Male_FullBody') === true &&
+      (npcNode.representation?.parts?.length ?? 0) >= 2,
     onScreen:
       projected.visible &&
       !!canvas &&
@@ -242,6 +246,57 @@ export async function exerciseRealm(
       projected.x <= canvas.clientWidth &&
       projected.y >= 0 &&
       projected.y <= canvas.clientHeight,
+  };
+  await wait(
+    'Authoritative local player appearance',
+    () =>
+      s.playerAppearance?.base?.includes('Superhero_Female_FullBody') === true &&
+      (s.playerAppearance?.parts?.length ?? 0) === 2,
+    15000,
+  );
+  await wait(
+    'Authoritative remote player appearance',
+    () => {
+      const peer = [...(s.remote?.others.keys() ?? [])][0];
+      if (peer === undefined) return false;
+      const appearance = s.remote?.appearances.get(peer);
+      return (
+        appearance?.base?.includes('Superhero_Female_FullBody') === true &&
+        appearance.parts?.length === 2
+      );
+    },
+    15000,
+  );
+  const peerId = [...(s.remote?.others.keys() ?? [])][0];
+  const peerAppearance = peerId !== undefined ? s.remote?.appearances.get(peerId) : undefined;
+  await wait(
+    'Packaged assembled character models ready',
+    () => {
+      const local = s.modelState?.('local');
+      const npcModel = s.modelState?.(npcId);
+      const peerModel = peerId !== undefined ? s.modelState?.(peerId) : undefined;
+      return (
+        local?.state === 'ready' &&
+        local.parts === 2 &&
+        npcModel?.state === 'ready' &&
+        (npcModel.parts ?? 0) >= 2 &&
+        peerModel?.state === 'ready' &&
+        peerModel.parts === 2
+      );
+    },
+    30000,
+  );
+  const modelStates = {
+    local: s.modelState?.('local')?.state,
+    npc: s.modelState?.(npcId)?.state,
+    peer: peerId !== undefined ? s.modelState?.(peerId)?.state : undefined,
+  };
+  const appearance = {
+    local: s.playerAppearance?.base?.includes('Superhero_Female_FullBody') === true,
+    localParts: s.playerAppearance?.parts?.length ?? 0,
+    peer: peerAppearance?.base?.includes('Superhero_Female_FullBody') === true,
+    peerParts: peerAppearance?.parts?.length ?? 0,
+    modelStates,
   };
   const hostedDiagnostics = await inspectHostedDiagnostics();
   document
@@ -315,6 +370,7 @@ export async function exerciseRealm(
     peer: true,
     signal: true,
     npc,
+    appearance,
     hostedDiagnostics,
     ordinaryDiagnostics,
     zones: ['amberwind', 'mill', 'harbor'],

@@ -9,6 +9,7 @@ import type {
 } from '../../../src/engine/simulation';
 import type { Point } from '../../../src/engine/terrain';
 import type { Ref } from '../../../src/resources/catalog';
+import type { ModelRepresentation } from '../../../src/engine/representation';
 import type { AiDiagnosticServerMessage } from '../../../src/engine/ai/diagnosticsContract';
 import type { Access } from './permissions';
 export type Capabilities = Pick<Access, 'roles' | 'effective'>;
@@ -28,6 +29,8 @@ export type Welcome = {
   catalogs: Ref[];
   /** Bundled engine content collection the server validates against. */
   engineContent: Ref;
+  /** Authoritative server-selected appearance for the joining player. */
+  playerAppearance: ModelRepresentation | null;
   exits: string[];
   capabilities: Capabilities;
 };
@@ -44,6 +47,11 @@ export type Control =
   | { op: 'journal'; view: JournalView }
   | { op: 'hud'; config: HudConfig }
   | { op: 'chat'; message: ChatMessage }
+  | {
+      op: 'playerAppearance';
+      playerId: number;
+      representation: ModelRepresentation | null;
+    }
   | AiDiagnosticServerMessage
   | {
       op: 'notice';
