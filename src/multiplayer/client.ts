@@ -34,6 +34,7 @@ import {
 import { readNode } from '../../Server/packages/shared/entity';
 import { discover, checkExternalNamespaces, sha256 } from '../resources/catalog';
 import { foundation } from '../resources/foundation';
+import { engineContentMismatch } from '../resources/engineContent';
 import { Resources } from '../resources/resolver';
 import { loadPublishedZone, zoneId } from '../resources/project';
 import type { DownloadCache } from '../resources/cache';
@@ -162,6 +163,13 @@ export async function downloadZone(
 ) {
   const registry = new Resources();
   registry.mount(await foundation());
+  const engineContent = bundled?.collection('engine:content');
+  if (!engineContent) {
+    throw Error(
+      'Bundled engine content is unavailable; reinstall or rebuild Inkforge before joining a realm',
+    );
+  }
+  registry.mount(engineContent);
   async function get(path: string, id: string) {
     const url = new URL('/' + path, endpoint);
     url.searchParams.set('id', id);
@@ -330,7 +338,17 @@ export class Multiplayer {
     const ws = (this.ws = new WebSocket(socketURL(route.endpoint, '/play')));
     old?.close();
     ws.binaryType = 'arraybuffer';
-    ws.onopen = () => ws.send(JSON.stringify({ version, ticket: route.ticket }));
+    const engineContent = this.session.resources.catalog('engine:content');
+    ws.onopen = () =>
+      ws.send(
+        JSON.stringify({
+          version,
+          ticket: route.ticket,
+          ...(engineContent
+            ? { engineContent: { id: engineContent.id, revision: engineContent.revision } }
+            : {}),
+        }),
+      );
     ws.onclose = (event) => {
       if (ws !== this.ws) return;
       const maintenance = event.code === 1001 && this.notice?.state === 'maintenance';
@@ -409,6 +427,14 @@ export class Multiplayer {
   }
   private async load(ws: WebSocket, endpoint: string, w: Welcome) {
     check(w.version === version);
+    const localEngineContent = this.session.resources.catalog('engine:content');
+    const mismatch = engineContentMismatch(
+      localEngineContent
+        ? { id: localEngineContent.id, revision: localEngineContent.revision }
+        : undefined,
+      w.engineContent,
+    );
+    if (mismatch) throw Error(mismatch);
     this.notice = undefined;
     this.capabilities = w.capabilities;
     const prevZone = this.zoneId;

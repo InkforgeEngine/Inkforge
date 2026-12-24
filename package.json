@@ -16,6 +16,7 @@
     "starter": "bun tools/starter.ts",
     "zone": "bun tools/zone.ts",
     "pack:assets": "bun tools/pack.ts",
+    "content:index": "bun tools/content.ts",
     "profile": "bun tests/profile.ts",
     "bench:navigation": "bun tests/navigation-benchmark.ts",
     "desktop": "bun desktop/dev.ts",

@@ -376,6 +376,10 @@ export function content(z: Zone): Content {
 }
 /** Copy only the selected closure into the editable document. No partial editor mutation on failure. */
 export async function importContent(zone: Content, resources: Resources, root: Ref | ResourceId) {
+  const rootDescriptor = resources.describe(root);
+  if (rootDescriptor.id.startsWith('engine:')) {
+    throw Error('Bundled engine content cannot be imported into authored content');
+  }
   const result: Content = {
     assets: { ...zone.assets },
     scripts: { ...zone.scripts },
@@ -389,6 +393,12 @@ export async function importContent(zone: Content, resources: Resources, root: R
   };
   const dimensions = new Map<string, HTMLImageElement>();
   for (const d of resources.plan(root)) {
+    if (d.id.startsWith('engine:')) {
+      if (d.kind === 'zone') throw Error('Engine content cannot contain zones');
+      // Engine content is globally mounted and stays by reference; authored
+      // documents never copy or re-import its bundled bytes.
+      continue;
+    }
     if (d.audience !== 'client' || !d.sha256)
       throw Error('Only published client assets can be imported');
     const id = d.id,

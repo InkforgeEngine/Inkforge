@@ -125,6 +125,7 @@ async function client(studio: boolean) {
     ready?.editor !== studio ||
     !ready.cache ||
     !ready.settings ||
+    !ready.engineContent?.verified ||
     !result?.peer ||
     !result.signal ||
     !result.pocket ||

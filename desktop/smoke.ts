@@ -23,6 +23,8 @@ try {
     !result.zone ||
     !result.cache ||
     !result.settings ||
+    !result.engineContent?.verified ||
+    result.engineContent.resources < 1 ||
     result.mode !== 'runtime' ||
     result.editor !== studio ||
     (studio && !result.storage)

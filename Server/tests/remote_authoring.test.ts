@@ -24,6 +24,7 @@ import { socketURL, version, type Route, type WorldStatus } from '../packages/sh
 import { DEFAULT_SERVER_SETTINGS, stringifyServerSettings } from '../packages/shared/settings';
 import type { Deployment } from '../packages/shared/deployment';
 import type { AuthorServerMessage } from '../packages/shared/authoring';
+import { serverEngineContentResources } from './engineContentHelper';
 
 const base = resolve(import.meta.dir, '..');
 
@@ -214,6 +215,7 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     const local = await decode(Bun.file(join(base, '../public/starter.inkforge')));
     local.scripts = {};
     local.entities = [];
+    const resources = await serverEngineContentResources(build);
     const s = new Session(
       local,
       new Modes(grants),
@@ -221,6 +223,7 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
       await Bun.file(join(build, 'runtime', 'scene.lua')).text(),
       { load: async () => local, save: async () => {} },
       () => {},
+      resources,
     );
     sessions.push(s);
     s.connect(gatewayInfo, route, cache);

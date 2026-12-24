@@ -1,7 +1,7 @@
 import {
   collection,
   matches,
-  resourceId,
+  resolveResourceId,
   sha256,
   validateCatalog,
   type Audience,
@@ -28,12 +28,23 @@ export class Resources {
       (d) => !kind || d.kind === kind,
     );
   }
-  describe(ref: Ref | ResourceId) {
-    const id = typeof ref === 'string' ? resourceId(ref) : ref.id;
+  describe(ref: Ref | ResourceId | string) {
+    const id = typeof ref === 'string' ? resolveResourceId(ref) : resolveResourceId(ref.id);
     const entry = this.entries.get(id);
-    if (!entry || (typeof ref !== 'string' && !matches(ref, entry.descriptor)))
+    const normalized = typeof ref === 'string' ? id : { ...ref, id };
+    if (!entry || (typeof ref !== 'string' && !matches(normalized as Ref, entry.descriptor)))
       throw Error('Unavailable resource or revision ' + id);
     return entry.descriptor;
+  }
+  /** Mounted collection metadata, without exposing its backing provider. */
+  catalog(id: string): Catalog | undefined {
+    return this.catalogs.get(resolveResourceId(id));
+  }
+  /** A mounted collection view for composing a fresh resolver (e.g. download validation). */
+  collection(id: string): Collection | undefined {
+    const catalog = this.catalog(id);
+    if (!catalog) return undefined;
+    return collection(catalog, (d) => this.read(d));
   }
   mount(source: Collection, options: { editable?: boolean } = {}) {
     const catalog = validateCatalog(source.catalog, options.editable);
@@ -77,7 +88,7 @@ export class Resources {
     return selected;
   }
   /** Dependency-first discovery without fetching payloads. */
-  plan(root: Ref | ResourceId) {
+  plan(root: Ref | ResourceId | string) {
     const order = new Map<string, Descriptor>();
     const visit = (d: Descriptor) => {
       if (order.has(d.id)) return;
@@ -87,7 +98,7 @@ export class Resources {
     visit(this.describe(root));
     return [...order.values()];
   }
-  async read(ref: Ref | ResourceId): Promise<Blob> {
+  async read(ref: Ref | ResourceId | string): Promise<Blob> {
     const d = this.describe(ref),
       entry = this.entries.get(d.id)!;
     const load = async () => {
@@ -117,13 +128,13 @@ export class Resources {
     if (data.size !== d.size) throw Error('Size mismatch ' + d.id);
     return data;
   }
-  async resolve(root: Ref | ResourceId) {
+  async resolve(root: Ref | ResourceId | string) {
     return Promise.all(
       this.plan(root).map(async (descriptor) => ({ descriptor, data: await this.read(descriptor) })),
     );
   }
   /** Cache decoded plain data, never mutable instances or failed loads. */
-  async decode<T>(ref: Ref | ResourceId, decoder: Decoder<T>): Promise<T> {
+  async decode<T>(ref: Ref | ResourceId | string, decoder: Decoder<T>): Promise<T> {
     const d = this.describe(ref);
     const run = async () => decoder({ descriptor: d, data: await this.read(d) });
     if (!d.sha256) return run();

@@ -11,6 +11,10 @@ import {
 import { parseLibrary, rememberLibraries, type GameLibrary } from './engine/gameplay/library';
 import { syncAllPrefabInstances } from './engine/prefab';
 import { foundation } from './resources/foundation';
+import {
+  loadBundledEngineContent,
+  type EngineContentRuntime,
+} from './resources/engineContent';
 import { checkExternalNamespaces, discover, type Ref, type Transport } from './resources/catalog';
 import { browserCache, DownloadCache, type CacheStats } from './resources/cache';
 import { Modes, grants } from './engine/access';
@@ -139,6 +143,20 @@ export async function mountRemote(transport: Transport, identity: Ref) {
 export async function ready(session: Session) {
   if (!native) return;
   const client = await native;
+  const engineCatalog = resources.catalog('engine:content');
+  if (!engineCatalog) {
+    throw Error('Bundled engine content is missing; rebuild or reinstall Inkforge');
+  }
+  const candidates = [...engineCatalog.resources].sort(
+    (a, b) => (a.size ?? 0) - (b.size ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+  const checked = candidates[0];
+  if (checked) await resources.read(checked.id);
+  const engineContent = {
+    revision: engineCatalog.revision,
+    resources: engineCatalog.resources.length,
+    verified: checked?.id ?? null,
+  };
   const editor = access.can('editor.access');
   const storage = !editor || Array.isArray(await client.run('zone.list'));
   const cache = await downloads.stats().then(
@@ -153,6 +171,7 @@ export async function ready(session: Session) {
     mode: access.mode,
     editor,
     storage,
+    engineContent,
   })) as {
     testRealm?: string;
     verifyAuth?: {
@@ -213,11 +232,22 @@ export async function hydrateZoneLibraries(zone: Zone, res: Resources = resource
   if (synced.changed) zone.entities = synced.entities;
   return libs;
 }
+let engineContentLoad: Promise<EngineContentRuntime> | undefined;
+export function bundledEngineContent(): Promise<EngineContentRuntime> {
+  if (!engineContentLoad) {
+    engineContentLoad = loadBundledEngineContent().catch((error) => {
+      engineContentLoad = undefined;
+      throw error;
+    });
+  }
+  return engineContentLoad;
+}
 export async function startZone() {
   project = parse(await (await fetch('/project.yaml')).text());
   if (project.version !== 1 || !project.start || !project.zones) throw Error('Invalid project.yaml');
   if (!resources.list().length) {
     resources.mount(await foundation());
+    resources.mount((await bundledEngineContent()).collection);
     for (const packUrl of project.packs ?? []) {
       try {
         resources.mount(await projectPack(packUrl));

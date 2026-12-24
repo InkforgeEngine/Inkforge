@@ -1,6 +1,17 @@
 /** Only identifiers and metadata cross this boundary. Providers own all storage locators. */
 export type ResourceId = `${string}:${string}`;
-export type Kind = 'model' | 'texture' | 'material' | 'script' | 'prefab' | 'zone' | 'library';
+/** Canonical creator-facing virtual path for engine-bundled content. */
+export type ContentPath = `engine://${string}`;
+export type Kind =
+  | 'model'
+  | 'texture'
+  | 'material'
+  | 'script'
+  | 'prefab'
+  | 'zone'
+  | 'library'
+  | 'binary'
+  | 'content';
 export type Audience = 'client' | 'server';
 export type Ref = Readonly<{ id: ResourceId; revision: string; sha256?: string }>;
 export type Descriptor = Ref &
@@ -28,7 +39,17 @@ export function checkExternalNamespaces(catalog: Catalog) {
     throw Error('Reserved namespace in ' + catalog.id);
 }
 export type Draft = Omit<Descriptor, 'size' | 'sha256'> & { data: Blob };
-const kinds: Kind[] = ['model', 'texture', 'material', 'script', 'prefab', 'zone', 'library'];
+const kinds: Kind[] = [
+  'model',
+  'texture',
+  'material',
+  'script',
+  'prefab',
+  'zone',
+  'library',
+  'binary',
+  'content',
+];
 export function resourceId(value: string): ResourceId {
   if (
     typeof value !== 'string' ||
@@ -38,12 +59,46 @@ export function resourceId(value: string): ResourceId {
     throw Error('Invalid namespaced resource ID: ' + value);
   return value as ResourceId;
 }
+/**
+ * Resolve an internal resource ID or its canonical engine virtual path.
+ * `engine://models/example.gltf` and `engine:models/example.gltf` identify the
+ * same resource; catalogs always store the internal ID.
+ */
+export function resolveResourceId(value: string): ResourceId {
+  if (typeof value !== 'string') throw Error('Invalid resource locator');
+  if (value.startsWith('engine://')) {
+    const path = value.slice('engine://'.length);
+    if (!path) throw Error('Invalid engine content path: ' + value);
+    return resourceId('engine:' + path);
+  }
+  if (value.includes('://')) throw Error('Unsupported resource path: ' + value);
+  return resourceId(value);
+}
+/** Convert an engine resource ID (or virtual path) to its canonical virtual path. */
+export function contentPath(value: string): ContentPath {
+  const id = resolveResourceId(value);
+  if (!id.startsWith('engine:')) throw Error('Not an engine content resource: ' + value);
+  return ('engine://' + relativeContentPath(id)) as ContentPath;
+}
+/** Relative content path used by engine-bundled content providers. */
+export function relativeContentPath(value: string): string {
+  const id = resolveResourceId(value);
+  if (!id.startsWith('engine:')) throw Error('Not an engine content resource: ' + value);
+  const path = id.slice('engine:'.length);
+  if (!path) throw Error('Invalid engine content path: ' + value);
+  return path;
+}
+/** Internal catalog ID for a relative path inside engine content. */
+export function contentResourceId(relativePath: string): ResourceId {
+  if (typeof relativePath !== 'string' || !relativePath) throw Error('Invalid engine content path');
+  return resourceId('engine:' + relativePath);
+}
 export async function sha256(blob: Blob) {
   const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
   return Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, '0')).join('');
 }
 export function reference(r: Ref): Ref {
-  const id = resourceId(r.id);
+  const id = resolveResourceId(r.id);
   if (typeof r.revision !== 'string' || !/^[-a-zA-Z0-9_.]{1,80}$/.test(r.revision))
     throw Error('Invalid revision ' + id);
   if (r.sha256 !== undefined && (typeof r.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(r.sha256)))

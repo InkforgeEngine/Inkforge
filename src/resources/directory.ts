@@ -208,7 +208,7 @@ export async function discoverAssetDirectory(
 /** Topologically sort collections by `catalog.requires`, verifying revisions and detecting cycles. */
 export function orderCollections(
   collections: readonly Collection[],
-  preloadedIds: readonly string[] = ['engine:foundation'],
+  preloadedIds: readonly string[] = ['engine:foundation', 'engine:content'],
 ): Collection[] {
   const byId = new Map<string, Collection>();
   for (const col of collections) {

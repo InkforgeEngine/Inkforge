@@ -2,6 +2,33 @@
 
 Inkforge uses the same namespaced resource system everywhere — in Studio, on the Player client, and on dedicated game servers.
 
+## Engine-bundled content
+
+Inkforge ships a general-purpose engine content mount from `public/content/`. Files are placed in nested folders without registering each file in TypeScript; relative directory structure and filenames become deterministic resource IDs.
+
+| Representation | Example |
+| --- | --- |
+| Internal catalog ID | `engine:models/characters/SuperheroBase/Superhero_Male_FullBody.gltf` |
+| Canonical virtual path | `engine://models/characters/SuperheroBase/Superhero_Male_FullBody.gltf` |
+
+`engine://...` is the creator-facing virtual path; catalogs always store the internal `engine:...` ID. `resolveResourceId()` and `Resources` accept either representation. Engine content is mounted globally alongside `engine:foundation`, is read-only, and is never copied into zones, prefabs, or shared libraries when referenced.
+
+The bundled reference assets under `public/content/` include LunarRay CC0 character models and `UAL1_Standard.glb` / `UAL2_Standard.glb` animation banks (see `THIRD-PARTY-NOTICES.md`). Models, their external `.bin` buffers and textures are indexed lazily. `.bin` buffers are `binary` resources, not independently selectable models.
+
+### Indexing and dependencies
+
+The generated `public/content.index.json` contains the catalog plus per-resource metadata. Run `bun run content:index` to refresh it manually; Vite development and production builds regenerate it automatically when files change. `Server/build.ts` emits the metadata-only copy at `Server/build/content/index.json`.
+
+- Recursive paths are sorted; hidden entries (starting with `.`) are skipped and symlinks are rejected.
+- Each file is capped at 32 MiB and an engine content collection at 4,096 resources. Path segments must use `[A-Za-z0-9._-]`.
+- `.gltf` JSON and `.glb` containers are indexed without Three.js: external buffer/image URIs become declared catalog dependencies, embedded `data:` URIs and GLB `BIN` chunks are recorded in metadata, and clip names/durations plus skeleton joint names are extracted for later headless validation.
+- Missing external dependencies, malformed glTF/GLB, unsafe relative paths (`..`), backslashes, query/hash suffixes, absolute paths and remote URLs fail indexing with the offending asset name.
+- Unknown formats are stored as opaque `content` resources without a loader.
+
+Dedicated servers receive only metadata and descriptors; they validate/resolve engine references but never advertise engine binary resources as downloadable. Packaged servers require a valid `content/index.json` and fail startup with its path and parser diagnostic when it is missing or invalid; only direct TypeScript development runs fall back to empty metadata with a warning. Rebuilds preserve `worlds/`, `assets/`, `data/`, `server.yaml` and `realm.json`.
+
+Client and server exchange their engine content revision during multiplayer admission. A missing index or mismatched revision fails with an engine-content compatibility message instead of rendering an incorrect asset. Referencing engine content from an authored pack requires declaring `engine:content` in that pack's `requires` list (matching the server/client bundled revision); package publication and prefabs preserve the engine reference rather than copying its bytes.
+
 ## Mounting a pack in Studio
 
 To try the bundled beacon example, build it into a ZIP from the repository root:
@@ -42,8 +69,10 @@ resources:
 
 | Resource kind | Contents |
 | --- | --- |
-| `model` | YamAssetStudio YAML export with dependencies for namespaced brushes |
+| `model` | YamAssetStudio YAML export or indexed `.gltf`/`.glb` model (model rendering is added in a later milestone) |
 | `texture` | PNG, JPEG or WebP image |
+| `binary` | External `.bin` glTF buffer dependency; never a selectable model |
+| `content` | Generic/opaque engine content without a dedicated loader |
 | `material` | Composite material definition (see [Terrain & materials](/guide/terrain)) |
 | `script` | Lua source file (optional `kind` and `audience` metadata) |
 | `prefab` | Rooted entity tree with local template IDs and internal wires |

@@ -44,4 +44,5 @@ bun run smoke:desktop
 - Reliable ordered WebSocket transport at 20 Hz server ticks (can stall under packet loss).
 - Single gateway per realm (no gateway federation).
 - Server zones run in separate Wasmoon VMs with per-call `luaTimeoutMs` timeouts, but without hard per-script memory quotas against hostile Lua.
+- Linux cold-start Lua mounting remains an unresolved reliability issue in WSL testing: the default `luaTimeoutMs` can time out before the gateway restarts and recovers the child server. Native Linux hardware and larger timeout settings still require verification.
 - No mobile control scheme or non-Windows desktop packaging yet.
