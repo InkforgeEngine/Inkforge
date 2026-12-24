@@ -1,0 +1,663 @@
+import * as T from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import {
+  reference,
+  resolveResourceId,
+  resourceId,
+  type Descriptor,
+  type Ref,
+  type ResourceId,
+} from '../resources/catalog';
+import type { Resources } from '../resources/resolver';
+
+/** Minimal resolver surface consumed by the render-side model cache. */
+export type ModelResourceSource = Pick<Resources, 'describe' | 'read'>;
+
+export type ModelFormat = 'gltf' | 'glb';
+
+export interface ModelClip {
+  readonly id: string;
+  readonly name: string;
+  readonly duration: number;
+  readonly clip: T.AnimationClip;
+}
+
+export interface LoadedModelAsset {
+  readonly ref: Ref;
+  readonly key: string;
+  readonly format: ModelFormat;
+  readonly template: T.Object3D;
+  readonly animations: readonly T.AnimationClip[];
+  readonly clips: ReadonlyMap<string, ModelClip>;
+  readonly bounds: T.Box3;
+  readonly skeletonCount: number;
+  readonly skinned: boolean;
+  readonly disposed: boolean;
+  dispose(): void;
+}
+
+export interface ModelInstance {
+  readonly root: T.Object3D;
+  readonly asset: LoadedModelAsset;
+  readonly clips: ReadonlyMap<string, ModelClip>;
+  readonly mixer: T.AnimationMixer;
+  readonly disposed: boolean;
+  playClip(name: string, options?: { loop?: boolean }): T.AnimationAction | undefined;
+  stopClip(name?: string): void;
+  update(dt: number): void;
+  dispose(): void;
+}
+
+export type ModelLoader = (
+  resources: ModelResourceSource,
+  descriptor: Descriptor,
+) => Promise<LoadedModelAsset>;
+
+export interface ModelLease {
+  readonly asset: LoadedModelAsset;
+  release(): void;
+}
+
+export interface ModelCacheOptions {
+  loader?: ModelLoader;
+  maxEntries?: number;
+}
+
+interface CacheEntry {
+  readonly key: string;
+  readonly ref: Ref;
+  descriptor: Descriptor;
+  state: 'loading' | 'ready' | 'failed';
+  asset?: LoadedModelAsset;
+  load?: Promise<LoadedModelAsset>;
+  leases: number;
+  evicted: boolean;
+  lastUsed: number;
+}
+
+const RESOURCE_MODEL_BASE = 'inkforge-model-resource://root/';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function bytesOf(data: ArrayBuffer | ArrayBufferView): Uint8Array {
+  return data instanceof ArrayBuffer
+    ? new Uint8Array(data)
+    : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+}
+
+/**
+ * Parse the JSON container of a glTF or GLB resource without loading any
+ * Three.js objects. Used by resource-backed loading and headless tests.
+ */
+export function readGltfContainer(data: ArrayBuffer | ArrayBufferView): {
+  format: ModelFormat;
+  bytes: Uint8Array;
+  json: Record<string, unknown>;
+  jsonText?: string;
+} {
+  const bytes = bytesOf(data);
+  const glb =
+    bytes.length >= 12 &&
+    bytes[0] === 0x67 &&
+    bytes[1] === 0x6c &&
+    bytes[2] === 0x54 &&
+    bytes[3] === 0x46;
+  if (glb) {
+    if (bytes.length < 20) throw Error('Truncated GLB model');
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (view.getUint32(8, true) !== bytes.byteLength) throw Error('GLB model length mismatch');
+    const jsonLength = view.getUint32(12, true);
+    if (view.getUint32(16, true) !== 0x4e4f534a || 20 + jsonLength > bytes.byteLength) {
+      throw Error('Malformed GLB JSON chunk');
+    }
+    let json: unknown;
+    try {
+      json = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(20, 20 + jsonLength)),
+      );
+    } catch {
+      throw Error('Malformed GLB JSON chunk');
+    }
+    if (!isRecord(json)) throw Error('GLB JSON chunk must be an object');
+    return { format: 'glb', bytes, json };
+  }
+  let jsonText: string;
+  try {
+    jsonText = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw Error('Malformed glTF UTF-8 document');
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(jsonText);
+  } catch {
+    throw Error('Malformed glTF JSON document');
+  }
+  if (!isRecord(json)) throw Error('glTF document must be an object');
+  return { format: 'gltf', bytes, json, jsonText };
+}
+
+/** Resolve a glTF relative dependency URI against the owning resource ID. */
+export function resolveModelDependency(
+  ownerId: ResourceId,
+  uri: string,
+): { readonly kind: 'embedded' } | { readonly kind: 'resource'; readonly id: ResourceId } {
+  if (typeof uri !== 'string' || !uri) throw Error(`Empty model dependency URI in ${ownerId}`);
+  if (uri.startsWith('data:')) {
+    if (!/^data:[^,]*,[\s\S]*$/.test(uri)) {
+      throw Error(`Malformed embedded data URI in ${ownerId}`);
+    }
+    return { kind: 'embedded' };
+  }
+  if (
+    uri.includes('\0') ||
+    uri.includes('\\') ||
+    uri.includes('?') ||
+    uri.includes('#') ||
+    uri.startsWith('/') ||
+    uri.startsWith('//') ||
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(uri)
+  ) {
+    throw Error(
+      `Unsupported external model dependency "${uri}" in ${ownerId}; only relative paths and embedded data URIs are allowed`,
+    );
+  }
+  const colon = ownerId.indexOf(':');
+  if (colon <= 0) throw Error(`Invalid model resource identity ${ownerId}`);
+  const namespace = ownerId.slice(0, colon);
+  const ownerParts = ownerId.slice(colon + 1).split('/');
+  if (ownerParts.length < 1) throw Error(`Invalid model resource identity ${ownerId}`);
+  ownerParts.pop();
+  const parts = [...ownerParts];
+  for (const rawPart of uri.split('/')) {
+    let part: string;
+    try {
+      part = decodeURIComponent(rawPart);
+    } catch {
+      throw Error(`Malformed percent-encoding in model dependency "${uri}" in ${ownerId}`);
+    }
+    if (
+      !part ||
+      part === '.' ||
+      part === '..' ||
+      part.includes('/') ||
+      part.includes('\\') ||
+      part.includes('\0') ||
+      part.length > 200
+    ) {
+      throw Error(`Invalid relative model dependency "${uri}" in ${ownerId}`);
+    }
+    parts.push(part);
+  }
+  let target: ResourceId;
+  try {
+    target = resourceId(`${namespace}:${parts.join('/')}`);
+  } catch {
+    throw Error(
+      `Unsupported model dependency path "${uri}" in ${ownerId}; resource paths require [A-Za-z0-9._-] segments`,
+    );
+  }
+  if (target === ownerId) throw Error(`Model ${ownerId} cannot depend on itself`);
+  return { kind: 'resource', id: target };
+}
+
+function dependencyUris(document: Record<string, unknown>): string[] {
+  const uris = new Set<string>();
+  const collect = (section: string) => {
+    const list = document[section];
+    if (list === undefined) return;
+    if (!Array.isArray(list)) throw Error(`Invalid glTF ${section} array`);
+    list.forEach((entry, index) => {
+      if (!isRecord(entry)) throw Error(`Invalid glTF ${section}[${index}]`);
+      const uri = entry.uri;
+      if (uri === undefined) return;
+      if (typeof uri !== 'string' || !uri) {
+        throw Error(`Invalid glTF ${section}[${index}].uri`);
+      }
+      if (!uri.startsWith('data:')) uris.add(uri);
+    });
+  };
+  collect('buffers');
+  collect('images');
+  return [...uris].sort();
+}
+
+/**
+ * Resolve every external glTF/GLB dependency through the resource resolver.
+ * The returned blobs are verified and can be exposed as temporary object URLs.
+ */
+export async function resolveModelResourceBundle(
+  resources: ModelResourceSource,
+  ref: Ref | ResourceId | string,
+): Promise<{
+  descriptor: Descriptor;
+  format: ModelFormat;
+  bytes: Uint8Array;
+  json: Record<string, unknown>;
+  jsonText?: string;
+  external: ReadonlyMap<string, Blob>;
+}> {
+  const descriptor = resources.describe(ref);
+  if (descriptor.kind !== 'model') {
+    throw Error(`Resource ${descriptor.id} is a ${descriptor.kind}, not a model`);
+  }
+  const rootBlob = await resources.read(descriptor);
+  const container = readGltfContainer(await rootBlob.arrayBuffer());
+  const declared = new Map(descriptor.dependencies.map((dependency) => [dependency.id, dependency]));
+  const external = new Map<string, Blob>();
+  for (const uri of dependencyUris(container.json)) {
+    const resolved = resolveModelDependency(descriptor.id, uri);
+    if (resolved.kind === 'embedded') continue;
+    const dependency = declared.get(resolved.id);
+    if (!dependency) {
+      throw Error(
+        `Model ${descriptor.id} references undeclared dependency ${resolved.id} ("${uri}")`,
+      );
+    }
+    const dependencyDescriptor = resources.describe(dependency);
+    if (
+      !['binary', 'texture', 'content', 'model'].includes(dependencyDescriptor.kind)
+    ) {
+      throw Error(
+        `Model ${descriptor.id} dependency ${dependencyDescriptor.id} has unsupported kind ${dependencyDescriptor.kind}`,
+      );
+    }
+    external.set(uri, await resources.read(dependency));
+  }
+  return {
+    descriptor,
+    format: container.format,
+    bytes: container.bytes,
+    json: container.json,
+    ...(container.jsonText !== undefined ? { jsonText: container.jsonText } : {}),
+    external,
+  };
+}
+
+function textureValues(value: unknown, out: Set<T.Texture>, depth = 0): void {
+  if (depth > 4 || !value || typeof value !== 'object') return;
+  if ((value as { isTexture?: boolean }).isTexture) {
+    out.add(value as T.Texture);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) textureValues(item, out, depth + 1);
+    return;
+  }
+  if ('uniforms' in value && isRecord((value as { uniforms?: unknown }).uniforms)) {
+    for (const item of Object.values((value as { uniforms: Record<string, unknown> }).uniforms)) {
+      textureValues(item, out, depth + 1);
+    }
+  }
+}
+
+function collectSceneResources(root: T.Object3D): {
+  geometries: Set<T.BufferGeometry>;
+  materials: Set<T.Material>;
+  textures: Set<T.Texture>;
+} {
+  const geometries = new Set<T.BufferGeometry>();
+  const materials = new Set<T.Material>();
+  const textures = new Set<T.Texture>();
+  root.traverse((object) => {
+    if (!(object instanceof T.Mesh)) return;
+    geometries.add(object.geometry);
+    const list = Array.isArray(object.material) ? object.material : [object.material];
+    for (const material of list) {
+      if (!material) continue;
+      materials.add(material);
+      for (const value of Object.values(material)) textureValues(value, textures);
+    }
+  });
+  return { geometries, materials, textures };
+}
+
+function disposeSkinnedSkeletons(root: T.Object3D): void {
+  root.traverse((object) => {
+    if (object instanceof T.SkinnedMesh) {
+      const skeleton = object.skeleton as T.Skeleton & { dispose?: () => void };
+      skeleton.dispose?.();
+    }
+  });
+}
+
+function disposeSceneResources(root: T.Object3D): void {
+  const { geometries, materials, textures } = collectSceneResources(root);
+  disposeSkinnedSkeletons(root);
+  for (const geometry of geometries) geometry.dispose();
+  for (const material of materials) material.dispose();
+  for (const texture of textures) texture.dispose();
+}
+
+/** Create a loaded model asset from a resource-backed glTF/GLB descriptor. */
+export async function loadGltfModel(
+  resources: ModelResourceSource,
+  descriptor: Descriptor,
+): Promise<LoadedModelAsset> {
+  const bundle = await resolveModelResourceBundle(resources, descriptor);
+  const createdUrls: string[] = [];
+  const urls = new Map<string, string>();
+  for (const [uri, blob] of bundle.external) {
+    const url = URL.createObjectURL(blob);
+    createdUrls.push(url);
+    urls.set(RESOURCE_MODEL_BASE + uri, url);
+  }
+  let rejected: Error | undefined;
+  const manager = new T.LoadingManager();
+  manager.setURLModifier((url) => {
+    if (url.startsWith('data:') || url.startsWith('blob:')) return url;
+    const mapped = urls.get(url);
+    if (mapped) return mapped;
+    rejected ??= Error(
+      `Model ${descriptor.id} requested an undeclared or unsupported external URL: ${url}`,
+    );
+    return 'data:application/octet-stream;base64,AA==';
+  });
+  let scene: T.Group;
+  let animations: T.AnimationClip[];
+  try {
+    const loader = new GLTFLoader(manager);
+    const input = bundle.format === 'gltf' ? (bundle.jsonText ?? '') : bundle.bytes.slice().buffer;
+    const gltf = await loader.parseAsync(input, RESOURCE_MODEL_BASE);
+    if (rejected) throw rejected;
+    scene = gltf.scene;
+    animations = gltf.animations ?? [];
+  } catch (error) {
+    if (rejected) throw rejected;
+    throw Error(`Failed to load model ${descriptor.id}: ${(error as Error).message}`);
+  } finally {
+    for (const url of createdUrls) URL.revokeObjectURL(url);
+  }
+  scene.updateMatrixWorld(true);
+  const bounds = new T.Box3().setFromObject(scene);
+  const clips = new Map<string, ModelClip>();
+  let unnamed = 0;
+  for (const clip of animations) {
+    const name = clip.name || `Clip_${++unnamed}`;
+    let unique = name;
+    let suffix = 1;
+    while (clips.has(unique)) unique = `${name}_${suffix++}`;
+    clips.set(unique, { id: unique, name: unique, duration: clip.duration, clip });
+  }
+  let skinned = false;
+  let skeletonCount = 0;
+  scene.traverse((object) => {
+    if (!(object instanceof T.SkinnedMesh)) return;
+    skinned = true;
+    if (object.skeleton) skeletonCount++;
+  });
+  const ref = reference({
+    id: descriptor.id,
+    revision: descriptor.revision,
+    ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
+  });
+  let disposed = false;
+  const asset: LoadedModelAsset = {
+    ref,
+    key: `${descriptor.id}@${descriptor.sha256 ?? descriptor.revision}`,
+    format: bundle.format,
+    template: scene,
+    animations,
+    clips,
+    bounds,
+    skeletonCount,
+    skinned,
+    get disposed() {
+      return disposed;
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      disposeSceneResources(scene);
+      scene.removeFromParent();
+      scene.clear();
+    },
+  };
+  return asset;
+}
+
+function cloneInstanceMaterials(root: T.Object3D): T.Material[] {
+  const cloned = new Set<T.Material>();
+  root.traverse((object) => {
+    if (!(object instanceof T.Mesh)) return;
+    const cloneOne = (material: T.Material) => {
+      const copy = material.clone();
+      cloned.add(copy);
+      return copy;
+    };
+    if (Array.isArray(object.material)) object.material = object.material.map(cloneOne);
+    else if (object.material) object.material = cloneOne(object.material);
+  });
+  return [...cloned];
+}
+
+/** Create an independent render instance from a cached model template. */
+export function createModelInstance(asset: LoadedModelAsset): ModelInstance {
+  if (asset.disposed) throw Error(`Model ${asset.key} has been disposed`);
+  const root = asset.skinned
+    ? SkeletonUtils.clone(asset.template)
+    : asset.template.clone(true);
+  const materials = cloneInstanceMaterials(root);
+  const mixer = new T.AnimationMixer(root);
+  let disposed = false;
+  const instance: ModelInstance = {
+    root,
+    asset,
+    clips: asset.clips,
+    mixer,
+    get disposed() {
+      return disposed;
+    },
+    playClip(name, options = {}) {
+      if (disposed) return undefined;
+      const clip = asset.clips.get(name);
+      if (!clip) return undefined;
+      const loop = options.loop ?? true;
+      const action = mixer.clipAction(clip.clip);
+      action.reset();
+      action.setLoop(loop ? T.LoopRepeat : T.LoopOnce, loop ? Infinity : 1);
+      action.clampWhenFinished = !loop;
+      action.play();
+      return action;
+    },
+    stopClip(name) {
+      if (disposed) return;
+      if (name === undefined) {
+        mixer.stopAllAction();
+        return;
+      }
+      const clip = asset.clips.get(name);
+      if (clip) mixer.existingAction(clip.clip)?.stop();
+    },
+    update(dt) {
+      if (!disposed) mixer.update(dt);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      mixer.stopAllAction();
+      mixer.uncacheRoot(root);
+      disposeSkinnedSkeletons(root);
+      for (const material of materials) material.dispose();
+      root.removeFromParent();
+      root.clear();
+    },
+  };
+  return instance;
+}
+
+/**
+ * Render-side model cache keyed by canonical resource ID and content digest.
+ * Failed loads are removed so a later request can retry; revision changes use
+ * distinct keys and explicitly invalidated entries are released after leases end.
+ */
+export class ModelAssetCache {
+  private readonly entries = new Map<string, CacheEntry>();
+  private readonly loader: ModelLoader;
+  private readonly maxEntries: number;
+  private clock = 0;
+  private isDisposed = false;
+
+  constructor(
+    private readonly resources: ModelResourceSource,
+    options: ModelCacheOptions = {},
+  ) {
+    this.loader = options.loader ?? loadGltfModel;
+    this.maxEntries = options.maxEntries ?? 64;
+    if (!Number.isSafeInteger(this.maxEntries) || this.maxEntries < 1) {
+      throw Error('Model cache maxEntries must be a positive integer');
+    }
+  }
+
+  get disposed(): boolean {
+    return this.isDisposed;
+  }
+
+  loadedCount(): number {
+    let count = 0;
+    for (const entry of this.entries.values()) if (entry.state === 'ready') count++;
+    return count;
+  }
+
+  pendingCount(): number {
+    let count = 0;
+    for (const entry of this.entries.values()) if (entry.state === 'loading') count++;
+    return count;
+  }
+
+  private releaseEntry(entry: CacheEntry, wasEvicted: boolean): void {
+    entry.leases = Math.max(0, entry.leases - 1);
+    if (entry.leases === 0 && (wasEvicted || entry.evicted)) {
+      entry.evicted = true;
+      entry.asset?.dispose();
+      entry.asset = undefined;
+      if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key);
+    }
+    this.prune();
+  }
+
+  private evictEntry(entry: CacheEntry): void {
+    entry.evicted = true;
+    if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key);
+    if (entry.state === 'ready' && entry.leases === 0) {
+      entry.asset?.dispose();
+      entry.asset = undefined;
+    }
+  }
+
+  private prune(protectedKey?: string): void {
+    while (this.entries.size > this.maxEntries) {
+      let victim: CacheEntry | undefined;
+      for (const entry of this.entries.values()) {
+        if (entry.key === protectedKey || entry.evicted) continue;
+        if (entry.state !== 'ready' || entry.leases > 0) continue;
+        if (!victim || entry.lastUsed < victim.lastUsed) victim = entry;
+      }
+      if (!victim) break;
+      this.evictEntry(victim);
+    }
+  }
+
+  async acquire(ref: Ref | ResourceId | string): Promise<ModelLease> {
+    if (this.isDisposed) throw Error('Model asset cache has been disposed');
+    const id = typeof ref === 'string' ? resolveResourceId(ref) : resolveResourceId(ref.id);
+    const descriptor = this.resources.describe(
+      typeof ref === 'string' ? id : { ...ref, id },
+    );
+    if (descriptor.kind !== 'model') {
+      throw Error(`Resource ${descriptor.id} is a ${descriptor.kind}, not a model`);
+    }
+    const key = `${descriptor.id}@${descriptor.sha256 ?? descriptor.revision}`;
+    for (const [existingKey, existing] of [...this.entries.entries()]) {
+      if (existing.descriptor.id === descriptor.id && existingKey !== key) {
+        this.evictEntry(existing);
+      }
+    }
+    let entry = this.entries.get(key);
+    if (!entry || entry.state === 'failed') {
+      if (entry) this.entries.delete(key);
+      const entryRef = reference({
+        id: descriptor.id,
+        revision: descriptor.revision,
+        ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
+      });
+      entry = {
+        key,
+        ref: entryRef,
+        descriptor,
+        state: 'loading',
+        leases: 0,
+        evicted: false,
+        lastUsed: ++this.clock,
+      };
+      const loadingEntry = entry;
+      this.entries.set(key, entry);
+      loadingEntry.load = this.loader(this.resources, descriptor)
+        .then((asset) => {
+          if (loadingEntry.evicted || this.isDisposed) {
+            asset.dispose();
+            throw Error('Model load was cancelled');
+          }
+          loadingEntry.asset = asset;
+          loadingEntry.state = 'ready';
+          loadingEntry.load = undefined;
+          this.prune(key);
+          return asset;
+        })
+        .catch((error) => {
+          if (this.entries.get(key) === loadingEntry) this.entries.delete(key);
+          loadingEntry.state = 'failed';
+          loadingEntry.load = undefined;
+          loadingEntry.asset?.dispose();
+          loadingEntry.asset = undefined;
+          throw error;
+        });
+    }
+    try {
+      await entry.load;
+    } catch (error) {
+      throw error;
+    }
+    if (entry.evicted || this.isDisposed || !entry.asset) {
+      throw Error('Model load was cancelled');
+    }
+    entry.leases++;
+    entry.lastUsed = ++this.clock;
+    this.prune(key);
+    let released = false;
+    return {
+      asset: entry.asset,
+      release: () => {
+        if (released) return;
+        released = true;
+        const current = entry as CacheEntry;
+        this.releaseEntry(current, current.evicted);
+        this.prune();
+      },
+    };
+  }
+
+  /** Evict a resource identity (or all entries when omitted); active leases finish first. */
+  invalidate(id?: Ref | ResourceId | string): void {
+    if (id === undefined) {
+      for (const entry of [...this.entries.values()]) this.evictEntry(entry);
+      return;
+    }
+    const target = typeof id === 'string' ? resolveResourceId(id) : resolveResourceId(id.id);
+    for (const entry of [...this.entries.values()]) {
+      if (entry.descriptor.id === target) this.evictEntry(entry);
+    }
+  }
+
+  /** Dispose all cached templates and reject new acquisitions; active leases release them. */
+  dispose(): void {
+    if (this.isDisposed) return;
+    this.isDisposed = true;
+    this.invalidate();
+    for (const entry of this.entries.values()) entry.evicted = true;
+    this.entries.clear();
+  }
+}

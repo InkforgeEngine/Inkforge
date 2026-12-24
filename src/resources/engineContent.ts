@@ -26,10 +26,24 @@ export interface EngineContentClipMetadata {
   readonly channels: number;
 }
 
+export interface EngineContentModelCapabilities {
+  /** A renderable mesh is present and may be used as a placeable model. */
+  readonly renderable: boolean;
+  /** Contains animation data but no placeable mesh (for example an animation bank). */
+  readonly animationOnly: boolean;
+  /** Renderable model contains skinned geometry. */
+  readonly skinned: boolean;
+  /** Renderable model contains only non-skinned geometry. */
+  readonly static: boolean;
+  readonly clipCount: number;
+  readonly jointCount: number;
+}
+
 export interface EngineContentGltfMetadata {
   readonly version: 2;
   readonly generator?: string;
   readonly extensionsUsed?: readonly string[];
+  readonly capabilities: EngineContentModelCapabilities;
   readonly counts: Readonly<{
     buffers: number;
     bufferViews: number;
@@ -368,6 +382,7 @@ function inspectGltfDocument(
       version: 2,
       ...(generator !== undefined ? { generator } : {}),
       ...(extensionsUsed ? { extensionsUsed } : {}),
+      capabilities: modelCapabilities(counts, clips.length, skeletons),
       counts,
       clips,
       skeletons,
@@ -484,6 +499,29 @@ export function inspectEngineContent(
   return { kind: 'content', format: 'unknown', mediaType: 'application/octet-stream', dependencies: [] };
 }
 
+function modelCapabilities(
+  counts: EngineContentGltfMetadata['counts'],
+  clipCount: number,
+  skeletons: readonly (readonly string[])[],
+): EngineContentModelCapabilities {
+  // A textured multi-mesh asset is a renderable model. A single untextured
+  // mesh accompanying animation tracks is the conventional animation-bank
+  // layout (the mannequin/skeleton carrier is not a placeable character).
+  const animationOnly =
+    counts.animations > 0 &&
+    (counts.meshes === 0 ||
+      (counts.meshes <= 1 && counts.images === 0 && counts.textures === 0));
+  const renderable = counts.meshes > 0 && !animationOnly;
+  return {
+    renderable,
+    animationOnly,
+    skinned: renderable && counts.skins > 0,
+    static: renderable && counts.skins === 0,
+    clipCount,
+    jointCount: skeletons[0]?.length ?? 0,
+  };
+}
+
 function normalizeGltfMetadata(value: unknown, owner: string): EngineContentGltfMetadata {
   const metadata = record(value, `glTF metadata in ${owner}`);
   if (metadata.version !== 2) throw Error(`Invalid glTF metadata version in ${owner}`);
@@ -526,6 +564,34 @@ function normalizeGltfMetadata(value: unknown, owner: string): EngineContentGltf
     buffers: integer(embeddedRaw.buffers, `embedded buffers in ${owner}`),
     images: integer(embeddedRaw.images, `embedded images in ${owner}`),
   };
+  const counts = {
+    buffers: countKey('buffers'),
+    bufferViews: countKey('bufferViews'),
+    accessors: countKey('accessors'),
+    images: countKey('images'),
+    textures: countKey('textures'),
+    materials: countKey('materials'),
+    meshes: countKey('meshes'),
+    nodes: countKey('nodes'),
+    skins: countKey('skins'),
+    animations: countKey('animations'),
+  };
+  const capabilities = modelCapabilities(counts, clips.length, skeletons);
+  const capabilitiesValue = record(metadata.capabilities, `model capabilities in ${owner}`);
+  if (
+    typeof capabilitiesValue.renderable !== 'boolean' ||
+    typeof capabilitiesValue.animationOnly !== 'boolean' ||
+    typeof capabilitiesValue.skinned !== 'boolean' ||
+    typeof capabilitiesValue.static !== 'boolean' ||
+    capabilitiesValue.clipCount !== capabilities.clipCount ||
+    capabilitiesValue.jointCount !== capabilities.jointCount ||
+    capabilitiesValue.renderable !== capabilities.renderable ||
+    capabilitiesValue.animationOnly !== capabilities.animationOnly ||
+    capabilitiesValue.skinned !== capabilities.skinned ||
+    capabilitiesValue.static !== capabilities.static
+  ) {
+    throw Error(`Invalid model capabilities in ${owner}`);
+  }
   const generator = metadata.generator;
   if (generator !== undefined && (typeof generator !== 'string' || generator.length > 512)) {
     throw Error(`Invalid glTF generator metadata in ${owner}`);
@@ -535,18 +601,8 @@ function normalizeGltfMetadata(value: unknown, owner: string): EngineContentGltf
     version: 2,
     ...(generator !== undefined ? { generator } : {}),
     ...(extensionsUsed ? { extensionsUsed } : {}),
-    counts: {
-      buffers: countKey('buffers'),
-      bufferViews: countKey('bufferViews'),
-      accessors: countKey('accessors'),
-      images: countKey('images'),
-      textures: countKey('textures'),
-      materials: countKey('materials'),
-      meshes: countKey('meshes'),
-      nodes: countKey('nodes'),
-      skins: countKey('skins'),
-      animations: countKey('animations'),
-    },
+    capabilities,
+    counts,
     clips,
     skeletons,
     embedded,
@@ -589,6 +645,7 @@ function canonicalGltf(gltf: EngineContentGltfMetadata) {
     version: gltf.version,
     ...(gltf.generator !== undefined ? { generator: gltf.generator } : {}),
     ...(gltf.extensionsUsed ? { extensionsUsed: [...gltf.extensionsUsed] } : {}),
+    capabilities: { ...gltf.capabilities },
     counts: { ...gltf.counts },
     clips: gltf.clips.map((clip) => ({
       name: clip.name,

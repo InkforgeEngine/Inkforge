@@ -601,6 +601,27 @@ test('C1 bundled LunarRay reference content index is complete and dependency-clo
   expect(ual2?.clips).toHaveLength(43);
   expect(ual1?.skeletons[0]).toHaveLength(65);
   expect(ual2?.skeletons[0]).toHaveLength(65);
+  expect(ual1?.capabilities).toMatchObject({
+    renderable: false,
+    animationOnly: true,
+    skinned: false,
+    static: false,
+    clipCount: 43,
+    jointCount: 65,
+  });
+  expect(ual2?.capabilities).toMatchObject({
+    renderable: false,
+    animationOnly: true,
+    clipCount: 43,
+    jointCount: 65,
+  });
+  expect(index.metadata[body.id]?.gltf?.capabilities).toMatchObject({
+    renderable: true,
+    animationOnly: false,
+    skinned: true,
+    static: false,
+    jointCount: 65,
+  });
 });
 
 test('C1 index writer and manifest digest remain deterministic across generated output', async () => {

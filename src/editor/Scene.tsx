@@ -34,7 +34,8 @@ import { Field, Num, nameFor, type Props } from './fields';
 import type { EngineViewport } from '../engine/viewport';
 import { uniqueKey } from './Markers';
 import { endDrag, getDrag, readDrag, startDrag } from './dnd';
-import { assetPickerItems, groupFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
+import { groupFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
+import { useModelPicker } from './modelPicker';
 import { attachScriptToEntity, baseName } from './vfs';
 import { AffordancesSection } from './Affordances';
 import { effectiveStudioAi } from './AiDefinitionEditors';
@@ -882,6 +883,7 @@ export function Inspector({
 }) {
   const [zones, setZones] = useState<{ name: string; id: string }[]>([]);
   const [dropActive, setDropActive] = useState(false);
+  const modelPicker = useModelPicker(s.zone.assets);
   const zoneLibs = librariesFor(s.zone);
   const rpgCatalog = useMemo(() => {
     try {
@@ -909,6 +911,7 @@ export function Inspector({
         <p>Select an entity in the scene or hierarchy to edit its components.</p>
       </>
     );
+  const selectedModelInfo = modelPicker.info(e.mesh);
   const npcArchetype = e.npc ? rpgCatalog?.npcs[e.npc] : undefined;
   const archetypeHasAi = !!npcArchetype?.ai?.enabled;
   const behaviourItems: PickerItem[] = Object.entries({
@@ -1191,11 +1194,20 @@ export function Inspector({
           label="Mesh"
           value={e.mesh}
           placeholder="None"
-          items={assetPickerItems(s.zone.assets)}
+          items={modelPicker.items}
           onChange={(mesh) => tryEdit(() => s.edit({ mesh }))}
         />
         <OverrideReset s={s} e={e} path={['mesh']} label="mesh" />
       </div>
+      {selectedModelInfo && (
+        <p className="ai-help">
+          Bundled {selectedModelInfo.format.toUpperCase()} model ·{' '}
+          {selectedModelInfo.capabilities.skinned ? 'skeletal' : 'static'} ·{' '}
+          {selectedModelInfo.capabilities.jointCount} joints ·{' '}
+          {selectedModelInfo.capabilities.clipCount} clips ·{' '}
+          {selectedModelInfo.dependencies.length} dependencies
+        </p>
+      )}
       {e.mesh && s.zone.assets[e.mesh]?.kind === 'yam' && (
         <div className={hasOverride(e, ['clip']) ? 'prefab-override-field' : ''}>
           <Field label="Clip" value={e.clip ?? ''} set={(clip) => tryEdit(() => s.edit({ clip }))} />
