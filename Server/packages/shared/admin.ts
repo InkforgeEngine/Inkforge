@@ -119,6 +119,8 @@ export type AdminGatewayInfo = {
   pocketsLoaded: number;
   pocketsCapacity: number;
   settings: ServerSettings['gateway'];
+  content: ServerSettings['content'];
+  contentStoragePath?: string;
   logging: ServerSettings['logging'];
   settingsPath?: string;
   realmPath?: string;

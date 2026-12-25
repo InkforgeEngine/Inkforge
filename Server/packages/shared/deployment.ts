@@ -140,7 +140,7 @@ export type Result = Grant | AuthorGrant | Route | true;
 export const token = () => crypto.randomUUID() + crypto.randomUUID();
 export function makeHeaders(corsOrigin = '*'): Record<string, string> {
   const result: Record<string, string> = {
-    'Access-Control-Allow-Headers': 'authorization, content-type',
+    'Access-Control-Allow-Headers': 'authorization, content-type, x-inkforge-sha256',
     'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS',
     'Cache-Control': 'no-store',
   };

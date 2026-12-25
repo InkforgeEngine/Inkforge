@@ -289,7 +289,7 @@ export function RpgEditor({
   const activePrefabs = activeScope === 'local' ? effectiveZone.prefabs : (sharedLib?.prefabs ?? effectiveZone.prefabs);
 
   const iconOptions = useMemo(() => listIconOptions(zone.library.images), [zone.library.images]);
-  const modelPicker = useModelPicker(zone.assets);
+  const modelPicker = useModelPicker(zone.assets, s.resources, s.version);
   const modelOptions = modelPicker.items;
   const studioAi = useMemo(
     () => effectiveStudioAi(s),

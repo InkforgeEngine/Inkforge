@@ -153,7 +153,7 @@ export function RealmLogin({
             String(data.get('password')),
             timeout,
           );
-          if (!form.isConnected || !form.closest('dialog[open]')) return;
+          if (!form.isConnected || (!form.closest('dialog[open]') && !form.closest('.pal-modal'))) return;
           await onLogin(new RealmSession(gateway, auth, timeout), manageOnly || action === 'manage');
         } catch (e) {
           report(

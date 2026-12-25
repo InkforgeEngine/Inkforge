@@ -12,6 +12,8 @@ export type ServerSettings = {
     worlds: string;
     assets: string;
     data: string;
+    /** Gateway-managed content blob storage directory. */
+    content: string;
   };
   gateway: {
     sessionTTLSeconds: number;
@@ -32,6 +34,12 @@ export type ServerSettings = {
     backpressureLimitBytes: number;
     autoloadAssets: boolean;
   };
+  content: {
+    /** Maximum single uploaded resource size in bytes. */
+    maxUploadBytes: number;
+    /** Logical storage allowance per owner account in bytes. */
+    accountQuotaBytes: number;
+  };
   logging: {
     level: LogLevel;
   };
@@ -45,6 +53,7 @@ export const DEFAULT_SERVER_SETTINGS: ServerSettings = {
     worlds: 'worlds',
     assets: 'assets',
     data: 'data',
+    content: 'data/content',
   },
   gateway: {
     sessionTTLSeconds: 3600,
@@ -55,6 +64,10 @@ export const DEFAULT_SERVER_SETTINGS: ServerSettings = {
     nodeHeartbeatTimeoutMs: 10000,
     shutdownTimeoutMs: 5000,
     corsOrigin: '*',
+  },
+  content: {
+    maxUploadBytes: 32 * 1024 * 1024,
+    accountQuotaBytes: 256 * 1024 * 1024,
   },
   server: {
     maxClients: 1024,
@@ -138,14 +151,14 @@ function corsOrigin(value: unknown, fallback: string): string {
 export function validateServerSettings(raw: unknown): ServerSettings {
   if (raw === null || raw === undefined) return structuredClone(DEFAULT_SERVER_SETTINGS);
   if (!isRecord(raw)) throw Error('server.yaml must be a YAML mapping object');
-  checkKeys(raw, ['version', 'paths', 'gateway', 'server', 'logging'], '');
+  checkKeys(raw, ['version', 'paths', 'gateway', 'content', 'server', 'logging'], '');
   if (raw.version !== undefined && raw.version !== 1) {
     throw Error('Unsupported server.yaml version (expected 1)');
   }
 
   const pathsRaw = raw.paths === undefined ? {} : raw.paths;
   if (!isRecord(pathsRaw)) throw Error('Setting "paths" must be an object');
-  checkKeys(pathsRaw, ['realm', 'runtime', 'worlds', 'assets', 'data'], 'paths');
+  checkKeys(pathsRaw, ['realm', 'runtime', 'worlds', 'assets', 'data', 'content'], 'paths');
 
   const gatewayRaw = raw.gateway === undefined ? {} : raw.gateway;
   if (!isRecord(gatewayRaw)) throw Error('Setting "gateway" must be an object');
@@ -180,6 +193,10 @@ export function validateServerSettings(raw: unknown): ServerSettings {
     'server',
   );
 
+  const contentRaw = raw.content === undefined ? {} : raw.content;
+  if (!isRecord(contentRaw)) throw Error('Setting "content" must be an object');
+  checkKeys(contentRaw, ['maxUploadBytes', 'accountQuotaBytes'], 'content');
+
   const loggingRaw = raw.logging === undefined ? {} : raw.logging;
   if (!isRecord(loggingRaw)) throw Error('Setting "logging" must be an object');
   checkKeys(loggingRaw, ['level'], 'logging');
@@ -198,6 +215,7 @@ export function validateServerSettings(raw: unknown): ServerSettings {
       worlds: str(pathsRaw.worlds, d.paths.worlds, 'paths.worlds'),
       assets: str(pathsRaw.assets, d.paths.assets, 'paths.assets'),
       data: str(pathsRaw.data, d.paths.data, 'paths.data'),
+      content: str(pathsRaw.content, d.paths.content, 'paths.content'),
     },
     gateway: {
       sessionTTLSeconds: int(
@@ -250,6 +268,22 @@ export function validateServerSettings(raw: unknown): ServerSettings {
         'gateway.shutdownTimeoutMs',
       ),
       corsOrigin: corsOrigin(gatewayRaw.corsOrigin, d.gateway.corsOrigin),
+    },
+    content: {
+      maxUploadBytes: int(
+        contentRaw.maxUploadBytes,
+        d.content.maxUploadBytes,
+        1024,
+        256 * 1024 * 1024,
+        'content.maxUploadBytes',
+      ),
+      accountQuotaBytes: int(
+        contentRaw.accountQuotaBytes,
+        d.content.accountQuotaBytes,
+        1024 * 1024,
+        1024 * 1024 * 1024 * 1024,
+        'content.accountQuotaBytes',
+      ),
     },
     server: {
       maxClients: int(serverRaw.maxClients, d.server.maxClients, 1, 16384, 'server.maxClients'),
@@ -409,6 +443,7 @@ export type ServerEnvironment = {
   worldsDir: string;
   assetsDir: string;
   dataDir: string;
+  contentDir: string;
   runtimeDir: string;
   positional: string[];
   accessArgs?: string[];
@@ -525,6 +560,7 @@ export function resolveServerEnvironment(input: {
   const worldsDir = resolve(baseDir, settings.paths.worlds);
   const assetsDir = resolve(baseDir, settings.paths.assets);
   const dataDir = resolve(baseDir, settings.paths.data);
+  const contentDir = resolve(baseDir, settings.paths.content);
   const localRuntime = resolve(baseDir, settings.paths.runtime);
   const runtimeDir = env.INK_RUNTIME_DIR
     ? resolve(cwd, env.INK_RUNTIME_DIR)
@@ -543,6 +579,7 @@ export function resolveServerEnvironment(input: {
     worldsDir,
     assetsDir,
     dataDir,
+    contentDir,
     runtimeDir,
     positional,
     accessArgs,

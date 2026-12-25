@@ -63,6 +63,7 @@ paths:
   worlds: worlds
   assets: assets
   data: data
+  content: data/content
 gateway:
   sessionTTLSeconds: 3600
   ticketTTLSeconds: 15
@@ -80,6 +81,9 @@ server:
   luaTimeoutMs: 100
   backpressureLimitBytes: 2097152
   autoloadAssets: true
+content:
+  maxUploadBytes: 33554432
+  accountQuotaBytes: 268435456
 logging:
   level: info
 ```
@@ -128,6 +132,6 @@ server  [--settings <server.yaml>] [--node <node.json>]
 
 ## Backup, restore & relocating worlds
 
-- **Cold backup (recommended):** stop the gateway with <kbd>Ctrl</kbd>+<kbd>C</kbd>, then copy `data/`, `server.yaml`, `realm.json`, `worlds/` and `assets/`.
+- **Cold backup (recommended):** stop the gateway with <kbd>Ctrl</kbd>+<kbd>C</kbd>, then copy the content storage directory (`paths.content`, default `data/content`), `data/`, `server.yaml`, `realm.json`, `worlds/` and `assets/`.
 - **Online backup:** use SQLite-aware backup tools (never copy a live `.sqlite` file without its `-wal`/`-shm` sidecars).
 - **Move a world between servers:** stop the gateway, move the zone entry to the target node in `realm.json`, and copy `data/<world-id>/` + `worlds/<file>` if the destination runs on a different machine. World-scoped persistence stays tied to the world ID, not the node.

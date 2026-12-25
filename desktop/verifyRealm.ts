@@ -1,5 +1,9 @@
 import type { Session } from '../src/engine/session';
 import type { DownloadCache } from '../src/resources/cache';
+import { account } from '../src/multiplayer/client';
+import { GatewayContentSession } from '../src/resources/gatewayContent';
+import { sha256 } from '../src/resources/catalog';
+import { modelEntriesFromDescriptors } from '../src/editor/modelPickerData';
 import {
   AI_DIAG_CHANNEL,
   type AiDiagnosticProviderView,
@@ -397,6 +401,106 @@ export async function exerciseRealm(
     await disconnect();
   }
   if (!ordinaryDiagnostics) throw Error('Ordinary account verification credentials were not supplied');
+  let gatewayContent:
+    | {
+        published: boolean;
+        discoveredByPicker: boolean;
+        previewed: boolean;
+        otherAccountDiscovered: boolean;
+        otherAccountPreviewed: boolean;
+        unauthorizedPublishDenied: boolean;
+        resourceId: string;
+      }
+    | undefined;
+  if (studio) {
+    const creatorAuth = await account(url, 'login', name, password, 15000);
+    const creator = new GatewayContentSession(
+      { name: 'Packaged gateway', url },
+      {
+        session: creatorAuth.session,
+        account: creatorAuth.account,
+        roles: creatorAuth.roles,
+        permissions: creatorAuth.permissions,
+        effective: creatorAuth.effective,
+      },
+      15000,
+      s.resources,
+      () => s.resources.catalog('engine:content')?.revision,
+    );
+    await creator.list({ includeDrafts: true });
+    await creator.refreshCatalog();
+    const modelName = `packaged-${crypto.randomUUID().slice(0, 8)}.gltf`;
+    const modelFile = new File(
+      [
+        JSON.stringify({
+          asset: { version: '2.0', generator: 'inkforge-packaged-verify' },
+          scene: 0,
+          scenes: [{ nodes: [0] }],
+          nodes: [{ name: 'Packaged root' }],
+          meshes: [{ name: 'Body', primitives: [] }],
+        }),
+      ],
+      modelName,
+      { type: 'model/gltf+json' },
+    );
+    const published = await creator.importModel([modelFile], {
+      publish: true,
+      title: 'Packaged Studio model',
+    });
+    await creator.refreshCatalog();
+    const picker = modelEntriesFromDescriptors(s.resources.list('model'));
+    const preview = await creator.previewResolver(published.id);
+    const previewBytes = await preview.resources.read(preview.root);
+    const previewed = (await sha256(previewBytes)) === published.revisions[0]!.sha256;
+
+    if (!plainName || !plainPassword) {
+      throw Error('Ordinary account verification credentials were not supplied');
+    }
+    const readerAuth = await account(url, 'login', plainName, plainPassword, 15000);
+    const reader = new GatewayContentSession(
+      { name: 'Packaged gateway reader', url },
+      {
+        session: readerAuth.session,
+        account: readerAuth.account,
+        roles: readerAuth.roles,
+        permissions: readerAuth.permissions,
+        effective: readerAuth.effective,
+      },
+      15000,
+    );
+    const readerList = await reader.list({ includeDrafts: true });
+    const readerCatalog = await reader.refreshCatalog();
+    const otherAccountPreview = await reader.previewResolver(published.id);
+    await otherAccountPreview.resources.read(otherAccountPreview.root);
+    let unauthorizedPublishDenied = false;
+    try {
+      await reader.commit({
+        path: 'models/blocked.gltf',
+        kind: 'model',
+        audience: 'client',
+        sha256: published.revisions[0]!.sha256,
+        publish: true,
+      });
+    } catch (error) {
+      unauthorizedPublishDenied = /Access denied|permission/i.test((error as Error).message);
+    }
+    try {
+      s.resources.unmount('gateway:content');
+    } catch {
+      // Verification cleanup only.
+    }
+    gatewayContent = {
+      published: !!published.publishedRevision,
+      discoveredByPicker: picker.items.some((item) => item.id === published.id),
+      previewed,
+      otherAccountDiscovered:
+        readerList.resources.some((entry) => entry.id === published.id) &&
+        readerCatalog.resources.some((entry) => entry.id === published.id),
+      otherAccountPreviewed: true,
+      unauthorizedPublishDenied,
+      resourceId: published.id,
+    };
+  }
   return {
     name,
     pocket,
@@ -407,6 +511,7 @@ export async function exerciseRealm(
     runtimeNpc,
     hostedDiagnostics,
     ordinaryDiagnostics,
+    ...(gatewayContent ? { gatewayContent } : {}),
     zones: ['amberwind', 'mill', 'harbor'],
     cached: count,
     resumed: 'harbor',

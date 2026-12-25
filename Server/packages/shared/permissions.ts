@@ -26,6 +26,7 @@ export const initialRoles: Record<string, Permissions> = {
     'server.*': true,
     'account.*': true,
     'world.*': true,
+    'content.*': true,
     'developer.*': true,
   },
 };
@@ -144,11 +145,39 @@ const standardKeys = [
   'world.scripts.server',
   'world.save',
   'world.publish',
+  'content.read',
+  'content.create',
+  'content.edit',
+  'content.publish',
+  'content.manage',
+  'content.execute',
   'developer.debug',
   'developer.ai.inspect',
 ];
-export function can(access: Pick<Access, 'effective'>, key: string) {
+ export function can(access: Pick<Access, 'effective'>, key: string) {
   return validPermission(key) && match(access.effective.permissions, key) === true;
+}
+/** Authoring permission for gateway-managed content (create drafts and edit owned/granted resources). */
+export function canAuthorContent(access: Pick<Access, 'effective'>): boolean {
+  return (
+    can(access, 'content.create') ||
+    can(access, 'content.edit') ||
+    can(access, 'content.manage') ||
+    can(access, 'world.edit') ||
+    can(access, 'world.publish')
+  );
+}
+/** Publication/access-management permission for gateway-managed content. */
+export function canPublishContent(access: Pick<Access, 'effective'>): boolean {
+  return (
+    can(access, 'content.publish') ||
+    can(access, 'content.manage') ||
+    can(access, 'world.publish') ||
+    can(access, 'world.edit')
+  );
+}
+export function canManageContent(access: Pick<Access, 'effective'>): boolean {
+  return can(access, 'content.manage');
 }
 /**
  * Check whether an account may inspect hosted authoritative AI diagnostics.

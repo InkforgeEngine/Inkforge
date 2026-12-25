@@ -109,6 +109,22 @@ Resource-backed loading uses the normal `Resources` resolver and catalog depende
 
 The current milestone provides model loading and static rendering only. Gameplay animation ownership, modular character assembly, locomotion playback and authoritative animation state belong to later milestones.
 
+## Gateway-managed content
+
+A gateway is the normal authority and repository for shared online content. Engine content stays bundled and read-only; gateway resources are created, owned, revised and shared through the gateway that the Studio is connected to.
+
+1. Press <kbd>F2</kbd> and click **Gateway** in the Studio header.
+2. Sign in to a configured gateway. Authorized accounts receive a personal namespace (`u-<account>`) and a quota.
+3. Under **Import a model into the gateway**, choose a `.gltf` or `.glb` file and any companion `.bin`/image files it references. Set optional title/description and visibility, then:
+   - **Save draft** stores an unpublished revision visible only to the owner/editors.
+   - **Publish model** commits the immutable revision and makes it discoverable according to visibility.
+4. **Available content** lists authorized resources. Select one to inspect revisions, dependencies and ownership. **Preview** resolves the exact revision and its dependency closure through the gateway without importing it into the current zone.
+5. A draft can be published later with **Publish draft**.
+
+Gateway uploads are stored in the gateway's local content directory (`paths.content`, default `data/content`) with content-addressed blobs and SQLite metadata. `content.maxUploadBytes` bounds a single upload and `content.accountQuotaBytes` bounds logical storage per account (deduplicated blobs still count per committed revision). Local zones, drafts and ZIP packs continue to work offline; the Gateway button is not required for local authoring.
+
+Public published resources are discoverable by any authenticated account of that gateway. Restricted/private resources are discoverable only by their owner, explicit grants and accounts with content operator permissions. Server-audience resources are excluded from client catalogs and rejected for client discovery/reads unless the caller owns them or has operator authority. Definition kinds beyond models and their binary/texture dependencies are migrated in later milestones.
+
 ## Sharing content across zones
 
 Put shared **models**, **prefabs**, **Lua scripts**, **materials/palette/textures**, **RPG definitions**, factions, dialogue, narrative entries and encounters inside a **`GameLibrary`** pack (like the bundled `public/packs/vale/`):

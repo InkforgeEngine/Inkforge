@@ -36,6 +36,7 @@ import {
   type NetworkTimeouts,
 } from '../multiplayer/client';
 import { RemoteAuthorSession } from '../multiplayer/author';
+import type { GatewayContentSession } from '../resources/gatewayContent';
 import { extractStrokePatch, type AuthorDelta } from '../../Server/packages/shared/authoring';
 import type { DownloadCache } from '../resources/cache';
 import type { CharacterIntent, Route } from '../../Server/packages/shared/protocol';
@@ -627,6 +628,7 @@ export class Session extends EventTarget {
     this.resetUI();
   }
   realm?: RealmSession;
+  gatewayContent?: GatewayContentSession;
   remote?: Multiplayer;
   private restoreLocal?: () => void;
   remoteAuthor?: RemoteAuthorSession;

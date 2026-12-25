@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { MaintenanceValidationError, Realm, type NodeLink } from './realm';
+import { handleContentRequest } from './contentRoutes';
 import { check, version } from '@inkforge/shared/protocol';
 import { can, type Access } from '@inkforge/shared/permissions';
 import type { AccessEdit, AccessRequest } from '@inkforge/shared/permissions';
@@ -214,7 +215,9 @@ for (const node of config.nodes) {
 const realm = new Realm(config, {
   dataDir: env.dataDir,
   worldsDir: env.worldsDir,
+  contentDir: env.contentDir,
   settings: settings.gateway,
+  content: settings.content,
   logger: log,
   callNode,
 });
@@ -273,7 +276,7 @@ let hashing = 0,
 const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
   hostname: config.host,
   port: config.port,
-  maxRequestBodySize: 16 * 1024 * 1024,
+  maxRequestBodySize: Math.max(16 * 1024 * 1024, settings.content.maxUploadBytes + 1024 * 1024),
   async fetch(req, s) {
     const reqUrl = new URL(req.url);
     const path = reqUrl.pathname;
@@ -325,6 +328,17 @@ const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
         },
         [...assigned].every((id) => realm.zones.has(id)) ? 200 : 503,
       );
+    if (!stopping && (path === '/content' || path.startsWith('/content/'))) {
+      return handleContentRequest(
+        req,
+        reqUrl,
+        realm,
+        bearer(req) ?? '',
+        settings.content.maxUploadBytes,
+        reply,
+        headers,
+      );
+    }
     if (!stopping && req.method === 'GET' && path === '/me') {
       try {
         return reply(realm.profile(bearer(req) ?? ''));

@@ -1,7 +1,8 @@
 import { Pockets, type PocketRequest } from './pockets';
+import { ContentRepository } from './content';
 import { pocketRights } from '@inkforge/shared/permissions';
 import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { AccessStore, accountName } from './access';
 import {
@@ -14,6 +15,14 @@ import {
 import type { ServerWebSocket } from 'bun';
 import { check, version, type Route, type WorldStatus } from '@inkforge/shared/protocol';
 import type { MaintenanceRequest, WorldMaintenance, WorldSummary } from '@inkforge/shared/authoring';
+import type {
+  ContentAccessRequest,
+  ContentCommitRequest,
+  ContentListQuery,
+  ContentListResponse,
+  ContentCatalogResponse,
+  ContentResourceDetail,
+} from '@inkforge/shared/content';
 import {
   DEFAULT_SERVER_SETTINGS,
   createLogger,
@@ -50,7 +59,9 @@ export type NodeDispatch = (node: NodeLink, action: NodeAction) => Promise<NodeA
 export type RealmOptions = {
   dataDir?: string;
   worldsDir?: string;
+  contentDir?: string;
   settings?: ServerSettings['gateway'];
+  content?: ServerSettings['content'];
   logger?: Logger;
   callNode?: NodeDispatch;
 };
@@ -84,6 +95,7 @@ export class Realm {
   private db: Database;
   readonly access: AccessStore;
   readonly pockets: Pockets;
+  readonly content: ContentRepository;
   async dimensions(session: string, req: PocketRequest) {
     const { account, access } = this.authenticated(session);
     if (req.op === 'create') {
@@ -356,6 +368,14 @@ export class Realm {
     this.access = new AccessStore(this.db, config.realm);
     this.revision = this.access.revision;
     this.pockets = new Pockets(this.db, config, options.dataDir ?? '.', options.worldsDir ?? '.');
+    this.content = new ContentRepository(
+      this.db,
+      config.realm,
+      options.contentDir ?? join(options.dataDir ?? '.', 'data', 'content'),
+      options.content ?? DEFAULT_SERVER_SETTINGS.content,
+      (actor, action, target, details) =>
+        this.audit(actor, 'content', action, target, undefined, 'ok', details),
+    );
     for (const [id, zone] of this.pockets.entries) this.zoneConfigs.set(id, { nodeId: '', zone });
 
     const now = Date.now();
@@ -590,6 +610,54 @@ export class Realm {
         can(access, 'world.edit');
     check(ok, 'Access denied');
     return { account, access };
+  }
+
+  async contentPutBlob(session: string, bytes: Uint8Array, sha256: string) {
+    const actor = this.authenticated(session);
+    return this.content.putBlob(actor, bytes, sha256);
+  }
+
+  async contentCommit(session: string, input: ContentCommitRequest): Promise<ContentResourceDetail> {
+    const actor = this.authenticated(session);
+    return this.content.commit(actor, input);
+  }
+
+  async contentPublish(
+    session: string,
+    id: string,
+    revision?: string,
+  ): Promise<ContentResourceDetail> {
+    const actor = this.authenticated(session);
+    return this.content.publish(actor, id, revision);
+  }
+
+  contentList(session: string, query: ContentListQuery = {}): Promise<ContentListResponse> {
+    const actor = this.authenticated(session);
+    return this.content.list(actor, query);
+  }
+
+  contentDetail(session: string, id: string): ContentResourceDetail {
+    const actor = this.authenticated(session);
+    return this.content.detail(actor, id);
+  }
+
+  contentReadBlob(session: string, id: string, revision?: string) {
+    const actor = this.authenticated(session);
+    return this.content.readBlob(actor, id, revision);
+  }
+
+  contentCatalog(session: string, engineRevision?: string): Promise<ContentCatalogResponse> {
+    const actor = this.authenticated(session);
+    return this.content.catalog(actor, engineRevision);
+  }
+
+  async contentUpdateAccess(
+    session: string,
+    id: string,
+    body: ContentAccessRequest,
+  ): Promise<ContentResourceDetail> {
+    const actor = this.authenticated(session);
+    return this.content.updateAccess(actor, id, body);
   }
 
   configuredZones(): { id: string; file: string; state: WorldStatus }[] {

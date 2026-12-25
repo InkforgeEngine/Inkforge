@@ -83,7 +83,7 @@ export class Resources {
   private catalogs = new Map<ResourceId, Catalog>();
   private entries = new Map<ResourceId, Entry>();
   private bytes = new Map<string, Promise<Blob>>();
-  private decoded = new Map<Decoder<unknown>, Map<ResourceId, Promise<unknown>>>();
+  private decoded = new Map<Decoder<unknown>, Map<string, Promise<unknown>>>();
   private verifiedCapabilities = new Map<string, Promise<ResourceCapabilities | undefined>>();
   constructor(
     readonly audience: Audience = 'client',
@@ -152,6 +152,53 @@ export class Resources {
     for (const descriptor of selected) this.entries.set(descriptor.id, { source: bound, descriptor });
     this.catalogs.set(catalog.id, catalog);
     return selected;
+  }
+  /**
+   * Replace a previously mounted catalog in place after validating the new
+   * snapshot. Used by long-lived gateway sessions when authorized discovery
+   * metadata changes; entries from other catalogs are preserved.
+   */
+  replace(source: Collection) {
+    const catalog = validateCatalog(source.catalog);
+    const id = catalog.id;
+    if (!this.catalogs.has(id)) return this.mount(source);
+    for (const [cid, mounted] of this.catalogs) {
+      if (cid !== id && mounted.requires.some((req) => req.id === id)) {
+        throw Error(`Catalog ${id} is required by ${cid}`);
+      }
+    }
+    const previousCatalogs = new Map(this.catalogs);
+    const previousEntries = new Map(this.entries);
+    for (const [rid, entry] of [...this.entries]) {
+      if (entry.source.catalog.id === id) this.entries.delete(rid);
+    }
+    this.catalogs.delete(id);
+    try {
+      return this.mount(source);
+    } catch (error) {
+      this.catalogs = previousCatalogs;
+      this.entries = previousEntries;
+      throw error;
+    }
+  }
+  /** Remove a mounted catalog whose entries are not required by another catalog. */
+  unmount(catalogId: string) {
+    const id = resolveResourceId(catalogId);
+    if (!this.catalogs.has(id)) return 0;
+    for (const [cid, mounted] of this.catalogs) {
+      if (cid !== id && mounted.requires.some((req) => req.id === id)) {
+        throw Error(`Catalog ${id} is required by ${cid}`);
+      }
+    }
+    let removed = 0;
+    for (const [rid, entry] of [...this.entries]) {
+      if (entry.source.catalog.id === id) {
+        this.entries.delete(rid);
+        removed++;
+      }
+    }
+    this.catalogs.delete(id);
+    return removed;
   }
   /** Dependency-first discovery without fetching payloads. */
   plan(root: Ref | ResourceId | string) {
@@ -248,13 +295,14 @@ export class Resources {
       cache = new Map();
       this.decoded.set(decoder, cache);
     }
-    let value = cache.get(d.id);
+    const key = `${d.id}@${d.sha256 ?? d.revision}`;
+    let value = cache.get(key);
     if (!value) {
       value = run().catch((err) => {
-        cache.delete(d.id);
+        cache.delete(key);
         throw err;
       });
-      cache.set(d.id, value);
+      cache.set(key, value);
     }
     return structuredClone((await value) as T);
   }

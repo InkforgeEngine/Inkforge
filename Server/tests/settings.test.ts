@@ -42,6 +42,8 @@ logging:
     'gateway:\n  corsOrigin: https://example.com/path',
     'server:\n  visibilityRadius: 4',
     'server:\n  maxClients: 1.5',
+    'content:\n  maxUploadBytes: 10',
+    'content:\n  accountQuotaBytes: 10',
     'logging:\n  level: verbose',
   ]) {
     expect(() => parseServerSettings(invalid)).toThrow();
@@ -68,6 +70,7 @@ test('server CLI and path resolution auto-discovers config and isolates world pe
           worlds: 'maps',
           assets: 'packs',
           data: 'state',
+          content: 'state/content',
         },
       }),
     );
@@ -84,6 +87,7 @@ test('server CLI and path resolution auto-discovers config and isolates world pe
     expect(accessEnv.worldsDir).toBe(join(realmDir, 'maps'));
     expect(accessEnv.assetsDir).toBe(join(realmDir, 'packs'));
     expect(accessEnv.dataDir).toBe(join(realmDir, 'state'));
+    expect(accessEnv.contentDir).toBe(join(realmDir, 'state/content'));
     expect(accessEnv.runtimeDir).toBe(join(installDir, 'runtime'));
 
     const nodeEnv = resolveServerEnvironment({

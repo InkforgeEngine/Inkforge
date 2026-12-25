@@ -263,6 +263,43 @@ test('a ZIP cannot introduce path traversal or an unindexed side file', async ()
     await expect(openPack(await writer.close())).rejects.toThrow(/Unsafe|Unindexed/);
   }
 });
+test('resources.replace swaps descriptors and keys decoded cache by resource revision digest', async () => {
+  const first = await publish(
+    { id: resourceId('test:gateway'), revision: '1' },
+    [
+      {
+        id: resourceId('test:model'),
+        revision: '1',
+        kind: 'script',
+        audience: 'client',
+        dependencies: [],
+        data: new Blob(['one']),
+      },
+    ],
+  );
+  const second = await publish(
+    { id: resourceId('test:gateway'), revision: '2' },
+    [
+      {
+        id: resourceId('test:model'),
+        revision: '2',
+        kind: 'script',
+        audience: 'client',
+        dependencies: [],
+        data: new Blob(['two']),
+      },
+    ],
+  );
+  const resources = new Resources();
+  resources.mount(first);
+  const decoder = async ({ data }: { data: Blob }) => data.text();
+  expect(await resources.decode('test:model', decoder)).toBe('one');
+  resources.replace(second);
+  expect(await resources.decode('test:model', decoder)).toBe('two');
+  expect(resources.unmount('test:gateway')).toBe(1);
+  expect(() => resources.describe('test:model')).toThrow(/Unavailable resource/);
+});
+
 test('namespaced material dependencies keep non-square atlas layouts and custom regions', async () => {
   const zone = await starter();
   const source = await publish(ref('art'), [

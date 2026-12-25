@@ -138,6 +138,7 @@ const settings: ServerSettings = {
     worlds,
     assets: join(server, 'assets'),
     data: join(temp, 'data'),
+    content: join(temp, 'data', 'content'),
   },
 };
 const settingsPath = join(temp, 'server.yaml');
@@ -211,7 +212,14 @@ async function client(studio: boolean) {
     result.runtimeNpc?.modelState !== 'ready' ||
     (result.runtimeNpc?.parts ?? 0) < 2 ||
     result.resumed !== 'harbor' ||
-    result.local !== 'amberwind'
+    result.local !== 'amberwind' ||
+    (studio &&
+      (!result.gatewayContent?.published ||
+        !result.gatewayContent?.discoveredByPicker ||
+        !result.gatewayContent?.previewed ||
+        !result.gatewayContent?.otherAccountDiscovered ||
+        !result.gatewayContent?.otherAccountPreviewed ||
+        !result.gatewayContent?.unauthorizedPublishDenied))
   )
     throw Error(
       (studio ? 'Studio' : 'Player') + ' failed: ' + (result?.error ?? 'missing desktop response'),
@@ -245,7 +253,12 @@ try {
       JSON.stringify({
         op: 'override',
         account: names.authorized,
-        permissions: { 'developer.ai.inspect': true },
+        permissions: {
+          'developer.ai.inspect': true,
+          ...(names.authorized === accounts.studio.authorized
+            ? { 'content.create': true, 'content.edit': true, 'content.publish': true }
+            : {}),
+        },
       }),
     );
     const cli = Bun.spawn(

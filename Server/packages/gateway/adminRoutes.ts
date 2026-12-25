@@ -98,6 +98,8 @@ export function buildGatewayInfo(ctx: AdminContext): AdminGatewayInfo {
     pocketsLoaded: pockets.loaded,
     pocketsCapacity: pockets.capacity,
     settings: ctx.settings.gateway,
+    content: ctx.settings.content,
+    contentStoragePath: ctx.realm.content.contentDir,
     logging: { level: ctx.log.level },
     settingsPath: ctx.settingsPath,
     realmPath: ctx.realmFile,
@@ -639,6 +641,7 @@ export async function handleAdminRequest(req: Request, url: URL, ctx: AdminConte
         registration?: boolean;
         logLevel?: LogLevel;
         gateway?: Partial<ServerSettings['gateway']>;
+        content?: Partial<ServerSettings['content']>;
       };
       if (typeof body.registration === 'boolean') {
         ctx.realm.setRegistration(account, body.registration);
@@ -664,6 +667,20 @@ export async function handleAdminRequest(req: Request, url: URL, ctx: AdminConte
           g.nodeHeartbeatTimeoutMs = Math.max(3000, Math.min(120000, Math.floor(body.gateway.nodeHeartbeatTimeoutMs)));
         if (typeof body.gateway.shutdownTimeoutMs === 'number')
           g.shutdownTimeoutMs = Math.max(1000, Math.min(60000, Math.floor(body.gateway.shutdownTimeoutMs)));
+      }
+      if (body.content) {
+        if (typeof body.content.maxUploadBytes === 'number' && Number.isFinite(body.content.maxUploadBytes)) {
+          ctx.settings.content.maxUploadBytes = Math.max(
+            1024,
+            Math.min(256 * 1024 * 1024, Math.floor(body.content.maxUploadBytes)),
+          );
+        }
+        if (typeof body.content.accountQuotaBytes === 'number' && Number.isFinite(body.content.accountQuotaBytes)) {
+          ctx.settings.content.accountQuotaBytes = Math.max(
+            1024 * 1024,
+            Math.min(1024 * 1024 * 1024 * 1024, Math.floor(body.content.accountQuotaBytes)),
+          );
+        }
       }
       ctx.persistSettings();
       ctx.realm.audit(account, 'gateway', 'settings', ctx.config.realm, undefined, 'ok', body as Record<string, unknown>);

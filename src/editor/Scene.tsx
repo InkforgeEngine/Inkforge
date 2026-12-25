@@ -884,7 +884,7 @@ export function Inspector({
 }) {
   const [zones, setZones] = useState<{ name: string; id: string }[]>([]);
   const [dropActive, setDropActive] = useState(false);
-  const modelPicker = useModelPicker(s.zone.assets);
+  const modelPicker = useModelPicker(s.zone.assets, s.resources, s.version);
   const zoneLibs = librariesFor(s.zone);
   const rpgCatalog = useMemo(() => {
     try {

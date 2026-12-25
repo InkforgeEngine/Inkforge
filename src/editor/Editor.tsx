@@ -1,6 +1,7 @@
 import { RpgEditor } from './RpgEditor';
 import { PaletteEditor } from './PaletteEditor';
 import { SharedLibraryModal } from './SharedLibraryModal';
+import { GatewayContentModal } from './GatewayContentModal';
 import { effectiveZone } from '../engine/gameplay/library';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -79,6 +80,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
   const [dockH, setDockH] = useState(185);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [sharedOpen, setSharedOpen] = useState(false);
+  const [gatewayOpen, setGatewayOpen] = useState(false);
   const [now, setNow] = useState(Date.now());
   const dragRef = useRef<{ kind: 'left' | 'right' | 'dock'; start: number; origin: number } | null>(
     null,
@@ -356,6 +358,15 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
             Shared{(z.libraryRefs?.length ?? 0) > 0 ? ` (${z.libraryRefs!.length})` : ''}
           </button>
         )}
+        <button
+          type="button"
+          className="shared-header-btn gateway-header-btn"
+          title="Connect to a gateway, publish and browse shared content"
+          onClick={() => setGatewayOpen(true)}
+        >
+          <Cloud size={13} />
+          Gateway
+        </button>
         {ra ? (
           <div className="remote-header-pill" title={`Connected to ${ra.realmName} · ${ra.zoneId}`}>
             <Cloud />
@@ -739,6 +750,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
       )}
       <RemoteDialog s={s} open={remoteOpen} onClose={() => setRemoteOpen(false)} />
       <SharedLibraryModal s={s} open={sharedOpen} onClose={() => setSharedOpen(false)} />
+      <GatewayContentModal s={s} open={gatewayOpen} onClose={() => setGatewayOpen(false)} />
       <footer>
         <span>{hint}</span>
         {showDock && <span>WASD pan · Right drag orbit · Wheel zoom</span>}
