@@ -12,7 +12,7 @@ import { uiStore } from './ui/declarative/store';
 import { presentation } from './project/art';
 import { EngineViewport } from './engine/viewport';
 import { Session } from './engine/session';
-import { startZone, ready, access, storage, resources, loadSettings, loadHotbars, loadPlayerData, settingsManager } from './host';
+import { startZone, ready, access, storage, resources, downloads, loadSettings, loadHotbars, loadPlayerData, settingsManager } from './host';
 import getBridge, { resetBridge } from './scripting/runtime';
 import { VFS_FILES } from './scripting/vfs';
 import { Editor } from './editor/Editor';
@@ -171,6 +171,7 @@ export default function App() {
               requestTimeoutMs: settingsManager.current.online.requestTimeoutMs,
               downloadTimeoutMs: settingsManager.current.online.downloadTimeoutMs,
             }),
+            downloadCache: downloads,
             persistSharedLibrary: (session, id, library) =>
               saveSharedLibrary(session, id, library),
           },

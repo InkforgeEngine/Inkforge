@@ -10,7 +10,7 @@ M2 makes the gateway the authoritative repository for authored environments whil
 
 ## World and manifest model
 
-`world_environments`, `world_revisions`, `world_publications` and `world_legacy_sources` live in the gateway SQLite database. Document bytes are content-addressed under `paths.content/worlds/` (default `data/content/worlds`). World identity is its stable zone/world ID; revisions are immutable document digests.
+`world_environments`, `world_revisions`, `world_publications` and `world_legacy_sources` live in the gateway SQLite database. Document bytes are content-addressed under `paths.content/worlds/` (default `data/content/worlds`). World identity is its stable zone/world ID; an environment revision identifies both the exact authored document bytes and its resolved `EnvironmentManifest` (computed revision hash). Identical document bytes with different resolved manifests therefore cannot collide.
 
 Each revision stores a validated `EnvironmentManifest`:
 
@@ -52,18 +52,25 @@ Existing node keys authenticate:
 
 Nodes cannot read unassigned environments or arbitrary private account resources. Node credentials do not grant account permissions. Node and content upload routes authenticate before reading request bodies; author save tokens are bound to the originating live login session and are revoked with account logout/session revocation/password reset. `GatewayNodeClient` caches verified bytes locally (`<server data>/content-cache/<sha>` and bounded memory) but always validates manifest membership/authorization through gateway metadata; cached bytes never establish authorization. Managed gateway children and independent remote nodes use the same protocol and never require shared world/asset directories.
 
-## Server preparation and transitional client delivery
+## Server preparation and client runtime consumption
 
-`prepare()` mounts foundation, engine content, and the exact gateway manifest closure into the existing `Resources` resolver (multi-revision capable), then hydrates server library/prefab/script definitions plus shared model/material availability into runtime zone content without mutating the authored document. Prefab validation resolves exact model/script revisions from the owning resource's declared dependencies and rejects ambiguous unpinned revisions. Validation still uses existing engine/prefab/representation/RPG/AI checks and rejects unresolved/incompatible dependencies with diagnostics.
+`prepare()` mounts foundation, engine content, and the exact gateway manifest closure into the existing `Resources` resolver (multi-revision capable), then hydrates server library/prefab/script definitions plus shared model/material availability into runtime zone content without mutating the authored document. Prefab validation resolves exact model/script revisions from the owning resource's declared dependencies and rejects ambiguous unpinned revisions. Validation still uses existing engine/prefab/representation/RPG/AI checks and rejects unresolved/incompatible dependencies with diagnostics. Gateway-backed hosted environments no longer publish an ambient `/catalog` or `/resource` delivery projection; server-side manifests carry separate `server` and `client` closures.
 
-For existing clients, the game server exposes an admitted-environment delivery catalog containing:
+`Welcome` carries the authoritative environment reference (`worldId`, `revision`). The client uses its authenticated gateway session to fetch:
 
-- a stable environment root descriptor (`world:<worldId>`) at the exact authored revision,
-- original resource IDs/revisions from the manifest client closure,
-- no server-private descriptors or server-private `resourceRefs`/`libraryRefs`/`imports` in the delivered zone document,
-- `/catalog?id=<catalogId>&revision=<rev>` and `/resource?id=<resourceId>&revision=<rev>` (never digest-only request addressing).
+- `GET /content/runtime/environments/:worldId/:revision` — exact metadata, manifest split, client document digest/size and projections; only when the authenticated account has a live admission to that exact environment revision.
+- `GET /content/runtime/environments/:worldId/:revision/document` — the projected client authored document (server-private resource references and private fields stripped by the same projection rules).
+- `GET /content/runtime/environments/:worldId/:revision/resources/:resourceId/blob?revision=...` — exact resource bytes from the admitted client closure only; never digest-addressed, never server-private or unrelated private resources.
 
-This is a transitional adapter. The client still copies delivered definitions into a transient zone structure and cannot yet render gateway-hosted glTF models or resolve two client-visible revisions of one logical resource in one environment; M3 replaces this with a long-lived gateway content scope, hydrated resolver-injected rendering, and closure-keyed decoded/model caches.
+The client's persistent gateway session mounts that client closure into the shared `Resources` resolver, binds deterministic internal runtime handles preserving exact revisions, hydrates prefab/material/Yam/script definitions into the existing runtime structures, and renders shared glTF/GLB models and prefabs through the normal renderer/model cache. Multiple exact revisions of one logical resource can coexist; ambiguous bare references in hand-authored definitions are rejected rather than resolved by mount order. The server remains the source of runtime-spawned resource requirements: a spawned entity's resource must already belong to its environment's client closure or be introduced by an authorized server update; clients cannot expand access by supplying arbitrary refs.
+
+Client caches remain authorization-neutral: verified raw bytes may survive environment release, sign-out and restart, but resolver access requires a current mounted exact reference. Model/decoded cache keys include the exact resolved dependency closure, so a byte-identical glTF whose external texture revision changes produces a distinct decoded asset while old instances keep the old asset. Leaving an environment unmounts its runtime collection and releases leases without invalidating shared authoring catalogs; signing out/revoking the session cancels in-flight requests and unmounts all session-owned runtime catalogs.
+
+## Remaining compatibility paths
+
+- Player-owned pocket hosting still uses the legacy server `/catalog` and `/resource` path until M6 migrates pocket repositories. Gateway-hosted authored worlds use only the runtime environment endpoints above.
+- Local/offline authoring and playtesting continue to use local files and portable packs.
+- Server-side world hydration remains authoritative for simulation; no gameplay tick or entity state is routed through the gateway.
 
 ## Migration
 
@@ -92,4 +99,4 @@ Player-owned pocket documents remain on the legacy pocket filesystem path until 
 - exact revision 1 remaining resolvable after model revision 2 is published,
 - gateway/server restart after moving source worlds/assets away, with no duplicate revisions.
 
-Observed on this workstation: cold environment preparation ~0.3–0.8 s per world; warm restart with disk cache hits ~0.1 s for the 10-resource gallery; manifest bundle ~25 KiB for two worlds; independent remote cache ~3 verified resource blobs for initial two worlds. `Server/tests/realm.test.ts` verifies ordinary admission, movement, interaction, and cross-server travel through the same delivery path.
+Observed on this workstation: cold environment preparation ~0.3–0.8 s per world; warm restart with disk cache hits ~0.1 s for the 10-resource gallery; manifest bundle ~25 KiB for two worlds; independent remote cache ~3 verified resource blobs for initial two worlds. `Server/tests/realm.test.ts` verifies ordinary admission, movement, interaction, and cross-server travel through the same delivery path. `Server/tests/gateway_runtime_client.test.ts` verifies admission-scoped runtime delivery, private placed resource consumption without authoring discovery, exact concurrent revisions, session revocation, repeated environment transitions with cached document/model reuse, and gateway Yam/material validation. `tests/client_environment.test.ts` verifies client hydration of exact Yam/material/texture revisions; `tests/resources.test.ts` verifies decoded-cache closure identity when root bytes stay identical. Packaged Studio/Player smoke verification renders real gateway-hosted glTF entities and a shared multi-revision prefab, verifies cross-server decoded cache reuse, and checks the Gateway Content modal sign-in workflow.

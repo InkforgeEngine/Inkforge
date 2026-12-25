@@ -4,11 +4,14 @@ import { join, resolve } from 'node:path';
 import type { Deployment } from '../Server/packages/shared/deployment';
 import {
   DEFAULT_SERVER_SETTINGS,
+  createLogger,
   stringifyServerSettings,
   type ServerSettings,
 } from '../Server/packages/shared/settings';
+import { Realm } from '../Server/packages/gateway/realm';
 import { decode, encode } from '../src/engine/world';
-import { entity } from '../src/engine/scene';
+import { entity, instantiate } from '../src/engine/scene';
+import { reference } from '../src/resources/catalog';
 
 const server = resolve(import.meta.dir, '../Server/build');
 const config: Deployment = await Bun.file(join(server, 'realm.json')).json();
@@ -129,7 +132,6 @@ wanderer.ai = {
   traitBiases: { curiosity: 50, patience: -25 },
 };
 smokeWorld.entities.push(wanderer);
-await Bun.write(join(worlds, 'amberwind.inkforge'), encode(smokeWorld));
 const settings: ServerSettings = {
   ...structuredClone(DEFAULT_SERVER_SETTINGS),
   paths: {
@@ -142,6 +144,221 @@ const settings: ServerSettings = {
   },
 };
 const settingsPath = join(temp, 'server.yaml');
+
+// Seed real gateway-managed content and authored environment revisions using
+// the actual repository, then let the packaged gateway/server processes load
+// them from persistent storage.
+const inputBytes = async (path: string) => {
+  const raw = new Uint8Array(await Bun.file(path).arrayBuffer());
+  const out = new Uint8Array(raw.byteLength);
+  out.set(raw);
+  return out as Uint8Array<ArrayBuffer>;
+};
+const bootstrapRealm = new Realm(config, {
+  dataDir: settings.paths.data,
+  worldsDir: settings.paths.worlds,
+  assetsDir: settings.paths.assets,
+  contentDir: settings.paths.content,
+  settings: settings.gateway,
+  content: settings.content,
+  logger: createLogger('error', { silent: true }),
+});
+try {
+  const modelDir = resolve(import.meta.dir, '../public/content/models/characters/SuperheroBase');
+  const textureNames = [
+    'T_Hair_1_Normal.png',
+    'T_Hair_1_BaseColor.png',
+    'T_Eye_Normal.png',
+    'T_Eye_Brown.png',
+    'T_Superhero_Male_Normal.png',
+    'T_Superhero_Male_Dark.png',
+    'T_Superhero_Male_Roughness.png',
+  ];
+  const textureV1: ReturnType<typeof reference>[] = [];
+  const textureV2: ReturnType<typeof reference>[] = [];
+  for (const [index, name] of textureNames.entries()) {
+    const first = await bootstrapRealm.content.importLegacyResource({
+      sourceKey: `packaged-texture:${name}:r1`,
+      id: `demo:models/${name}`,
+      kind: 'texture',
+      audience: 'client',
+      bytes: await inputBytes(join(modelDir, name)),
+      dependencies: [],
+      visibility: 'public',
+    });
+    textureV1.push(reference(first.descriptor));
+    const second = await bootstrapRealm.content.importLegacyResource({
+      sourceKey: `packaged-texture:${name}:r2`,
+      id: `demo:models/${name}`,
+      kind: 'texture',
+      audience: 'client',
+      bytes: await inputBytes(join(modelDir, 'T_Superhero_Female_Light_BaseColor.png')),
+      dependencies: [],
+      visibility: 'public',
+    });
+    textureV2.push(reference(second.descriptor));
+  }
+  const bin = await bootstrapRealm.content.importLegacyResource({
+    sourceKey: 'packaged-model:bin',
+    id: 'demo:models/Superhero_Male_FullBody.bin',
+    kind: 'binary',
+    audience: 'client',
+    bytes: await inputBytes(join(modelDir, 'Superhero_Male_FullBody.bin')),
+    dependencies: [],
+    visibility: 'public',
+  });
+  const gltfBytes = await inputBytes(join(modelDir, 'Superhero_Male_FullBody.gltf'));
+  const modelV1 = await bootstrapRealm.content.importLegacyResource({
+    sourceKey: 'packaged-model:r1',
+    id: 'demo:models/hero.gltf',
+    kind: 'model',
+    audience: 'client',
+    bytes: gltfBytes,
+    dependencies: [reference(bin.descriptor), ...textureV1],
+    visibility: 'public',
+  });
+  const modelV2 = await bootstrapRealm.content.importLegacyResource({
+    sourceKey: 'packaged-model:r2',
+    id: 'demo:models/hero.gltf',
+    kind: 'model',
+    audience: 'client',
+    bytes: gltfBytes,
+    dependencies: [reference(bin.descriptor), ...textureV2],
+    visibility: 'public',
+  });
+  const directModel = await bootstrapRealm.content.importLegacyResource({
+    sourceKey: 'packaged-model:direct',
+    id: 'demo:models/direct.gltf',
+    kind: 'model',
+    audience: 'client',
+    bytes: gltfBytes,
+    dependencies: [reference(bin.descriptor), ...textureV1],
+    visibility: 'public',
+  });
+  const prefabData = (name: string, slug: string, model: ReturnType<typeof reference>) => ({
+    name,
+    nodes: [
+      {
+        id: `${slug}-root`,
+        name,
+        enabled: true,
+        transform: { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0, scale: 1 },
+        mesh: model.id,
+        scripts: [],
+        wires: [],
+      },
+    ],
+  });
+  const makePrefab = async (
+    name: string,
+    slug: string,
+    model: ReturnType<typeof reference>,
+    visibility: 'public' | 'private',
+  ) => {
+    const prefab = prefabData(name, slug, model);
+    const imported = await bootstrapRealm.content.importLegacyResource({
+      sourceKey: `packaged-prefab:${slug}:${model.revision}`,
+      id: `demo:prefabs/${slug}`,
+      kind: 'prefab',
+      audience: 'client',
+      bytes: new TextEncoder().encode(JSON.stringify(prefab)) as Uint8Array<ArrayBuffer>,
+      dependencies: [model],
+      visibility,
+    });
+    return { descriptor: imported.descriptor, prefab };
+  };
+  const statueV1 = await makePrefab('Gateway Statue V1', 'statue-v1', reference(modelV1.descriptor), 'public');
+  const statueV2 = await makePrefab('Gateway Statue V2', 'statue-v2', reference(modelV2.descriptor), 'public');
+  const privateStatue = await makePrefab(
+    'Gateway Private Statue',
+    'private-statue',
+    reference(modelV1.descriptor),
+    'private',
+  );
+  const spawnedStatue = await makePrefab(
+    'Gateway Spawned Statue',
+    'spawned-statue',
+    reference(modelV1.descriptor),
+    'public',
+  );
+  const privateServerScript = await bootstrapRealm.content.importLegacyResource({
+    sourceKey: 'packaged-private-server-script',
+    id: 'demo:scripts/private-server.lua',
+    kind: 'script',
+    audience: 'server',
+    bytes: new TextEncoder().encode('return { private = true }\n') as Uint8Array<ArrayBuffer>,
+    dependencies: [],
+    visibility: 'private',
+  });
+
+  const place = (prefab: typeof statueV1.prefab, prefabId: string, x: number, z: number) => {
+    const y = smokeWorld.terrain.sample(x, z)?.y ?? start.y;
+    return instantiate(prefab, { x, y, z, yaw: 0 }, prefabId);
+  };
+  smokeWorld.resourceRefs = [
+    reference(statueV1.descriptor),
+    reference(statueV2.descriptor),
+    reference(privateStatue.descriptor),
+    reference(spawnedStatue.descriptor),
+    reference(directModel.descriptor),
+    reference(privateServerScript.descriptor),
+  ];
+  smokeWorld.entities.push(
+    ...place(statueV1.prefab, statueV1.descriptor.id, start.x + 3, start.z + 2),
+    ...place(statueV2.prefab, statueV2.descriptor.id, start.x + 5, start.z + 2),
+    ...place(privateStatue.prefab, privateStatue.descriptor.id, start.x + 3, start.z + 4),
+  );
+  const directX = start.x + 5;
+  const directZ = start.z + 4;
+  smokeWorld.entities.push(
+    entity('Gateway Direct Model', {
+      x: directX,
+      y: smokeWorld.terrain.sample(directX, directZ)?.y ?? start.y,
+      z: directZ,
+    }, directModel.descriptor.id),
+  );
+  const spawnedX = start.x - 6;
+  const spawnedZ = start.z - 12;
+  const spawnedY = smokeWorld.terrain.sample(spawnedX, spawnedZ)?.y ?? start.y;
+  smokeWorld.scripts['gateway_spawner.lua'] = {
+    kind: 'main',
+    audience: 'server',
+    defaults: {},
+    source: `
+      local M = {}
+      function M:OnWorldReady()
+        Clock.after(1.2, function()
+          World.SpawnPrefab('demo:prefabs/spawned-statue', {
+            x = ${spawnedX},
+            y = ${spawnedY},
+            z = ${spawnedZ},
+            yaw = 0,
+          })
+        end)
+      end
+      return M
+    `,
+  };
+  await Bun.write(join(worlds, 'amberwind.inkforge'), encode(smokeWorld));
+
+  const harborWorld = await decode(Bun.file(join(worlds, 'harbor.inkforge')));
+  const harborStart = harborWorld.spawns.start;
+  harborWorld.resourceRefs = [reference(statueV1.descriptor)];
+  const harborX = harborStart.x + 2;
+  const harborZ = harborStart.z + 2;
+  harborWorld.entities.push(
+    ...instantiate(
+      statueV1.prefab,
+      { x: harborX, y: harborWorld.terrain.sample(harborX, harborZ)?.y ?? harborStart.y, z: harborZ },
+      statueV1.descriptor.id,
+    ),
+  );
+  await Bun.write(join(worlds, 'harbor.inkforge'), encode(harborWorld));
+
+  await bootstrapRealm.initialize();
+} finally {
+  bootstrapRealm.close();
+}
 await Bun.write(settingsPath, stringifyServerSettings(settings));
 await Bun.write(join(temp, 'realm.json'), JSON.stringify(config, null, 2));
 
@@ -211,10 +428,25 @@ async function client(studio: boolean) {
     result.runtimeNpc?.represented !== true ||
     result.runtimeNpc?.modelState !== 'ready' ||
     (result.runtimeNpc?.parts ?? 0) < 2 ||
+    result.gatewayModels?.statueV1?.state !== 'ready' ||
+    result.gatewayModels?.statueV2?.state !== 'ready' ||
+    result.gatewayModels?.privateStatue?.state !== 'ready' ||
+    result.gatewayModels?.directModel?.state !== 'ready' ||
+    result.gatewayModels?.spawnedStatue?.state !== 'ready' ||
+    result.gatewayModels?.statueV1?.key === result.gatewayModels?.statueV2?.key ||
+    (result.gatewayModels?.statueV1?.textures ?? 0) < 1 ||
+    (result.gatewayModels?.statueV2?.textures ?? 0) < 1 ||
+    !result.harborGatewayStatue?.key ||
+    result.harborGatewayStatue.key !== result.gatewayModels?.statueV1?.key ||
     result.resumed !== 'harbor' ||
     result.local !== 'amberwind' ||
     (studio &&
-      (!result.gatewayContent?.published ||
+      (!result.gatewayModal?.signedIn ||
+        !result.gatewayModal?.publicPrefabDiscovered ||
+        !result.gatewayModal?.privatePrefabHidden ||
+        !result.gatewayModal?.previewReady ||
+        !result.gatewayModal?.signedOut ||
+        !result.gatewayContent?.published ||
         !result.gatewayContent?.discoveredByPicker ||
         !result.gatewayContent?.previewed ||
         !result.gatewayContent?.otherAccountDiscovered ||

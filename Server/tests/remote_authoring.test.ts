@@ -209,7 +209,7 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
   const sessions: Session[] = [];
   const bridges: EngineBridge[] = [];
   const gatewayInfo = { ...(await Bun.file(join(base, '../public/gateways.json')).json())[0], url };
-  async function connectPlayer(route: Route) {
+  async function connectPlayer(route: Route, token: string) {
     const bridge = (await createLuaBridge()) as unknown as EngineBridge;
     bridges.push(bridge);
     const local = await decode(Bun.file(join(base, '../public/starter.inkforge')));
@@ -226,7 +226,7 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
       resources,
     );
     sessions.push(s);
-    s.connect(gatewayInfo, route, cache);
+    s.connect(gatewayInfo, route, cache, token);
     await until(() => !s.loading, 'player joined');
     if (!s.remote) throw Error(s.message);
     return s;
@@ -289,7 +289,7 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     ]);
 
     // 2. Player connects to amberwind and toggles West signal (persisted state).
-    const p1 = await connectPlayer(await enter(url, playerAuth.session));
+    const p1 = await connectPlayer(await enter(url, playerAuth.session), playerAuth.session);
     expect(p1.active.id).toBe('amberwind');
     const signalEntity = p1.active.entities.find((e) => e.name === 'West signal')!;
     expect(signalEntity.active).toBe(false);
@@ -554,7 +554,7 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
 
     // 10. Reconnecting gameplay client receives updated world (`Remote Lamp`), restored player position,
     // AND preserved persistent entity state (`West signal` still active=true despite authored file change!).
-    const p2 = await connectPlayer(await enter(url, playerAuth2.session));
+    const p2 = await connectPlayer(await enter(url, playerAuth2.session), playerAuth2.session);
     expect(p2.active.id).toBe('amberwind');
     expect(p2.active.rpg).toContain('Guard: 42');
     expect(p2.active.rpg).toContain('wolf_pelt');
@@ -690,7 +690,7 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     proc = spawnGateway();
     await waitReady();
     const restored = await account(url, 'login', 'playeruser', pw);
-    const p3 = await connectPlayer(await enter(url, restored.session));
+    const p3 = await connectPlayer(await enter(url, restored.session), restored.session);
     expect(p3.active.id).toBe(id);
     expect(p3.active.entities.some((e) => e.name === 'Birch table')).toBe(true);
   } finally {

@@ -147,6 +147,40 @@ export async function projectPack(manifestUrl: string) {
   return collection(catalog, async (d) => preloaded.get(d.id)!);
 }
 
+/**
+ * Strip authored references, server-private state and transition markers before
+ * a client receives an environment document. Resource-backed definitions remain
+ * references; the immutable environment manifest carries exact client closures.
+ */
+export function projectClientEnvironment(zone: Zone): Zone {
+  return {
+    ...zone,
+    libraryRefs: undefined,
+    resourceRefs: undefined,
+    imports: undefined,
+    entities: zone.entities.map((e) =>
+      e.transfer
+        ? {
+            ...e,
+            interactive: true,
+            interactions: e.interactions?.length
+              ? e.interactions
+              : [{ id: 'travel', label: 'Travel' }],
+          }
+        : e.scripts.length || e.interactions?.length || e.npc
+          ? { ...e, interactive: true }
+          : e,
+    ),
+    metadata: zone.metadata.project === 'vale' ? { project: 'vale' } : {},
+    transitions: {},
+  };
+}
+
+/** Client-safe authored environment document (encoded). */
+export function clientEnvironmentDocument(zone: Zone) {
+  return clientZone(projectClientEnvironment(zone));
+}
+
 /** Export only the client projection. Full author saves are kept separately. */
 export function clientZone(zone: Zone) {
   for (const script of Object.values(zone.scripts))

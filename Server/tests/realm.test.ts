@@ -191,7 +191,7 @@ resources:
   const gateway = { ...(await Bun.file(join(base, '../public/gateways.json')).json())[0], url };
   const sessions: Session[] = [],
     bridges: EngineBridge[] = [];
-  async function client(route: Route) {
+  async function client(route: Route, token: string) {
     const bridge = (await createLuaBridge()) as unknown as EngineBridge;
     bridges.push(bridge);
     const local = await decode(Bun.file(join(base, '../public/starter.inkforge')));
@@ -208,7 +208,7 @@ resources:
       resources,
     );
     sessions.push(s);
-    s.connect(gateway, route, cache);
+    s.connect(gateway, route, cache, token);
     await until(() => !s.loading, 'client ready');
     if (!s.remote) throw Error(s.message);
     return s;
@@ -297,19 +297,18 @@ resources:
       () => {},
     );
     sessions.push(missingClient);
-    missingClient.connect(gateway, missingRoute, cache);
+    missingClient.connect(gateway, missingRoute, cache, missingAuth.session);
     await until(() => !missingClient.loading, 'missing engine content rejected');
     expect(missingClient.remote).toBeUndefined();
     expect(missingClient.message).toContain('Bundled engine content is missing');
-    const a = await client(route);
+    const a = await client(route, auth.session);
     expect(await refused(route)).toBe(1008);
     await expect(enter(url, auth.session)).rejects.toThrow();
     expect((await fetch(route.endpoint + '/resource?id=authority')).status).toBe(403);
     expect(Object.keys(a.active.scripts)).toEqual(['signal']);
     expect(JSON.stringify(a.active.entities)).not.toContain('authority');
-    const b = await client(
-      await enter(url, (await account(url, 'register', 'watcher', password)).session),
-    );
+    const watcherAuth = await account(url, 'register', 'watcher', password);
+    const b = await client(await enter(url, watcherAuth.session), watcherAuth.session);
     expect(puts).toBe(2);
     expect(hits).toBe(2);
     a.remote!.character();
@@ -345,7 +344,7 @@ resources:
     const saved = a.sim!.player.x;
     a.leave();
     await until(() => !b.remote!.others.size, 'despawn');
-    const c = await client(await enter(url, auth.session));
+    const c = await client(await enter(url, auth.session), auth.session);
     expect(c.sim!.player.x).toBeCloseTo(saved, 3);
     c.remote!.character();
     await until(() => c.remote?.sheet, 'reconnected character');
@@ -353,9 +352,12 @@ resources:
     expect(c.remote!.sheet!.powers.step).toBeUndefined();
     c.remote!.travel('mill');
     await until(() => c.active.id === 'mill' && !c.loading, 'local transition');
-    expect(c.active.scripts['fixtures:required'].profile).toBe('restricted');
-    expect(c.active.scripts['fixtures:shared'].profile).toBe('restricted');
-    expect(c.active.scripts['fixtures:unused']).toBeUndefined();
+    const clientScripts = Object.values(c.active.scripts);
+    expect(clientScripts.filter((script) => script.source.includes('-- required'))).toHaveLength(1);
+    expect(clientScripts.filter((script) => script.source.includes('-- loose'))).toHaveLength(1);
+    expect(clientScripts.filter((script) => script.source.includes('-- required')).every((script) => script.profile === 'restricted')).toBe(true);
+    expect(clientScripts.filter((script) => script.source.includes('-- loose')).every((script) => script.profile === 'restricted')).toBe(true);
+    expect(clientScripts.some((script) => script.source.includes('-- unused'))).toBe(false);
     expect(puts).toBe(5);
     const start = c.sim!.player.x;
     expect(c.remote!.can('world.signal.toggle')).toBe(false);
@@ -409,7 +411,7 @@ resources:
     });
     await ready();
     const resumed = await account(url, 'login', 'walker', password);
-    const d = await client(await enter(url, resumed.session));
+    const d = await client(await enter(url, resumed.session), resumed.session);
     expect(d.active.id).toBe('harbor');
     expect(d.remote!.can('world.signal.toggle')).toBe(true);
     const staff = await account(url, 'login', 'operator', password);
@@ -436,7 +438,7 @@ resources:
       'Access denied',
     );
     const reauth = await account(url, 'login', 'walker', password);
-    const e = await client(await enter(url, reauth.session));
+    const e = await client(await enter(url, reauth.session), reauth.session);
     await manage({ op: 'rule', account: 'walker', key: 'server.connect', value: false });
     await until(() => !e.remote, 'live access revocation');
     await expect(enter(url, reauth.session)).rejects.toThrow('Access denied');

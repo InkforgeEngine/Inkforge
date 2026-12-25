@@ -6,6 +6,7 @@ import type { Zone, Asset } from '../engine/world';
 
 import { parseCompositeSpec } from '../engine/materials';
 import { Yam, disposeMeshes } from './mesh';
+import type { Asset as YamAsset } from '../vendor/yam';
 import type { Atlas } from './atlas';
 import { type ModelAssetCache } from './modelCache';
 import { CharacterVisual } from './characterVisual';
@@ -27,6 +28,7 @@ type ResourceVisual = {
   visual?: CharacterVisual;
   representation?: ModelRepresentation;
   state: 'loading' | 'failed' | 'ready';
+  error?: string;
   disposed: boolean;
 };
 export class Visuals {
@@ -50,9 +52,12 @@ export class Visuals {
     private models?: ModelAssetCache,
   ) {
     this.providers = new Map(custom);
-    this.providers.set('yam', (a, e) =>
-      Yam.fromYaml(a.source).build(zone.library, atlas.resolve, !!e.active, e.clip),
-    );
+    this.providers.set('yam', (a, e) => {
+      const model = a.runtime
+        ? new Yam(a.runtime as YamAsset)
+        : Yam.fromYaml(a.source);
+      return model.build(zone.library, atlas.resolve, !!e.active, e.clip);
+    });
   }
   private entityLocalMesh(e: Entity): string | undefined {
     const base = e.representation?.base;
@@ -157,7 +162,17 @@ export class Visuals {
   }
   /** Inspection hook for resource-backed model entities (used by Studio diagnostics/tests). */
   modelState(id: string):
-    | { ref: string; state: ResourceVisual['state']; key?: string; format?: string; parts?: number }
+    | {
+        ref: string;
+        state: ResourceVisual['state'];
+        key?: string;
+        format?: string;
+        parts?: number;
+        meshes?: number;
+        materials?: number;
+        textureFingerprints?: readonly string[];
+        error?: string;
+      }
     | undefined {
     const record = this.resourceObjects.get(id);
     if (!record) return undefined;
@@ -165,8 +180,19 @@ export class Visuals {
     return {
       ref: record.ref,
       state: record.state,
-      ...(base ? { key: base.key, format: base.format } : {}),
+      ...(base
+        ? {
+            key: base.key,
+            format: base.format,
+            meshes: base.meshCount,
+            materials: base.materialCount,
+            ...(base.textureFingerprints
+              ? { textureFingerprints: base.textureFingerprints }
+              : {}),
+          }
+        : {}),
       ...(record.visual ? { parts: record.visual.partCount } : {}),
+      ...(record.error ? { error: record.error } : {}),
     };
   }
   private placeholder(state: 'loading' | 'failed'): T.Group {
@@ -201,6 +227,7 @@ export class Visuals {
       record.placeholder = undefined;
     }
     record.state = 'failed';
+    record.error = error.message;
     record.root.userData.modelState = 'failed';
     record.placeholder = this.placeholder('failed');
     record.root.add(record.placeholder);

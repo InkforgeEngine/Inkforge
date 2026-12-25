@@ -107,7 +107,7 @@ test('multiplayer RPG foundation: shared library, per-actor dialogue/journal, re
   const sessions: Session[] = [];
   const bridges: Awaited<ReturnType<typeof createLuaBridge>>[] = [];
 
-  const connectPlayer = async (route: Route) => {
+  const connectPlayer = async (route: Route, token: string) => {
     const bridge = await createLuaBridge<EngineGlobals, EngineEvents>(
       { EngineInfo: ENGINE_INFO },
       { wasmUri: join(build, 'runtime', 'glue.wasm'), enableProxy: false, bindings: [jsonBindings] },
@@ -136,6 +136,7 @@ test('multiplayer RPG foundation: shared library, per-actor dialogue/journal, re
       { name: 'test', url },
       route,
       cache,
+      token,
     );
     await until(() => {
       if (!s.remote) throw Error('Connect failed: ' + s.message);
@@ -187,8 +188,8 @@ test('multiplayer RPG foundation: shared library, per-actor dialogue/journal, re
     // 2. Two players join; server scripts stay stripped from client projections.
     const aliceAuth = await account(url, 'register', 'alice', password);
     const bobAuth = await account(url, 'register', 'bob', password);
-    const alice = await connectPlayer(await enter(url, aliceAuth.session));
-    const bob = await connectPlayer(await enter(url, bobAuth.session));
+    const alice = await connectPlayer(await enter(url, aliceAuth.session), aliceAuth.session);
+    const bob = await connectPlayer(await enter(url, bobAuth.session), bobAuth.session);
     expect(alice.active.scripts.vale_init).toBeUndefined();
     expect(alice.active.scripts.vale_wolf).toBeUndefined();
     expect(alice.active.scripts.vale_strike).toBeUndefined();
@@ -316,7 +317,7 @@ test('multiplayer RPG foundation: shared library, per-actor dialogue/journal, re
     await waitHealth(url, 'gateway restarted');
 
     const aliceReauth = await account(url, 'login', 'alice', password);
-    const alice2 = await connectPlayer(await enter(url, aliceReauth.session));
+    const alice2 = await connectPlayer(await enter(url, aliceReauth.session), aliceReauth.session);
     expect(Boolean(alice2.remote?.sheet?.items.some((i) => i.id === 'warden_seal'))).toBe(true);
     alice2.requestJournalSync();
     await until(() => alice2.journal.find((j) => j.id === 'mill_road')?.state === 'complete', 'journal survived restart');

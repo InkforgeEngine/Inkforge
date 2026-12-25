@@ -27,6 +27,15 @@ import {
 } from '../../../src/engine/representation';
 import { clientZone, importContent, validatePrefab } from '../../../src/resources/project';
 import { openAssetPack, orderCollections } from '../../../src/resources/directory';
+import {
+  bindRuntimeDescriptors,
+  resolveRuntimeHandle,
+  rewritePrefabReferences,
+  rewriteNodeReferences,
+  runtimeHandleForRef,
+  runtimeRefKey,
+  type RuntimeBindings,
+} from '../../../src/resources/environmentHydration';
 import { foundation } from '../../../src/resources/foundation';
 import { Resources } from '../../../src/resources/resolver';
 import { publish } from '../../../src/resources/publication';
@@ -206,31 +215,9 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   } catch (err) {
     throw new ValidationError('Failed to decode world file', [(err as Error).message]);
   }
-  // Client delivery must contain only authored-local definitions. Shared resources
-  // are hydrated into the runtime zone below but remain separate exact resources.
-  const authoredDeliveryZone = gatewayManifest
-    ? clientZone({
-        ...zone,
-        libraryRefs: undefined,
-        resourceRefs: undefined,
-        imports: undefined,
-        entities: zone.entities.map((e) =>
-          e.transfer
-            ? {
-                ...e,
-                interactive: true,
-                interactions: e.interactions?.length
-                  ? e.interactions
-                  : [{ id: 'travel', label: 'Travel' }],
-              }
-            : e.scripts.length || e.interactions?.length || e.npc
-              ? { ...e, interactive: true }
-              : e,
-        ),
-        metadata: zone.metadata.project === 'vale' ? { project: 'vale' } : {},
-        transitions: {},
-      })
-    : undefined;
+  // Client-visible environment documents are served by the gateway runtime
+  // endpoint from the immutable authored revision; the game server no longer
+  // republishes or copies shared resources per admission/catalog.
   if (config.space?.pocket) validatePocket(zone, config.space);
   if (zone.id !== config.id) {
     diagnostics.push(`Zone ID mismatch: expected "${config.id}", got "${zone.id}"`);
@@ -298,6 +285,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
           resources: manifestDescriptors,
         })
       : undefined;
+  let manifestBindings: RuntimeBindings | undefined;
   if (manifestCatalog && gatewayManifest && gatewayNode) {
     resources.mount({
       catalog: manifestCatalog,
@@ -318,6 +306,11 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
         return new Blob([bytes]);
       },
     });
+    manifestBindings = await bindRuntimeDescriptors(
+      resources,
+      manifestDescriptors,
+      gatewayManifest.clientProjections ?? [],
+    );
   }
 
   for (const col of ordered) {
@@ -493,6 +486,8 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   }
 
   let root: Ref;
+  let originalAssetIds = new Set<string>();
+  let originalScriptIds = new Set<string>();
   if (!gatewayManifest) {
     // Legacy/local delivery remains for offline authoring and direct prepare() tests.
     const data = clientZone({
@@ -544,40 +539,29 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     }
   } else {
     const manifest = gatewayManifest;
-    const nodeContent = gatewayNode!;
-    const data = authoredDeliveryZone!;
-    const revision = await sha256(data);
-    const clientDescriptors = [...manifest.client].sort(
-      (a, b) => a.id.localeCompare(b.id) || a.revision.localeCompare(b.revision),
-    );
-    // Concurrent client revisions remain exact in the manifest and resolver.
-    // The transitional client adapter cannot hydrate both into one zone; the
-    // M3 long-lived client content scope replaces this delivery path.
-    const rootId = resourceId(`world:${manifest.worldId}`);
-    const rootDescriptor: Descriptor = {
-      id: rootId,
+    const bindings = manifestBindings!;
+    root = reference({
+      id: resourceId(`environment:${manifest.worldId}`),
       revision: manifest.revision,
-      sha256: revision,
-      kind: 'zone',
-      audience: 'client',
-      size: data.size,
-      dependencies: manifest.clientRoots,
-    };
-    root = reference(rootDescriptor);
-    const deliveryCatalog = validateCatalog({
-      format: 1,
-      id: resourceId(`environment:${manifest.worldId}/client`),
-      revision: manifest.revision,
-      requires: [reference(base.catalog), engineContent.ref],
-      resources: [rootDescriptor, ...clientDescriptors],
     });
-    catalogs.set(deliveryCatalog.id, deliveryCatalog);
-    downloads.set(`${rootDescriptor.id}@${rootDescriptor.revision}`, async () => data);
-    void authoredDeliveryZone;
-    for (const descriptor of clientDescriptors) {
-      downloads.set(`${descriptor.id}@${descriptor.revision}`, async () =>
-        new Blob([await nodeContent.loadDescriptor(manifest.worldId, manifest.revision, descriptor)]),
-      );
+    originalAssetIds = new Set(Object.keys(zone.assets));
+    originalScriptIds = new Set(Object.keys(zone.scripts));
+    const scriptHandle = (ref: Ref) =>
+      ref.id.startsWith('engine:') ? ref.id : runtimeHandleForRef(bindings, ref);
+    for (const descriptor of manifestDescriptors) {
+      if (descriptor.kind === 'model') {
+        const handle = runtimeHandleForRef(bindings, reference(descriptor));
+        if (handle && !zone.assets[handle]) {
+          // Server simulation/RPG bindings look up logical asset IDs; the
+          // glTF bytes stay resource-backed through the exact manifest revision.
+          zone.assets[handle] = { kind: 'resource', source: handle };
+        }
+        // Keep logical availability for server-side RPG/simulation lookups.
+        // Client hydration never receives these placeholders for resource models.
+        if (!zone.assets[descriptor.id]) {
+          zone.assets[descriptor.id] = { kind: 'resource', source: descriptor.id };
+        }
+      }
     }
 
     // Hydrate authoritative server roots into runtime definitions without
@@ -607,15 +591,17 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
           prefabDependencies.set(descriptor.id, descriptor.dependencies);
           for (const dependency of resources.plan(descriptor)) {
             if (dependency.id.startsWith('engine:')) continue;
-            if (dependency.kind === 'model' && !zone.assets[dependency.id]) {
-              // Server simulation/RPG bindings look up logical asset IDs; the
-              // glTF bytes stay resource-backed and are resolved through the manifest.
-              zone.assets[dependency.id] = { kind: 'resource', source: dependency.id };
+            if (dependency.kind === 'model') {
+              const handle = runtimeHandleForRef(bindings, reference(dependency));
+              if (handle && !zone.assets[handle]) {
+                zone.assets[handle] = { kind: 'resource', source: handle };
+              }
             }
             if (dependency.kind !== 'script') continue;
-            if (zone.scripts[dependency.id]) continue;
+            const handle = scriptHandle(dependency);
+            if (!handle || zone.scripts[handle]) continue;
             const source = await (await resources.read(dependency)).text();
-            zone.scripts[dependency.id] = {
+            zone.scripts[handle] = {
               source,
               defaults: {},
               profile: 'restricted',
@@ -623,9 +609,10 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
             };
           }
         } else if (descriptor.kind === 'script') {
-          if (!zone.scripts[descriptor.id]) {
+          const handle = scriptHandle(reference(descriptor));
+          if (handle && !zone.scripts[handle]) {
             const source = await (await resources.read(descriptor)).text();
-            zone.scripts[descriptor.id] = {
+            zone.scripts[handle] = {
               source,
               defaults: {},
               profile: 'restricted',
@@ -633,8 +620,9 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
             };
           }
         } else if (descriptor.kind === 'model') {
-          if (!zone.assets[descriptor.id]) {
-            zone.assets[descriptor.id] = { kind: 'resource', source: descriptor.id };
+          const handle = runtimeHandleForRef(bindings, reference(descriptor));
+          if (handle && !zone.assets[handle]) {
+            zone.assets[handle] = { kind: 'resource', source: handle };
           }
         } else if (descriptor.kind === 'material' && descriptor.audience === 'client') {
           Object.assign(zone, await importContent(zone, resources, descriptor));
@@ -648,14 +636,18 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   if (serverLibraries.length) rememberLibraries(mergedZone, serverLibraries);
   const syncedInstances = syncAllPrefabInstances(mergedZone);
   if (syncedInstances.changed) mergedZone.entities = syncedInstances.entities;
-  await validateEngineReferences(
-    mergedZone.entities,
-    'entity',
-    resources,
-    diagnostics,
-    mergedZone.assets,
-  );
-  for (const entity of mergedZone.entities) {
+  for (const [index, entity] of mergedZone.entities.entries()) {
+    const exactDependencies = entity.prefab
+      ? prefabDependencies.get(entity.prefab)
+      : undefined;
+    await validateEngineReferences(
+      [entity],
+      `entity[${index}]`,
+      resources,
+      diagnostics,
+      mergedZone.assets,
+      exactDependencies,
+    );
     if (entity.representation === undefined) continue;
     try {
       validateModelRepresentation(entity.representation, `entity ${entity.id} representation`);
@@ -669,6 +661,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       resources,
       mergedZone.assets,
       diagnostics,
+      exactDependencies,
     );
   }
   for (const [id, prefab] of Object.entries(mergedZone.prefabs)) {
@@ -751,6 +744,40 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   } catch (e) {
     diagnostics.push('AI content: ' + (e as Error).message);
   }
+  if (gatewayManifest && manifestBindings) {
+    const bindings = manifestBindings;
+    const rewriteId = (
+      id: string,
+      field: string,
+      deps: readonly Ref[] | undefined,
+    ): string => {
+      try {
+        const local = field === 'script' ? originalScriptIds : originalAssetIds;
+        return resolveRuntimeHandle(bindings, id, deps, local) ?? id;
+      } catch (error) {
+        diagnostics.push(`Runtime reference ${field} "${id}": ${(error as Error).message}`);
+        return id;
+      }
+    };
+    for (const [id, prefab] of Object.entries(mergedZone.prefabs)) {
+      const dependencies = prefabDependencies.get(id);
+      mergedZone.prefabs[id] = rewritePrefabReferences(
+        prefab,
+        dependencies ? { dependencies } : undefined,
+        rewriteId,
+      );
+    }
+    mergedZone.entities = mergedZone.entities.map((entity) => {
+      const dependencies = entity.prefab ? prefabDependencies.get(entity.prefab) : undefined;
+      return rewriteNodeReferences(
+        entity,
+        dependencies ? { dependencies } : undefined,
+        rewriteId,
+      );
+    });
+    const syncedRuntime = syncAllPrefabInstances(mergedZone);
+    if (syncedRuntime.changed) mergedZone.entities = syncedRuntime.entities;
+  }
   const scriptDigests = new Map<string, string>();
   for (const [id, script] of Object.entries(mergedZone.scripts)) {
     scriptDigests.set(id, await sha256(new Blob([script.source])));
@@ -763,7 +790,12 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     scriptDigests,
     publicExits,
     revision: gatewayManifest?.revision ?? (await sha256(file)),
-    ...(gatewayManifest ? { environmentRevision: gatewayManifest.revision } : {}),
+    ...(gatewayManifest
+      ? {
+          environmentRevision: gatewayManifest.revision,
+          environment: { worldId: gatewayManifest.worldId, revision: gatewayManifest.revision },
+        }
+      : {}),
     catalogs,
     downloads,
     root,

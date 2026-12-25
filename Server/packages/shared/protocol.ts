@@ -27,6 +27,8 @@ export type Welcome = {
   access: string;
   root: Ref;
   catalogs: Ref[];
+  /** Gateway-admitted exact environment revision; replaces per-admission catalog delivery. */
+  environment?: { worldId: string; revision: string };
   /** Bundled engine content collection the server validates against. */
   engineContent: Ref;
   /** Authoritative server-selected appearance for the joining player. */

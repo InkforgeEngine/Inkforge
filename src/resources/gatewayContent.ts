@@ -1,6 +1,7 @@
 import {
   matches,
   reference,
+  resourceId,
   sha256,
   validateCatalog,
   type Catalog,
@@ -10,6 +11,11 @@ import {
   type Ref,
   type ResourceId,
 } from './catalog';
+import { decode } from '../engine/world';
+import type { Zone } from '../engine/world';
+import { hydrateClientEnvironment } from './environmentClient';
+import type { DownloadCache } from './cache';
+import type { RuntimeEnvironmentResponse } from '../../Server/packages/shared/content';
 import { inspectEngineContent } from './engineContent';
 import { foundation } from './foundation';
 import { loadBundledEngineContent } from './engineContent';
@@ -88,6 +94,33 @@ export class GatewayContentSession {
   private expiryTimer?: ReturnType<typeof setTimeout>;
   private readonly listeners = new Set<(reason: string) => void>();
   private readonly onInvalidated?: (reason: string) => void;
+  private readonly runtimeEnvironments = new Map<
+    string,
+    {
+      worldId: string;
+      revision: string;
+      collectionId: ResourceId;
+      environment: RuntimeEnvironmentResponse;
+      document: Uint8Array<ArrayBuffer>;
+      controller: AbortController;
+    }
+  >();
+  readonly counters = {
+    runtimeEnvironmentsOpened: 0,
+    runtimeEnvironmentsReused: 0,
+    runtimeEnvironmentOpenMs: 0,
+    runtimeEnvironmentReuseMs: 0,
+    runtimeMetadataFetches: 0,
+    runtimeDocumentFetches: 0,
+    runtimeDocumentCacheHits: 0,
+    runtimeDocumentBytesFetched: 0,
+    runtimeResourceReads: 0,
+    runtimeResourceRequests: 0,
+    runtimeResourceBytes: 0,
+  };
+  get activeEnvironmentCount() {
+    return this.runtimeEnvironments.size;
+  }
 
   constructor(
     readonly gateway: Gateway,
@@ -96,6 +129,7 @@ export class GatewayContentSession {
     private readonly target?: Resources,
     private readonly engineRevisionProvider?: () => string | undefined,
     onInvalidated?: (reason: string) => void,
+    private readonly cache?: DownloadCache,
   ) {
     this.token = auth.session;
     this.account = auth.account;
@@ -125,8 +159,9 @@ export class GatewayContentSession {
     if (this.invalidated) throw Error(this.invalidated);
   }
 
-  private requestSignal(timeout = this.timeout) {
-    return AbortSignal.any([this.controller.signal, AbortSignal.timeout(timeout)]);
+  private requestSignal(timeout = this.timeout, extra?: AbortSignal) {
+    const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(timeout)]);
+    return extra ? AbortSignal.any([signal, extra]) : signal;
   }
 
   /** Release session-owned registrations and cancel pending requests. Cached bytes are retained. */
@@ -134,6 +169,17 @@ export class GatewayContentSession {
     clearTimeout(this.expiryTimer);
     if (reason && !this.invalidated) this.invalidated = reason;
     this.controller.abort();
+    for (const [key, state] of [...this.runtimeEnvironments]) {
+      state.controller.abort();
+      if (this.target) {
+        try {
+          this.target.unmount(state.collectionId);
+        } catch {
+          // Authorization is still cleared below.
+        }
+      }
+      this.runtimeEnvironments.delete(key);
+    }
     if (this.target) {
       try {
         this.target.unmount('gateway:content');
@@ -181,7 +227,11 @@ export class GatewayContentSession {
     return canPublishContent(this.capabilities);
   }
 
-  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  private async request<T>(
+    path: string,
+    init: RequestInit = {},
+    extraSignal?: AbortSignal,
+  ): Promise<T> {
     this.assertActive();
     try {
       const res = await fetch(new URL(path, this.gateway.url), {
@@ -191,7 +241,7 @@ export class GatewayContentSession {
           Authorization: 'Bearer ' + this.token,
           ...(init.headers ?? {}),
         },
-        signal: this.requestSignal(),
+        signal: this.requestSignal(this.timeout, extraSignal),
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
@@ -335,6 +385,267 @@ export class GatewayContentSession {
     );
     await this.refreshCatalog().catch(() => undefined);
     return data;
+  }
+
+  private async requestBytes(
+    path: string,
+    extraSignal?: AbortSignal,
+    timeout = this.timeout,
+  ): Promise<Uint8Array<ArrayBuffer>> {
+    this.assertActive();
+    const res = await fetch(new URL(path, this.gateway.url), {
+      redirect: 'error',
+      headers: { Authorization: 'Bearer ' + this.token },
+      signal: this.requestSignal(timeout, extraSignal),
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+      const error = Error(data.error || `Gateway request failed (${res.status})`) as GatewayContentError;
+      error.status = res.status;
+      error.code = data.code;
+      throw this.handleFailure(error, res);
+    }
+    const raw = new Uint8Array(await res.arrayBuffer());
+    const bytes = new Uint8Array(raw.byteLength);
+    bytes.set(raw);
+    return bytes;
+  }
+
+  private runtimeCollectionId(worldId: string, revision: string) {
+    const safeWorld = worldId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80) || 'world';
+    const safeRevision = 'r_' + revision.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80);
+    return resourceId(`gateway:environment/${safeWorld}/${safeRevision}`);
+  }
+
+  private validateRuntimeEnvironment(
+    environment: RuntimeEnvironmentResponse,
+    worldId: string,
+    revision: string,
+  ) {
+    if (
+      !environment ||
+      environment.worldId !== worldId ||
+      environment.revision !== revision ||
+      environment.manifest?.worldId !== worldId ||
+      environment.manifest?.revision !== revision ||
+      !Array.isArray(environment.manifest.client) ||
+      !Array.isArray(environment.manifest.clientRoots)
+    ) {
+      throw Error('Invalid runtime environment response');
+    }
+    for (const descriptor of environment.manifest.client) {
+      if (descriptor.audience !== 'client') {
+        throw Error(`Server-private resource ${descriptor.id} in client environment manifest`);
+      }
+      if (descriptor.kind === 'zone') {
+        throw Error('Unexpected zone resource in client environment manifest');
+      }
+    }
+  }
+
+  private mountRuntimeEnvironment(
+    environment: RuntimeEnvironmentResponse,
+    signal: AbortSignal,
+  ): ResourceId {
+    if (!this.target) throw Error('Gateway content session has no client resource resolver');
+    const target = this.target;
+    const descriptors = new Map(
+      environment.manifest.client.map((descriptor) => [
+        `${descriptor.id}@${descriptor.revision}`,
+        descriptor,
+      ]),
+    );
+    const collectionId = this.runtimeCollectionId(environment.worldId, environment.revision);
+    const requires: Ref[] = [];
+    for (const id of ['engine:foundation', 'engine:content']) {
+      const installed = target.catalog(id);
+      if (installed) requires.push(reference({ id: installed.id, revision: installed.revision }));
+    }
+    const catalog = validateCatalog({
+      format: 1,
+      id: collectionId,
+      revision: environment.revision,
+      requires,
+      resources: environment.manifest.client,
+    });
+    const collection: Collection = {
+      catalog,
+      retention: 'transient',
+      read: async (ref) => {
+        const descriptor = descriptors.get(`${ref.id}@${ref.revision}`);
+        if (!descriptor) throw Error(`Environment resource unavailable ${ref.id}@${ref.revision}`);
+        this.counters.runtimeResourceReads++;
+        const download = async () => {
+          this.assertActive();
+          const path = `/content/runtime/environments/${encodeURIComponent(environment.worldId)}/${encodeURIComponent(environment.revision)}/resources/${encodeURIComponent(descriptor.id)}/blob?revision=${encodeURIComponent(descriptor.revision)}`;
+          const bytes = await this.requestBytes(path, signal);
+          this.counters.runtimeResourceRequests++;
+          this.counters.runtimeResourceBytes += bytes.byteLength;
+          return new Blob([bytes]);
+        };
+        if (this.cache && descriptor.sha256 && descriptor.size !== undefined) {
+          return this.cache.fetch(descriptor, download);
+        }
+        return download();
+      },
+    };
+    target.mount(collection, { hidden: true });
+    return collectionId;
+  }
+
+  /**
+   * Open an admitted environment from the gateway using the persistent session
+   * resolver. Returns a freshly hydrated runtime zone without persistently
+   * copying gateway resource bytes into the authored environment.
+   */
+  async openEnvironment(
+    worldId: string,
+    revision: string,
+  ): Promise<{
+    zone: Zone;
+    environment: RuntimeEnvironmentResponse;
+    collectionId: ResourceId;
+  }> {
+    this.assertActive();
+    if (!this.target) throw Error('Gateway content session has no client resource resolver');
+    const started = performance.now();
+    const key = `${worldId}@${revision}`;
+    const existing = this.runtimeEnvironments.get(key);
+    if (existing) {
+      // Network-free reuse is not sufficient: a sign-out/revocation or changed
+      // admission must invalidate cached metadata/resolution on the next use.
+      const metadataPath = `/content/runtime/environments/${encodeURIComponent(worldId)}/${encodeURIComponent(revision)}`;
+      this.counters.runtimeMetadataFetches++;
+      const confirmed = await this.request<RuntimeEnvironmentResponse>(
+        metadataPath,
+        { method: 'GET' },
+        existing.controller.signal,
+      );
+      this.validateRuntimeEnvironment(confirmed, worldId, revision);
+      if (
+        confirmed.clientDocumentSha256 !== existing.environment.clientDocumentSha256 ||
+        confirmed.manifest.revision !== existing.environment.manifest.revision
+      ) {
+        throw Error('Immutable environment revision changed on the gateway');
+      }
+      this.counters.runtimeEnvironmentsReused++;
+      const zone = await decode(new Blob([existing.document]));
+      if (zone.id !== worldId) throw Error('Unexpected zone in cached environment');
+      const hydrated = await hydrateClientEnvironment(zone, existing.environment.manifest, this.target);
+      this.counters.runtimeEnvironmentReuseMs += performance.now() - started;
+      return {
+        zone: hydrated.zone,
+        environment: existing.environment,
+        collectionId: existing.collectionId,
+      };
+    }
+    const envController = new AbortController();
+    let collectionId: ResourceId | undefined;
+    try {
+      const path = `/content/runtime/environments/${encodeURIComponent(worldId)}/${encodeURIComponent(revision)}`;
+      this.counters.runtimeMetadataFetches++;
+      const environment = await this.request<RuntimeEnvironmentResponse>(
+        path,
+        { method: 'GET' },
+        envController.signal,
+      );
+      this.validateRuntimeEnvironment(environment, worldId, revision);
+      let document: Uint8Array<ArrayBuffer>;
+      const cachedDocument = this.cache
+        ? await this.cache.getRaw(environment.clientDocumentSha256)
+        : undefined;
+      if (cachedDocument) {
+        if (cachedDocument.size !== environment.clientDocumentSize) {
+          throw Error('Cached client environment document size mismatch');
+        }
+        this.counters.runtimeDocumentCacheHits++;
+        const raw = new Uint8Array(await cachedDocument.arrayBuffer());
+        document = new Uint8Array(raw.byteLength);
+        document.set(raw);
+      } else {
+        this.counters.runtimeDocumentFetches++;
+        document = await this.requestBytes(path + '/document', envController.signal);
+        this.counters.runtimeDocumentBytesFetched += document.byteLength;
+        if (document.byteLength !== environment.clientDocumentSize) {
+          throw Error('Client environment document size mismatch');
+        }
+        if ((await sha256(new Blob([document]))) !== environment.clientDocumentSha256) {
+          throw Error('Client environment document digest mismatch');
+        }
+        if (this.cache) {
+          await this.cache.putRaw(
+            environment.clientDocumentSha256,
+            new Blob([new Uint8Array(document)]),
+          );
+        }
+      }
+      const zone = await decode(new Blob([document]));
+      if (zone.id !== worldId) throw Error('Unexpected environment document zone');
+      collectionId = this.mountRuntimeEnvironment(environment, envController.signal);
+      const hydrated = await hydrateClientEnvironment(zone, environment.manifest, this.target);
+      this.runtimeEnvironments.set(key, {
+        worldId,
+        revision,
+        collectionId,
+        environment,
+        document,
+        controller: envController,
+      });
+      this.counters.runtimeEnvironmentsOpened++;
+      this.counters.runtimeEnvironmentOpenMs += performance.now() - started;
+      return { zone: hydrated.zone, environment, collectionId };
+    } catch (error) {
+      envController.abort();
+      if (collectionId) {
+        try {
+          this.target.unmount(collectionId);
+        } catch {
+          // Best-effort cleanup after hydration failure.
+        }
+      }
+      throw this.handleFailure(error);
+    }
+  }
+
+  /** Release runtime authorization for selected environments; verified caches remain intact. */
+  closeEnvironment(worldId: string, revision: string) {
+    const key = `${worldId}@${revision}`;
+    const state = this.runtimeEnvironments.get(key);
+    if (!state) return;
+    state.controller.abort();
+    this.runtimeEnvironments.delete(key);
+    if (this.target) {
+      try {
+        this.target.unmount(state.collectionId);
+      } catch {
+        // Authorization for the catalog is still dropped from this session.
+      }
+    }
+  }
+
+  closeEnvironmentsExcept(keys: readonly string[]) {
+    const keep = new Set(keys);
+    for (const key of [...this.runtimeEnvironments.keys()]) {
+      if (keep.has(key)) continue;
+      const state = this.runtimeEnvironments.get(key)!;
+      this.closeEnvironment(state.worldId, state.revision);
+    }
+  }
+
+  closeAllEnvironments() {
+    this.closeEnvironmentsExcept([]);
+  }
+
+  async signOut() {
+    try {
+      if (!this.invalidated) {
+        await this.request('/content/session/logout', { method: 'POST' });
+      }
+    } catch {
+      // Local authorization cleanup must still complete if the gateway is unreachable.
+    } finally {
+      this.dispose('Signed out');
+    }
   }
 
   async fetchBlob(id: string, revision?: string): Promise<Blob> {

@@ -115,6 +115,8 @@ export type EnvironmentManifest = {
   serverRoots: Ref[];
   /** Client-safe roots; library/prefab projections replace raw mixed-audience resources. */
   clientRoots: Ref[];
+  /** Server root to derived client projection mapping, when a visible form is derived. */
+  clientProjections?: { source: Ref; target: Ref }[];
   /** Exact transitive server closure descriptors (includes client resources needed by server). */
   server: Descriptor[];
   /** Exact client-visible closure descriptors. Never contains server-audience resources. */
@@ -153,4 +155,29 @@ export type NodeWorldBundle = {
   documentSha256: string;
   documentSize: number;
   manifest: EnvironmentManifest;
+};
+
+/** Client runtime view of an admitted environment: client closure only. */
+export type RuntimeEnvironmentResponse = {
+  worldId: string;
+  revision: string;
+  documentSha256: string;
+  documentSize: number;
+  /** Digest/size of the deterministic client-safe environment document. */
+  clientDocumentSha256: string;
+  clientDocumentSize: number;
+  manifest: Pick<
+    EnvironmentManifest,
+    | 'format'
+    | 'worldId'
+    | 'revision'
+    | 'documentSha256'
+    | 'documentSize'
+    | 'clientRoots'
+    | 'client'
+    | 'engineDependencies'
+    | 'metrics'
+  > & {
+    clientProjections?: { source: Ref; target: Ref }[];
+  };
 };

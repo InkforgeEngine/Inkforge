@@ -157,6 +157,7 @@ export class EngineViewport {
   ) {
     if (initialSettings) this.settings = initialSettings;
     this.models = new ModelAssetCache(this.session.resources);
+    this.session.modelStats = () => this.models.stats();
     this.avatarView = new PlayerAvatarView(this.models, presentation.avatar, (message) =>
       session.log(message),
     );
@@ -2224,6 +2225,7 @@ export class EngineViewport {
     this.stopped = true;
     this.session.projectWorld = undefined;
     this.session.modelState = undefined;
+    this.session.modelStats = undefined;
     cancelAnimationFrame(this.frame);
     this.abort.abort();
     this.resizeObserver.disconnect();

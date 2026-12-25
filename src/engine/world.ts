@@ -10,7 +10,12 @@ import type { ConversationDef, EncounterDef, NarrativeDef } from './gameplay/lib
 import { diffEntityOverrides, validatePrefabOverrides } from './prefab';
 import { validateModelRepresentation } from './representation';
 import { reference, type Ref } from '../resources/catalog';
-export type Asset = { kind: string; source: string };
+export type Asset = {
+  kind: string;
+  source: string;
+  /** In-memory hydrated Yam model data; never part of persisted authored documents. */
+  runtime?: unknown;
+};
 export type Destination = {
   zone: string;
   spawn?: string;

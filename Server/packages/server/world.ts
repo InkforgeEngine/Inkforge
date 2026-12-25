@@ -47,6 +47,24 @@ import type { EnvironmentManifest } from '@inkforge/shared/content';
 import type { GatewayNodeClient } from './gatewayContent';
 import { prepare, type Content } from './content';
 
+/**
+ * World construction compiles the shared Lua stdlib + scene bootstrap in one
+ * VM call. That bounded startup work must not fail under CPU contention using
+ * the short per-gameplay-call `luaTimeoutMs`; the configured timeout is
+ * restored immediately after the Simulation constructor returns.
+ */
+const LUA_BOOTSTRAP_TIMEOUT_MS = 2000;
+type TimeoutControllableBridge = {
+  lua?: { global?: { setTimeout?(timeout: number): void } };
+};
+function setLuaExecutionTimeout(bridge: EngineBridge, timeout: number) {
+  const lua = (bridge as unknown as TimeoutControllableBridge).lua;
+  if (typeof lua?.global?.setTimeout !== 'function') {
+    throw Error('Lua bridge does not expose execution timeout control');
+  }
+  lua.global.setTimeout(timeout);
+}
+
 export type WorldLoadOptions = {
   runtimeDir: string;
   worldsDir?: string;
@@ -512,11 +530,12 @@ export class World {
     this.index = new Map(this.net.ids);
     this.serial = this.index.size;
     this.authored = this.serial;
+    const bootstrapTimeout = Math.max(this.settings.luaTimeoutMs, LUA_BOOTSTRAP_TIMEOUT_MS);
     const bridge = (this.bridge = await createLuaBridge<EngineGlobals, EngineEvents>(
       { EngineInfo: ENGINE_INFO },
       {
         wasmUri: wasmPath,
-        functionTimeout: this.settings.luaTimeoutMs,
+        functionTimeout: bootstrapTimeout,
         enableProxy: false,
         bindings: [jsonBindings],
       },
@@ -605,6 +624,7 @@ export class World {
         if (p) this.transition(p, key);
       },
     });
+    setLuaExecutionTimeout(bridge, this.settings.luaTimeoutMs);
     this.changes();
   }
 

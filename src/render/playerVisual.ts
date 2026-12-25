@@ -50,13 +50,29 @@ export class PlayerAvatarView {
   }
 
   get modelState():
-    | { state: 'fallback' | 'idle' | 'loading' | 'ready' | 'failed'; key?: string; format?: string; parts?: number }
+    | {
+        state: 'fallback' | 'idle' | 'loading' | 'ready' | 'failed';
+        key?: string;
+        format?: string;
+        parts?: number;
+        meshes?: number;
+        materials?: number;
+        textureFingerprints?: readonly string[];
+      }
     | undefined {
     if (!this.visual) return { state: 'fallback', parts: 0 };
     return {
       state: this.visual.state,
       ...(this.visual.baseAsset
-        ? { key: this.visual.baseAsset.key, format: this.visual.baseAsset.format }
+        ? {
+            key: this.visual.baseAsset.key,
+            format: this.visual.baseAsset.format,
+            meshes: this.visual.baseAsset.meshCount,
+            materials: this.visual.baseAsset.materialCount,
+            ...(this.visual.baseAsset.textureFingerprints
+              ? { textureFingerprints: this.visual.baseAsset.textureFingerprints }
+              : {}),
+          }
         : {}),
       parts: this.visual.partCount,
     };

@@ -5,7 +5,7 @@ Both client and server share the same unified resource resolver (`src/resources/
 ## Resolver & ZIP adapter contract
 
 - Resource IDs use `<namespace>:<logical-path>` (lowercase namespace, case-sensitive path). `engine:` and `project:` are reserved.
-- One resolver instance selects exactly one revision per ID. Conflicts, missing dependencies and cycles fail atomically before mutating the index.
+- One resolver instance can hold multiple exact revisions of a logical ID when they are reachable through distinct references. `describe`/`read` with an exact ref resolve that revision; gateway runtime handles (`runtime:...`) are deterministic internal aliases for exact refs and must not be persisted in authored data. Bare logical IDs are preferred only for discovery; ambiguous bare references in hydrated definitions are rejected rather than resolved by mount order. Conflicts, missing dependencies and cycles still fail atomically before mutating the index.
 - Resource kinds are `model`, `texture`, `material`, `script`, `prefab`, `zone`, `library`, `binary` and generic `content`. `binary` is used for `.bin` glTF buffers and is never a model selection.
 - Engine content has canonical virtual paths: `engine://models/example.gltf` and internal `engine:models/example.gltf` resolve to the same descriptor. Use `resolveResourceId()`, `contentPath()` and `relativeContentPath()` from `src/resources/catalog.ts`; catalog documents store internal IDs.
 - ZIP packs are capped at **128 MiB** compressed, **256 MiB** expanded, **32 MiB** per entry, **1 MiB** manifest and **4,096** resources. Traversal, duplicates, unindexed files, encrypted entries and symlinks are rejected.
@@ -51,6 +51,13 @@ const visible = forClients(await store.open(identity))
 ```
 
 `publish` snapshots bytes, projects stripped client zones and computes digests. `stageRevision` verifies the graph and bytes without executing Lua.
+
+## Decoded cache identity and gateway runtime scope
+
+- `Resources.decode` keys decoded values by the exact ID/revision/digest plus the resolved dependency closure. A byte-identical root model whose external texture/material dependency changed revision decodes to a separate entry; existing instances remain pinned to the old decoded asset.
+- `ModelAssetCache` uses the same closure key and shares immutable geometry/animation assets while never sharing mutable instances. Entries are bounded LRU, leases are reference-counted, in-flight loads coalesce, and `invalidate(logicalId)` evicts all revisions after active leases release.
+- `GatewayContentSession` manages an authenticated, persistent client scope: authoring discovery catalog plus admitted-environment runtime catalogs on the same resolver. Runtime documents/resources are fetched only for the exact admitted environment revision; sign-out, revocation or expiry cancels pending requests and unmounts session-owned catalogs. Verified raw cache bytes survive transitions, but access always requires a currently mounted exact reference.
+- Environment departure releases runtime aliases/descriptors and model leases without invalidating shared authoring catalogs or reusable decoded assets. Repeated transitions reuse the verified client document and decoded model assets; neither cache grows by another full resource universe per zone.
 
 ## Download cache
 

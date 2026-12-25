@@ -1,6 +1,7 @@
 import {
   collection,
   matches,
+  reference,
   resolveResourceId,
   sha256,
   validateCatalog,
@@ -14,10 +15,26 @@ import {
   type ResourceId,
 } from './catalog';
 import { capabilitiesForBlob, capabilitiesEqual } from './capabilities';
-type Entry = { descriptor: Descriptor; source: Collection };
+import { runtimeResourceHandle } from './runtimeRefs';
+
+type EntrySource = { source: Collection; hidden: boolean };
+type Entry = { descriptor: Descriptor; sources: Map<string, EntrySource> };
 export type Resolved = { descriptor: Descriptor; data: Blob };
 export type Decoder<T> = (resource: Resolved) => Promise<T>;
 const refKey = (ref: Ref) => `${ref.id}@${ref.revision}`;
+const MAX_DECODED_ENTRIES_PER_DECODER = 256;
+
+function sameDescriptor(a: Descriptor, b: Descriptor) {
+  return (
+    a.id === b.id &&
+    a.revision === b.revision &&
+    a.sha256 === b.sha256 &&
+    a.kind === b.kind &&
+    a.audience === b.audience &&
+    a.size === b.size &&
+    JSON.stringify(a.dependencies) === JSON.stringify(b.dependencies)
+  );
+}
 
 /**
  * Optional memory cache shared by multiple scoped resolvers. Keys are verified
@@ -82,12 +99,14 @@ export class ResourceSharedCache {
 /**
  * Resolver mounted with immutable collection snapshots. Multiple revisions of
  * one logical ID can coexist; exact `Ref`s always resolve their pinned
- * revision. Bare ID lookups select the preferred (first current) revision.
+ * revision. Bare ID lookups select the preferred revision for discovery.
  */
 export class Resources {
   private catalogs = new Map<ResourceId, Catalog>();
+  private hiddenCatalogs = new Set<ResourceId>();
   private entries = new Map<string, Entry>();
   private preferred = new Map<string, string>();
+  private aliases = new Map<string, Ref>();
   private bytes = new Map<string, Promise<Blob>>();
   private decoded = new Map<Decoder<unknown>, Map<string, Promise<unknown>>>();
   private verifiedCapabilities = new Map<string, Promise<ResourceCapabilities | undefined>>();
@@ -95,14 +114,31 @@ export class Resources {
     readonly audience: Audience = 'client',
     readonly shared?: ResourceSharedCache,
   ) {}
+
+  private discoverable(entry: Entry) {
+    return [...entry.sources.values()].some((source) => !source.hidden);
+  }
+
+  private recomputePreferred(id: string) {
+    const matches = [...this.entries.entries()].filter(([, entry]) => entry.descriptor.id === id);
+    if (!matches.length) {
+      this.preferred.delete(id);
+      return;
+    }
+    const visible = matches.find(([, entry]) => this.discoverable(entry));
+    this.preferred.set(id, (visible ?? matches[0])![0]);
+  }
+
   list(kind?: Kind) {
     const out: Descriptor[] = [];
     for (const entry of this.entries.values()) {
       if (this.preferred.get(entry.descriptor.id) !== refKey(entry.descriptor)) continue;
+      if (!this.discoverable(entry)) continue;
       if (!kind || entry.descriptor.kind === kind) out.push(entry.descriptor);
     }
     return out;
   }
+  /** All exact mounted revisions, including hidden runtime environment resources. */
   listAll(kind?: Kind) {
     return Array.from(this.entries.values(), (e) => e.descriptor).filter(
       (d) => !kind || d.kind === kind,
@@ -115,14 +151,57 @@ export class Resources {
     );
   }
   describe(ref: Ref | ResourceId | string) {
-    const isString = typeof ref === 'string';
-    const id = resolveResourceId(isString ? (ref as string) : (ref as Ref).id);
-    const key = isString ? this.preferred.get(id) : refKey({ ...(ref as Ref), id });
+    const alias = typeof ref === 'string' ? this.aliases.get(ref) : undefined;
+    const target = alias ?? ref;
+    const isString = typeof target === 'string';
+    const id = resolveResourceId(isString ? target : (target as Ref).id);
+    const key = isString ? this.preferred.get(id) : refKey({ ...(target as Ref), id });
     const entry = key ? this.entries.get(key) : undefined;
-    const normalized = isString ? id : { ...(ref as Ref), id };
-    if (!entry || (!isString && !matches(normalized as Ref, entry.descriptor)))
+    const normalized = isString ? id : { ...(target as Ref), id };
+    if (!entry || (!isString && !matches(normalized as Ref, entry.descriptor))) {
+      if (alias && typeof ref === 'string') this.aliases.delete(ref);
       throw Error('Unavailable resource or revision ' + id);
+    }
     return entry.descriptor;
+  }
+  /** Bind a deterministic internal runtime handle to an already mounted exact revision. */
+  bindAlias(handle: string, ref: Ref) {
+    if (!/^runtime:[a-zA-Z0-9_-]+$/.test(handle)) throw Error('Invalid runtime resource handle');
+    const descriptor = this.describe(ref);
+    const normalized = reference({
+      id: descriptor.id,
+      revision: descriptor.revision,
+      ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
+    });
+    const existing = this.aliases.get(handle);
+    if (existing) {
+      if (existing.id !== normalized.id || existing.revision !== normalized.revision || existing.sha256 !== normalized.sha256) {
+        throw Error('Runtime resource handle collision');
+      }
+      return handle;
+    }
+    this.aliases.set(handle, normalized);
+    return handle;
+  }
+  /** Bind the deterministic handle for an exact mounted revision and return it. */
+  async bindRuntime(ref: Ref | Descriptor): Promise<string> {
+    const descriptor = this.describe(reference(ref));
+    const normalized = reference({
+      id: descriptor.id,
+      revision: descriptor.revision,
+      ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
+    });
+    const handle = await runtimeResourceHandle(normalized);
+    this.bindAlias(handle, normalized);
+    return handle;
+  }
+  unbindAlias(handle: string) {
+    this.aliases.delete(handle);
+  }
+  private pruneAliases() {
+    for (const [handle, ref] of [...this.aliases]) {
+      if (!this.entries.has(refKey(ref))) this.aliases.delete(handle);
+    }
   }
   /** Mounted collection metadata, without exposing its backing provider. */
   catalog(id: string): Catalog | undefined {
@@ -134,7 +213,7 @@ export class Resources {
     if (!catalog) return undefined;
     return collection(catalog, (d) => this.read(d));
   }
-  mount(source: Collection, options: { editable?: boolean } = {}) {
+  mount(source: Collection, options: { editable?: boolean; hidden?: boolean } = {}) {
     const catalog = validateCatalog(source.catalog, options.editable);
     if (this.catalogs.has(catalog.id)) throw Error('Collection already mounted ' + catalog.id);
     for (const req of catalog.requires) {
@@ -151,7 +230,10 @@ export class Resources {
     const visit = (d: Descriptor) => {
       const key = refKey(d);
       if (done.has(key)) return;
-      if (this.entries.has(key)) throw Error('Resource revision collision ' + key);
+      const existing = this.entries.get(key);
+      if (existing && !sameDescriptor(existing.descriptor, d)) {
+        throw Error('Resource revision collision ' + key);
+      }
       if (visiting.has(key) || visiting.size >= 512)
         throw Error('Cyclic or too deep dependency ' + key);
       visiting.add(key);
@@ -164,7 +246,10 @@ export class Resources {
         if (d.audience === 'client' && target.audience === 'server')
           throw Error('Client cannot depend on private resource');
         if (local) visit(local);
-        else if (!catalog.requires.some((r) => r.id === entry!.source.catalog.id))
+        else if (
+          entry &&
+          !catalog.requires.some((r) => entry.sources.has(r.id))
+        )
           throw Error('Undeclared collection dependency ' + dep.id);
       }
       visiting.delete(key);
@@ -172,13 +257,35 @@ export class Resources {
     };
     for (const d of selected) visit(d);
     const bound = collection(catalog, (d) => source.read(d), source.retention);
+    const hidden = options.hidden === true;
     for (const descriptor of selected) {
       const key = refKey(descriptor);
-      this.entries.set(key, { source: bound, descriptor });
-      if (!this.preferred.has(descriptor.id)) this.preferred.set(descriptor.id, key);
+      let entry = this.entries.get(key);
+      if (!entry) {
+        entry = { descriptor, sources: new Map() };
+        this.entries.set(key, entry);
+      }
+      entry.sources.set(catalog.id, { source: bound, hidden });
+      this.recomputePreferred(descriptor.id);
     }
     this.catalogs.set(catalog.id, catalog);
+    if (hidden) this.hiddenCatalogs.add(catalog.id);
     return selected;
+  }
+  private removeCatalogSource(id: ResourceId) {
+    let detached = 0;
+    for (const [key, entry] of [...this.entries]) {
+      if (!entry.sources.has(id)) continue;
+      const descriptor = entry.descriptor;
+      entry.sources.delete(id);
+      detached++;
+      if (entry.sources.size === 0) this.entries.delete(key);
+      this.recomputePreferred(descriptor.id);
+    }
+    this.catalogs.delete(id);
+    this.hiddenCatalogs.delete(id);
+    this.pruneAliases();
+    return detached;
   }
   /**
    * Replace a previously mounted catalog in place after validating the new
@@ -195,21 +302,25 @@ export class Resources {
       }
     }
     const previousCatalogs = new Map(this.catalogs);
-    const previousEntries = new Map(this.entries);
+    const previousHidden = new Set(this.hiddenCatalogs);
+    const previousEntries = new Map<string, Entry>();
+    for (const [key, entry] of this.entries) {
+      previousEntries.set(key, {
+        descriptor: entry.descriptor,
+        sources: new Map(entry.sources),
+      });
+    }
     const previousPreferred = new Map(this.preferred);
-    for (const [key, entry] of [...this.entries]) {
-      if (entry.source.catalog.id === id) this.entries.delete(key);
-    }
-    for (const [rid, key] of [...this.preferred]) {
-      if (!this.entries.has(key)) this.preferred.delete(rid);
-    }
-    this.catalogs.delete(id);
+    const wasHidden = this.hiddenCatalogs.has(id);
+    this.removeCatalogSource(id);
     try {
-      return this.mount(source);
+      return this.mount(source, { hidden: wasHidden });
     } catch (error) {
       this.catalogs = previousCatalogs;
+      this.hiddenCatalogs = previousHidden;
       this.entries = previousEntries;
       this.preferred = previousPreferred;
+      this.pruneAliases();
       throw error;
     }
   }
@@ -222,18 +333,7 @@ export class Resources {
         throw Error(`Catalog ${id} is required by ${cid}`);
       }
     }
-    let removed = 0;
-    for (const [key, entry] of [...this.entries]) {
-      if (entry.source.catalog.id === id) {
-        this.entries.delete(key);
-        removed++;
-      }
-    }
-    for (const [rid, key] of [...this.preferred]) {
-      if (!this.entries.has(key)) this.preferred.delete(rid);
-    }
-    this.catalogs.delete(id);
-    return removed;
+    return this.removeCatalogSource(id);
   }
   /** Dependency-first discovery without fetching payloads. */
   plan(root: Ref | ResourceId | string) {
@@ -247,11 +347,33 @@ export class Resources {
     visit(this.describe(root));
     return [...order.values()];
   }
+  /**
+   * Identity of the exact root and its complete resolved dependency closure.
+   * Decoded caches use this rather than root bytes alone: an unchanged glTF
+   * document paired with a changed external texture/buffer is different content.
+   */
+  closureKey(ref: Ref | ResourceId | string): string {
+    const visiting = new Set<string>();
+    const visit = (target: Ref | ResourceId | string): string => {
+      const descriptor = this.describe(target);
+      const key = refKey(descriptor);
+      if (visiting.has(key)) throw Error('Cyclic resource dependency ' + key);
+      visiting.add(key);
+      const dependencies = descriptor.dependencies
+        .map((dependency) => visit(dependency))
+        .sort();
+      visiting.delete(key);
+      return `${key}#${descriptor.sha256 ?? ''}(${dependencies.join(',')})`;
+    };
+    return visit(ref);
+  }
   async read(ref: Ref | ResourceId | string): Promise<Blob> {
     const d = this.describe(ref),
       entry = this.entries.get(refKey(d))!;
+    const sources = [...entry.sources.values()];
+    const picked = sources[sources.length - 1]!;
     const load = async () => {
-      const blob = await entry.source.read(d);
+      const blob = await picked.source.read(d);
       if (d.size !== undefined && blob.size !== d.size) throw Error('Size mismatch ' + d.id);
       if (d.sha256 && (await sha256(blob)) !== d.sha256) throw Error('Hash mismatch ' + d.id);
       return blob;
@@ -268,7 +390,7 @@ export class Resources {
           throw err;
         });
         this.bytes.set(key, result);
-        if (entry.source.retention === 'transient')
+        if (picked.source.retention === 'transient')
           void result.then(
             () => {
               if (this.bytes.get(key) === result) this.bytes.delete(key);
@@ -331,7 +453,7 @@ export class Resources {
       cache = new Map();
       this.decoded.set(decoder, cache);
     }
-    const key = `${d.id}@${d.sha256 ?? d.revision}`;
+    const key = this.closureKey(d);
     let value = cache.get(key);
     if (!value) {
       value = run().catch((err) => {
@@ -339,6 +461,11 @@ export class Resources {
         throw err;
       });
       cache.set(key, value);
+      while (cache.size > MAX_DECODED_ENTRIES_PER_DECODER) {
+        const oldest = cache.keys().next().value as string | undefined;
+        if (!oldest || oldest === key) break;
+        cache.delete(oldest);
+      }
     }
     return structuredClone((await value) as T);
   }

@@ -368,10 +368,13 @@ test('model cache revision changes never reuse stale templates and lease lifetim
   expect(assets).toHaveLength(2);
   expect(lease1.asset.disposed).toBe(false);
   lease1.release();
-  expect(lease1.asset.disposed).toBe(true);
+  // Acquiring another revision must not evict an otherwise valid cached
+  // template; independent revisions coexist and remain reusable by caches.
+  expect(lease1.asset.disposed).toBe(false);
   expect(lease2.asset.disposed).toBe(false);
   lease2.release();
   cache.invalidate('engine:models/hero.gltf');
+  expect(lease1.asset.disposed).toBe(true);
   expect(lease2.asset.disposed).toBe(true);
   cache.dispose();
 });

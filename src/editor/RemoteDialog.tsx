@@ -58,7 +58,8 @@ export function RemoteDialog({ s, open, onClose }: { s: Session; open: boolean; 
         <footer>
           <button
             onClick={() => {
-              s.realm = undefined;
+              if (s.gatewayContent) s.signOutGatewayContent();
+              else s.realm = undefined;
               setLogin(undefined);
               s.notify();
             }}

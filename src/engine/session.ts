@@ -36,11 +36,12 @@ import {
   type NetworkTimeouts,
 } from '../multiplayer/client';
 import { RemoteAuthorSession } from '../multiplayer/author';
-import type { GatewayContentSession } from '../resources/gatewayContent';
+import { GatewayContentSession } from '../resources/gatewayContent';
 import { extractStrokePatch, type AuthorDelta } from '../../Server/packages/shared/authoring';
 import type { DownloadCache } from '../resources/cache';
 import type { CharacterIntent, Route } from '../../Server/packages/shared/protocol';
 import type { Network } from '../../Server/packages/shared/network';
+import type { ModelCacheStats } from '../render/modelCache';
 import { Resources } from '../resources/resolver';
 import { content, importContent, validatePrefab } from '../resources/project';
 import type { Descriptor } from '../resources/catalog';
@@ -191,6 +192,7 @@ export class Session extends EventTarget {
       undoLimit?: () => number;
       defaultSnap?: boolean;
       networkTimeouts?: () => NetworkTimeouts;
+      downloadCache?: DownloadCache;
       persistSharedLibrary?: (
         session: Session,
         id: string,
@@ -274,7 +276,21 @@ export class Session extends EventTarget {
   /** Read-only visual model state hook installed by the active viewport. */
   modelState?: (
     target: string | number,
-  ) => { state: string; key?: string; format?: string; parts?: number } | undefined;
+  ) =>
+    | {
+        state: string;
+        ref?: string;
+        key?: string;
+        format?: string;
+        parts?: number;
+        meshes?: number;
+        materials?: number;
+        textureFingerprints?: readonly string[];
+        error?: string;
+      }
+    | undefined;
+  /** Read-only decoded model cache counters installed by the active viewport. */
+  modelStats?: () => ModelCacheStats;
   readonly actorVitals = new Map<string, Record<string, { current: number; max: number }>>();
   dialogue: DialogueView | null = null;
   journal: JournalView = [];
@@ -629,6 +645,133 @@ export class Session extends EventTarget {
   }
   realm?: RealmSession;
   gatewayContent?: GatewayContentSession;
+  environmentKey = '';
+  /** Attach (or reuse) the authenticated gateway resource session for this realm. */
+  private installGatewayContent(
+    gateway: Gateway,
+    auth: {
+      session: string;
+      account: string;
+      expiresAt?: number;
+      roles: string[];
+      effective: { permissions: Record<string, boolean> };
+    },
+    cache: DownloadCache | undefined,
+  ): GatewayContentSession {
+    const connection = new GatewayContentSession(
+      gateway,
+      auth,
+      this.options.networkTimeouts?.().requestTimeoutMs,
+      this.resources,
+      () => this.resources.catalog('engine:content')?.revision,
+      (reason) => {
+        if (this.gatewayContent !== connection) return;
+        this.gatewayContent = undefined;
+        this.environmentKey = '';
+        this.realm = undefined;
+        if (this.remote) {
+          this.remote.dispose();
+          this.remote = undefined;
+          this.loading = false;
+          this.stop();
+          if (this.mode === 'runtime') this.run(this.zone);
+        }
+        this.toast(reason);
+        this.notify();
+      },
+      cache,
+    );
+    this.gatewayContent = connection;
+    return connection;
+  }
+
+  attachGatewayContent(
+    realm: RealmSession,
+    cache: DownloadCache | undefined = this.options.downloadCache,
+  ): GatewayContentSession {
+    const existing = this.gatewayContent;
+    if (
+      existing &&
+      !existing.invalidated &&
+      existing.gateway.url === realm.gateway.url &&
+      existing.account === realm.account &&
+      existing.token === realm.token
+    ) {
+      return existing;
+    }
+    existing?.dispose();
+    return this.installGatewayContent(
+      realm.gateway,
+      {
+        session: realm.token,
+        account: realm.account,
+        expiresAt: realm.expiresAt,
+        roles: realm.capabilities.roles,
+        effective: realm.capabilities.effective,
+      },
+      cache,
+    );
+  }
+
+  private attachGatewayToken(
+    gateway: Gateway,
+    token: string,
+    cache: DownloadCache | undefined = this.options.downloadCache,
+  ): GatewayContentSession {
+    const existing = this.gatewayContent;
+    if (
+      existing &&
+      !existing.invalidated &&
+      existing.gateway.url === gateway.url &&
+      existing.token === token
+    ) {
+      return existing;
+    }
+    existing?.dispose();
+    return this.installGatewayContent(
+      gateway,
+      {
+        session: token,
+        account: this.realm?.account ?? 'authenticated',
+        expiresAt: this.realm?.expiresAt,
+        roles: this.realm?.capabilities.roles ?? [],
+        effective: this.realm?.capabilities.effective ?? { permissions: {} },
+      },
+      cache,
+    );
+  }
+
+  async openGatewayEnvironment(environment: { worldId: string; revision: string }) {
+    if (!this.gatewayContent) {
+      if (!this.realm) throw Error('Gateway authentication is required for this environment');
+      this.attachGatewayContent(this.realm);
+    }
+    return this.gatewayContent!.openEnvironment(environment.worldId, environment.revision);
+  }
+
+  activateGatewayEnvironment(environment: { worldId: string; revision: string }) {
+    this.environmentKey = `${environment.worldId}@${environment.revision}`;
+    this.gatewayContent?.closeEnvironmentsExcept([this.environmentKey]);
+  }
+
+  signOutGatewayContent(connection: GatewayContentSession | undefined = this.gatewayContent) {
+    if (!connection) return;
+    if (this.gatewayContent === connection) this.gatewayContent = undefined;
+    const sameRealm = this.realm?.token === connection.token;
+    if (sameRealm) {
+      this.realm = undefined;
+      this.environmentKey = '';
+    }
+    if (sameRealm && this.remote) {
+      this.remote.dispose();
+      this.remote = undefined;
+      this.loading = false;
+      this.stop();
+      if (this.mode === 'runtime') this.run(this.zone);
+    }
+    void connection.signOut();
+    this.notify();
+  }
   remote?: Multiplayer;
   private restoreLocal?: () => void;
   remoteAuthor?: RemoteAuthorSession;
@@ -754,6 +897,11 @@ export class Session extends EventTarget {
   connect(gateway: Gateway, route: Route, cache?: DownloadCache, token?: string) {
     if (this.mode !== 'runtime' || this.loading || this.remote || this.remoteAuthor)
       throw Error('Return to local runtime to connect');
+    if (this.realm && this.realm.gateway.url === gateway.url && (!token || this.realm.token === token)) {
+      this.attachGatewayContent(this.realm, cache ?? this.options.downloadCache);
+    } else if (token) {
+      this.attachGatewayToken(gateway, token, cache ?? this.options.downloadCache);
+    }
     this.remote = new Multiplayer(this, gateway, cache, token, this.options.networkTimeouts?.());
     try {
       this.remote.connect(route);
@@ -780,7 +928,16 @@ export class Session extends EventTarget {
     }));
   }
   leave(reason?: string, keepRealm = false) {
-    if (!keepRealm) this.realm = undefined;
+    const connection = this.gatewayContent;
+    if (!keepRealm) {
+      this.realm = undefined;
+      this.gatewayContent = undefined;
+      this.environmentKey = '';
+      connection?.dispose();
+    } else {
+      connection?.closeAllEnvironments();
+      this.environmentKey = '';
+    }
     if (!this.remote) {
       this.notify();
       return;
@@ -794,6 +951,11 @@ export class Session extends EventTarget {
     else this.notify();
   }
   dispose() {
+    const connection = this.gatewayContent;
+    this.gatewayContent = undefined;
+    this.environmentKey = '';
+    connection?.closeAllEnvironments();
+    connection?.dispose();
     this.realm = undefined;
     this.remote?.dispose();
     this.remote = undefined;

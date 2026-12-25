@@ -20,7 +20,31 @@ import {
 } from './skeletonAssembly';
 
 /** Minimal resolver surface consumed by the render-side model cache. */
-export type ModelResourceSource = Pick<Resources, 'describe' | 'read'>;
+export type ModelResourceSource = Pick<Resources, 'describe' | 'read'> & {
+  closureKey?: (ref: Ref | ResourceId | string) => string;
+};
+
+/**
+ * Exact decoded-model identity. Root bytes alone are insufficient: a glTF
+ * document can keep the same bytes while an external buffer or texture resolves
+ * to a different revision. Include the full exact dependency closure.
+ */
+export function modelClosureKey(
+  resources: ModelResourceSource,
+  ref: Ref | ResourceId | string,
+): string {
+  const visiting = new Set<string>();
+  const visit = (target: Ref | ResourceId | string): string => {
+    const descriptor = resources.describe(target);
+    const key = `${descriptor.id}@${descriptor.revision}#${descriptor.sha256 ?? ''}`;
+    if (visiting.has(key)) throw Error('Cyclic model dependency ' + key);
+    visiting.add(key);
+    const dependencies = descriptor.dependencies.map((dependency) => visit(dependency)).sort();
+    visiting.delete(key);
+    return `${key}(${dependencies.join(',')})`;
+  };
+  return visit(ref);
+}
 
 export type ModelFormat = 'gltf' | 'glb';
 
@@ -44,6 +68,11 @@ export interface LoadedModelAsset {
   readonly skeletonCount: number;
   readonly skeletons: readonly SkeletonSignature[];
   readonly skinned: boolean;
+  /** Actual parsed geometry/material/texture counts for packaged render verification. */
+  readonly meshCount?: number;
+  readonly materialCount?: number;
+  /** Deterministic samples of decoded material textures, not transport URLs. */
+  readonly textureFingerprints?: readonly string[];
   readonly disposed: boolean;
   dispose(): void;
 }
@@ -123,6 +152,17 @@ export interface ModelCacheOptions {
   loader?: ModelLoader;
   maxEntries?: number;
 }
+
+export type ModelCacheStats = {
+  loaded: number;
+  pending: number;
+  entries: number;
+  activeLeases: number;
+  acquires: number;
+  loads: number;
+  cacheHits: number;
+  inflightJoins: number;
+};
 
 interface CacheEntry {
   readonly key: string;
@@ -383,6 +423,77 @@ function disposeSceneResources(root: T.Object3D): void {
   for (const texture of textures) texture.dispose();
 }
 
+/**
+ * Sample decoded texture pixels from loaded Three materials. This intentionally
+ * inspects the actual renderer objects rather than descriptor metadata so a
+ * packaged test can distinguish materials/textures selected for a model.
+ */
+function inspectRenderedModel(root: T.Object3D): {
+  meshCount: number;
+  materialCount: number;
+  textureFingerprints: string[];
+} {
+  const meshes = new Set<T.Mesh>();
+  const materials = new Set<T.Material>();
+  root.traverse((object) => {
+    if (!(object instanceof T.Mesh)) return;
+    meshes.add(object);
+    const list = Array.isArray(object.material) ? object.material : [object.material];
+    for (const material of list) if (material) materials.add(material);
+  });
+  let canvas: HTMLCanvasElement | undefined;
+  const canSample =
+    typeof document !== 'undefined' && typeof document.createElement === 'function';
+  const sampled = new Map<T.Texture, string>();
+  const fingerprint = (texture: T.Texture): string | undefined => {
+    const cached = sampled.get(texture);
+    if (cached) return cached;
+    if (!canSample) return undefined;
+    const image = texture.image as
+      | { width?: number; height?: number; naturalWidth?: number; naturalHeight?: number }
+      | undefined;
+    const width = image?.width ?? image?.naturalWidth ?? 0;
+    const height = image?.height ?? image?.naturalHeight ?? 0;
+    if (!width || !height) return undefined;
+    try {
+      canvas ??= document.createElement('canvas');
+      canvas.width = 4;
+      canvas.height = 4;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      if (!context) return undefined;
+      context.clearRect(0, 0, 4, 4);
+      context.drawImage(texture.image as CanvasImageSource, 0, 0, 4, 4);
+      const pixels = context.getImageData(0, 0, 4, 4).data;
+      let hash = 2166136261;
+      for (const value of pixels) {
+        hash ^= value;
+        hash = Math.imul(hash, 16777619);
+      }
+      const value = `${width}x${height}:${(hash >>> 0).toString(16)}`;
+      sampled.set(texture, value);
+      return value;
+    } catch {
+      return undefined;
+    }
+  };
+  const fingerprints: string[] = [];
+  for (const material of materials) {
+    for (const key of Object.keys(material).sort()) {
+      const values = new Set<T.Texture>();
+      textureValues((material as unknown as Record<string, unknown>)[key], values, 1);
+      for (const texture of values) {
+        const value = fingerprint(texture);
+        if (value) fingerprints.push(value);
+      }
+    }
+  }
+  return {
+    meshCount: meshes.size,
+    materialCount: materials.size,
+    textureFingerprints: fingerprints,
+  };
+}
+
 /** Create a loaded model asset from a resource-backed glTF/GLB descriptor. */
 export async function loadGltfModel(
   resources: ModelResourceSource,
@@ -442,6 +553,7 @@ export async function loadGltfModel(
   });
   const skeletons = analyzeModelSkeletons(scene);
   const animatedBounds = conservativeAnimatedBounds(scene, bounds, skeletons);
+  const rendered = inspectRenderedModel(scene);
   const ref = reference({
     id: descriptor.id,
     revision: descriptor.revision,
@@ -450,7 +562,7 @@ export async function loadGltfModel(
   let disposed = false;
   const asset: LoadedModelAsset = {
     ref,
-    key: `${descriptor.id}@${descriptor.sha256 ?? descriptor.revision}`,
+    key: modelClosureKey(resources, reference(descriptor)),
     format: bundle.format,
     template: scene,
     animations,
@@ -460,6 +572,9 @@ export async function loadGltfModel(
     skeletonCount,
     skeletons,
     skinned,
+    meshCount: rendered.meshCount,
+    materialCount: rendered.materialCount,
+    textureFingerprints: rendered.textureFingerprints,
     get disposed() {
       return disposed;
     },
@@ -635,6 +750,11 @@ export class ModelAssetCache {
   private readonly maxEntries: number;
   private clock = 0;
   private isDisposed = false;
+  private activeLeases = 0;
+  private acquires = 0;
+  private loads = 0;
+  private cacheHits = 0;
+  private inflightJoins = 0;
 
   constructor(
     private readonly resources: ModelResourceSource,
@@ -661,6 +781,19 @@ export class ModelAssetCache {
     let count = 0;
     for (const entry of this.entries.values()) if (entry.state === 'loading') count++;
     return count;
+  }
+
+  stats(): ModelCacheStats {
+    return {
+      loaded: this.loadedCount(),
+      pending: this.pendingCount(),
+      entries: this.entries.size,
+      activeLeases: this.activeLeases,
+      acquires: this.acquires,
+      loads: this.loads,
+      cacheHits: this.cacheHits,
+      inflightJoins: this.inflightJoins,
+    };
   }
 
   private releaseEntry(entry: CacheEntry, wasEvicted: boolean): void {
@@ -698,21 +831,30 @@ export class ModelAssetCache {
 
   async acquire(ref: Ref | ResourceId | string): Promise<ModelLease> {
     if (this.isDisposed) throw Error('Model asset cache has been disposed');
-    const id = typeof ref === 'string' ? resolveResourceId(ref) : resolveResourceId(ref.id);
-    const descriptor = this.resources.describe(
-      typeof ref === 'string' ? id : { ...ref, id },
-    );
+    // Authorization is checked before any cache lookup: a cached template may
+    // not substitute for a currently resolvable/authorized exact reference.
+    const normalized: Ref | ResourceId =
+      typeof ref === 'string'
+        ? resolveResourceId(ref)
+        : { ...ref, id: resolveResourceId(ref.id) };
+    const descriptor = this.resources.describe(normalized);
     if (descriptor.kind !== 'model') {
       throw Error(`Resource ${descriptor.id} is a ${descriptor.kind}, not a model`);
     }
-    const key = `${descriptor.id}@${descriptor.sha256 ?? descriptor.revision}`;
-    for (const [existingKey, existing] of [...this.entries.entries()]) {
-      if (existing.descriptor.id === descriptor.id && existingKey !== key) {
-        this.evictEntry(existing);
-      }
-    }
+    this.acquires++;
+    const key = modelClosureKey(
+      this.resources,
+      reference({
+        id: descriptor.id,
+        revision: descriptor.revision,
+        ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
+      }),
+    );
     let entry = this.entries.get(key);
+    if (entry?.state === 'ready') this.cacheHits++;
+    else if (entry?.state === 'loading') this.inflightJoins++;
     if (!entry || entry.state === 'failed') {
+      this.loads++;
       if (entry) this.entries.delete(key);
       const entryRef = reference({
         id: descriptor.id,
@@ -760,6 +902,7 @@ export class ModelAssetCache {
       throw Error('Model load was cancelled');
     }
     entry.leases++;
+    this.activeLeases++;
     entry.lastUsed = ++this.clock;
     this.prune(key);
     let released = false;
@@ -768,6 +911,7 @@ export class ModelAssetCache {
       release: () => {
         if (released) return;
         released = true;
+        this.activeLeases = Math.max(0, this.activeLeases - 1);
         const current = entry as CacheEntry;
         this.releaseEntry(current, current.evicted);
         this.prune();
@@ -781,7 +925,16 @@ export class ModelAssetCache {
       for (const entry of [...this.entries.values()]) this.evictEntry(entry);
       return;
     }
-    const target = typeof id === 'string' ? resolveResourceId(id) : resolveResourceId(id.id);
+    let target: ResourceId;
+    try {
+      target = this.resources.describe(id as Ref | ResourceId | string).id;
+    } catch {
+      try {
+        target = typeof id === 'string' ? resolveResourceId(id) : resolveResourceId(id.id);
+      } catch {
+        return;
+      }
+    }
     for (const entry of [...this.entries.values()]) {
       if (entry.descriptor.id === target) this.evictEntry(entry);
     }

@@ -61,6 +61,63 @@ export async function handleContentRequest(
       const engineRevision = reqUrl.searchParams.get('engineRevision') || undefined;
       return reply(await realm.contentCatalog(token, engineRevision));
     }
+    if (req.method === 'POST' && path === '/content/session/logout') {
+      return reply(realm.logout(token));
+    }
+    const runtimeEnvironmentMatch = path.match(
+      /^\/content\/runtime\/environments\/([^/]+)\/([^/]+)$/,
+    );
+    if (req.method === 'GET' && runtimeEnvironmentMatch) {
+      return reply(
+        await realm.runtimeEnvironment(
+          token,
+          decodeId(runtimeEnvironmentMatch[1]),
+          decodeId(runtimeEnvironmentMatch[2]),
+        ),
+      );
+    }
+    const runtimeDocumentMatch = path.match(
+      /^\/content\/runtime\/environments\/([^/]+)\/([^/]+)\/document$/,
+    );
+    if (req.method === 'GET' && runtimeDocumentMatch) {
+      const document = await realm.runtimeEnvironmentDocument(
+        token,
+        decodeId(runtimeDocumentMatch[1]),
+        decodeId(runtimeDocumentMatch[2]),
+      );
+      return new Response(document.bytes, {
+        headers: {
+          ...headers,
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(document.bytes.byteLength),
+          'X-Inkforge-Environment-Revision': document.revision,
+          'X-Inkforge-Document-Sha256': document.documentSha256,
+        },
+      });
+    }
+    const runtimeResourceMatch = path.match(
+      /^\/content\/runtime\/environments\/([^/]+)\/([^/]+)\/resources\/(.+)\/blob$/,
+    );
+    if (req.method === 'GET' && runtimeResourceMatch) {
+      const revision = reqUrl.searchParams.get('revision') ?? '';
+      if (!revision) throw badRequest('Missing resource revision');
+      const result = realm.runtimeResourceBytes(
+        token,
+        decodeId(runtimeResourceMatch[1]),
+        decodeId(runtimeResourceMatch[2]),
+        decodeId(runtimeResourceMatch[3]),
+        revision,
+      );
+      return new Response(result.bytes, {
+        headers: {
+          ...headers,
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(result.bytes.byteLength),
+          'X-Inkforge-Sha256': result.descriptor.sha256 ?? '',
+          'X-Inkforge-Revision': result.descriptor.revision,
+        },
+      });
+    }
     if (req.method === 'POST' && path === '/content/blobs') {
       realm.contentAuth(token, true);
       const bytes = await readBoundedBody(req, maxUploadBytes);

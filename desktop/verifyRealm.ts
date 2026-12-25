@@ -90,6 +90,49 @@ export async function exerciseRealm(
     await click('Disconnect');
     await wait('Local runtime', () => !s.remote && s.mode === 'runtime' && s.active.id === s.zone.id);
   }
+  const graphEntityId = (entityName: string) => {
+    for (const [id, node] of s.graph?.nodes ?? []) {
+      if (node.name === entityName) return id;
+    }
+    return '';
+  };
+  const waitRenderedEntity = async (entityName: string, timeout = 30000) => {
+    let id = '';
+    await wait(`${entityName} present`, () => {
+      id = graphEntityId(entityName);
+      return Boolean(id);
+    }, timeout);
+    const deadline = performance.now() + timeout;
+    let model = s.modelState?.(id);
+    while (model?.state !== 'ready') {
+      if (model?.state === 'failed') {
+        throw Error(`${entityName} model load failed: ${model.error ?? 'unknown error'}`);
+      }
+      if (performance.now() > deadline) {
+        throw Error(`${entityName} render timeout: ${JSON.stringify(model)} logs=${s.logs.slice(-10).join(' | ')}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      model = s.modelState?.(id);
+    }
+    model = s.modelState!(id)!;
+    if (!model.key || (model.meshes ?? 0) < 1 || (model.materials ?? 0) < 1) {
+      throw Error(`${entityName} did not produce a rendered model: ${JSON.stringify(model)}`);
+    }
+    return gridEntity(id, model);
+  };
+  const gridEntity = (
+    id: string,
+    model: NonNullable<ReturnType<NonNullable<typeof s.modelState>>>,
+  ) => ({
+    id,
+    state: model.state,
+    key: model.key,
+    format: model.format,
+    meshes: model.meshes ?? 0,
+    materials: model.materials ?? 0,
+    textures: model.textureFingerprints?.length ?? 0,
+    textureFingerprints: model.textureFingerprints ?? [],
+  });
 
   // Hosted authoritative diagnostics: use the shared client provider (also used by
   // the hosted Studio panel) against the real packaged transport. This deliberately
@@ -188,6 +231,49 @@ export async function exerciseRealm(
   await cache.clear();
   await login(initialAction, 'amberwind');
   await wait('Other avatar', () => s.remote?.others.size === 1);
+
+  // Gateway-managed exact resources are hydrated into the real client runtime,
+  // not just metadata: two model revisions with identical root glTF bytes but
+  // different texture dependencies, a private placed prefab, a direct resource
+  // model entity and a server-spawned gateway prefab entity.
+  const gatewayStatueV1 = await waitRenderedEntity('Gateway Statue V1');
+  const gatewayStatueV2 = await waitRenderedEntity('Gateway Statue V2');
+  const gatewayPrivateStatue = await waitRenderedEntity('Gateway Private Statue');
+  const gatewayDirectModel = await waitRenderedEntity('Gateway Direct Model');
+  const gatewaySpawnedStatue = await waitRenderedEntity('Gateway Spawned Statue', 40000);
+  const gatewayModels = {
+    statueV1: gatewayStatueV1,
+    statueV2: gatewayStatueV2,
+    privateStatue: gatewayPrivateStatue,
+    directModel: gatewayDirectModel,
+    spawnedStatue: gatewaySpawnedStatue,
+  };
+  if (gatewayStatueV1.key === gatewayStatueV2.key) {
+    throw Error('Two exact model revisions unexpectedly shared a decoded model cache key');
+  }
+  if (
+    !gatewayStatueV1.textures ||
+    !gatewayStatueV2.textures ||
+    JSON.stringify(gatewayStatueV1.textureFingerprints) ===
+      JSON.stringify(gatewayStatueV2.textureFingerprints)
+  ) {
+    throw Error(
+      'Byte-identical model root with different texture revisions did not render distinct materials: ' +
+        JSON.stringify(gatewayModels),
+    );
+  }
+  if (gatewayPrivateStatue.state !== 'ready' || gatewayDirectModel.state !== 'ready' || gatewaySpawnedStatue.state !== 'ready') {
+    throw Error('Gateway-hosted entity rendering failed');
+  }
+  if (!s.gatewayContent) throw Error('Authenticated client gateway content session is missing');
+  await s.gatewayContent.refreshCatalog();
+  const authoringPrefabs = s.resources.list('prefab').map((descriptor) => descriptor.id);
+  if (authoringPrefabs.includes('demo:prefabs/private-statue')) {
+    throw Error('Private placed prefab leaked into independent authoring discovery');
+  }
+  if (!authoringPrefabs.includes('demo:prefabs/statue-v1')) {
+    throw Error('Public gateway prefab missing from authoring discovery');
+  }
 
   // Authoritative NPC movement: the disposable amberwind world includes a wandering
   // scout. The server moves it through the navigation director and replicates the
@@ -356,6 +442,8 @@ export async function exerciseRealm(
   }
   await wait('Replicated west signal', signal);
   if (!studio) await wait('Studio departure', () => s.remote?.others.size === 0);
+  let harborGatewayStatue: ReturnType<typeof gridEntity> | undefined;
+  const modelStatsBeforeHarbor = s.modelStats?.();
   for (const zone of ['mill', 'harbor']) {
     await click('Online');
     await click(zone);
@@ -363,7 +451,30 @@ export async function exerciseRealm(
       'Travel to ' + zone,
       () => s.active.id === zone && !s.loading && s.remote?.can('server.travel'),
     );
+    if (zone === 'harbor') {
+      harborGatewayStatue = await waitRenderedEntity('Gateway Statue V1');
+      if (harborGatewayStatue.key !== gatewayStatueV1.key) {
+        throw Error('Shared gateway model was decoded as a different resource after cross-server travel');
+      }
+      if (
+        JSON.stringify(harborGatewayStatue.textureFingerprints) !==
+        JSON.stringify(gatewayStatueV1.textureFingerprints)
+      ) {
+        throw Error('Shared gateway model texture binding changed after travel');
+      }
+    }
   }
+  const modelStatsBeforeTravel = modelStatsBeforeHarbor;
+  const modelStatsAfterHarbor = s.modelStats?.();
+  if (
+    (modelStatsAfterHarbor?.cacheHits ?? 0) <=
+    (modelStatsBeforeTravel?.cacheHits ?? 0)
+  ) {
+    throw Error(
+      `Cross-server travel did not reuse a decoded shared model: ${JSON.stringify({ before: modelStatsBeforeTravel, after: modelStatsAfterHarbor })}`,
+    );
+  }
+  const gatewayTravelCounters = { ...s.gatewayContent!.counters };
   const { count } = await cache.stats();
   if (count < 3) throw Error('Expected three cached zones, found ' + count);
   await disconnect();
@@ -401,6 +512,99 @@ export async function exerciseRealm(
     await disconnect();
   }
   if (!ordinaryDiagnostics) throw Error('Ordinary account verification credentials were not supplied');
+  let gatewayModal:
+    | {
+        signedIn: boolean;
+        publicPrefabDiscovered: boolean;
+        privatePrefabHidden: boolean;
+        previewReady: boolean;
+        signedOut: boolean;
+      }
+    | undefined;
+  if (studio) {
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'F2', code: 'F2', bubbles: true, cancelable: true }),
+    );
+    const gatewayButton = () =>
+      Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+        (button) => button.textContent?.trim() === 'Gateway',
+      );
+    await wait('Editor gateway button', gatewayButton, 15000);
+    gatewayButton()!.click();
+    const modal = () => document.querySelector<HTMLElement>('.gateway-content-modal');
+    const gatewaySelect = () =>
+      modal()?.querySelector<HTMLSelectElement>('select[name=gateway]');
+    await wait('Gateway modal', modal, 15000);
+    await wait(
+      'Gateway modal gateway option',
+      () =>
+        Array.from(gatewaySelect()?.options ?? []).some(
+          (option) => option.dataset.url === url,
+        ),
+      15000,
+    );
+    const option = Array.from(gatewaySelect()!.options).find(
+      (entry) => entry.dataset.url === url,
+    );
+    gatewaySelect()!.value = option!.value;
+    gatewaySelect()!.dispatchEvent(new Event('change', { bubbles: true }));
+    const form = () => modal()?.querySelector('form');
+    form()!.querySelector<HTMLInputElement>('input[name=name]')!.value = name;
+    form()!.querySelector<HTMLInputElement>('input[name=password]')!.value = password;
+    form()!.querySelector<HTMLButtonElement>('button[value="login"]')!.click();
+    await wait(
+      'Gateway modal signed in',
+      () =>
+        Boolean(s.gatewayContent) &&
+        Boolean(modal()?.querySelector('.gateway-import')) &&
+        Boolean(s.gatewayContent?.catalog),
+      20000,
+    );
+    const modalCatalog = s.gatewayContent!.catalog!;
+    const publicPrefabDiscovered = modalCatalog.resources.some(
+      (descriptor) => descriptor.id === 'demo:prefabs/statue-v1',
+    );
+    const privatePrefabHidden =
+      !modalCatalog.resources.some((descriptor) => descriptor.id === 'demo:prefabs/private-statue') &&
+      !Array.from(modal()?.querySelectorAll('button.gateway-resource') ?? []).some((button) =>
+        button.textContent?.includes('demo:prefabs/private-statue'),
+      );
+    const resourceButton = () =>
+      Array.from(
+        modal()?.querySelectorAll<HTMLButtonElement>('button.gateway-resource') ?? [],
+      ).find((button) => button.textContent?.includes('demo:models/hero.gltf'));
+    await wait('Modal gateway resource list', resourceButton, 15000);
+    resourceButton()!.click();
+    const previewButton = () =>
+      Array.from(modal()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
+        (button) => button.textContent?.trim() === 'Preview',
+      );
+    await wait('Modal model preview button', previewButton, 15000);
+    previewButton()!.click();
+    await wait(
+      'Modal model preview rendered',
+      () => Boolean(modal()?.querySelector('.gateway-preview[data-state="ready"]')),
+      40000,
+    );
+    const modalSignOut = () =>
+      Array.from(modal()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
+        (button) => button.textContent?.trim() === 'Sign out',
+      );
+    modalSignOut()!.click();
+    await wait('Gateway modal sign-out', () => !s.gatewayContent && Boolean(modal()?.querySelector('.gateway-login')), 15000);
+    const doneButton = Array.from(modal()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
+      (button) => button.textContent?.trim() === 'Done',
+    );
+    doneButton?.click();
+    await wait('Gateway modal closed', () => !modal(), 10000);
+    gatewayModal = {
+      signedIn: true,
+      publicPrefabDiscovered,
+      privatePrefabHidden,
+      previewReady: true,
+      signedOut: true,
+    };
+  }
   let gatewayContent:
     | {
         published: boolean;
@@ -511,6 +715,13 @@ export async function exerciseRealm(
     runtimeNpc,
     hostedDiagnostics,
     ordinaryDiagnostics,
+    gatewayModels,
+    harborGatewayStatue,
+    gatewayPerf: {
+      counters: gatewayTravelCounters,
+      modelCache: modelStatsAfterHarbor,
+    },
+    ...(gatewayModal ? { gatewayModal } : {}),
     ...(gatewayContent ? { gatewayContent } : {}),
     zones: ['amberwind', 'mill', 'harbor'],
     cached: count,

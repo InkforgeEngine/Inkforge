@@ -4,9 +4,8 @@ import { Eye, LogOut, RefreshCw, Upload, X } from 'lucide-react';
 import type { Session } from '../engine/session';
 import { RealmLogin } from '../multiplayer/RealmLogin';
 import type { RealmSession } from '../multiplayer/client';
-import { settingsManager } from '../host';
 import { ModelAssetCache } from '../render/modelCache';
-import { GatewayContentSession } from '../resources/gatewayContent';
+import type { GatewayContentSession } from '../resources/gatewayContent';
 import type {
   ContentResourceDetail,
   ContentResourceSummary,
@@ -46,6 +45,7 @@ function GatewayModelPreview({
     let disposed = false;
     let renderer: T.WebGLRenderer | undefined;
     let cache: ModelAssetCache | undefined;
+    let lease: Awaited<ReturnType<ModelAssetCache['acquire']>> | undefined;
     let frame = 0;
     setState({ status: 'loading' });
     const run = async () => {
@@ -63,7 +63,7 @@ function GatewayModelPreview({
       sun.position.set(4, 6, 5);
       scene.add(sun);
       cache = new ModelAssetCache(preview.resources);
-      const lease = await cache.acquire(preview.root);
+      lease = await cache.acquire(preview.root);
       if (disposed) {
         lease.release();
         cache.dispose();
@@ -93,13 +93,14 @@ function GatewayModelPreview({
     return () => {
       disposed = true;
       cancelAnimationFrame(frame);
+      lease?.release();
       cache?.dispose();
       renderer?.dispose();
     };
   }, [session, id, revision]);
 
   return (
-    <div className="gateway-preview">
+    <div className="gateway-preview" data-state={state.status}>
       <div className="gateway-preview-head">
         <strong>{state.revision ? `${state.revision.revision} · ${state.revision.kind}` : 'Preview'}</strong>
         {state.status === 'loading' && <small>Resolving model resources…</small>}
@@ -176,11 +177,33 @@ export function GatewayContentModal({
     const existing = s.gatewayContent;
     if (existing) {
       setSession(existing);
-      void refreshList(existing).catch((err) => setError((err as Error).message));
+      void (async () => {
+        try {
+          if (!existing.catalog) await existing.refreshCatalog();
+          await refreshList(existing);
+        } catch (err) {
+          setError((err as Error).message);
+        }
+      })();
     }
     // Re-open uses the persistent session unless the user signed out.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  useEffect(() => {
+    if (!session) return;
+    const off = session.onInvalidate((reason) => {
+      setSession(undefined);
+      setItems([]);
+      setSelected(undefined);
+      setPreview(undefined);
+      setError(reason);
+      s.notify();
+    });
+    return () => {
+      off();
+    };
+  }, [session, s]);
 
   if (!open) return null;
 
@@ -188,33 +211,9 @@ export function GatewayContentModal({
     setBusy(true);
     setError('');
     try {
-      const connection = new GatewayContentSession(
-        realm.gateway,
-        {
-          session: realm.token,
-          account: realm.account,
-          expiresAt: realm.expiresAt,
-          roles: realm.capabilities.roles,
-          effective: realm.capabilities.effective,
-        },
-        settingsManager.current.online.requestTimeoutMs,
-        s.resources,
-        () => s.resources.catalog('engine:content')?.revision,
-        (reason) => {
-          if (s.gatewayContent !== connection) return;
-          s.gatewayContent = undefined;
-          setSession(undefined);
-          setItems([]);
-          setSelected(undefined);
-          setPreview(undefined);
-          setError(reason);
-          s.toast(reason);
-          s.notify();
-        },
-      );
+      const connection = s.attachGatewayContent(realm);
       await connection.list({ includeDrafts: true });
       await connection.refreshCatalog();
-      s.gatewayContent = connection;
       setSession(connection);
       await refreshList(connection);
       s.notify();
@@ -226,8 +225,8 @@ export function GatewayContentModal({
   };
 
   const disconnect = () => {
-    session?.dispose();
-    s.gatewayContent = undefined;
+    if (session) s.signOutGatewayContent(session);
+    else s.gatewayContent = undefined;
     setSession(undefined);
     setItems([]);
     setSelected(undefined);

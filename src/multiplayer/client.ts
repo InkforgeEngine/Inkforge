@@ -460,14 +460,27 @@ export class Multiplayer {
     this.playerAppearance = w.playerAppearance ?? null;
     this.session.playerAppearance = this.playerAppearance;
     const generation = ++this.generation;
-    const zone = await downloadZone(
-      endpoint,
-      w,
-      this.cache,
-      this.session.resources,
-      this.timeouts.downloadTimeoutMs,
-    );
-    if (ws !== this.ws || generation !== this.generation) return;
+    let zone;
+    if (w.environment) {
+      const opened = await this.session.openGatewayEnvironment(w.environment);
+      if (ws !== this.ws || generation !== this.generation) {
+        this.session.gatewayContent?.closeEnvironment(
+          w.environment.worldId,
+          w.environment.revision,
+        );
+        return;
+      }
+      zone = opened.zone;
+    } else {
+      zone = await downloadZone(
+        endpoint,
+        w,
+        this.cache,
+        this.session.resources,
+        this.timeouts.downloadTimeoutMs,
+      );
+      if (ws !== this.ws || generation !== this.generation) return;
+    }
     this.self = w.player;
     this.seq = this.elapsed = 0;
     this.pending = [];
@@ -490,6 +503,7 @@ export class Multiplayer {
         );
       }
     });
+    if (w.environment) this.session.activateGatewayEnvironment(w.environment);
     this.session.playerAppearance = this.playerAppearance;
     this.send(new Writer(Op.Ready).finish());
   }

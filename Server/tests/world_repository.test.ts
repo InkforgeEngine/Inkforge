@@ -7,6 +7,7 @@ import { ContentRepository } from '../packages/gateway/content';
 import { WorldRepository } from '../packages/gateway/worlds';
 import { prepare } from '../packages/server/content';
 import type { GatewayNodeClient } from '../packages/server/gatewayContent';
+import { runtimeResourceHandle } from '../../src/resources/runtimeRefs';
 import { DEFAULT_SERVER_SETTINGS } from '../packages/shared/settings';
 import { decode, encode } from '../../src/engine/world';
 import { entity } from '../../src/engine/scene';
@@ -360,16 +361,29 @@ test('gateway world manifests resolve concurrent exact resource revisions with r
       nodeContent,
     });
     expect(prepared.zone.assets[modelId]).toBeDefined();
-    expect(prepared.zone.scripts[privateScript.descriptor.id]?.audience).toBe('server');
-    const deliveryCatalog = [...prepared.catalogs.values()][0]!;
-    expect(deliveryCatalog.resources.some((d) => d.id === privateScript.descriptor.id)).toBe(false);
-    const rootRef = reference(prepared.root);
-    const rootBlob = await prepared.downloads.get(`${rootRef.id}@${rootRef.revision}`)!();
-    const deliveredZone = await decode(rootBlob);
-    expect(deliveredZone.resourceRefs).toBeUndefined();
-    expect(deliveredZone.libraryRefs).toBeUndefined();
-    expect(await rootBlob.text()).not.toContain(privateScript.descriptor.id);
-    expect(await rootBlob.text()).not.toContain(privateScript.descriptor.sha256!);
+    const scriptHandle = await runtimeResourceHandle(
+      reference({
+        id: privateScript.descriptor.id,
+        revision: privateScript.descriptor.revision,
+        ...(privateScript.descriptor.sha256 ? { sha256: privateScript.descriptor.sha256 } : {}),
+      }),
+    );
+    expect(prepared.zone.scripts[scriptHandle]?.audience).toBe('server');
+    expect(prepared.environment).toEqual({
+      worldId: 'gallery',
+      revision: saved.revision,
+    });
+    expect(prepared.catalogs.size).toBe(0);
+    expect(prepared.downloads.size).toBe(0);
+    const prefab1Handle = await runtimeResourceHandle(reference(prefab1.descriptor));
+    const prefab2Handle = await runtimeResourceHandle(reference(prefab2.descriptor));
+    const model1Handle = await runtimeResourceHandle(reference(model1.descriptor));
+    const model2Handle = await runtimeResourceHandle(reference(model2.descriptor));
+    expect(prepared.zone.prefabs[prefab1.descriptor.id]?.nodes[0]?.mesh).toBe(model1Handle);
+    expect(prepared.zone.prefabs[prefab2.descriptor.id]?.nodes[0]?.mesh).toBe(model2Handle);
+    expect(prepared.zone.assets[model1Handle]).toBeDefined();
+    expect(prepared.zone.assets[model2Handle]).toBeDefined();
+    expect(prefab1Handle).not.toBe(prefab2Handle);
     db.close();
   } finally {
     await rm(dir, { recursive: true, force: true });

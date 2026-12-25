@@ -1,7 +1,7 @@
 import { Pockets, type PocketRequest } from './pockets';
 import { ContentRepository } from './content';
 import { WorldRepository } from './worlds';
-import { GatewayError } from './errors';
+import { GatewayError, forbidden } from './errors';
 import { pocketRights } from '@inkforge/shared/permissions';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -26,8 +26,12 @@ import type {
   ContentCatalogResponse,
   ContentResourceDetail,
   NodeWorldSummary,
+  RuntimeEnvironmentResponse,
 } from '@inkforge/shared/content';
-import type { Descriptor, ResourceId } from '../../../src/resources/catalog';
+import type { Descriptor, Ref, ResourceId } from '../../../src/resources/catalog';
+import { sha256 } from '../../../src/resources/catalog';
+import { decode } from '../../../src/engine/world';
+import { clientEnvironmentDocument } from '../../../src/resources/project';
 import {
   DEFAULT_SERVER_SETTINGS,
   createLogger,
@@ -90,7 +94,15 @@ type AuthorTicket = {
   expires: number;
   session?: string;
 };
-type Owner = { account: string; node: NodeLink; zone: string; revoked?: boolean; grants: string };
+type Owner = {
+  account: string;
+  node: NodeLink;
+  zone: string;
+  revoked?: boolean;
+  grants: string;
+  /** Exact environment revision the player was admitted to host. */
+  environmentRevision?: string;
+};
 type LifecycleRow = {
   zone: string;
   state: WorldStatus;
@@ -834,6 +846,116 @@ export class Realm {
     return this.content.updateAccess(actor, id, body);
   }
 
+  /** Drop an authenticated gateway session and revoke its active admission/authoring state. */
+  logout(session: string) {
+    const auth = this.sessions.get(session);
+    if (!auth) return { ok: true as const };
+    this.sessions.delete(session);
+    for (const [key, token] of this.authorTokens) {
+      if (token.session === session) this.authorTokens.delete(key);
+    }
+    this.revoke(auth.account, false);
+    return { ok: true as const };
+  }
+
+  private admittedOwner(account: string, worldId: string, revision: string): Owner {
+    const lease = this.occupied.get(account);
+    const owner = lease ? this.owners.get(lease) : undefined;
+    if (
+      !owner ||
+      owner.revoked ||
+      owner.zone !== worldId ||
+      owner.environmentRevision !== revision
+    ) {
+      throw forbidden('Environment is not currently admitted for this session');
+    }
+    return owner;
+  }
+
+  /**
+   * Runtime client view of an environment. Authorized by the live admission
+   * lease, not authoring/read permission: visitors may consume the exact
+   * client closure of an environment they are admitted to without gaining
+   * authoring discovery or reuse rights for private placed resources.
+   */
+  async runtimeEnvironment(
+    session: string,
+    worldId: string,
+    revision: string,
+  ): Promise<RuntimeEnvironmentResponse> {
+    const { account } = this.authenticated(session);
+    this.admittedOwner(account, worldId, revision);
+    const bundle = this.worlds.bundleFor(worldId, revision);
+    const document = await this.runtimeEnvironmentDocument(session, worldId, revision);
+    const clientDocumentSha256 = await sha256(new Blob([document.bytes]));
+    const m = bundle.manifest;
+    return {
+      worldId: bundle.worldId,
+      revision: bundle.revision,
+      documentSha256: bundle.documentSha256,
+      documentSize: bundle.documentSize,
+      clientDocumentSha256,
+      clientDocumentSize: document.bytes.byteLength,
+      manifest: {
+        format: m.format,
+        worldId: m.worldId,
+        revision: m.revision,
+        documentSha256: m.documentSha256,
+        documentSize: m.documentSize,
+        clientRoots: m.clientRoots,
+        client: m.client,
+        engineDependencies: m.engineDependencies,
+        metrics: m.metrics,
+        ...(m.clientProjections ? { clientProjections: m.clientProjections } : {}),
+      },
+    };
+  }
+
+  async runtimeEnvironmentDocument(
+    session: string,
+    worldId: string,
+    revision: string,
+  ): Promise<{ bytes: Uint8Array<ArrayBuffer>; revision: string; documentSha256: string }> {
+    const { account } = this.authenticated(session);
+    this.admittedOwner(account, worldId, revision);
+    const { bytes, bundle } = this.worlds.documentBytes(worldId, revision);
+    const zone = await decode(new Blob([bytes]));
+    const projected = clientEnvironmentDocument(zone);
+    const array = new Uint8Array(await projected.arrayBuffer());
+    return {
+      bytes: array,
+      revision: bundle.revision,
+      documentSha256: bundle.documentSha256,
+    };
+  }
+
+  runtimeResourceBytes(
+    session: string,
+    worldId: string,
+    revision: string,
+    resourceId: string,
+    resourceRevision: string,
+  ): { bytes: Uint8Array<ArrayBuffer>; descriptor: Descriptor } {
+    const { account } = this.authenticated(session);
+    this.admittedOwner(account, worldId, revision);
+    const resource = { id: resourceId as ResourceId, revision: resourceRevision };
+    const descriptor = this.worlds.assertResourceInEnvironment(worldId, revision, resource);
+    const manifest = this.worlds.bundleFor(worldId, revision).manifest;
+    if (
+      descriptor.audience !== 'client' ||
+      !manifest.client.some(
+        (entry) =>
+          entry.id === descriptor.id &&
+          entry.revision === descriptor.revision &&
+          entry.sha256 === descriptor.sha256,
+      )
+    ) {
+      throw forbidden('Resource is not part of the client-visible environment closure');
+    }
+    const { bytes } = this.content.readRevisionSystem(descriptor.id, descriptor.revision);
+    return { bytes, descriptor };
+  }
+
   configuredZones(): { id: string; file: string; state: WorldStatus }[] {
     return [...this.zoneConfigs.entries()]
       .filter(([, m]) => !m.zone.space?.pocket)
@@ -1347,8 +1469,17 @@ export class Realm {
       this.commit(account, state);
       this.reservations.delete(c.ticket);
       this.occupied.set(account, lease);
-      this.owners.set(lease, { account, node, zone: state.zone, grants: JSON.stringify(access) });
       this.db.run('UPDATE accounts SET last_seen_at=? WHERE name=?', [Date.now(), account]);
+      const environmentRevision = this.worlds.has(state.zone)
+        ? this.worlds.bundleFor(state.zone, 'current').revision
+        : undefined;
+      this.owners.set(lease, {
+        account,
+        node,
+        zone: state.zone,
+        grants: JSON.stringify(access),
+        ...(environmentRevision ? { environmentRevision } : {}),
+      });
       return { lease, account, state, access, playerData: this.loadPlayerData(account) };
     }
     if (c.op === 'nodeMetrics' || c.op === 'nodeLog') return true;

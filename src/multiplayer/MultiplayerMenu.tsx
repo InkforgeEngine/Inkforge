@@ -293,7 +293,8 @@ export function MultiplayerMenu({ s, view }: { s: Session; view: EngineViewport 
               <footer>
                 <button
                   onClick={() => {
-                    s.leave();
+                    if (s.gatewayContent) s.signOutGatewayContent();
+                    else s.leave();
                     close();
                   }}
                   disabled={busy}

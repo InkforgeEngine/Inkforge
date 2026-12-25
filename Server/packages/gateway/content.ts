@@ -20,6 +20,7 @@ import { capabilitiesForBlob } from '../../../src/resources/capabilities';
 import { inspectEngineContent } from '../../../src/resources/engineContent';
 import { parse as parseYaml } from 'yaml';
 import { readMaterials } from '../../../src/engine/materials';
+import { parseModel } from '../../../src/vendor/yam';
 import { parseLibrary, clientLibrary, type GameLibrary } from '../../../src/engine/gameplay/library';
 import { hasAuthoritativeAiFields, stripAuthoritativeAiFields } from '../../../src/engine/ai/definitions';
 import { validatePrefab } from '../../../src/resources/project';
@@ -760,7 +761,16 @@ export class ContentRepository {
     }
     const capabilities = await capabilitiesForBlob(id, kind, new Blob([bytes]));
     if (kind === 'model' && (!capabilities || !['gltf', 'glb'].includes(capabilities.format))) {
-      throw new GatewayError(400, 'invalid_model', `Model ${id} must contain valid glTF or GLB data`);
+      const source = this.requirePayloadText(bytes, id);
+      try {
+        parseModel(source);
+      } catch (error) {
+        throw new GatewayError(
+          400,
+          'invalid_model',
+          `Model ${id} must contain valid glTF, GLB or Yam model data: ${(error as Error).message}`,
+        );
+      }
     }
     if (kind === 'texture' && (!capabilities || capabilities.format !== 'image')) {
       throw new GatewayError(400, 'invalid_texture', `Texture ${id} must be a supported image`);
@@ -773,6 +783,9 @@ export class ContentRepository {
       throw new GatewayError(400, 'invalid_capabilities', `Model capabilities require kind "model" for ${id}`);
     }
     if (kind === 'material') materialTextureReferences(this.requirePayloadText(bytes, id), id);
+    if (kind === 'model' && (!capabilities || !['gltf', 'glb'].includes(capabilities.format))) {
+      parseModel(this.requirePayloadText(bytes, id));
+    }
     if (kind === 'prefab') this.inspectPrefab(id, audience, this.requirePayloadText(bytes, id));
     if (kind === 'library') this.inspectLibrary(id, audience, this.requirePayloadText(bytes, id));
     if (kind === 'script') {
@@ -800,6 +813,29 @@ export class ContentRepository {
         id: ref,
         kind: 'texture' as Kind,
       }));
+    }
+    if (kind === 'model') {
+      const text = this.requirePayloadText(bytes, id);
+      let asset;
+      try {
+        asset = parseModel(text);
+      } catch {
+        return [];
+      }
+      const refs = new Set<string>();
+      for (const spec of asset.brushes.values()) {
+        for (const token of String(spec).split('+')) {
+          const base = token.trim().split('#')[0]!.trim();
+          if (!base || !/^[a-z][a-z0-9.-]*:/i.test(base)) continue;
+          if (base.startsWith('engine:')) continue;
+          try {
+            refs.add(resolveResourceId(base));
+          } catch {
+            throw new GatewayError(400, 'invalid_reference', `Invalid material reference ${base}`);
+          }
+        }
+      }
+      return [...refs].map((ref) => ({ id: ref, kind: 'material' as Kind }));
     }
     return [];
   }
@@ -1405,7 +1441,8 @@ export class ContentRepository {
     const capabilities = await this.inspectPayload(id, input.kind, input.audience, bytes);
     const relativePath = id.slice(namespace.length + 1);
     const inspection =
-      input.kind === 'model'
+      input.kind === 'model' &&
+      (!capabilities || capabilities.format === 'gltf' || capabilities.format === 'glb')
         ? inspectEngineContent(
             /\.(?:gltf|glb)$/i.test(relativePath)
               ? relativePath

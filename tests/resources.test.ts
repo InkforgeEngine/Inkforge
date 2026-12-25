@@ -8,7 +8,11 @@ import {
   collection,
   discover,
   forClients,
+  reference,
+  sha256,
+  validateCatalog,
   type Collection,
+  type Descriptor,
   resourceId,
   type Ref,
   type Draft,
@@ -263,6 +267,88 @@ test('a ZIP cannot introduce path traversal or an unindexed side file', async ()
     await expect(openPack(await writer.close())).rejects.toThrow(/Unsafe|Unindexed/);
   }
 });
+test('decoded resource cache key includes exact dependency closure when root bytes stay identical', async () => {
+  const root = new Blob(['identical-root-bytes']);
+  const rootSha = await sha256(root);
+  const depA = new Blob(['dependency-a']);
+  const depB = new Blob(['dependency-b']);
+  const depASha = await sha256(depA);
+  const depBSha = await sha256(depB);
+  const depARef = reference({ id: resourceId('test:dep'), revision: '1', sha256: depASha });
+  const depBRef = reference({ id: resourceId('test:dep'), revision: '2', sha256: depBSha });
+  const rootRef = reference({ id: resourceId('test:root'), revision: '1', sha256: rootSha });
+  const catalogA = validateCatalog({
+    format: 1,
+    id: resourceId('test:closure-cache'),
+    revision: '1',
+    requires: [],
+    resources: [
+      {
+        id: resourceId('test:dep'),
+        kind: 'script',
+        revision: '1',
+        audience: 'client',
+        sha256: depASha,
+        size: depA.size,
+        dependencies: [],
+      },
+      {
+        id: resourceId('test:root'),
+        kind: 'model',
+        revision: '1',
+        audience: 'client',
+        sha256: rootSha,
+        size: root.size,
+        dependencies: [depARef],
+      },
+    ],
+  });
+  const catalogB = validateCatalog({
+    ...catalogA,
+    revision: '2',
+    resources: [
+      {
+        id: resourceId('test:dep'),
+        kind: 'script',
+        revision: '2',
+        audience: 'client',
+        sha256: depBSha,
+        size: depB.size,
+        dependencies: [],
+      },
+      {
+        id: resourceId('test:root'),
+        kind: 'model',
+        revision: '1',
+        audience: 'client',
+        sha256: rootSha,
+        size: root.size,
+        dependencies: [depBRef],
+      },
+    ],
+  });
+  const resources = new Resources('client');
+  const first = collection(catalogA, async (ref) =>
+    ref.id === 'test:dep' ? depA : root,
+  );
+  const second = collection(catalogB, async (ref) =>
+    ref.id === 'test:dep' ? depB : root,
+  );
+  resources.mount(first);
+  const keyA = resources.closureKey(rootRef);
+  const decoder = async ({ descriptor }: { descriptor: Descriptor }) =>
+    resources.closureKey(descriptor);
+  const decodedA = await resources.decode(rootRef, decoder);
+  resources.replace(second);
+  const keyB = resources.closureKey(rootRef);
+  const decodedB = await resources.decode(rootRef, decoder);
+  expect(resources.describe(rootRef).sha256).toBe(rootSha);
+  expect(keyA).not.toBe(keyB);
+  expect(decodedA).not.toBe(decodedB);
+  expect(decodedA).toContain('test:dep@1');
+  expect(decodedB).toContain('test:dep@2');
+});
+
 test('resources.replace swaps descriptors and keys decoded cache by resource revision digest', async () => {
   const first = await publish(
     { id: resourceId('test:gateway'), revision: '1' },

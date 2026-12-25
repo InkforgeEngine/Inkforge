@@ -365,6 +365,15 @@ export class WorldRepository {
     const all = uniqueDescriptors([...serverClosure.descriptors, ...clientClosure.descriptors]);
     const totalBytes = all.reduce((sum, d) => sum + (d.size ?? 0), 0);
     const clientBytes = clientClosure.descriptors.reduce((sum, d) => sum + (d.size ?? 0), 0);
+    const clientProjections = serverRoots.flatMap((source) => {
+      const projection = this.content.clientProjectionOf(source.id, source.revision);
+      if (projection.id === source.id && projection.revision === source.revision) return [];
+      const target = clientClosure.descriptors.find(
+        (descriptor) =>
+          descriptor.id === projection.id && descriptor.revision === projection.revision,
+      );
+      return target ? [{ source, target: reference(target) }] : [];
+    });
     return {
       format: 1,
       worldId,
@@ -375,6 +384,7 @@ export class WorldRepository {
       clientRoots,
       server: serverClosure.descriptors,
       client: clientClosure.descriptors,
+      ...(clientProjections.length ? { clientProjections } : {}),
       engineDependencies: uniqueRefs([...serverClosure.engine, ...clientClosure.engine]),
       metrics: {
         resourceCount: serverClosure.descriptors.length,
@@ -435,11 +445,15 @@ export class WorldRepository {
       legacyRefs: options.legacyRefs,
       authorizeDeclared: options.authorizeDeclared,
     });
-    manifest.revision = docSha;
     manifest.documentSha256 = docSha;
     manifest.documentSize = bytes.byteLength;
+    manifest.revision = '';
+    const environmentRevision = digest(
+      `inkforge-environment-v1\u0000${docSha}\u0000${JSON.stringify(manifest)}`,
+    );
+    manifest.revision = environmentRevision;
     this.writeDocument(docSha, bytes);
-    const existingRevision = this.revisionRow(worldId, docSha);
+    const existingRevision = this.revisionRow(worldId, environmentRevision);
     if (existingRevision) {
       const existingManifest = this.parseManifest(existingRevision);
       // Re-saving/reverting to an existing immutable document still republishes
@@ -465,15 +479,15 @@ export class WorldRepository {
             [
               this.realm,
               worldId,
-              docSha,
-              options.setActiveIfMissing === false ? null : docSha,
+              environmentRevision,
+              options.setActiveIfMissing === false ? null : environmentRevision,
               now,
             ],
           );
         } else {
           this.db.run(
             'UPDATE world_publications SET published_revision=?, updated_at=? WHERE realm=? AND world_id=?',
-            [docSha, now, this.realm, worldId],
+            [environmentRevision, now, this.realm, worldId],
           );
         }
         if (options.sourceKey) {
@@ -482,13 +496,13 @@ export class WorldRepository {
              VALUES (?,?,?,?,?)
              ON CONFLICT(realm, source_key) DO UPDATE SET
                source_hash=excluded.source_hash, revision=excluded.revision, updated_at=excluded.updated_at`,
-            [this.realm, options.sourceKey, docSha, docSha, now],
+            [this.realm, options.sourceKey, docSha, environmentRevision, now],
           );
         }
       }).immediate();
       return {
         worldId,
-        revision: docSha,
+        revision: environmentRevision,
         documentSha256: docSha,
         documentSize: bytes.byteLength,
         manifest: existingManifest,
@@ -521,7 +535,7 @@ export class WorldRepository {
         [
           this.realm,
           worldId,
-          docSha,
+          environmentRevision,
           sequence,
           docSha,
           bytes.byteLength,
@@ -534,7 +548,7 @@ export class WorldRepository {
       if (!pub) {
         this.db.run(
           'INSERT INTO world_publications(realm, world_id, published_revision, active_revision, updated_at) VALUES (?,?,?,?,?)',
-          [this.realm, worldId, docSha, options.setActiveIfMissing === false ? null : docSha, now],
+          [this.realm, worldId, environmentRevision, options.setActiveIfMissing === false ? null : environmentRevision, now],
         );
       } else {
         this.db.run(
@@ -542,8 +556,8 @@ export class WorldRepository {
            SET published_revision=?, active_revision=?, updated_at=?
            WHERE realm=? AND world_id=?`,
           [
-            docSha,
-            pub.active_revision ?? (options.setActiveIfMissing === false ? null : docSha),
+            environmentRevision,
+            pub.active_revision ?? (options.setActiveIfMissing === false ? null : environmentRevision),
             now,
             this.realm,
             worldId,
@@ -556,13 +570,13 @@ export class WorldRepository {
            VALUES (?,?,?,?,?)
            ON CONFLICT(realm, source_key) DO UPDATE SET
              source_hash=excluded.source_hash, revision=excluded.revision, updated_at=excluded.updated_at`,
-          [this.realm, options.sourceKey, docSha, docSha, now],
+          [this.realm, options.sourceKey, docSha, environmentRevision, now],
         );
       }
     }).immediate();
     return {
       worldId,
-      revision: docSha,
+      revision: environmentRevision,
       documentSha256: docSha,
       documentSize: bytes.byteLength,
       manifest,
@@ -722,7 +736,13 @@ export class WorldRepository {
           )
           .get(this.realm, sourceKey);
         const docSha = digest(bytes);
-        if (prior?.source_hash === docSha && this.revisionRow(zone.id, prior.revision)) {
+        const legacyRefs = uniqueRefs(legacy);
+        const storedLegacy = this.worldRow(zone.id)?.legacy_refs;
+        if (
+          prior?.source_hash === docSha &&
+          storedLegacy === JSON.stringify(legacyRefs) &&
+          this.revisionRow(zone.id, prior.revision)
+        ) {
           worlds++;
           continue;
         }

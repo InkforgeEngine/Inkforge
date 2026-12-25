@@ -953,6 +953,7 @@ async function admit(ws: PlayPeer, ticket: string, requestedContent?: unknown) {
       access: d.access,
       root,
       catalogs: Array.from(catalogs.values(), reference),
+      ...(world.content.environment ? { environment: world.content.environment } : {}),
       engineContent: world.content.engineContent,
       playerAppearance: world.playerAppearance,
       exits: world.availableMenuExits(p),
