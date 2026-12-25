@@ -88,6 +88,8 @@ logging:
   level: info
 ```
 
+`content.maxUploadBytes` also determines the gateway's startup HTTP request limit (`max(16 MiB, maxUploadBytes + 1 MiB)`). Lowering it at runtime takes effect immediately; raising it above the active listener limit requires restarting the gateway (the admin API rejects the change with restart-required feedback, and admin info reports both the HTTP and effective upload limits). Content blobs and gateway-authored world documents share `paths.content`; include that directory in backups.
+
 ## Realm topology (`realm.json`)
 
 ```json
@@ -120,7 +122,7 @@ logging:
 ```
 
 - **Managed local node:** omit `remoteKeyEnv`. The gateway launches and supervises `server` automatically.
-- **Independent remote node:** set `remoteKeyEnv` to an env var holding a 32–256 char secret, then run `server` on the remote machine with `INK_GATEWAY`, `INK_KEY` and a `node.json` containing that node's object.
+- **Independent remote node:** set `remoteKeyEnv` to an env var holding a 32–256 char secret, then run `server` on the remote machine with `INK_GATEWAY`, `INK_KEY` and a `node.json` containing that node's object. The node authenticates with the gateway to obtain its assigned authored environments, exact manifests and resource bytes over HTTP; its own `worlds/` and `assets/` directories are not required for gateway-managed worlds (only its local data/cache and runtime). Managed child nodes use the same contract.
 
 ## CLI flags
 

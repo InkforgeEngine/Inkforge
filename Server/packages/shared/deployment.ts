@@ -61,6 +61,8 @@ export type AuthorGrant = {
   access: Access;
   permissions: WorldPermissionSet;
   space?: WorldSpaceConfig;
+  /** Gateway-issued token authorizing this editor session to save authored revisions. */
+  saveToken?: string;
 };
 export type AccessUpdate = { lease: string; access: Access | null };
 export type WorldStatEntry = { players: number; editors: number; dirty: boolean };
@@ -132,6 +134,7 @@ export type NodeActionResult = {
   ok?: boolean;
   revision?: number;
   authoredHash?: string;
+  environmentRevision?: string;
   diagnostics?: string[];
   error?: string;
   data?: unknown;

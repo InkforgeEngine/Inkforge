@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import type { Realm } from './realm';
 import { accountName } from './access';
 import { can, type Access } from '@inkforge/shared/permissions';
+import { REQUEST_ENVELOPE_BYTES } from './errors';
 import { check, version } from '@inkforge/shared/protocol';
 import {
   bearer,
@@ -60,6 +61,7 @@ export type AdminContext = {
   persistSettings: () => void;
   broadcastLog: (target: string, entry: LogRecord) => void;
   reply: (data: unknown, status?: number) => Response;
+  httpRequestLimitBytes: number;
 };
 
 export function buildGatewayInfo(ctx: AdminContext): AdminGatewayInfo {
@@ -100,6 +102,11 @@ export function buildGatewayInfo(ctx: AdminContext): AdminGatewayInfo {
     settings: ctx.settings.gateway,
     content: ctx.settings.content,
     contentStoragePath: ctx.realm.content.contentDir,
+    contentHttpLimitBytes: ctx.httpRequestLimitBytes,
+    contentEffectiveUploadLimitBytes: Math.max(
+      0,
+      Math.min(ctx.settings.content.maxUploadBytes, ctx.httpRequestLimitBytes - REQUEST_ENVELOPE_BYTES),
+    ),
     logging: { level: ctx.log.level },
     settingsPath: ctx.settingsPath,
     realmPath: ctx.realmFile,
@@ -670,10 +677,12 @@ export async function handleAdminRequest(req: Request, url: URL, ctx: AdminConte
       }
       if (body.content) {
         if (typeof body.content.maxUploadBytes === 'number' && Number.isFinite(body.content.maxUploadBytes)) {
-          ctx.settings.content.maxUploadBytes = Math.max(
-            1024,
-            Math.min(256 * 1024 * 1024, Math.floor(body.content.maxUploadBytes)),
+          const requested = Math.max(1024, Math.min(256 * 1024 * 1024, Math.floor(body.content.maxUploadBytes)));
+          check(
+            requested <= ctx.httpRequestLimitBytes - REQUEST_ENVELOPE_BYTES,
+            'content.maxUploadBytes exceeds the active HTTP request limit; restart the gateway to apply larger uploads',
           );
+          ctx.settings.content.maxUploadBytes = requested;
         }
         if (typeof body.content.accountQuotaBytes === 'number' && Number.isFinite(body.content.accountQuotaBytes)) {
           ctx.settings.content.accountQuotaBytes = Math.max(

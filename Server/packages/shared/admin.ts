@@ -121,6 +121,9 @@ export type AdminGatewayInfo = {
   settings: ServerSettings['gateway'];
   content: ServerSettings['content'];
   contentStoragePath?: string;
+  /** Outer HTTP request limit. Runtime upload changes are enforced with bounded reads; no restart required. */
+  contentHttpLimitBytes?: number;
+  contentEffectiveUploadLimitBytes?: number;
   logging: ServerSettings['logging'];
   settingsPath?: string;
   realmPath?: string;

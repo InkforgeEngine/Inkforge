@@ -67,7 +67,7 @@ export async function account(
   });
   const data = await res.json();
   if (!res.ok) throw Error(data.error);
-  return data as { session: string; account: string } & Partial<Access>;
+  return data as { session: string; account: string; expiresAt?: number } & Partial<Access>;
 }
 export async function gatewayAccess(
   url: string,
@@ -171,9 +171,10 @@ export async function downloadZone(
     );
   }
   registry.mount(engineContent);
-  async function get(path: string, id: string) {
+  async function get(path: string, id: string, revision: string) {
     const url = new URL('/' + path, endpoint);
     url.searchParams.set('id', id);
+    url.searchParams.set('revision', revision);
     const response = await fetch(url, {
       headers: { Authorization: 'Bearer ' + w.access },
       signal: AbortSignal.timeout(timeoutMs),
@@ -184,7 +185,7 @@ export async function downloadZone(
   for (const ref of w.catalogs) {
     const collection = await discover(
       {
-        catalog: async (r) => (await get('catalog', r.id)).json(),
+        catalog: async (r) => (await get('catalog', r.id, r.revision)).json(),
         download: async (r) => {
           if (bundled) {
             const key = r.id === w.root.id ? zoneId(w.zone) : r.id;
@@ -196,7 +197,7 @@ export async function downloadZone(
               if (local && (await sha256(local)) === r.sha256) return local;
             }
           }
-          return (await get('resource', r.sha256!)).blob();
+          return (await get('resource', r.id, r.revision)).blob();
         },
       },
       ref,
@@ -216,6 +217,7 @@ export class RealmSession {
   capabilities: Capabilities;
   readonly token: string;
   readonly account: string;
+  readonly expiresAt?: number;
   constructor(
     readonly gateway: Gateway,
     auth: Awaited<ReturnType<typeof account>>,
@@ -223,6 +225,7 @@ export class RealmSession {
   ) {
     this.token = auth.session;
     this.account = auth.account;
+    this.expiresAt = auth.expiresAt;
     this.capabilities = { roles: auth.roles ?? [], effective: auth.effective ?? { permissions: {} } };
   }
   can(key: string) {

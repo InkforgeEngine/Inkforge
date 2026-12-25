@@ -1,6 +1,7 @@
 import type {
   Audience,
   Catalog,
+  Descriptor,
   Kind,
   Ref,
   ResourceCapabilities,
@@ -100,4 +101,56 @@ export type ContentCatalogResponse = {
   quota: ContentQuota;
   catalog: Catalog;
   resources: number;
+};
+
+/** Immutable authored environment revision with exact resource closures. */
+export type EnvironmentManifest = {
+  format: 1;
+  worldId: string;
+  /** Published authored document digest. */
+  revision: string;
+  documentSha256: string;
+  documentSize: number;
+  /** Declared server-side roots (libraries, prefabs, scripts, models, etc.). */
+  serverRoots: Ref[];
+  /** Client-safe roots; library/prefab projections replace raw mixed-audience resources. */
+  clientRoots: Ref[];
+  /** Exact transitive server closure descriptors (includes client resources needed by server). */
+  server: Descriptor[];
+  /** Exact client-visible closure descriptors. Never contains server-audience resources. */
+  client: Descriptor[];
+  /** Engine content dependencies encountered in closures. */
+  engineDependencies: Ref[];
+  metrics: {
+    resourceCount: number;
+    clientResourceCount: number;
+    totalBytes: number;
+    clientBytes: number;
+    /** Distinct immutable revisions resolved (including revisions sharing a logical ID). */
+    revisionCount: number;
+  };
+};
+
+export type EnvironmentSummary = {
+  id: string;
+  publishedRevision?: string;
+  activeRevision?: string;
+  updatedAt: number;
+  revisions: number;
+  permissionState?: string;
+};
+
+export type NodeWorldSummary = {
+  id: string;
+  publishedRevision: string;
+  activeRevision?: string;
+  revisionCount: number;
+};
+
+export type NodeWorldBundle = {
+  worldId: string;
+  revision: string;
+  documentSha256: string;
+  documentSize: number;
+  manifest: EnvironmentManifest;
 };

@@ -37,6 +37,7 @@ import { discoverAssetDirectory } from '../../../src/resources/directory';
 import { AuthorRoom, type EditorSocket } from './author';
 import { ControlLink } from './control';
 import { HostedAiDiagnosticsManager } from './aiDiagnostics';
+import { GatewayNodeClient } from './gatewayContent';
 import { Participant, World } from './world';
 
 const source = import.meta.path.endsWith('.ts') && !import.meta.path.includes('$bunfs');
@@ -114,10 +115,14 @@ log = createLogger(settings.logging.level, {
 const gatewayUrl = process.env.INK_GATEWAY;
 const gatewayKey = process.env.INK_KEY;
 check(gatewayUrl && gatewayKey, 'Missing INK_GATEWAY or INK_KEY environment variable');
-
-const sharedAssets = settings.server.autoloadAssets
-  ? await discoverAssetDirectory(env.assetsDir, { allowServer: true })
-  : [];
+const nodeContent = new GatewayNodeClient(gatewayUrl, gatewayKey, config.id, env.dataDir, {
+  timeoutMs: Math.max(15000, settings.gateway.nodeStartTimeoutMs),
+});
+const hasLegacyPockets = config.zones.some((zone) => Boolean(zone.space?.pocket));
+const sharedAssets =
+  hasLegacyPockets && settings.server.autoloadAssets
+    ? await discoverAssetDirectory(env.assetsDir, { allowServer: true })
+    : [];
 if (sharedAssets.length) {
   log.info(
     'Assets',
@@ -144,13 +149,16 @@ log.info(
   `${engineContent.index.catalog.resources.length} resources`,
 );
 
-for (const zone of config.zones) await mount(zone);
 const locks = new Map<string, Database>();
-async function mount(zone: ZoneConfig) {
+async function mount(zone: ZoneConfig, mode: 'current' | 'published' = 'current') {
   const worldDataDir = zone.space?.pocket
     ? dirname(zone.file)
     : resolveWorldDataDir(env.dataDir, zone.id);
   mkdirSync(worldDataDir, { recursive: true });
+  const started = performance.now();
+  const gatewayWorld = zone.space?.pocket
+    ? undefined
+    : await nodeContent.loadWorld(zone.id, mode);
   const world = await World.load(zone, {
     runtimeDir: env.runtimeDir,
     worldsDir: env.worldsDir,
@@ -161,9 +169,33 @@ async function mount(zone: ZoneConfig) {
     logger: log,
     maintenanceZones,
     engineContent,
+    ...(gatewayWorld
+      ? {
+          document: gatewayWorld.bytes,
+          manifest: gatewayWorld.bundle.manifest,
+          nodeContent,
+        }
+      : {}),
     onAiDiagnosticRequest: (p, event, data) => aiDiagnostics.handleRequest(p, event, data, worlds.values()),
     onWorldUnloaded: (zoneId, w) => aiDiagnostics.onZoneUnloaded(zoneId, w),
   });
+  if (gatewayWorld) {
+    log.info(
+      'Environment',
+      zone.id,
+      gatewayWorld.bundle.revision.slice(0, 12),
+      `${gatewayWorld.bundle.manifest.server.length} server / ${gatewayWorld.bundle.manifest.client.length} client resources`,
+      `${Math.round(performance.now() - started)} ms`,
+      `cache ${nodeContent.cacheStats().memoryEntries} memory, ${nodeContent.cacheStats().diskCacheHits} disk hits`,
+    );
+  }
+  let authoredWorld = gatewayWorld;
+  if (gatewayWorld) {
+    const published = await nodeContent.loadWorldBundle(zone.id, 'published');
+    if (published.revision !== gatewayWorld.bundle.revision) {
+      authoredWorld = await nodeContent.loadWorld(zone.id, 'published');
+    }
+  }
   worlds.set(zone.id, world);
   rooms.set(
     zone.id,
@@ -175,6 +207,17 @@ async function mount(zone: ZoneConfig) {
       sharedAssets,
       engineContent,
       blobDir: join(worldDataDir, 'blobs'),
+      log: (message) => log.warn(message),
+      ...(authoredWorld
+        ? {
+            gateway: {
+              node: nodeContent,
+              worldId: zone.id,
+              initialDocument: authoredWorld.bytes,
+              initialRevision: authoredWorld.bundle.revision,
+            },
+          }
+        : {}),
       onSaved: (revision, authoredHash) => {
         void gatewayRef
           ?.call({ op: 'worldSaved', zone: zone.id, revision, authoredHash })
@@ -183,6 +226,7 @@ async function mount(zone: ZoneConfig) {
     }),
   );
 }
+for (const zone of config.zones) await mount(zone);
 
 type PlayPeerData = {
   mode: 'play';
@@ -335,7 +379,10 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
       await draining.get(action.zone);
       const res = await room.validateAndActivate();
       if (res.ok) maintenanceZones.delete(action.zone);
-      return res;
+      return {
+        ...res,
+        ...(res.environmentRevision ? { environmentRevision: res.environmentRevision } : {}),
+      };
     }
 
     case 'authorAccess': {
@@ -702,11 +749,28 @@ const http = Bun.serve<PlayPeerData | AuthorPeerData>({
     const key = searchParams.get('id') ?? '';
     if (pathname === '/catalog') {
       const catalog = world.content.catalogs.get(key);
-      if (catalog) return reply(catalog);
+      const requestedRevision = searchParams.get('revision');
+      if (catalog && (!requestedRevision || catalog.revision === requestedRevision)) {
+        return reply(catalog);
+      }
     }
     if (pathname === '/resource') {
-      const read = world.content.downloads.get(key);
-      if (read) return read().then((blob) => new Response(blob, { headers }));
+      // Delivery is keyed by stable resource identity + exact revision, never
+      // by bare digest. Only resources in the active environment's client
+      // projection are present in this world's downloads map.
+      const revision = searchParams.get('revision') ?? '';
+      const read = revision ? world.content.downloads.get(`${key}@${revision}`) : undefined;
+      if (read) {
+        return read().then((blob) =>
+          new Response(blob, {
+            headers: {
+              ...headers,
+              'Access-Control-Expose-Headers': 'X-Inkforge-Revision',
+              'X-Inkforge-Revision': revision,
+            },
+          }),
+        );
+      }
     }
     return reply({}, 404);
   },

@@ -20,6 +20,7 @@ import type { EngineContentRuntime } from '../../../src/resources/engineContent'
 import { resolveWorldFile } from '@inkforge/shared/settings';
 import { prepare, ValidationError } from './content';
 import type { World } from './world';
+import type { GatewayNodeClient } from './gatewayContent';
 
 export type EditorSocket = ServerWebSocket<{
   mode: 'author';
@@ -39,6 +40,14 @@ export type AuthorRoomOptions = {
   engineContent?: EngineContentRuntime;
   blobDir: string;
   onSaved: (revision: number, authoredHash: string) => void;
+  log?: (message: string) => void;
+  /** Authoritative online storage. When present, world documents live in the gateway. */
+  gateway?: {
+    node: GatewayNodeClient;
+    worldId: string;
+    initialDocument?: Uint8Array<ArrayBuffer>;
+    initialRevision?: string;
+  };
 };
 
 type DeltaEntry = { revision: number; delta: AuthorDelta; editor: symbol };
@@ -61,10 +70,14 @@ export class AuthorRoom {
   private editors = new Set<EditorSocket>();
   private loading?: Promise<void>;
   private readonly worldPath: string;
+  private authoredBytes?: Uint8Array<ArrayBuffer>;
+  private environmentRevision?: string;
 
   constructor(private readonly opts: AuthorRoomOptions) {
     this.worldPath = resolveWorldFile(opts.worldsDir, opts.config.file);
     mkdirSync(opts.blobDir, { recursive: true });
+    if (opts.gateway?.initialDocument) this.authoredBytes = opts.gateway.initialDocument;
+    this.environmentRevision = opts.gateway?.initialRevision;
   }
 
   get editorCount() {
@@ -83,11 +96,29 @@ export class AuthorRoom {
     return this.state;
   }
 
+  private async loadDocument(): Promise<Uint8Array<ArrayBuffer>> {
+    if (this.opts.gateway) {
+      if (this.authoredBytes) return this.authoredBytes;
+      const { bytes, bundle } = await this.opts.gateway.node.loadWorld(
+        this.opts.gateway.worldId,
+        'current',
+      );
+      this.authoredBytes = bytes;
+      this.environmentRevision = bundle.revision;
+      return bytes;
+    }
+    const raw = new Uint8Array(await Bun.file(this.worldPath).arrayBuffer());
+    const bytes = new Uint8Array(raw.byteLength);
+    bytes.set(raw);
+    return bytes;
+  }
+
   private async ensureLoaded() {
     if (this.zone) return;
     if (!this.loading) {
       this.loading = (async () => {
-        const bytes = new Uint8Array(await Bun.file(this.worldPath).arrayBuffer());
+        const bytes = await this.loadDocument();
+        this.authoredBytes = bytes;
         const blob = new Blob([bytes]);
         this.authoredHash = await sha256(blob);
         this.zone = await decode(blob);
@@ -97,16 +128,18 @@ export class AuthorRoom {
     await this.loading;
   }
 
-  async getAuthoredBytes(): Promise<{ bytes: Uint8Array; hash: string }> {
+  async getAuthoredBytes(): Promise<{ bytes: Uint8Array<ArrayBuffer>; hash: string }> {
     await this.ensureLoaded();
-    if (!this.dirty && existsSync(this.worldPath)) {
-      const bytes = new Uint8Array(await Bun.file(this.worldPath).arrayBuffer());
+    if (!this.dirty) {
+      const bytes = await this.loadDocument();
       const hash = await sha256(new Blob([bytes]));
       this.authoredHash = hash;
       return { bytes, hash };
     }
     const blob = encode(this.zone);
-    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const raw = new Uint8Array(await blob.arrayBuffer());
+    const bytes = new Uint8Array(raw.byteLength);
+    bytes.set(raw);
     const hash = await sha256(blob);
     return { bytes, hash };
   }
@@ -344,11 +377,26 @@ export class AuthorRoom {
         try {
           if (this.opts.config.space?.pocket) checkPocketStart(this.zone, this.scene);
           const blob = encode(this.zone);
-          const bytes = new Uint8Array(await blob.arrayBuffer());
+          const raw = new Uint8Array(await blob.arrayBuffer());
+          const bytes = new Uint8Array(raw.byteLength);
+          bytes.set(raw);
           const hash = await sha256(blob);
-          const tmp = this.worldPath + '.' + crypto.randomUUID() + '.tmp';
-          writeFileSync(tmp, bytes);
-          renameSync(tmp, this.worldPath);
+          if (this.opts.gateway) {
+            const token = grant.saveToken;
+            if (!token) throw Error('Authoring session has no gateway save token');
+            const saved = await this.opts.gateway.node.saveWorld(
+              this.opts.gateway.worldId,
+              token,
+              bytes,
+            );
+            this.environmentRevision = saved.revision;
+            this.authoredBytes = bytes;
+          } else {
+            const tmp = this.worldPath + '.' + crypto.randomUUID() + '.tmp';
+            writeFileSync(tmp, bytes);
+            renameSync(tmp, this.worldPath);
+            this.authoredBytes = bytes;
+          }
           this.authoredHash = hash;
           this.savedRevision = this.revision;
           this.dirty = false;
@@ -361,7 +409,9 @@ export class AuthorRoom {
             actor: grant.account,
           });
         } catch (err) {
-          this.send(ws, { op: 'error', message: 'Save failed: ' + (err as Error).message });
+          const message = (err as Error).message;
+          this.opts.log?.(`Save failed for ${this.opts.config.id}: ${message}`);
+          this.send(ws, { op: 'error', message: 'Save failed: ' + message });
         }
         return;
       }
@@ -371,8 +421,20 @@ export class AuthorRoom {
           this.send(ws, { op: 'error', message: 'Access denied' });
           return;
         }
-        const bytes = new Uint8Array(await Bun.file(this.worldPath).arrayBuffer());
-        const blob = new Blob([bytes]);
+        if (this.opts.gateway) {
+          const { bytes, bundle } = await this.opts.gateway.node.loadWorld(
+            this.opts.gateway.worldId,
+            'published',
+          );
+          this.authoredBytes = bytes;
+          this.environmentRevision = bundle.revision;
+        } else {
+          const raw = new Uint8Array(await Bun.file(this.worldPath).arrayBuffer());
+          const bytes = new Uint8Array(raw.byteLength);
+          bytes.set(raw);
+          this.authoredBytes = bytes;
+        }
+        const blob = new Blob([this.authoredBytes!]);
         this.authoredHash = await sha256(blob);
         this.zone = await decode(blob);
         this.scene = new SceneData(this.zone.entities);
@@ -405,18 +467,41 @@ export class AuthorRoom {
       };
     }
     try {
-      const nextContent = await prepare(this.opts.config, {
-        worldsDir: this.opts.worldsDir,
-        assetsDir: this.opts.assetsDir,
-        sharedAssets: this.opts.sharedAssets,
-        engineContent: this.opts.engineContent,
-      });
+      let nextContent;
+      if (this.opts.gateway) {
+        const { bytes, bundle } = await this.opts.gateway.node.loadWorld(
+          this.opts.gateway.worldId,
+          'published',
+        );
+        this.authoredBytes = bytes;
+        this.environmentRevision = bundle.revision;
+        nextContent = await prepare(this.opts.config, {
+          engineContent: this.opts.engineContent,
+          document: bytes,
+          manifest: bundle.manifest,
+          nodeContent: this.opts.gateway.node,
+        });
+      } else {
+        nextContent = await prepare(this.opts.config, {
+          worldsDir: this.opts.worldsDir,
+          assetsDir: this.opts.assetsDir,
+          sharedAssets: this.opts.sharedAssets,
+          engineContent: this.opts.engineContent,
+        });
+      }
       await this.opts.world.reload(nextContent);
-      const bytes = new Uint8Array(await Bun.file(this.worldPath).arrayBuffer());
+      const bytes = this.authoredBytes ?? new Uint8Array(await Bun.file(this.worldPath).arrayBuffer());
       this.authoredHash = await sha256(new Blob([bytes]));
       this.savedRevision = this.revision;
       this.state = 'online';
-      return { ok: true, revision: this.revision, authoredHash: this.authoredHash };
+      return {
+        ok: true,
+        revision: this.revision,
+        authoredHash: this.authoredHash,
+        ...(nextContent.environmentRevision
+          ? { environmentRevision: nextContent.environmentRevision }
+          : {}),
+      };
     } catch (err) {
       if (err instanceof ValidationError) {
         return { ok: false, error: err.message, diagnostics: err.diagnostics };

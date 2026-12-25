@@ -516,8 +516,8 @@ export function validateCatalog(input: Catalog, editable = false): Catalog {
       ...(capabilities ? { capabilities } : {}),
     });
   });
-  if (new Set(resources.map((d) => d.id)).size !== resources.length)
-    throw Error('Duplicate resource ID');
+  if (new Set(resources.map((d) => `${d.id}@${d.revision}`)).size !== resources.length)
+    throw Error('Duplicate resource revision');
 
   const publisher =
     input.publisher === undefined ? undefined : publisherId(input.publisher);
@@ -553,12 +553,12 @@ export function collection(
   load: (d: Descriptor) => Promise<Blob>,
   retention?: Collection['retention'],
 ): Collection {
-  const index = new Map(catalog.resources.map((d) => [d.id, d]));
+  const index = new Map(catalog.resources.map((d) => [`${d.id}@${d.revision}`, d]));
   return {
     catalog,
     retention,
     async read(ref) {
-      const d = index.get(ref.id);
+      const d = index.get(`${ref.id}@${ref.revision}`);
       if (!d || !matches(ref, d)) throw Error('Unknown resource revision ' + ref.id);
       return load(d);
     },

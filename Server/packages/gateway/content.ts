@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import {
   namespaceOf,
   reference,
+  resolveResourceId,
   resourceId,
   resourceKinds,
   validateCatalog,
@@ -17,6 +18,13 @@ import {
 } from '../../../src/resources/catalog';
 import { capabilitiesForBlob } from '../../../src/resources/capabilities';
 import { inspectEngineContent } from '../../../src/resources/engineContent';
+import { parse as parseYaml } from 'yaml';
+import { readMaterials } from '../../../src/engine/materials';
+import { parseLibrary, clientLibrary, type GameLibrary } from '../../../src/engine/gameplay/library';
+import { hasAuthoritativeAiFields, stripAuthoritativeAiFields } from '../../../src/engine/ai/definitions';
+import { validatePrefab } from '../../../src/resources/project';
+import type { Prefab } from '../../../src/engine/scene';
+import { GatewayError, badRequest, conflict, forbidden, notFound, tooLarge } from './errors';
 import {
   can,
   canAuthorContent,
@@ -43,8 +51,114 @@ import type {
 
 const VISIBILITIES: readonly ContentVisibility[] = ['public', 'restricted', 'private'];
 const RESERVED_NAMESPACES = new Set(['engine', 'project', 'world', 'gateway', 'system', 'inkforge']);
-const M1_KINDS: readonly Kind[] = ['model', 'texture', 'binary', 'content'];
+const CONTENT_KINDS: readonly Kind[] = [
+  'model',
+  'texture',
+  'binary',
+  'content',
+  'material',
+  'prefab',
+  'script',
+  'library',
+];
 const MAX_CATALOG_RESOURCES = 4096;
+
+export function clientDerivedId(id: string): ResourceId {
+  return resourceId(id + '.client');
+}
+
+function parsePrefabPayload(text: string, id: string): Prefab {
+  let value: unknown;
+  try {
+    value = text.trim().startsWith('{')
+      ? JSON.parse(text)
+      : parseYaml(text, { maxAliasCount: 30 });
+  } catch (error) {
+    throw new GatewayError(400, 'invalid_prefab', `${id}: ${(error as Error).message}`);
+  }
+  try {
+    validatePrefab(value as Prefab);
+  } catch (error) {
+    throw new GatewayError(400, 'invalid_prefab', `${id}: ${(error as Error).message}`);
+  }
+  return value as Prefab;
+}
+
+function projectPrefabClient(prefab: Prefab, allowedScripts: ReadonlySet<string>): Prefab {
+  const projected = {
+    ...prefab,
+    nodes: prefab.nodes.map((node) => {
+      const stripped = stripAuthoritativeAiFields(node);
+      return {
+        ...stripped,
+        scripts: (stripped.scripts ?? []).filter((attachment) =>
+          allowedScripts.has(attachment.script),
+        ),
+      };
+    }),
+  };
+  try {
+    validatePrefab(projected);
+  } catch (error) {
+    throw new GatewayError(400, 'invalid_prefab', (error as Error).message);
+  }
+  return projected;
+}
+
+function namespaceRefs(value: unknown): string[] {
+  if (typeof value !== 'string') return [];
+  if (!/^[a-z][a-z0-9.-]*:/i.test(value)) return [];
+  try {
+    return [resolveResourceId(value)];
+  } catch {
+    throw new GatewayError(400, 'invalid_reference', `Invalid resource reference ${value}`);
+  }
+}
+
+function prefabResourceReferences(prefab: Prefab): { mesh: string[]; script: string[] } {
+  const mesh: string[] = [];
+  const script: string[] = [];
+  for (const node of prefab.nodes) {
+    for (const ref of namespaceRefs(node.mesh)) mesh.push(ref);
+    for (const ref of namespaceRefs(node.representation?.base)) mesh.push(ref);
+    for (const part of node.representation?.parts ?? []) {
+      for (const ref of namespaceRefs(part.mesh)) mesh.push(ref);
+    }
+    for (const attachment of node.scripts) {
+      if (typeof attachment.script !== 'string' || !/^[a-z][a-z0-9.-]*:/i.test(attachment.script)) {
+        throw new GatewayError(
+          400,
+          'invalid_prefab',
+          `Prefab script attachment "${attachment.script}" must reference a script resource ID`,
+        );
+      }
+      for (const ref of namespaceRefs(attachment.script)) script.push(ref);
+    }
+  }
+  return { mesh: [...new Set(mesh)], script: [...new Set(script)] };
+}
+
+function materialTextureReferences(text: string, id: string): string[] {
+  let values;
+  try {
+    values = readMaterials(text);
+  } catch (error) {
+    throw new GatewayError(400, 'invalid_material', `${id}: ${(error as Error).message}`);
+  }
+  if (values.length !== 1) {
+    throw new GatewayError(400, 'invalid_material', `${id}: expected exactly one material per descriptor`);
+  }
+  const refs = new Set<string>();
+  const visit = (region: NonNullable<(typeof values)[number]['faces']['top']>) => {
+    for (const value of [region.texture, region.normalTexture, region.emissiveTexture, region.heightTexture]) {
+      for (const ref of namespaceRefs(value)) refs.add(ref);
+    }
+  };
+  for (const region of [...Object.values(values[0].faces), ...(values[0].variants ?? [])]) {
+    if (region && typeof region === 'object') visit(region);
+  }
+  return [...refs];
+}
 
 type ResourceRow = {
   realm: string;
@@ -319,7 +433,34 @@ export class ContentRepository {
         ON content_revisions(realm, id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_content_grants_id
         ON content_grants(realm, id);
+      CREATE TABLE IF NOT EXISTS content_derivations(
+        realm TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        source_revision TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        target_revision TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        PRIMARY KEY(realm, source_id, source_revision)
+      );
+      CREATE TABLE IF NOT EXISTS content_legacy_sources(
+        realm TEXT NOT NULL,
+        source_key TEXT NOT NULL,
+        source_hash TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        target_revision TEXT NOT NULL,
+        projection_id TEXT,
+        projection_revision TEXT,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY(realm, source_key)
+      );
     `);
+    // Expired pending uploads no longer reserve quota. Blob files are retained:
+    // destructive collection requires complete reference tracking across worlds,
+    // drafts and active uploads, which is documented as a follow-up requirement.
+    this.db.run('DELETE FROM content_uploads WHERE realm=? AND created_at<?', [
+      this.realm,
+      Date.now() - 24 * 60 * 60 * 1000,
+    ]);
   }
 
   private personalNamespace(actor: ContentActor): string {
@@ -470,16 +611,555 @@ export class ContentRepository {
       .get(this.realm, row.id)?.revision;
   }
 
+  private descriptorForRevision(row: ResourceRow, rev: RevisionRow): Descriptor {
+    const summary = revisionRowToSummary(rev);
+    return {
+      id: summary.id,
+      revision: summary.revision,
+      sha256: summary.sha256,
+      kind: summary.kind,
+      audience: summary.audience,
+      size: summary.size,
+      dependencies: summary.dependencies,
+      ...(summary.capabilities ? { capabilities: summary.capabilities } : {}),
+    };
+  }
+
+  /** Repository-internal exact revision descriptor (used by environment manifests). */
+  exactDescriptorSystem(id: string, revision: string): Descriptor {
+    const row = this.resourceRow(id);
+    const rev = this.revisionRow(id, revision);
+    if (!row || !rev) throw notFound(`Resource revision not found: ${id}@${revision}`);
+    return this.descriptorForRevision(row, rev);
+  }
+
+  /** Exact published revision descriptor for an authoring/composition actor. */
+  exactPublishedDescriptor(
+    actor: ContentActor | undefined,
+    id: string,
+    revision?: string,
+  ): Descriptor {
+    const row = this.resourceRow(id);
+    if (!row) throw notFound(`Resource not found: ${id}`);
+    const chosen = revision ?? row.published_revision;
+    if (!chosen) throw conflict(`Resource ${id} has no published revision`, 'not_published');
+    const rev = this.revisionRow(id, chosen);
+    if (!rev || rev.state !== 'published') throw notFound(`Published revision not found: ${id}@${chosen}`);
+    if (actor) {
+      const grants = this.grantRows(id);
+      if (!canReadPublished(row, actor, grants) && !canEditResource(row, actor, grants)) {
+        throw forbidden(`Access denied to ${id}@${chosen}`);
+      }
+      if (
+        row.audience === 'server' &&
+        !ownerMatches({ kind: row.owner_kind, id: row.owner_id }, actor) &&
+        !canManageContent(actor.access)
+      ) {
+        throw forbidden(`Access denied to server resource ${id}@${chosen}`);
+      }
+    }
+    return this.descriptorForRevision(row, rev);
+  }
+
+  readRevisionSystem(
+    id: string,
+    revision: string,
+  ): { bytes: Uint8Array<ArrayBuffer>; revision: ContentRevisionSummary } {
+    const row = this.resourceRow(id);
+    const rev = this.revisionRow(id, revision);
+    if (!row || !rev || rev.state !== 'published') {
+      throw notFound(`Published resource revision not found: ${id}@${revision}`);
+    }
+    return { bytes: this.readStoredBlob(rev.sha256), revision: revisionRowToSummary(rev) };
+  }
+
+  clientProjectionOf(id: string, revision: string): { id: ResourceId; revision: string } {
+    const row = this.db
+      .query<{ target_id: string; target_revision: string }, [string, string, string]>(
+        'SELECT target_id, target_revision FROM content_derivations WHERE realm=? AND source_id=? AND source_revision=?',
+      )
+      .get(this.realm, id, revision);
+    return row
+      ? { id: resourceId(row.target_id), revision: row.target_revision }
+      : { id: resourceId(id), revision };
+  }
+
+  hasClientProjection(id: string, revision: string): boolean {
+    const projection = this.clientProjectionOf(id, revision);
+    return projection.id !== id || projection.revision !== revision;
+  }
+
+  private requirePayloadText(bytes: Uint8Array<ArrayBuffer>, id: string): string {
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      throw new GatewayError(400, 'invalid_payload', `${id} is not valid UTF-8 text`);
+    }
+  }
+
+  private inspectPrefab(id: string, audience: 'client' | 'server', text: string) {
+    const prefab = parsePrefabPayload(text, id);
+    if (audience === 'client' && prefab.nodes.some((node) => hasAuthoritativeAiFields(node))) {
+      throw new GatewayError(
+        400,
+        'invalid_prefab',
+        `Client prefab ${id} contains server-authoritative AI fields; publish it as a server resource and derive its client projection`,
+      );
+    }
+    const refs = prefabResourceReferences(prefab);
+    return { prefab, refs };
+  }
+
+  private inspectLibrary(id: string, audience: 'client' | 'server', text: string): GameLibrary {
+    let lib: GameLibrary;
+    try {
+      lib = parseLibrary(text);
+    } catch (error) {
+      throw new GatewayError(400, 'invalid_library', `${id}: ${(error as Error).message}`);
+    }
+    if (lib.scriptFiles || lib.prefabFiles) {
+      throw new GatewayError(
+        400,
+        'invalid_library',
+        `Library ${id} must be resolved before publication (scriptFiles/prefabFiles remaining)`,
+      );
+    }
+    if (audience === 'client') {
+      const scripts = lib.scripts ?? {};
+      const hasServerScript = Object.values(scripts).some((script) => script.audience === 'server');
+      const hasAuthoritativePrefab = Object.values(lib.prefabs ?? {}).some((prefab) =>
+        prefab.nodes.some(
+          (node) =>
+            hasAuthoritativeAiFields(node) ||
+            node.scripts.some((attachment) => !Object.hasOwn(scripts, attachment.script)),
+        ),
+      );
+      if (lib.ai !== undefined || hasServerScript || hasAuthoritativePrefab) {
+        throw new GatewayError(
+          400,
+          'invalid_library',
+          `Client library ${id} contains server-only definitions; publish the raw library as server audience and derive its client projection`,
+        );
+      }
+    }
+    return lib;
+  }
+
+  private async inspectPayload(
+    id: string,
+    kind: Kind,
+    audience: 'client' | 'server',
+    bytes: Uint8Array<ArrayBuffer>,
+  ) {
+    if (!CONTENT_KINDS.includes(kind)) {
+      throw new GatewayError(
+        400,
+        'unsupported_kind',
+        `Gateway repository accepts ${CONTENT_KINDS.join(', ')} resources; ${kind} is not a reusable content kind`,
+      );
+    }
+    const capabilities = await capabilitiesForBlob(id, kind, new Blob([bytes]));
+    if (kind === 'model' && (!capabilities || !['gltf', 'glb'].includes(capabilities.format))) {
+      throw new GatewayError(400, 'invalid_model', `Model ${id} must contain valid glTF or GLB data`);
+    }
+    if (kind === 'texture' && (!capabilities || capabilities.format !== 'image')) {
+      throw new GatewayError(400, 'invalid_texture', `Texture ${id} must be a supported image`);
+    }
+    if (
+      capabilities &&
+      (capabilities.format === 'gltf' || capabilities.format === 'glb') &&
+      kind !== 'model'
+    ) {
+      throw new GatewayError(400, 'invalid_capabilities', `Model capabilities require kind "model" for ${id}`);
+    }
+    if (kind === 'material') materialTextureReferences(this.requirePayloadText(bytes, id), id);
+    if (kind === 'prefab') this.inspectPrefab(id, audience, this.requirePayloadText(bytes, id));
+    if (kind === 'library') this.inspectLibrary(id, audience, this.requirePayloadText(bytes, id));
+    if (kind === 'script') {
+      const source = this.requirePayloadText(bytes, id);
+      if (!source.trim()) throw new GatewayError(400, 'invalid_script', `Script ${id} is empty`);
+    }
+    return capabilities;
+  }
+
+  private requiredResourceReferences(
+    id: string,
+    kind: Kind,
+    audience: 'client' | 'server',
+    bytes: Uint8Array<ArrayBuffer>,
+  ): { id: string; kind: Kind }[] {
+    if (kind === 'prefab') {
+      const { refs } = this.inspectPrefab(id, audience, this.requirePayloadText(bytes, id));
+      return [
+        ...refs.mesh.map((ref) => ({ id: ref, kind: 'model' as Kind })),
+        ...refs.script.map((ref) => ({ id: ref, kind: 'script' as Kind })),
+      ];
+    }
+    if (kind === 'material') {
+      return materialTextureReferences(this.requirePayloadText(bytes, id), id).map((ref) => ({
+        id: ref,
+        kind: 'texture' as Kind,
+      }));
+    }
+    return [];
+  }
+
+  private recordDerivation(
+    sourceId: string,
+    sourceRevision: string,
+    targetId: string,
+    targetRevision: string,
+    kind: string,
+  ) {
+    this.db.run(
+      `INSERT INTO content_derivations(realm, source_id, source_revision, target_id, target_revision, kind)
+       VALUES (?,?,?,?,?,?)
+       ON CONFLICT(realm, source_id, source_revision) DO UPDATE SET
+         target_id=excluded.target_id, target_revision=excluded.target_revision, kind=excluded.kind`,
+      [this.realm, sourceId, sourceRevision, targetId, targetRevision, kind],
+    );
+  }
+
+  /**
+   * Import an immutable resource from a non-destructive legacy source (pack or
+   * shared library). Repeatable: unchanged source keys do not create revisions.
+   * Mixed-audience libraries/prefabs are stored as server raw + derived client
+   * projection under a deterministic `.client` ID (not location-specific).
+   */
+  async importLegacyResource(input: {
+    sourceKey: string;
+    id: string;
+    kind: Kind;
+    audience: 'client' | 'server';
+    bytes: Uint8Array<ArrayBuffer>;
+    dependencies: Ref[];
+    title?: string;
+    visibility?: ContentVisibility;
+  }): Promise<{ descriptor: Descriptor; projection?: Descriptor }> {
+    if (!CONTENT_KINDS.includes(input.kind)) {
+      throw new GatewayError(400, 'unsupported_kind', `Unsupported resource kind ${input.kind}`);
+    }
+    const id = resourceId(input.id);
+    const namespace = namespaceOf(id);
+    if (RESERVED_NAMESPACES.has(namespace)) return { descriptor: this.importEnvironmentRoot(input) };
+    const sourceHash = sha256Hex(
+      JSON.stringify({
+        bytes: sha256Hex(input.bytes),
+        dependencies: [...input.dependencies]
+          .map((dep) => `${dep.id}@${dep.revision}@${dep.sha256 ?? ''}`)
+          .sort(),
+      }),
+    );
+    const prior = this.db
+      .query<
+        {
+          source_hash: string;
+          target_id: string;
+          target_revision: string;
+          projection_id: string | null;
+          projection_revision: string | null;
+        },
+        [string, string]
+      >(
+        'SELECT source_hash, target_id, target_revision, projection_id, projection_revision FROM content_legacy_sources WHERE realm=? AND source_key=?',
+      )
+      .get(this.realm, input.sourceKey);
+    if (prior?.source_hash === sourceHash) {
+      const descriptor = this.exactDescriptorSystem(prior.target_id, prior.target_revision);
+      const projection =
+        prior.projection_id && prior.projection_revision
+          ? this.exactDescriptorSystem(prior.projection_id, prior.projection_revision)
+          : undefined;
+      return { descriptor, ...(projection ? { projection } : {}) };
+    }
+
+    const text = ['library', 'prefab', 'material', 'script', 'content'].includes(input.kind)
+      ? this.requirePayloadText(input.bytes, id)
+      : undefined;
+    let raw = input.bytes;
+    let rawAudience = input.audience;
+    let projection: { id: ResourceId; bytes: Uint8Array<ArrayBuffer>; kind: Kind } | undefined;
+    if (input.kind === 'library' && text !== undefined) {
+      let lib: GameLibrary;
+      try {
+        lib = parseLibrary(text);
+      } catch (error) {
+        throw new GatewayError(400, 'invalid_library', `${id}: ${(error as Error).message}`);
+      }
+      if (lib.scriptFiles || lib.prefabFiles) {
+        throw new GatewayError(
+          400,
+          'invalid_library',
+          `Library ${id} must be resolved before import (scriptFiles/prefabFiles remaining)`,
+        );
+      }
+      if (input.audience === 'client') {
+        const projectedLib = clientLibrary(lib);
+        if (JSON.stringify(projectedLib) !== JSON.stringify(lib)) {
+          rawAudience = 'server';
+          const projectionBytes = new TextEncoder().encode(
+            JSON.stringify(projectedLib),
+          ) as Uint8Array<ArrayBuffer>;
+          projection = { id: clientDerivedId(id), bytes: projectionBytes, kind: 'library' };
+        }
+      }
+    }
+    if (input.kind === 'prefab' && text !== undefined && input.audience === 'client') {
+      const prefab = parsePrefabPayload(text, id);
+      const clientScripts = new Set<string>();
+      let hasNonClientDependency = false;
+      for (const dependency of input.dependencies) {
+        try {
+          const target = this.exactDescriptorSystem(dependency.id, dependency.revision);
+          if (target.audience === 'client') {
+            if (target.kind === 'script') clientScripts.add(target.id);
+          } else {
+            hasNonClientDependency = true;
+          }
+        } catch {
+          hasNonClientDependency = true;
+        }
+      }
+      const referencesServerScript = prefab.nodes.some((node) =>
+        node.scripts.some((attachment) => !clientScripts.has(attachment.script)),
+      );
+      if (
+        hasNonClientDependency ||
+        referencesServerScript ||
+        prefab.nodes.some((node) => hasAuthoritativeAiFields(node))
+      ) {
+        rawAudience = 'server';
+        const projected = projectPrefabClient(prefab, clientScripts);
+        projection = {
+          id: clientDerivedId(id),
+          bytes: new TextEncoder().encode(JSON.stringify(projected)) as Uint8Array<ArrayBuffer>,
+          kind: 'prefab',
+        };
+      }
+    }
+    const rawDependencies = input.dependencies;
+    const rawDescriptor = await this.upsertLegacyRevision({
+      id,
+      kind: input.kind,
+      audience: rawAudience,
+      bytes: raw,
+      dependencies: rawDependencies,
+      title: input.title,
+      visibility: input.visibility ?? 'public',
+      sourceActor: 'legacy-import',
+    });
+    let projectedDescriptor: Descriptor | undefined;
+    if (projection) {
+      const projectedDependencies = rawDependencies.filter((dep) => {
+        try {
+          return this.exactDescriptorSystem(dep.id, dep.revision).audience === 'client';
+        } catch {
+          return false;
+        }
+      });
+      projectedDescriptor = await this.upsertLegacyRevision({
+        id: projection.id,
+        kind: projection.kind,
+        audience: 'client',
+        bytes: projection.bytes,
+        dependencies: projectedDependencies,
+        title: input.title ? `${input.title} (client)` : undefined,
+        visibility: input.visibility ?? 'public',
+        sourceActor: 'legacy-import',
+      });
+      this.recordDerivation(
+        id,
+        rawDescriptor.revision,
+        projectedDescriptor.id,
+        projectedDescriptor.revision,
+        projection.kind,
+      );
+    } else {
+      this.recordDerivation(id, rawDescriptor.revision, id, rawDescriptor.revision, input.kind);
+    }
+    this.db.run(
+      `INSERT INTO content_legacy_sources
+         (realm, source_key, source_hash, target_id, target_revision, projection_id, projection_revision, updated_at)
+       VALUES (?,?,?,?,?,?,?,?)
+       ON CONFLICT(realm, source_key) DO UPDATE SET
+         source_hash=excluded.source_hash, target_id=excluded.target_id,
+         target_revision=excluded.target_revision, projection_id=excluded.projection_id,
+         projection_revision=excluded.projection_revision, updated_at=excluded.updated_at`,
+      [
+        this.realm,
+        input.sourceKey,
+        sourceHash,
+        rawDescriptor.id,
+        rawDescriptor.revision,
+        projectedDescriptor?.id ?? null,
+        projectedDescriptor?.revision ?? null,
+        Date.now(),
+      ],
+    );
+    this.audit?.(input.sourceKey, 'legacy_import', id, {
+      revision: rawDescriptor.revision,
+      projection: projectedDescriptor ? `${projectedDescriptor.id}@${projectedDescriptor.revision}` : null,
+    });
+    return {
+      descriptor: rawDescriptor,
+      ...(projectedDescriptor ? { projection: projectedDescriptor } : {}),
+    };
+  }
+
+  private importEnvironmentRoot(input: { id: string; kind: Kind; bytes: Uint8Array; dependencies: Ref[] }): Descriptor {
+    throw new GatewayError(
+      400,
+      'reserved_environment',
+      `Environment documents are stored by the gateway world repository, not as generic resource ${input.id}`,
+    );
+  }
+
+  private async upsertLegacyRevision(input: {
+    id: ResourceId;
+    kind: Kind;
+    audience: 'client' | 'server';
+    bytes: Uint8Array<ArrayBuffer>;
+    dependencies: Ref[];
+    title?: string;
+    visibility: ContentVisibility;
+    sourceActor: string;
+  }): Promise<Descriptor> {
+    const { id, kind, audience, bytes, dependencies } = input;
+    const sha = sha256Hex(bytes);
+    const namespace = namespaceOf(id);
+    const existing = this.resourceRow(id);
+    if (existing && existing.owner_kind !== 'operator') {
+      throw conflict(
+        `Legacy import cannot replace ${existing.owner_kind}-owned resource ${id}`,
+        'legacy_collision',
+      );
+    }
+    const namespaceRow = this.db
+      .query<{ owner_kind: string; owner_id: string }, [string, string]>(
+        'SELECT owner_kind, owner_id FROM content_namespaces WHERE realm=? AND namespace=?',
+      )
+      .get(this.realm, namespace);
+    if (namespaceRow && namespaceRow.owner_kind !== 'operator') {
+      throw conflict(
+        `Legacy import cannot claim namespace ${namespace} owned by ${namespaceRow.owner_kind}:${namespaceRow.owner_id}`,
+        'legacy_collision',
+      );
+    }
+    // Reuse an existing identical published revision when present.
+    const same = this.db
+      .query<RevisionRow, [string, string, string, string]>(
+        `SELECT * FROM content_revisions
+         WHERE realm=? AND id=? AND sha256=? AND kind=? AND state='published'
+         ORDER BY CAST(revision AS INTEGER) DESC LIMIT 1`,
+      )
+      .get(this.realm, id, sha, kind);
+    if (same && same.audience === audience && same.dependencies === JSON.stringify(dependencies)) {
+      return this.descriptorForRevision(this.resourceRow(id) ?? ({
+        realm: this.realm,
+        id,
+        namespace,
+        kind,
+        audience,
+        owner_kind: 'operator',
+        owner_id: this.realm,
+        visibility: input.visibility,
+        title: input.title ?? null,
+        description: null,
+        published_revision: same.revision,
+        created_at: same.created_at,
+        updated_at: same.published_at ?? same.created_at,
+      } as ResourceRow), same);
+    }
+    const now = Date.now();
+    const capabilities = await this.inspectPayload(id, kind, audience, bytes);
+    if (existing) {
+      if (existing.kind !== kind) throw conflict(`Legacy resource ${id} kind changed`);
+      if (existing.audience !== audience) {
+        throw conflict(
+          `Legacy resource ${id} audience changed; preserve the existing revision and publish an explicitly reviewed migration`,
+        );
+      }
+    } else if (!namespaceRow) {
+      this.db.run(
+        'INSERT INTO content_namespaces(realm, namespace, owner_kind, owner_id, created_at) VALUES (?,?,?,?,?)',
+        [this.realm, namespace, 'operator', this.realm, now],
+      );
+    }
+    const countRow = this.db
+      .query<{ n: number }, [string, string]>(
+        'SELECT COUNT(*) AS n FROM content_revisions WHERE realm=? AND id=?',
+      )
+      .get(this.realm, id);
+    const revision = String((countRow?.n ?? 0) + 1);
+    const ownerKind = existing?.owner_kind ?? 'operator';
+    const ownerId = existing?.owner_id ?? this.realm;
+    const visibility = existing?.visibility ?? input.visibility;
+    const title = input.title ?? existing?.title ?? null;
+    this.db.transaction(() => {
+      if (existing) {
+        this.db.run(
+          'UPDATE content_resources SET published_revision=?, updated_at=? WHERE realm=? AND id=?',
+          [revision, now, this.realm, id],
+        );
+      } else {
+        this.db.run(
+          `INSERT INTO content_resources
+             (realm, id, namespace, kind, audience, owner_kind, owner_id, visibility, title, description, published_revision, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [
+            this.realm,
+            id,
+            namespace,
+            kind,
+            audience,
+            ownerKind,
+            ownerId,
+            visibility,
+            title,
+            null,
+            revision,
+            now,
+            now,
+          ],
+        );
+      }
+      this.db.run(
+        `INSERT INTO content_revisions
+           (realm, id, revision, kind, audience, sha256, size, dependencies, capabilities, title, description, state, created_by, created_at, published_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [
+          this.realm,
+          id,
+          revision,
+          kind,
+          audience,
+          sha,
+          bytes.byteLength,
+          JSON.stringify(dependencies),
+          capabilities ? JSON.stringify(capabilities) : null,
+          title,
+          null,
+          'published',
+          input.sourceActor,
+          now,
+          now,
+        ],
+      );
+    }).immediate();
+    this.writeBlob(sha, bytes);
+    return this.exactDescriptorSystem(id, revision);
+  }
+
   async putBlob(actor: ContentActor, bytes: Uint8Array, expectedSha256: string) {
-    if (!canAuthorContent(actor.access)) throw Error('Access denied');
+    if (!canAuthorContent(actor.access)) throw forbidden();
     if (typeof expectedSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(expectedSha256)) {
-      throw Error('Invalid blob digest');
+      throw badRequest('Invalid blob digest');
     }
     if (bytes.byteLength > this.settings.maxUploadBytes) {
-      throw Error(`Upload exceeds limit (${this.settings.maxUploadBytes} bytes)`);
+      throw tooLarge(`Upload exceeds limit (${this.settings.maxUploadBytes} bytes)`);
     }
     const actual = sha256Hex(bytes);
-    if (actual !== expectedSha256) throw Error('Blob SHA-256 mismatch');
+    if (actual !== expectedSha256) throw badRequest('Blob SHA-256 mismatch', 'digest_mismatch');
     const account = actor.account.toLowerCase();
     const now = Date.now();
     const pendingRow = this.db
@@ -501,7 +1181,11 @@ export class ContentRepository {
           .get(this.realm, account)?.used ?? 0;
       const committed = this.usedBytes('account', account);
       if (committed + pending + bytes.byteLength > this.settings.accountQuotaBytes) {
-        throw Error(`Account content quota exceeded (${this.settings.accountQuotaBytes} bytes)`);
+        throw new GatewayError(
+          409,
+          'quota_exceeded',
+          `Account content quota exceeded (${this.settings.accountQuotaBytes} bytes)`,
+        );
       }
       this.db.run(
         'INSERT INTO content_uploads(realm, account, sha256, size, created_at) VALUES (?,?,?,?,?)',
@@ -510,29 +1194,6 @@ export class ContentRepository {
     }
     this.writeBlob(actual, bytes);
     return { sha256: actual, size: bytes.byteLength };
-  }
-
-  private async inspectPayload(id: string, kind: Kind, bytes: Uint8Array<ArrayBuffer>) {
-    if (!M1_KINDS.includes(kind)) {
-      throw Error(
-        `Gateway repository currently accepts ${M1_KINDS.join(', ')} resources; ${kind} definitions arrive in a later milestone`,
-      );
-    }
-    const capabilities = await capabilitiesForBlob(id, kind, new Blob([bytes]));
-    if (kind === 'model' && (!capabilities || !['gltf', 'glb'].includes(capabilities.format))) {
-      throw Error(`Model ${id} must contain valid glTF or GLB data`);
-    }
-    if (kind === 'texture' && (!capabilities || capabilities.format !== 'image')) {
-      throw Error(`Texture ${id} must be a supported image`);
-    }
-    if (
-      capabilities &&
-      (capabilities.format === 'gltf' || capabilities.format === 'glb') &&
-      kind !== 'model'
-    ) {
-      throw Error(`Model capabilities require kind "model" for ${id}`);
-    }
-    return capabilities;
   }
 
   private assertDependencyIntegrity(
@@ -547,13 +1208,14 @@ export class ContentRepository {
       dependencies: Ref[];
       publish: boolean;
       inspectionDependencies?: readonly string[];
+      requiredDependencies?: readonly { id: string; kind: Kind }[];
     },
   ) {
     const { id, kind, audience, visibility, dependencies, publish } = options;
     const seen = new Set<string>();
     for (const dep of dependencies) {
-      if (dep.id === id) throw Error('Resource cannot depend on itself');
-      if (seen.has(dep.id)) throw Error('Duplicate dependency');
+      if (dep.id === id) throw new GatewayError(400, 'invalid_dependency', 'Resource cannot depend on itself');
+      if (seen.has(dep.id)) throw new GatewayError(400, 'invalid_dependency', 'Duplicate dependency');
       seen.add(dep.id);
     }
     if (kind === 'model' && options.inspectionDependencies) {
@@ -561,74 +1223,147 @@ export class ContentRepository {
       const expected = [...new Set(options.inspectionDependencies.map((rel) => `${namespace}:${rel}`))].sort();
       const declared = dependencies.filter((dep) => !dep.id.startsWith('engine:')).map((dep) => dep.id).sort();
       if (JSON.stringify(expected) !== JSON.stringify(declared)) {
-        throw Error('Model dependencies must exactly match its external glTF resources');
+        throw new GatewayError(
+          400,
+          'invalid_dependency',
+          'Model dependencies must exactly match its external glTF resources',
+        );
+      }
+    }
+    for (const required of options.requiredDependencies ?? []) {
+      if (required.id.startsWith('engine:')) continue;
+      const dep = dependencies.find((entry) => entry.id === required.id);
+      const depRevision = dep ? this.revisionRow(dep.id, dep.revision) : undefined;
+      if (!dep || !depRevision) {
+        throw new GatewayError(
+          400,
+          'missing_dependency',
+          `Resource ${id} references ${required.kind} ${required.id} but does not declare it in dependencies`,
+        );
+      }
+      if (depRevision.kind !== required.kind) {
+        throw new GatewayError(
+          400,
+          'invalid_dependency',
+          `Resource ${id} requires ${required.id} to be a ${required.kind}, got ${depRevision.kind}`,
+        );
       }
     }
     for (const dep of dependencies) {
       if (dep.id.startsWith('engine:')) continue;
       const depResource = this.resourceRow(dep.id);
       const depRevision = this.revisionRow(dep.id, dep.revision);
-      if (!depResource || !depRevision) throw Error(`Unknown dependency ${dep.id}@${dep.revision}`);
+      if (!depResource || !depRevision) {
+        throw new GatewayError(400, 'unknown_dependency', `Unknown dependency ${dep.id}@${dep.revision}`);
+      }
       if (dep.sha256 && dep.sha256 !== depRevision.sha256) {
-        throw Error(`Dependency digest mismatch ${dep.id}@${dep.revision}`);
+        throw new GatewayError(
+          400,
+          'digest_mismatch',
+          `Dependency digest mismatch ${dep.id}@${dep.revision}`,
+        );
       }
       if (audience === 'client' && depRevision.audience === 'server') {
-        throw Error(`Client resource ${id} cannot depend on server resource ${dep.id}`);
+        throw new GatewayError(
+          400,
+          'audience_violation',
+          `Client resource ${id} cannot depend on server resource ${dep.id}`,
+        );
       }
-      if (kind === 'model' && !['binary', 'texture', 'content', 'model'].includes(depRevision.kind)) {
-        throw Error(`Model ${id} dependency ${dep.id} has unsupported kind ${depRevision.kind}`);
+      if (
+        kind === 'model' &&
+        !['binary', 'texture', 'content', 'model', 'material'].includes(depRevision.kind)
+      ) {
+        throw new GatewayError(
+          400,
+          'invalid_dependency',
+          `Model ${id} dependency ${dep.id} has unsupported kind ${depRevision.kind}`,
+        );
+      }
+      if (kind === 'material' && depRevision.kind !== 'texture') {
+        throw new GatewayError(
+          400,
+          'invalid_dependency',
+          `Material ${id} dependency ${dep.id} must be a texture`,
+        );
       }
       if (publish) {
         if (depRevision.state !== 'published') {
-          throw Error(`Dependency ${dep.id}@${dep.revision} is not published`);
+          throw new GatewayError(
+            400,
+            'unpublished_dependency',
+            `Dependency ${dep.id}@${dep.revision} is not published`,
+          );
         }
         if (visibility === 'public' && depResource.visibility !== 'public') {
-          throw Error(`Public resource ${id} cannot depend on non-public ${dep.id}`);
+          throw new GatewayError(
+            400,
+            'visibility_violation',
+            `Public resource ${id} cannot depend on non-public ${dep.id}`,
+          );
         }
         if (
           visibility !== 'public' &&
           depResource.visibility !== 'public' &&
           (depResource.owner_kind !== options.ownerKind || depResource.owner_id !== options.ownerId)
         ) {
-          throw Error(`Resource ${id} cannot depend on another owner's non-public ${dep.id}`);
+          throw new GatewayError(
+            400,
+            'visibility_violation',
+            `Resource ${id} cannot depend on another owner's non-public ${dep.id}`,
+          );
         }
-      } else if (depRevision.state === 'draft' && !canEditResource(depResource, actor, this.grantRows(dep.id))) {
-        throw Error(`Access denied to draft dependency ${dep.id}@${dep.revision}`);
+      } else if (
+        depRevision.state === 'draft' &&
+        !canEditResource(depResource, actor, this.grantRows(dep.id))
+      ) {
+        throw new GatewayError(
+          403,
+          'forbidden',
+          `Access denied to draft dependency ${dep.id}@${dep.revision}`,
+        );
       }
     }
   }
 
   async commit(actor: ContentActor, input: ContentCommitRequest) {
-    if (!canAuthorContent(actor.access)) throw Error('Access denied');
-    if (!input || typeof input !== 'object') throw Error('Invalid content commit');
-    if (!resourceKinds.includes(input.kind)) throw Error('Invalid resource kind');
-    if (!M1_KINDS.includes(input.kind)) {
-      throw Error(
-        `Gateway repository currently accepts ${M1_KINDS.join(', ')} resources; ${input.kind} definitions arrive in a later milestone`,
+    if (!canAuthorContent(actor.access)) throw forbidden();
+    if (!input || typeof input !== 'object') throw badRequest('Invalid content commit');
+    if (!resourceKinds.includes(input.kind)) throw badRequest('Invalid resource kind');
+    if (!CONTENT_KINDS.includes(input.kind)) {
+      throw new GatewayError(
+        400,
+        'unsupported_kind',
+        `Gateway repository accepts ${CONTENT_KINDS.join(', ')} resources; ${input.kind} is not a reusable content kind`,
       );
     }
-    if (input.audience !== 'client' && input.audience !== 'server') throw Error('Invalid audience');
+    if (input.audience !== 'client' && input.audience !== 'server') throw badRequest('Invalid audience');
     if (input.visibility !== undefined && !validVisibility(input.visibility)) {
-      throw Error('Invalid visibility');
+      throw badRequest('Invalid visibility');
     }
     const publish = input.publish === true;
-    if (publish && !canPublishContent(actor.access)) throw Error('Access denied');
+    if (publish && !canPublishContent(actor.access)) throw forbidden();
     if (typeof input.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(input.sha256)) {
-      throw Error('Invalid resource digest');
+      throw badRequest('Invalid resource digest');
     }
 
     let id: ResourceId;
     let namespace: string;
-    if (input.id !== undefined) {
-      id = resourceId(input.id);
-      namespace = namespaceOf(id);
-      if (RESERVED_NAMESPACES.has(namespace)) throw Error('Reserved namespace');
-      if (!this.resourceRow(id)) this.ensureNamespace(actor, namespace);
-    } else {
-      namespace = input.namespace !== undefined ? safeNamespace(input.namespace) : this.personalNamespace(actor);
-      this.ensureNamespace(actor, namespace);
-      const path = safePath(input.path);
-      id = resourceId(`${namespace}:${path}`);
+    try {
+      if (input.id !== undefined) {
+        id = resourceId(input.id);
+        namespace = namespaceOf(id);
+        if (RESERVED_NAMESPACES.has(namespace)) throw badRequest('Reserved namespace', 'reserved_namespace');
+        if (!this.resourceRow(id)) this.ensureNamespace(actor, namespace);
+      } else {
+        namespace = input.namespace !== undefined ? safeNamespace(input.namespace) : this.personalNamespace(actor);
+        this.ensureNamespace(actor, namespace);
+        const path = safePath(input.path);
+        id = resourceId(`${namespace}:${path}`);
+      }
+    } catch (error) {
+      if (error instanceof GatewayError) throw error;
+      throw badRequest((error as Error).message);
     }
 
     const existing = this.resourceRow(id);
@@ -636,14 +1371,16 @@ export class ContentRepository {
     const ownerKind = existing?.owner_kind ?? 'account';
     const ownerId = existing?.owner_id ?? actor.account.toLowerCase();
     if (existing) {
-      if (!canEditResource(existing, actor, grants)) throw Error('Access denied');
-      if (existing.kind !== input.kind) throw Error('Resource kind cannot change between revisions');
-      if (existing.audience !== input.audience) throw Error('Resource audience cannot change between revisions');
+      if (!canEditResource(existing, actor, grants)) throw forbidden();
+      if (existing.kind !== input.kind) throw conflict('Resource kind cannot change between revisions');
+      if (existing.audience !== input.audience) {
+        throw conflict('Resource audience cannot change between revisions');
+      }
       if (input.visibility !== undefined && input.visibility !== existing.visibility) {
-        if (!canPublishContent(actor.access)) throw Error('Access denied');
+        if (!canPublishContent(actor.access)) throw forbidden();
         if (existing.published_revision) {
           const published = this.revisionRow(existing.id, existing.published_revision);
-          if (!published) throw Error('Published revision unavailable');
+          if (!published) throw conflict('Published revision unavailable');
           this.assertDependencyIntegrity(actor, {
             id,
             kind: existing.kind,
@@ -660,12 +1397,12 @@ export class ContentRepository {
 
     const bytes = this.readStoredBlob(input.sha256);
     if (bytes.byteLength > this.settings.maxUploadBytes) {
-      throw Error(`Upload exceeds limit (${this.settings.maxUploadBytes} bytes)`);
+      throw tooLarge(`Upload exceeds limit (${this.settings.maxUploadBytes} bytes)`);
     }
     const actual = sha256Hex(bytes);
-    if (actual !== input.sha256) throw Error('Stored blob digest mismatch');
+    if (actual !== input.sha256) throw badRequest('Stored blob digest mismatch', 'digest_mismatch');
 
-    const capabilities = await this.inspectPayload(id, input.kind, bytes);
+    const capabilities = await this.inspectPayload(id, input.kind, input.audience, bytes);
     const relativePath = id.slice(namespace.length + 1);
     const inspection =
       input.kind === 'model'
@@ -676,9 +1413,17 @@ export class ContentRepository {
             bytes,
           )
         : undefined;
-    const dependencies = (input.dependencies ?? []).map((dep) => reference(dep));
-    const title = textField(input.title, 'title');
-    const description = textField(input.description, 'description');
+    let dependencies: Ref[];
+    let title: string | undefined;
+    let description: string | undefined;
+    try {
+      dependencies = (input.dependencies ?? []).map((dep) => reference(dep));
+      title = textField(input.title, 'title');
+      description = textField(input.description, 'description');
+    } catch (error) {
+      if (error instanceof GatewayError) throw error;
+      throw badRequest((error as Error).message);
+    }
 
     const visibility = input.visibility ?? existing?.visibility ?? 'public';
     this.assertDependencyIntegrity(actor, {
@@ -691,10 +1436,20 @@ export class ContentRepository {
       dependencies,
       publish,
       inspectionDependencies: inspection?.dependencies,
+      requiredDependencies: this.requiredResourceReferences(
+        id,
+        input.kind,
+        input.audience,
+        bytes,
+      ),
     });
     const quota = this.usedBytes(ownerKind, ownerId);
     if (quota + bytes.byteLength > this.settings.accountQuotaBytes) {
-      throw Error(`Account content quota exceeded (${this.settings.accountQuotaBytes} bytes)`);
+      throw new GatewayError(
+        409,
+        'quota_exceeded',
+        `Account content quota exceeded (${this.settings.accountQuotaBytes} bytes)`,
+      );
     }
 
     const now = Date.now();
@@ -790,12 +1545,17 @@ export class ContentRepository {
   }
 
   async publish(actor: ContentActor, rawId: string, revision?: string) {
-    if (!canPublishContent(actor.access)) throw Error('Access denied');
-    const id = resourceId(rawId);
+    if (!canPublishContent(actor.access)) throw forbidden();
+    let id: ResourceId;
+    try {
+      id = resourceId(rawId);
+    } catch {
+      throw badRequest('Invalid resource ID');
+    }
     const row = this.resourceRow(id);
-    if (!row) throw Error('Resource not found');
+    if (!row) throw notFound('Resource not found');
     const grants = this.grantRows(id);
-    if (!canEditResource(row, actor, grants)) throw Error('Access denied');
+    if (!canEditResource(row, actor, grants)) throw forbidden();
     const chosen =
       revision ??
       this.db
@@ -805,18 +1565,18 @@ export class ContentRepository {
            ORDER BY CAST(revision AS INTEGER) DESC, created_at DESC LIMIT 1`,
         )
         .get(this.realm, id)?.revision;
-    if (!chosen) throw Error('No draft revision to publish');
+    if (!chosen) throw conflict('No draft revision to publish', 'no_draft');
     const rev = this.revisionRow(id, chosen);
-    if (!rev) throw Error('Unknown revision');
-    if (rev.state === 'published') throw Error('Revision is already published');
+    if (!rev) throw notFound('Unknown revision');
+    if (rev.state === 'published') throw conflict('Revision is already published');
     const targets: Array<{ resource: ResourceRow; revision: RevisionRow }> = [];
     const seen = new Set<string>();
     const collect = (resource: ResourceRow, current: RevisionRow, stack: Set<string>) => {
       const key = `${resource.id}@${current.revision}`;
       if (seen.has(key)) return;
-      if (stack.has(key)) throw Error('Cyclic dependency closure');
+      if (stack.has(key)) throw badRequest('Cyclic dependency closure');
       if (current.state === 'draft' && !canEditResource(resource, actor, this.grantRows(resource.id))) {
-        throw Error('Access denied');
+        throw forbidden();
       }
       stack.add(key);
       for (const dependency of JSON.parse(current.dependencies) as Ref[]) {
@@ -824,7 +1584,7 @@ export class ContentRepository {
         const dependencyResource = this.resourceRow(dependency.id);
         const dependencyRevision = this.revisionRow(dependency.id, dependency.revision);
         if (!dependencyResource || !dependencyRevision) {
-          throw Error(`Unknown dependency ${dependency.id}@${dependency.revision}`);
+          throw badRequest(`Unknown dependency ${dependency.id}@${dependency.revision}`);
         }
         if (dependencyRevision.state === 'draft') {
           collect(dependencyResource, dependencyRevision, stack);
@@ -869,7 +1629,7 @@ export class ContentRepository {
 
   async list(actor: ContentActor, query: ContentListQuery = {}): Promise<ContentListResponse> {
     if (typeof query.kind === 'string' && !resourceKinds.includes(query.kind)) {
-      throw Error('Invalid resource kind');
+      throw badRequest('Invalid resource kind');
     }
     const includeDrafts = query.includeDrafts === true;
     const q = typeof query.q === 'string' ? query.q.trim().toLowerCase() : '';
@@ -911,20 +1671,25 @@ export class ContentRepository {
   }
 
   detail(actor: ContentActor, rawId: string): ContentResourceDetail {
-    const id = resourceId(rawId);
+    let id: ResourceId;
+    try {
+      id = resourceId(rawId);
+    } catch {
+      throw badRequest('Invalid resource ID');
+    }
     const row = this.resourceRow(id);
-    if (!row) throw Error('Resource not found');
+    if (!row) throw notFound('Resource not found');
     const grants = this.grantRows(id);
     const canEdit = canEditResource(row, actor, grants);
     const readable = canReadPublished(row, actor, grants);
     const draftRev = canEdit ? this.draftRevisionFor(row) : undefined;
-    if (!readable && !draftRev && !canEdit) throw Error('Access denied');
+    if (!readable && !draftRev && !canEdit) throw forbidden();
     if (
       row.audience === 'server' &&
       !ownerMatches({ kind: row.owner_kind, id: row.owner_id }, actor) &&
       !canManageContent(actor.access)
     ) {
-      throw Error('Access denied');
+      throw forbidden();
     }
     const revisions = this.revisionRows(id)
       .filter((rev) => canEdit || rev.state === 'published')
@@ -946,22 +1711,27 @@ export class ContentRepository {
   }
 
   readBlob(actor: ContentActor, rawId: string, revision?: string) {
-    const id = resourceId(rawId);
+    let id: ResourceId;
+    try {
+      id = resourceId(rawId);
+    } catch {
+      throw badRequest('Invalid resource ID');
+    }
     const row = this.resourceRow(id);
-    if (!row) throw Error('Resource not found');
+    if (!row) throw notFound('Resource not found');
     const chosen = revision ?? row.published_revision ?? undefined;
-    if (!chosen) throw Error('Resource has no published revision');
+    if (!chosen) throw conflict('Resource has no published revision', 'not_published');
     const rev = this.revisionRow(id, chosen);
-    if (!rev) throw Error('Unknown revision');
+    if (!rev) throw notFound('Unknown revision');
     const grants = this.grantRows(id);
     const canEdit = canEditResource(row, actor, grants);
     if (rev.state === 'draft') {
-      if (!canEdit) throw Error('Access denied');
+      if (!canEdit) throw forbidden();
     } else if (!canReadPublished(row, actor, grants)) {
-      throw Error('Access denied');
+      throw forbidden();
     }
     if (rev.audience === 'server' && !ownerMatches({ kind: row.owner_kind, id: row.owner_id }, actor) && !canManageContent(actor.access)) {
-      throw Error('Access denied');
+      throw forbidden();
     }
     const bytes = this.readStoredBlob(rev.sha256);
     return {
@@ -977,65 +1747,73 @@ export class ContentRepository {
     const rows = this.db
       .query<ResourceRow, [string]>('SELECT * FROM content_resources WHERE realm=?')
       .all(this.realm);
-    const candidates = new Map<ResourceId, Descriptor>();
+    // Discovery uses current publication pointers; dependency resolution uses
+    // exact immutable revisions. Both can be represented together because
+    // catalogs allow multiple revisions of one logical ID.
+    const current = new Map<ResourceId, Descriptor>();
+    const exact = new Map<string, Descriptor>();
     for (const row of rows) {
-      if (row.audience !== 'client' || !row.published_revision) continue;
+      if (row.audience !== 'client') continue;
       const grants = this.grantRows(row.id);
       if (!canReadPublished(row, actor, grants)) continue;
-      const rev = this.revisionRow(row.id, row.published_revision);
-      if (!rev || rev.state !== 'published') continue;
-      const summary = revisionRowToSummary(rev);
-      candidates.set(summary.id, {
-        id: summary.id,
-        revision: summary.revision,
-        sha256: summary.sha256,
-        kind: summary.kind,
-        audience: summary.audience,
-        size: summary.size,
-        dependencies: summary.dependencies,
-        ...(summary.capabilities ? { capabilities: summary.capabilities } : {}),
-      });
+      for (const rev of this.revisionRows(row.id)) {
+        if (rev.state !== 'published') continue;
+        const descriptor = this.descriptorForRevision(row, rev);
+        exact.set(`${descriptor.id}@${descriptor.revision}`, descriptor);
+        if (row.published_revision === rev.revision) current.set(row.id as ResourceId, descriptor);
+      }
     }
-    const included = new Map<ResourceId, Descriptor>();
-    const visit = (id: ResourceId, visiting: Set<ResourceId>): boolean => {
-      if (included.has(id)) return true;
-      if (visiting.has(id)) return false;
-      const descriptor = candidates.get(id);
-      if (!descriptor) return false;
-      visiting.add(id);
+    const chosen = new Map<string, Descriptor>();
+    const visiting = new Set<string>();
+    const include = (descriptor: Descriptor, forceCurrent: boolean): boolean => {
+      const key = `${descriptor.id}@${descriptor.revision}`;
+      if (chosen.has(key)) return true;
+      if (visiting.has(key)) return false;
+      visiting.add(key);
       for (const dependency of descriptor.dependencies) {
         if (dependency.id.startsWith('engine:')) {
           if (engineRevision && dependency.revision !== engineRevision) {
-            visiting.delete(id);
+            visiting.delete(key);
             return false;
           }
           continue;
         }
-        const target = candidates.get(dependency.id);
+        const target = exact.get(`${dependency.id}@${dependency.revision}`);
         if (
           !target ||
-          target.revision !== dependency.revision ||
           (dependency.sha256 !== undefined && target.sha256 !== dependency.sha256) ||
-          !visit(dependency.id, visiting)
+          !include(target, false)
         ) {
-          visiting.delete(id);
+          visiting.delete(key);
           return false;
         }
       }
-      visiting.delete(id);
-      included.set(id, descriptor);
+      visiting.delete(key);
+      chosen.set(key, descriptor);
+      void forceCurrent;
       return true;
     };
-    for (const id of candidates.keys()) visit(id, new Set());
-    const descriptors = [...included.values()].sort((a, b) => a.id.localeCompare(b.id));
+    const currentKeys = new Set<string>();
+    for (const descriptor of current.values()) {
+      if (include(descriptor, true)) currentKeys.add(`${descriptor.id}@${descriptor.revision}`);
+    }
+    const ordered = [
+      ...currentKeys,
+      ...[...chosen.keys()].filter((key) => !currentKeys.has(key)),
+    ].map((key) => chosen.get(key)!);
+    const descriptors = ordered;
     if (descriptors.length > MAX_CATALOG_RESOURCES) {
-      throw Error(`Gateway content catalog exceeds ${MAX_CATALOG_RESOURCES} resources`);
+      throw new GatewayError(
+        409,
+        'catalog_limit',
+        `Gateway content catalog exceeds ${MAX_CATALOG_RESOURCES} resources`,
+      );
     }
     const hasEngineDependency = descriptors.some((descriptor) =>
       descriptor.dependencies.some((dep) => dep.id.startsWith('engine:')),
     );
     if (hasEngineDependency && !engineRevision) {
-      throw Error('Engine content revision is required for this catalog');
+      throw badRequest('Engine content revision is required for this catalog');
     }
     const requires = engineRevision
       ? [reference({ id: 'engine:content', revision: engineRevision })]
@@ -1063,20 +1841,25 @@ export class ContentRepository {
   }
 
   async updateAccess(actor: ContentActor, rawId: string, body: ContentAccessRequest) {
-    const id = resourceId(rawId);
+    let id: ResourceId;
+    try {
+      id = resourceId(rawId);
+    } catch {
+      throw badRequest('Invalid resource ID');
+    }
     const row = this.resourceRow(id);
-    if (!row) throw Error('Resource not found');
+    if (!row) throw notFound('Resource not found');
     const isOwner = ownerMatches({ kind: row.owner_kind, id: row.owner_id }, actor);
-    if (!isOwner && !canManageContent(actor.access)) throw Error('Access denied');
+    if (!isOwner && !canManageContent(actor.access)) throw forbidden();
     if (body.visibility !== undefined && !validVisibility(body.visibility)) {
-      throw Error('Invalid visibility');
+      throw badRequest('Invalid visibility');
     }
     if ((body.visibility !== undefined || body.grants !== undefined) && !canPublishContent(actor.access)) {
-      throw Error('Access denied');
+      throw forbidden();
     }
     if (body.visibility !== undefined && body.visibility !== row.visibility && row.published_revision) {
       const published = this.revisionRow(row.id, row.published_revision);
-      if (!published) throw Error('Published revision unavailable');
+      if (!published) throw conflict('Published revision unavailable');
       this.assertDependencyIntegrity(actor, {
         id,
         kind: row.kind,
@@ -1090,16 +1873,21 @@ export class ContentRepository {
     }
     let grants: ContentGrant[] | undefined;
     if (body.grants !== undefined) {
-      if (!Array.isArray(body.grants) || body.grants.length > 256) throw Error('Invalid grants');
+      if (!Array.isArray(body.grants) || body.grants.length > 256) throw badRequest('Invalid grants');
       const seen = new Set<string>();
-      grants = body.grants.map((raw) => {
-        const subject = normalizeSubject(raw?.subjectKind, raw?.subjectId);
-        if (raw.level !== 'read' && raw.level !== 'edit') throw Error('Invalid grant level');
-        const key = `${subject.kind}:${subject.id}`;
-        if (seen.has(key)) throw Error('Duplicate grant subject');
-        seen.add(key);
-        return { subjectKind: subject.kind, subjectId: subject.id, level: raw.level };
-      });
+      try {
+        grants = body.grants.map((raw) => {
+          const subject = normalizeSubject(raw?.subjectKind, raw?.subjectId);
+          if (raw.level !== 'read' && raw.level !== 'edit') throw badRequest('Invalid grant level');
+          const key = `${subject.kind}:${subject.id}`;
+          if (seen.has(key)) throw badRequest('Duplicate grant subject');
+          seen.add(key);
+          return { subjectKind: subject.kind, subjectId: subject.id, level: raw.level };
+        });
+      } catch (error) {
+        if (error instanceof GatewayError) throw error;
+        throw badRequest((error as Error).message);
+      }
     }
     const visibility = body.visibility ?? row.visibility;
     const now = Date.now();

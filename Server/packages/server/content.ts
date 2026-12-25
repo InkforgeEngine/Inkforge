@@ -25,7 +25,7 @@ import {
   validateModelRepresentation,
   type ModelRepresentation,
 } from '../../../src/engine/representation';
-import { clientZone, importContent } from '../../../src/resources/project';
+import { clientZone, importContent, validatePrefab } from '../../../src/resources/project';
 import { openAssetPack, orderCollections } from '../../../src/resources/directory';
 import { foundation } from '../../../src/resources/foundation';
 import { Resources } from '../../../src/resources/resolver';
@@ -38,6 +38,7 @@ import {
   type Catalog,
   type Collection,
   type Descriptor,
+  type Ref,
   type ResourceId,
 } from '../../../src/resources/catalog';
 import {
@@ -47,6 +48,8 @@ import {
 import { check } from '@inkforge/shared/protocol';
 import { resolvePackPath, resolveWorldFile } from '@inkforge/shared/settings';
 import type { ZoneConfig } from '@inkforge/shared/deployment';
+import type { EnvironmentManifest } from '@inkforge/shared/content';
+import type { GatewayNodeClient } from './gatewayContent';
 
 export class ValidationError extends Error {
   constructor(
@@ -65,11 +68,32 @@ export type PrepareOptions = {
   engineContent?: EngineContentRuntime;
   /**
    * Authorized content scope used to verify the client-visible dependency
-   * closure of explicitly configured packs. When omitted, the legacy ambient
-   * asset directory path remains for R2 migration.
+   * closure of explicitly configured packs. Used by legacy/local preparation.
    */
   contentScope?: ContentScope;
+  /** Authored environment bytes obtained from the gateway (authoritative online path). */
+  document?: Uint8Array<ArrayBuffer>;
+  /** Exact immutable environment manifest from the gateway. */
+  manifest?: EnvironmentManifest;
+  /** Authenticated gateway node client used to fetch exact manifest resources. */
+  nodeContent?: GatewayNodeClient;
 };
+
+function resolveResourceReference(
+  resources: Resources,
+  id: string,
+  exactDependencies: readonly Ref[] | undefined,
+) {
+  const pinned = exactDependencies?.find((dep) => dep.id === id);
+  if (pinned) return resources.describe(pinned);
+  const revisions = resources.revisionsOf(id);
+  if (revisions.length > 1) {
+    throw Error(
+      `ambiguous revisions (${revisions.map((d) => d.revision).join(', ')}); declare an exact dependency in the owning resource`,
+    );
+  }
+  return resources.describe(id);
+}
 
 async function validateEngineReferences(
   nodes: readonly { mesh?: string }[],
@@ -77,14 +101,16 @@ async function validateEngineReferences(
   resources: Resources,
   diagnostics: string[],
   localAssets: Record<string, unknown> = {},
+  exactDependencies?: readonly Ref[],
 ) {
   for (const [index, node] of nodes.entries()) {
     const mesh = node.mesh;
     if (typeof mesh !== 'string' || !mesh) continue;
-    if (Object.hasOwn(localAssets, mesh)) continue;
+    const local = localAssets[mesh] as { kind?: string } | undefined;
+    if (local && local.kind !== 'resource') continue;
     if (!/^[a-z][a-z0-9.-]*:/i.test(mesh)) continue;
     try {
-      const descriptor = resources.describe(mesh);
+      const descriptor = resolveResourceReference(resources, mesh, exactDependencies);
       if (descriptor.kind !== 'model') {
         diagnostics.push(`${label}[${index}] mesh "${mesh}" is a ${descriptor.kind}, not a model`);
         continue;
@@ -114,6 +140,7 @@ async function validateRepresentationReferences(
   resources: Resources,
   localAssets: Record<string, unknown>,
   diagnostics: string[],
+  exactDependencies?: readonly Ref[],
 ) {
   if (!representation) return;
   const references: { field: string; mesh: string }[] = [];
@@ -122,7 +149,8 @@ async function validateRepresentationReferences(
     references.push({ field: `parts[${index}].mesh`, mesh: part.mesh });
   }
   for (const { field, mesh } of references) {
-    if (Object.hasOwn(localAssets, mesh)) {
+    const local = localAssets[mesh] as { kind?: string } | undefined;
+    if (local && local.kind !== 'resource') {
       if (field !== 'base' || (representation.parts?.length ?? 0) > 0) {
         diagnostics.push(
           `${label}.${field} "${mesh}": local models are only supported as a simple representation base without modular parts`,
@@ -135,7 +163,7 @@ async function validateRepresentationReferences(
       continue;
     }
     try {
-      const descriptor = resources.describe(mesh);
+      const descriptor = resolveResourceReference(resources, mesh, exactDependencies);
       if (descriptor.kind !== 'model') {
         diagnostics.push(`${label}.${field} "${mesh}" is a ${descriptor.kind}, not a model`);
         continue;
@@ -158,14 +186,51 @@ async function validateRepresentationReferences(
 export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) {
   const diagnostics: string[] = [];
   const engineContent = options.engineContent ?? (await emptyEngineContentRuntime());
-  const worldPath = options.worldsDir ? resolveWorldFile(options.worldsDir, config.file) : config.file;
-  const file = new Blob([await Bun.file(worldPath).arrayBuffer()]);
+  const gatewayManifest = options.manifest;
+  const gatewayNode = options.nodeContent;
+  if (gatewayManifest && !gatewayNode) {
+    throw new ValidationError(`Validation failed for world "${config.id}"`, [
+      'Gateway manifest requires an authenticated node content client',
+    ]);
+  }
+  const file = options.document
+    ? new Blob([options.document])
+    : new Blob([
+        await Bun.file(
+          options.worldsDir ? resolveWorldFile(options.worldsDir, config.file) : config.file,
+        ).arrayBuffer(),
+      ]);
   let zone;
   try {
     zone = await decode(file);
   } catch (err) {
     throw new ValidationError('Failed to decode world file', [(err as Error).message]);
   }
+  // Client delivery must contain only authored-local definitions. Shared resources
+  // are hydrated into the runtime zone below but remain separate exact resources.
+  const authoredDeliveryZone = gatewayManifest
+    ? clientZone({
+        ...zone,
+        libraryRefs: undefined,
+        resourceRefs: undefined,
+        imports: undefined,
+        entities: zone.entities.map((e) =>
+          e.transfer
+            ? {
+                ...e,
+                interactive: true,
+                interactions: e.interactions?.length
+                  ? e.interactions
+                  : [{ id: 'travel', label: 'Travel' }],
+              }
+            : e.scripts.length || e.interactions?.length || e.npc
+              ? { ...e, interactive: true }
+              : e,
+        ),
+        metadata: zone.metadata.project === 'vale' ? { project: 'vale' } : {},
+        transitions: {},
+      })
+    : undefined;
   if (config.space?.pocket) validatePocket(zone, config.space);
   if (zone.id !== config.id) {
     diagnostics.push(`Zone ID mismatch: expected "${config.id}", got "${zone.id}"`);
@@ -181,10 +246,10 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   const explicitIds = new Set<string>();
   const combined = new Map<string, Collection>();
 
-  for (const col of options.sharedAssets ?? []) {
+  for (const col of gatewayManifest ? [] : (options.sharedAssets ?? [])) {
     combined.set(col.catalog.id, col);
   }
-  for (const packRef of config.packs ?? []) {
+  for (const packRef of gatewayManifest ? [] : (config.packs ?? [])) {
     const packPath = options.assetsDir ? resolvePackPath(options.assetsDir, packRef) : packRef;
     const col = await openAssetPack(packPath);
     if (explicitIds.has(col.catalog.id)) {
@@ -212,6 +277,48 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   resources.mount(base);
   for (const d of base.catalog.resources) resourceOwner.set(d.id, base);
   resources.mount(engineContent.collection);
+
+  const manifestDescriptors = gatewayManifest
+    ? Array.from(
+        new Map(
+          [...gatewayManifest.server, ...gatewayManifest.client].map((descriptor) => [
+            `${descriptor.id}@${descriptor.revision}`,
+            descriptor,
+          ]),
+        ).values(),
+      )
+    : [];
+  const manifestCatalog =
+    gatewayManifest && manifestDescriptors
+      ? validateCatalog({
+          format: 1,
+          id: resourceId(`environment:${gatewayManifest.worldId}/closure`),
+          revision: gatewayManifest.revision,
+          requires: [reference(base.catalog), engineContent.ref],
+          resources: manifestDescriptors,
+        })
+      : undefined;
+  if (manifestCatalog && gatewayManifest && gatewayNode) {
+    resources.mount({
+      catalog: manifestCatalog,
+      retention: 'transient',
+      async read(ref) {
+        const descriptor = manifestDescriptors.find(
+          (entry) =>
+            entry.id === ref.id &&
+            entry.revision === ref.revision &&
+            (!ref.sha256 || entry.sha256 === ref.sha256),
+        );
+        if (!descriptor) throw Error(`Environment resource unavailable ${ref.id}@${ref.revision}`);
+        const bytes = await gatewayNode.loadDescriptor(
+          gatewayManifest.worldId,
+          gatewayManifest.revision,
+          descriptor,
+        );
+        return new Blob([bytes]);
+      },
+    });
+  }
 
   for (const col of ordered) {
     resources.mount(col);
@@ -314,7 +421,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     catalogs.set(catalog.id, projectedCatalog);
   }
 
-  if (options.contentScope) {
+  if (options.contentScope && !gatewayManifest) {
     for (const col of explicitPacks) {
       try {
         const closure = await options.contentScope.validateClientClosure(
@@ -328,11 +435,11 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       }
     }
   }
-  for (const col of explicitPacks) await expose(col);
+  for (const col of gatewayManifest ? [] : explicitPacks) await expose(col);
 
-  const dependencies = (config.dependencies ?? []).map((id) =>
-    reference(resources.describe(resourceId(id))),
-  );
+  const dependencies = gatewayManifest
+    ? []
+    : (config.dependencies ?? []).map((id) => reference(resources.describe(resourceId(id))));
   for (const dep of dependencies) {
     for (const item of resources.plan(dep)) {
       const owner = resourceOwner.get(item.id);
@@ -347,6 +454,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
 
   // Resolve shared GameLibrary refs for this zone (keeping server scripts authoritative & private).
   const serverLibraries: GameLibrary[] = [];
+  const prefabDependencies = new Map<string, readonly Ref[]>();
   const clientLibResources: {
     id: ResourceId;
     revision: string;
@@ -356,7 +464,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     dependencies: ReturnType<typeof reference>[];
   }[] = [];
   const zoneDeps = [...dependencies];
-  for (const libRef of zone.libraryRefs ?? []) {
+  for (const libRef of gatewayManifest ? [] : (zone.libraryRefs ?? [])) {
     try {
       const desc = resources.describe(resourceId(libRef));
       if (desc.kind !== 'library') {
@@ -384,45 +492,156 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     }
   }
 
-  // Server metadata and private routes never enter the client document.
-  const data = clientZone({
-    ...zone,
-    entities: zone.entities.map((e) =>
-      e.transfer
-        ? {
-            ...e,
-            interactive: true,
-            interactions: e.interactions?.length ? e.interactions : [{ id: 'travel', label: 'Travel' }],
-          }
-        : e.scripts.length || e.interactions?.length || e.npc
-          ? { ...e, interactive: true }
-          : e,
-    ),
-    metadata: zone.metadata.project === 'vale' ? { project: 'vale' } : {},
-    transitions: {},
-  });
-  const revision = await sha256(data);
-  const root = { id: resourceId('world:zones/' + zone.id), revision };
-  const zoneCollection = await publish(
-    { id: resourceId('world:packages/' + zone.id), revision },
-    [...clientLibResources, { ...root, kind: 'zone', audience: 'client', data, dependencies: zoneDeps }],
-    Array.from(catalogs.values(), reference).concat(
-      { id: 'engine:foundation', revision: '1' },
-      engineContent.ref,
-    ),
-  );
-  resources.mount(zoneCollection);
-  catalogs.set(zoneCollection.catalog.id, zoneCollection.catalog);
-  for (const d of zoneCollection.catalog.resources) {
-    check(d.audience === 'client' && d.sha256);
-    downloads.set(d.sha256, () => zoneCollection.read(d));
-  }
+  let root: Ref;
+  if (!gatewayManifest) {
+    // Legacy/local delivery remains for offline authoring and direct prepare() tests.
+    const data = clientZone({
+      ...zone,
+      entities: zone.entities.map((e) =>
+        e.transfer
+          ? {
+              ...e,
+              interactive: true,
+              interactions: e.interactions?.length
+                ? e.interactions
+                : [{ id: 'travel', label: 'Travel' }],
+            }
+          : e.scripts.length || e.interactions?.length || e.npc
+            ? { ...e, interactive: true }
+            : e,
+      ),
+      metadata: zone.metadata.project === 'vale' ? { project: 'vale' } : {},
+      transitions: {},
+    });
+    const revision = await sha256(data);
+    root = { id: resourceId('world:zones/' + zone.id), revision };
+    const zoneCollection = await publish(
+      { id: resourceId('world:packages/' + zone.id), revision },
+      [
+        ...clientLibResources,
+        { ...root, kind: 'zone', audience: 'client', data, dependencies: zoneDeps },
+      ],
+      Array.from(catalogs.values(), reference).concat(
+        { id: 'engine:foundation', revision: '1' },
+        engineContent.ref,
+      ),
+    );
+    resources.mount(zoneCollection);
+    catalogs.set(zoneCollection.catalog.id, zoneCollection.catalog);
+    for (const d of zoneCollection.catalog.resources) {
+      check(d.audience === 'client' && d.sha256);
+      downloads.set(`${d.id}@${d.revision}`, () => zoneCollection.read(d));
+      // Legacy local/offline tests address this transient map by digest; the
+      // HTTP delivery route only accepts resource identity + exact revision.
+      if (d.sha256) downloads.set(d.sha256, () => zoneCollection.read(d));
+    }
+    for (const dep of dependencies) {
+      try {
+        Object.assign(zone, await importContent(zone, resources, dep));
+      } catch (err) {
+        diagnostics.push(`Dependency ${dep.id} failed: ${(err as Error).message}`);
+      }
+    }
+  } else {
+    const manifest = gatewayManifest;
+    const nodeContent = gatewayNode!;
+    const data = authoredDeliveryZone!;
+    const revision = await sha256(data);
+    const clientDescriptors = [...manifest.client].sort(
+      (a, b) => a.id.localeCompare(b.id) || a.revision.localeCompare(b.revision),
+    );
+    // Concurrent client revisions remain exact in the manifest and resolver.
+    // The transitional client adapter cannot hydrate both into one zone; the
+    // M3 long-lived client content scope replaces this delivery path.
+    const rootId = resourceId(`world:${manifest.worldId}`);
+    const rootDescriptor: Descriptor = {
+      id: rootId,
+      revision: manifest.revision,
+      sha256: revision,
+      kind: 'zone',
+      audience: 'client',
+      size: data.size,
+      dependencies: manifest.clientRoots,
+    };
+    root = reference(rootDescriptor);
+    const deliveryCatalog = validateCatalog({
+      format: 1,
+      id: resourceId(`environment:${manifest.worldId}/client`),
+      revision: manifest.revision,
+      requires: [reference(base.catalog), engineContent.ref],
+      resources: [rootDescriptor, ...clientDescriptors],
+    });
+    catalogs.set(deliveryCatalog.id, deliveryCatalog);
+    downloads.set(`${rootDescriptor.id}@${rootDescriptor.revision}`, async () => data);
+    void authoredDeliveryZone;
+    for (const descriptor of clientDescriptors) {
+      downloads.set(`${descriptor.id}@${descriptor.revision}`, async () =>
+        new Blob([await nodeContent.loadDescriptor(manifest.worldId, manifest.revision, descriptor)]),
+      );
+    }
 
-  for (const dep of dependencies) {
-    try {
-      Object.assign(zone, await importContent(zone, resources, dep));
-    } catch (err) {
-      diagnostics.push(`Dependency ${dep.id} failed: ${(err as Error).message}`);
+    // Hydrate authoritative server roots into runtime definitions without
+    // mutating or copying them back into the authored document.
+    for (const rootRef of manifest.serverRoots) {
+      if (rootRef.id.startsWith('engine:')) continue;
+      let descriptor: Descriptor;
+      try {
+        descriptor = resources.describe(rootRef);
+      } catch (error) {
+        diagnostics.push(`Root ${rootRef.id}@${rootRef.revision}: ${(error as Error).message}`);
+        continue;
+      }
+      try {
+        if (descriptor.kind === 'library') {
+          const raw = await (await resources.read(descriptor)).text();
+          serverLibraries.push(parseLibrary(raw));
+        } else if (descriptor.kind === 'prefab') {
+          const raw = await (await resources.read(descriptor)).text();
+          const parsed = (
+            raw.trim().startsWith('{')
+              ? JSON.parse(raw)
+              : parse(raw, { maxAliasCount: 30 })
+          ) as unknown;
+          validatePrefab(parsed as never);
+          zone.prefabs[descriptor.id] = parsed as typeof zone.prefabs[string];
+          prefabDependencies.set(descriptor.id, descriptor.dependencies);
+          for (const dependency of resources.plan(descriptor)) {
+            if (dependency.id.startsWith('engine:')) continue;
+            if (dependency.kind === 'model' && !zone.assets[dependency.id]) {
+              // Server simulation/RPG bindings look up logical asset IDs; the
+              // glTF bytes stay resource-backed and are resolved through the manifest.
+              zone.assets[dependency.id] = { kind: 'resource', source: dependency.id };
+            }
+            if (dependency.kind !== 'script') continue;
+            if (zone.scripts[dependency.id]) continue;
+            const source = await (await resources.read(dependency)).text();
+            zone.scripts[dependency.id] = {
+              source,
+              defaults: {},
+              profile: 'restricted',
+              audience: dependency.audience,
+            };
+          }
+        } else if (descriptor.kind === 'script') {
+          if (!zone.scripts[descriptor.id]) {
+            const source = await (await resources.read(descriptor)).text();
+            zone.scripts[descriptor.id] = {
+              source,
+              defaults: {},
+              profile: 'restricted',
+              audience: descriptor.audience,
+            };
+          }
+        } else if (descriptor.kind === 'model') {
+          if (!zone.assets[descriptor.id]) {
+            zone.assets[descriptor.id] = { kind: 'resource', source: descriptor.id };
+          }
+        } else if (descriptor.kind === 'material' && descriptor.audience === 'client') {
+          Object.assign(zone, await importContent(zone, resources, descriptor));
+        }
+      } catch (error) {
+        diagnostics.push(`Resource ${descriptor.id}@${descriptor.revision}: ${(error as Error).message}`);
+      }
     }
   }
   const mergedZone = serverLibraries.length ? applyLibraries(zone, serverLibraries) : zone;
@@ -453,12 +672,14 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     );
   }
   for (const [id, prefab] of Object.entries(mergedZone.prefabs)) {
+    const exactPrefabDependencies = prefabDependencies.get(id);
     await validateEngineReferences(
       prefab.nodes,
       `prefab ${id} node`,
       resources,
       diagnostics,
       mergedZone.assets,
+      exactPrefabDependencies,
     );
     for (const [index, node] of prefab.nodes.entries()) {
       if (node.representation === undefined) continue;
@@ -479,6 +700,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
         resources,
         mergedZone.assets,
         diagnostics,
+        exactPrefabDependencies,
       );
     }
   }
@@ -540,7 +762,8 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     zone: mergedZone,
     scriptDigests,
     publicExits,
-    revision: await sha256(file),
+    revision: gatewayManifest?.revision ?? (await sha256(file)),
+    ...(gatewayManifest ? { environmentRevision: gatewayManifest.revision } : {}),
     catalogs,
     downloads,
     root,

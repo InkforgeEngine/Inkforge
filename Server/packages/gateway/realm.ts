@@ -1,5 +1,7 @@
 import { Pockets, type PocketRequest } from './pockets';
 import { ContentRepository } from './content';
+import { WorldRepository } from './worlds';
+import { GatewayError } from './errors';
 import { pocketRights } from '@inkforge/shared/permissions';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -7,6 +9,7 @@ import { Database } from 'bun:sqlite';
 import { AccessStore, accountName } from './access';
 import {
   can,
+  canAuthorContent,
   canWorld,
   worldPermissions,
   type Access,
@@ -22,7 +25,9 @@ import type {
   ContentListResponse,
   ContentCatalogResponse,
   ContentResourceDetail,
+  NodeWorldSummary,
 } from '@inkforge/shared/content';
+import type { Descriptor, ResourceId } from '../../../src/resources/catalog';
 import {
   DEFAULT_SERVER_SETTINGS,
   createLogger,
@@ -59,11 +64,13 @@ export type NodeDispatch = (node: NodeLink, action: NodeAction) => Promise<NodeA
 export type RealmOptions = {
   dataDir?: string;
   worldsDir?: string;
+  assetsDir?: string;
   contentDir?: string;
   settings?: ServerSettings['gateway'];
   content?: ServerSettings['content'];
   logger?: Logger;
   callNode?: NodeDispatch;
+  nodeKey?: (key: string) => NodeConfig | undefined;
 };
 
 export class MaintenanceValidationError extends Error {
@@ -76,7 +83,13 @@ export class MaintenanceValidationError extends Error {
 }
 
 type Reservation = { account: string; node: NodeLink; expires: number; state: State };
-type AuthorTicket = { account: string; node: NodeLink; zone: string; expires: number };
+type AuthorTicket = {
+  account: string;
+  node: NodeLink;
+  zone: string;
+  expires: number;
+  session?: string;
+};
 type Owner = { account: string; node: NodeLink; zone: string; revoked?: boolean; grants: string };
 type LifecycleRow = {
   zone: string;
@@ -96,6 +109,14 @@ export class Realm {
   readonly access: AccessStore;
   readonly pockets: Pockets;
   readonly content: ContentRepository;
+  readonly worlds: WorldRepository;
+  private readonly nodeKeyResolver?: (key: string) => NodeConfig | undefined;
+  private readonly assetsDir: string;
+  private readonly worldsDir: string;
+  private readonly authorTokens = new Map<
+    string,
+    { account: string; zone: string; session: string; expires: number }
+  >();
   async dimensions(session: string, req: PocketRequest) {
     const { account, access } = this.authenticated(session);
     if (req.op === 'create') {
@@ -376,6 +397,15 @@ export class Realm {
       (actor, action, target, details) =>
         this.audit(actor, 'content', action, target, undefined, 'ok', details),
     );
+    this.worlds = new WorldRepository(
+      this.db,
+      config.realm,
+      options.contentDir ?? join(options.dataDir ?? '.', 'data', 'content'),
+      this.content,
+    );
+    this.nodeKeyResolver = options.nodeKey;
+    this.assetsDir = options.assetsDir ?? join(options.dataDir ?? '.', 'assets');
+    this.worldsDir = options.worldsDir ?? join(options.dataDir ?? '.', 'worlds');
     for (const [id, zone] of this.pockets.entries) this.zoneConfigs.set(id, { nodeId: '', zone });
 
     const now = Date.now();
@@ -574,24 +604,168 @@ export class Realm {
     check(can(access, 'account.login'));
     const session = token();
     const now = Date.now();
+    const expiresAt = now + this.settings.sessionTTLSeconds * 1000;
     this.sessions.set(session, {
       account,
       createdAt: now,
-      expires: now + this.settings.sessionTTLSeconds * 1000,
+      expires: expiresAt,
     });
-    return { session, account, ...(can(access, 'account.read') ? access : {}) };
+    return { session, account, expiresAt, ...(can(access, 'account.read') ? access : {}) };
   }
 
   authenticated(session: string) {
     const auth = this.sessions.get(session);
-    check(auth && auth.expires > Date.now(), 'Session expired');
+    if (!auth || auth.expires <= Date.now()) {
+      if (auth) this.sessions.delete(session);
+      throw new GatewayError(401, 'session_expired', 'Session expired');
+    }
     const { account } = auth;
-    check(!this.activeBan(account), 'Account banned');
+    if (this.activeBan(account)) throw new GatewayError(403, 'forbidden', 'Account banned');
     const accRow = this.db.query<{ status?: string }, [string]>('SELECT status FROM accounts WHERE name=?').get(account);
-    check(accRow && accRow.status !== 'disabled', 'Account disabled');
+    if (!accRow || accRow.status === 'disabled') {
+      throw new GatewayError(403, 'forbidden', 'Account disabled');
+    }
     const access = this.access.resolve(account);
-    check(can(access, 'account.login'), 'Access denied');
+    if (!can(access, 'account.login')) throw new GatewayError(403, 'forbidden', 'Access denied');
     return { account, access };
+  }
+
+  async initialize() {
+    if (this.closed) return;
+    const configs = [...this.zoneConfigs.values()].map((entry) => entry.zone);
+    const result = await this.worlds.migrateLegacy({
+      assetsDir: this.assetsDir,
+      worldsDir: this.worldsDir,
+      zones: configs,
+    });
+    if (result.packs || result.worlds) {
+      this.log.info(
+        'Legacy content migrated',
+        `${result.packs} packs, ${result.resources} resources, ${result.worlds} worlds`,
+      );
+    }
+    for (const diagnostic of result.diagnostics) this.log.warn('Content migration', diagnostic);
+  }
+
+  private nodeByKey(key: string): NodeConfig {
+    const node = this.nodeKeyResolver?.(key);
+    if (!node) throw new GatewayError(403, 'node_forbidden', 'Invalid node credentials');
+    return node;
+  }
+
+  private assertNodeAssigned(node: NodeConfig, worldId: string) {
+    const configured = node.zones.some((zone) => zone.id === worldId);
+    const live = this.zoneConfigs.get(worldId)?.nodeId === node.id;
+    if (!configured && !live) {
+      throw new GatewayError(403, 'node_forbidden', `Node ${node.id} is not assigned environment ${worldId}`);
+    }
+  }
+
+  nodeWorlds(key: string): { worlds: NodeWorldSummary[] } {
+    const node = this.nodeByKey(key);
+    const assigned = new Set(node.zones.map((zone) => zone.id));
+    for (const [id, meta] of this.zoneConfigs) {
+      if (meta.nodeId === node.id) assigned.add(id);
+    }
+    return {
+      worlds: this.worlds.summaries().filter((summary) => assigned.has(summary.id)),
+    };
+  }
+
+  nodeWorldBundle(key: string, worldId: string, mode: 'current' | 'published' | string) {
+    const node = this.nodeByKey(key);
+    this.assertNodeAssigned(node, worldId);
+    return this.worlds.bundleFor(worldId, mode);
+  }
+
+  nodeWorldDocument(key: string, worldId: string, revision: string) {
+    const node = this.nodeByKey(key);
+    this.assertNodeAssigned(node, worldId);
+    return this.worlds.documentBytes(worldId, revision);
+  }
+
+  nodeResourceBytes(
+    key: string,
+    worldId: string,
+    worldRevision: string,
+    resourceId: string,
+    revision: string,
+  ): { bytes: Uint8Array<ArrayBuffer>; descriptor: Descriptor } {
+    const node = this.nodeByKey(key);
+    this.assertNodeAssigned(node, worldId);
+    const descriptor = this.worlds.assertResourceInEnvironment(worldId, worldRevision, {
+      id: resourceId as ResourceId,
+      revision,
+    });
+    const data = this.content.readRevisionSystem(resourceId, revision);
+    return { bytes: data.bytes, descriptor };
+  }
+
+  private authorSaveActor(key: string, worldId: string, authorToken: string) {
+    const node = this.nodeByKey(key);
+    this.assertNodeAssigned(node, worldId);
+    const token = this.authorTokens.get(authorToken);
+    const liveSession = token ? this.sessions.get(token.session) : undefined;
+    if (
+      !token ||
+      !liveSession ||
+      liveSession.account !== token.account ||
+      liveSession.expires <= Date.now() ||
+      token.zone !== worldId ||
+      token.expires <= Date.now()
+    ) {
+      this.authorTokens.delete(authorToken);
+      throw new GatewayError(403, 'author_forbidden', 'Authoring session expired');
+    }
+    const account = token.account;
+    if (this.activeBan(account)) {
+      throw new GatewayError(403, 'author_forbidden', 'Account banned');
+    }
+    const status = this.db
+      .query<{ status?: string }, [string]>('SELECT status FROM accounts WHERE name=?')
+      .get(account);
+    if (!status || status.status === 'disabled') {
+      throw new GatewayError(403, 'author_forbidden', 'Access denied');
+    }
+    const access = this.access.resolve(account);
+    if (!can(access, 'account.login')) {
+      throw new GatewayError(403, 'author_forbidden', 'Access denied');
+    }
+    const meta = this.zoneConfigs.get(worldId);
+    if (!meta) throw new GatewayError(404, 'not_found', 'Unknown world');
+    const perms = worldPermissions(access, account, worldId, meta.zone.space);
+    if (!perms.read || !perms.save) {
+      throw new GatewayError(403, 'author_forbidden', 'Access denied');
+    }
+    return { account, access, config: meta.zone };
+  }
+
+  validateNodeSave(key: string, worldId: string, authorToken: string) {
+    this.authorSaveActor(key, worldId, authorToken);
+  }
+
+  async nodeSaveDocument(
+    key: string,
+    worldId: string,
+    authorToken: string,
+    bytes: Uint8Array<ArrayBuffer>,
+  ) {
+    const actor = this.authorSaveActor(key, worldId, authorToken);
+    return this.worlds.saveRevision({
+      worldId,
+      bytes,
+      config: actor.config,
+      createdBy: actor.account,
+      actor: { account: actor.account, access: actor.access },
+    });
+  }
+
+  contentAuth(session: string, requireAuthor = false) {
+    const actor = this.authenticated(session);
+    if (requireAuthor && !canAuthorContent(actor.access)) {
+      throw new GatewayError(403, 'forbidden', 'Access denied');
+    }
+    return actor;
   }
 
   profile(session: string) {
@@ -698,6 +872,7 @@ export class Realm {
       account,
       node,
       zone: zoneId,
+      session,
       expires: Date.now() + this.settings.ticketTTLSeconds * 1000,
     });
     return { ticket, endpoint: node.data.config.endpoint, zone: zoneId };
@@ -847,6 +1022,9 @@ export class Realm {
             reason: undefined,
             actor: account,
           });
+          if (res.environmentRevision && this.worlds.has(zoneId)) {
+            this.worlds.activate(zoneId, res.environmentRevision);
+          }
           this.pushMaintenanceList();
           this.pushLifecycle(zoneId);
           return this.summary(zoneId, account, access);
@@ -908,6 +1086,24 @@ export class Realm {
   private revoke(account: string, logout: boolean) {
     if (logout)
       for (const [key, auth] of this.sessions) if (auth.account === account) this.sessions.delete(key);
+    for (const [token, auth] of this.authorTokens) {
+      if (auth.account === account) this.authorTokens.delete(token);
+    }
+    const editing = this.activeEditors.get(account);
+    if (editing) {
+      for (const zoneId of editing) {
+        const node = this.zones.get(zoneId);
+        if (node?.data.ready) {
+          void this.callNode(node, {
+            op: 'authorAccess',
+            account,
+            zone: zoneId,
+            permissions: null,
+          }).catch(() => {});
+        }
+      }
+      this.activeEditors.delete(account);
+    }
     const key = this.occupied.get(account);
     if (!key) return;
     if (this.reservations.delete(key)) this.occupied.delete(account);
@@ -1117,12 +1313,24 @@ export class Realm {
       let set = this.activeEditors.get(t.account);
       if (!set) this.activeEditors.set(t.account, (set = new Set()));
       set.add(t.zone);
+      const saveToken = token();
+      const sessionExpires = t.session ? this.sessions.get(t.session)?.expires : undefined;
+      this.authorTokens.set(saveToken, {
+        account: t.account,
+        zone: t.zone,
+        session: t.session ?? '',
+        expires: Math.min(
+          Date.now() + Math.max(300, this.settings.sessionTTLSeconds) * 1000,
+          sessionExpires ?? Date.now(),
+        ),
+      });
       return {
         account: t.account,
         zone: t.zone,
         access,
         permissions: worldPermissions(access, t.account, t.zone, meta.zone.space),
         ...(meta.zone.space ? { space: meta.zone.space } : {}),
+        saveToken,
       };
     }
     if (c.op === 'claim') {
@@ -1217,6 +1425,7 @@ export class Realm {
         this.reservations.delete(key);
       }
     for (const [key, t] of this.authorTickets) if (now >= t.expires) this.authorTickets.delete(key);
+    for (const [key, t] of this.authorTokens) if (now >= t.expires) this.authorTokens.delete(key);
 
     // Server-managed maintenance countdowns continue even if Studio disconnects.
     for (const zoneId of this.zoneConfigs.keys()) {

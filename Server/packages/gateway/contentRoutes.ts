@@ -1,5 +1,7 @@
-import type { ContentCommitRequest, ContentListQuery } from '../shared/content';
+import type { ContentAccessRequest, ContentCommitRequest, ContentListQuery } from '../shared/content';
+import type { Logger } from '../shared/settings';
 import type { Realm } from './realm';
+import { GatewayError, badRequest, readBoundedBody, readJsonBody, readOptionalJsonBody } from './errors';
 
 /**
  * Handle authenticated gateway content HTTP routes.
@@ -14,20 +16,28 @@ export async function handleContentRequest(
   maxUploadBytes: number,
   reply: (data: unknown, status?: number) => Response,
   headers: Record<string, string>,
+  log?: Logger,
 ): Promise<Response> {
   const path = reqUrl.pathname;
   const fail = (error: unknown) => {
-    const message = (error as Error).message || 'Content request failed';
-    const denied = /Access denied|Session expired/.test(message);
-    const notFound = /not found|Unknown resource|Unavailable resource/i.test(message);
-    const tooLarge = /exceeds limit/i.test(message);
-    return reply({ error: message }, denied ? 403 : notFound ? 404 : tooLarge ? 413 : 400);
+    if (error instanceof GatewayError) {
+      return reply(
+        {
+          error: error.message,
+          code: error.code,
+          ...(error.diagnostics ? { diagnostics: error.diagnostics } : {}),
+        },
+        error.status,
+      );
+    }
+    log?.error('Content request failed', req.method, path, error);
+    return reply({ error: 'Internal gateway error', code: 'internal_error' }, 500);
   };
   const decodeId = (raw: string) => {
     try {
       return decodeURIComponent(raw);
     } catch {
-      throw Error('Invalid resource ID');
+      throw badRequest('Invalid resource ID');
     }
   };
   try {
@@ -52,24 +62,20 @@ export async function handleContentRequest(
       return reply(await realm.contentCatalog(token, engineRevision));
     }
     if (req.method === 'POST' && path === '/content/blobs') {
-      const declared = Number(req.headers.get('content-length') ?? '0');
-      if (Number.isFinite(declared) && declared > maxUploadBytes) {
-        return reply({ error: `Upload exceeds limit (${maxUploadBytes} bytes)` }, 413);
-      }
-      const bytes = new Uint8Array(await req.arrayBuffer());
-      if (bytes.byteLength > maxUploadBytes) {
-        return reply({ error: `Upload exceeds limit (${maxUploadBytes} bytes)` }, 413);
-      }
+      realm.contentAuth(token, true);
+      const bytes = await readBoundedBody(req, maxUploadBytes);
       const digest = (req.headers.get('x-inkforge-sha256') ?? '').toLowerCase();
       return reply(await realm.contentPutBlob(token, bytes, digest));
     }
     if (req.method === 'POST' && path === '/content/resources') {
-      const body = (await req.json()) as ContentCommitRequest;
+      realm.contentAuth(token, true);
+      const body = await readJsonBody<ContentCommitRequest>(req, 1024 * 1024);
       return reply(await realm.contentCommit(token, body));
     }
     const publishMatch = path.match(/^\/content\/resources\/(.+)\/publish$/);
     if (req.method === 'POST' && publishMatch) {
-      const body = (await req.json().catch(() => ({}))) as { revision?: string };
+      realm.contentAuth(token);
+      const body = await readOptionalJsonBody<{ revision?: string }>(req, 64 * 1024);
       return reply(
         await realm.contentPublish(
           token,
@@ -80,7 +86,9 @@ export async function handleContentRequest(
     }
     const accessMatch = path.match(/^\/content\/resources\/(.+)\/access$/);
     if (req.method === 'POST' && accessMatch) {
-      return reply(await realm.contentUpdateAccess(token, decodeId(accessMatch[1]), await req.json()));
+      realm.contentAuth(token);
+      const body = await readJsonBody<ContentAccessRequest>(req, 256 * 1024);
+      return reply(await realm.contentUpdateAccess(token, decodeId(accessMatch[1]), body));
     }
     const blobMatch = path.match(/^\/content\/resources\/(.+)\/blob$/);
     if (req.method === 'GET' && blobMatch) {

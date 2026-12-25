@@ -17,6 +17,7 @@ import { capabilitiesForBlob, capabilitiesEqual } from './capabilities';
 type Entry = { descriptor: Descriptor; source: Collection };
 export type Resolved = { descriptor: Descriptor; data: Blob };
 export type Decoder<T> = (resource: Resolved) => Promise<T>;
+const refKey = (ref: Ref) => `${ref.id}@${ref.revision}`;
 
 /**
  * Optional memory cache shared by multiple scoped resolvers. Keys are verified
@@ -78,10 +79,15 @@ export class ResourceSharedCache {
   }
 }
 
-/** One selected revision per ID per resolver. Build a fresh resolver to switch a published snapshot. */
+/**
+ * Resolver mounted with immutable collection snapshots. Multiple revisions of
+ * one logical ID can coexist; exact `Ref`s always resolve their pinned
+ * revision. Bare ID lookups select the preferred (first current) revision.
+ */
 export class Resources {
   private catalogs = new Map<ResourceId, Catalog>();
-  private entries = new Map<ResourceId, Entry>();
+  private entries = new Map<string, Entry>();
+  private preferred = new Map<string, string>();
   private bytes = new Map<string, Promise<Blob>>();
   private decoded = new Map<Decoder<unknown>, Map<string, Promise<unknown>>>();
   private verifiedCapabilities = new Map<string, Promise<ResourceCapabilities | undefined>>();
@@ -90,15 +96,31 @@ export class Resources {
     readonly shared?: ResourceSharedCache,
   ) {}
   list(kind?: Kind) {
+    const out: Descriptor[] = [];
+    for (const entry of this.entries.values()) {
+      if (this.preferred.get(entry.descriptor.id) !== refKey(entry.descriptor)) continue;
+      if (!kind || entry.descriptor.kind === kind) out.push(entry.descriptor);
+    }
+    return out;
+  }
+  listAll(kind?: Kind) {
     return Array.from(this.entries.values(), (e) => e.descriptor).filter(
       (d) => !kind || d.kind === kind,
     );
   }
+  revisionsOf(id: string) {
+    const rid = resolveResourceId(id);
+    return Array.from(this.entries.values(), (e) => e.descriptor).filter(
+      (descriptor) => descriptor.id === rid,
+    );
+  }
   describe(ref: Ref | ResourceId | string) {
-    const id = typeof ref === 'string' ? resolveResourceId(ref) : resolveResourceId(ref.id);
-    const entry = this.entries.get(id);
-    const normalized = typeof ref === 'string' ? id : { ...ref, id };
-    if (!entry || (typeof ref !== 'string' && !matches(normalized as Ref, entry.descriptor)))
+    const isString = typeof ref === 'string';
+    const id = resolveResourceId(isString ? (ref as string) : (ref as Ref).id);
+    const key = isString ? this.preferred.get(id) : refKey({ ...(ref as Ref), id });
+    const entry = key ? this.entries.get(key) : undefined;
+    const normalized = isString ? id : { ...(ref as Ref), id };
+    if (!entry || (!isString && !matches(normalized as Ref, entry.descriptor)))
       throw Error('Unavailable resource or revision ' + id);
     return entry.descriptor;
   }
@@ -123,33 +145,38 @@ export class Resources {
     const selected = catalog.resources.filter(
       (d) => this.audience === 'server' || d.audience === 'client',
     );
-    const incoming = new Map(selected.map((d) => [d.id, d]));
+    const incoming = new Map(selected.map((d) => [refKey(d), d]));
     const done = new Set<string>(),
       visiting = new Set<string>();
     const visit = (d: Descriptor) => {
-      if (done.has(d.id)) return;
-      if (this.entries.has(d.id)) throw Error('Resource collision ' + d.id);
-      if (visiting.has(d.id) || visiting.size >= 128)
-        throw Error('Cyclic or too deep dependency ' + d.id);
-      visiting.add(d.id);
+      const key = refKey(d);
+      if (done.has(key)) return;
+      if (this.entries.has(key)) throw Error('Resource revision collision ' + key);
+      if (visiting.has(key) || visiting.size >= 512)
+        throw Error('Cyclic or too deep dependency ' + key);
+      visiting.add(key);
       for (const dep of d.dependencies) {
-        const local = incoming.get(dep.id);
-        const entry = this.entries.get(dep.id);
+        const local = incoming.get(refKey(dep));
+        const entry = this.entries.get(refKey(dep));
         const target = local ?? entry?.descriptor;
         if (!target || !matches(dep, target))
-          throw Error('Missing or incompatible dependency ' + dep.id);
+          throw Error('Missing or incompatible dependency ' + dep.id + '@' + dep.revision);
         if (d.audience === 'client' && target.audience === 'server')
           throw Error('Client cannot depend on private resource');
         if (local) visit(local);
         else if (!catalog.requires.some((r) => r.id === entry!.source.catalog.id))
           throw Error('Undeclared collection dependency ' + dep.id);
       }
-      visiting.delete(d.id);
-      done.add(d.id);
+      visiting.delete(key);
+      done.add(key);
     };
     for (const d of selected) visit(d);
     const bound = collection(catalog, (d) => source.read(d), source.retention);
-    for (const descriptor of selected) this.entries.set(descriptor.id, { source: bound, descriptor });
+    for (const descriptor of selected) {
+      const key = refKey(descriptor);
+      this.entries.set(key, { source: bound, descriptor });
+      if (!this.preferred.has(descriptor.id)) this.preferred.set(descriptor.id, key);
+    }
     this.catalogs.set(catalog.id, catalog);
     return selected;
   }
@@ -169,8 +196,12 @@ export class Resources {
     }
     const previousCatalogs = new Map(this.catalogs);
     const previousEntries = new Map(this.entries);
-    for (const [rid, entry] of [...this.entries]) {
-      if (entry.source.catalog.id === id) this.entries.delete(rid);
+    const previousPreferred = new Map(this.preferred);
+    for (const [key, entry] of [...this.entries]) {
+      if (entry.source.catalog.id === id) this.entries.delete(key);
+    }
+    for (const [rid, key] of [...this.preferred]) {
+      if (!this.entries.has(key)) this.preferred.delete(rid);
     }
     this.catalogs.delete(id);
     try {
@@ -178,6 +209,7 @@ export class Resources {
     } catch (error) {
       this.catalogs = previousCatalogs;
       this.entries = previousEntries;
+      this.preferred = previousPreferred;
       throw error;
     }
   }
@@ -191,11 +223,14 @@ export class Resources {
       }
     }
     let removed = 0;
-    for (const [rid, entry] of [...this.entries]) {
+    for (const [key, entry] of [...this.entries]) {
       if (entry.source.catalog.id === id) {
-        this.entries.delete(rid);
+        this.entries.delete(key);
         removed++;
       }
+    }
+    for (const [rid, key] of [...this.preferred]) {
+      if (!this.entries.has(key)) this.preferred.delete(rid);
     }
     this.catalogs.delete(id);
     return removed;
@@ -204,16 +239,17 @@ export class Resources {
   plan(root: Ref | ResourceId | string) {
     const order = new Map<string, Descriptor>();
     const visit = (d: Descriptor) => {
-      if (order.has(d.id)) return;
+      const key = refKey(d);
+      if (order.has(key)) return;
       for (const ref of d.dependencies) visit(this.describe(ref));
-      order.set(d.id, d);
+      order.set(key, d);
     };
     visit(this.describe(root));
     return [...order.values()];
   }
   async read(ref: Ref | ResourceId | string): Promise<Blob> {
     const d = this.describe(ref),
-      entry = this.entries.get(d.id)!;
+      entry = this.entries.get(refKey(d))!;
     const load = async () => {
       const blob = await entry.source.read(d);
       if (d.size !== undefined && blob.size !== d.size) throw Error('Size mismatch ' + d.id);

@@ -81,6 +81,7 @@ type TestGateway = {
 type LoginResult = {
   session: string;
   account: string;
+  expiresAt?: number;
   roles: string[];
   effective: { permissions: Record<string, boolean> };
 };
@@ -156,6 +157,7 @@ async function login(url: string, name: string, password: string): Promise<Login
   const data = (await res.json()) as {
     session: string;
     account: string;
+    expiresAt?: number;
     roles?: string[];
     effective?: { permissions: Record<string, boolean> };
   };
@@ -163,6 +165,7 @@ async function login(url: string, name: string, password: string): Promise<Login
   return {
     session: data.session,
     account: data.account,
+    expiresAt: data.expiresAt,
     roles: data.roles ?? [],
     effective: data.effective ?? { permissions: {} },
   };
@@ -189,6 +192,7 @@ function contentSession(url: string, auth: LoginResult, target?: Resources) {
   const gatewayAuth: GatewayContentAuth = {
     session: auth.session,
     account: auth.account,
+    expiresAt: auth.expiresAt,
     roles: auth.roles,
     effective: auth.effective,
   };
@@ -588,12 +592,24 @@ test('gateway content revisions: catalog closure, explicit namespace, grants and
   });
   expect(skin2Detail.publishedRevision).toBe('2');
   const catalogAfterRevision = await grantee.refreshCatalog();
-  expect(catalogAfterRevision.resources.some((entry) => entry.id === heroDetail.id)).toBe(false);
+  // Updating a dependency does not invalidate previously published dependents:
+  // hero r1 stays resolvable through exact skin r1 while discovery uses skin r2.
+  expect(
+    catalogAfterRevision.resources.some(
+      (entry) => entry.id === heroDetail.id && entry.revision === '1',
+    ),
+  ).toBe(true);
+  expect(
+    catalogAfterRevision.resources.some(
+      (entry) => entry.id === skin1Detail.id && entry.revision === '1',
+    ),
+  ).toBe(true);
   expect(
     catalogAfterRevision.resources.some(
       (entry) => entry.id === skin2Detail.id && entry.revision === '2',
     ),
   ).toBe(true);
+  expect(catalogAfterRevision.resources.some((entry) => entry.id === heroDetail.id)).toBe(true);
 
   // Republish the model against the new dependency revision; the catalog mounts again.
   const hero2Upload = await owner.uploadBlob(fileFrom(gltf, 'hero.gltf', 'model/gltf+json'));
@@ -656,4 +672,126 @@ test('gateway content revisions: catalog closure, explicit namespace, grants and
   await expect(
     editor.updateAccess(privateModel.id, { visibility: 'public' }),
   ).rejects.toThrow(/Access denied/);
+}, 30000);
+
+test('gateway content session lifecycle, cancellation, structured errors and live upload limits', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inkforge-gateway-session-'));
+  cleanup.push(async () => rm(dir, { recursive: true, force: true }));
+  const settings = testSettings();
+  const gateway = await startGateway(dir, settings);
+  cleanup.push(async () => gateway.close());
+  const password = await makeAccount(gateway.realm, 'session_user', true);
+  const auth = await login(gateway.url, 'session_user', password);
+  expect(auth.expiresAt).toBeGreaterThan(Date.now());
+
+  // An already-expired session invalidates on the next microtask and releases its catalog.
+  {
+    const resources = new Resources('client');
+    resources.mount(await foundation());
+    let reason = '';
+    const changed = Promise.withResolvers<void>();
+    const expiring = new GatewayContentSession(
+      { name: 'expiring', url: gateway.url },
+      { ...auth, expiresAt: Date.now() - 1 },
+      15000,
+      resources,
+      undefined,
+      (why) => {
+        reason = why;
+        changed.resolve();
+      },
+    );
+    await changed.promise;
+    expect(expiring.invalidated).toContain('Session expired');
+    expect(reason).toContain('Session expired');
+    expect(resources.catalog('gateway:content')).toBeUndefined();
+    expect(resources.catalog('engine:foundation')).toBeDefined();
+    await expect(expiring.list()).rejects.toThrow(/Session expired/);
+  }
+
+  // Server-side revocation rejects the next request and releases the registration.
+  {
+    const revokedAuth = await login(gateway.url, 'session_user', password);
+    const resources = new Resources('client');
+    resources.mount(await foundation());
+    const session = new GatewayContentSession(
+      { name: 'revoked', url: gateway.url },
+      revokedAuth,
+      15000,
+      resources,
+    );
+    await session.refreshCatalog();
+    expect(resources.catalog('gateway:content')).toBeDefined();
+    gateway.realm.sessions.delete(revokedAuth.session);
+    await expect(session.list()).rejects.toThrow(/Session expired/);
+    expect(session.invalidated).toBeTruthy();
+    expect(resources.catalog('gateway:content')).toBeUndefined();
+    expect(resources.catalog('engine:foundation')).toBeDefined();
+  }
+
+  // Pending requests are cancelled when the session is disposed/signs out.
+  {
+    const resources = new Resources('client');
+    const session = new GatewayContentSession(
+      { name: 'pending', url: gateway.url },
+      auth,
+      15000,
+      resources,
+    );
+    const original = gateway.realm.contentCatalog.bind(gateway.realm);
+    const hold = Promise.withResolvers<void>();
+    gateway.realm.contentCatalog = async () => {
+      await hold.promise;
+      return original('', undefined);
+    };
+    const pending = session.list();
+    session.dispose();
+    await expect(pending).rejects.toThrow();
+    hold.resolve();
+    gateway.realm.contentCatalog = original;
+  }
+
+  // Validation uses structured API errors; unexpected exceptions are logged and hidden.
+  {
+    settings.content.maxUploadBytes = 64;
+    const tooBig = await fetch(gateway.url + '/content/blobs', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + auth.session,
+        'X-Inkforge-Sha256': 'a'.repeat(64),
+      },
+      body: new Uint8Array(100),
+    });
+    expect(tooBig.status).toBe(413);
+    expect((await tooBig.json()) as { error?: string; code?: string }).toEqual({
+      error: 'Upload exceeds limit (64 bytes)',
+      code: 'payload_too_large',
+    });
+    settings.content.maxUploadBytes = 16384;
+
+    const audit = gateway.realm.sessions.size;
+    const unauthUpload = await fetch(gateway.url + '/content/blobs', {
+      method: 'POST',
+      headers: { 'X-Inkforge-Sha256': 'a'.repeat(64) },
+      body: new Uint8Array(64),
+    });
+    expect(unauthUpload.status).toBe(401);
+
+    const originalList = gateway.realm.contentList.bind(gateway.realm);
+    gateway.realm.contentList = () => {
+      throw Error('C:\\secret\\realm.sqlite exploded');
+    };
+    const internal = await fetch(gateway.url + '/content', {
+      headers: { Authorization: 'Bearer ' + auth.session },
+    });
+    gateway.realm.contentList = originalList;
+    expect(internal.status).toBe(500);
+    const body = (await internal.json()) as { error?: string; code?: string };
+    expect(body).toEqual({
+      error: 'Internal gateway error',
+      code: 'internal_error',
+    });
+    expect(JSON.stringify(body)).not.toContain('secret');
+    expect(gateway.realm.sessions.size).toBe(audit);
+  }
 }, 30000);

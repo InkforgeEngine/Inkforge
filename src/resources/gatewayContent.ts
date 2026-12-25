@@ -36,7 +36,10 @@ import { DEFAULT_CLIENT_SETTINGS } from '../settingManager';
 export type GatewayContentAuth = {
   session: string;
   account: string;
+  expiresAt?: number;
 } & Partial<Access>;
+
+export type GatewayContentError = Error & { status?: number; code?: string };
 
 function revisionOf(detail: ContentResourceDetail, state: 'draft' | 'published'): ContentRevisionSummary {
   const expected = state === 'published' ? detail.publishedRevision : detail.draftRevision;
@@ -51,8 +54,13 @@ function revisionOf(detail: ContentResourceDetail, state: 'draft' | 'published')
 }
 
 async function responseJson<T>(res: Response): Promise<T> {
-  const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
-  if (!res.ok) throw Error(data.error || `Gateway content request failed (${res.status})`);
+  const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string } & T;
+  if (!res.ok) {
+    const error = Error(data.error || `Gateway content request failed (${res.status})`) as GatewayContentError;
+    error.status = res.status;
+    error.code = data.code;
+    throw error;
+  }
   return data;
 }
 
@@ -73,7 +81,13 @@ export class GatewayContentSession {
   namespace = '';
   quota: ContentQuota = { usedBytes: 0, limitBytes: 0 };
   catalog?: Catalog;
+  invalidated?: string;
+  readonly expiresAt?: number;
   private engineRevision?: string;
+  private readonly controller = new AbortController();
+  private expiryTimer?: ReturnType<typeof setTimeout>;
+  private readonly listeners = new Set<(reason: string) => void>();
+  private readonly onInvalidated?: (reason: string) => void;
 
   constructor(
     readonly gateway: Gateway,
@@ -81,14 +95,78 @@ export class GatewayContentSession {
     readonly timeout = DEFAULT_CLIENT_SETTINGS.online.requestTimeoutMs,
     private readonly target?: Resources,
     private readonly engineRevisionProvider?: () => string | undefined,
+    onInvalidated?: (reason: string) => void,
   ) {
     this.token = auth.session;
     this.account = auth.account;
+    this.expiresAt = auth.expiresAt;
+    this.onInvalidated = onInvalidated;
     this.capabilities = {
       roles: auth.roles ?? [],
       permissions: auth.permissions ?? {},
       effective: auth.effective ?? { permissions: {} },
     };
+    if (this.expiresAt !== undefined) {
+      const delay = this.expiresAt - Date.now();
+      if (delay <= 0) queueMicrotask(() => this.invalidate('Session expired'));
+      else {
+        this.expiryTimer = setTimeout(() => this.invalidate('Session expired'), delay);
+      }
+    }
+  }
+
+  onInvalidate(listener: (reason: string) => void) {
+    this.listeners.add(listener);
+    if (this.invalidated) listener(this.invalidated);
+    return () => this.listeners.delete(listener);
+  }
+
+  private assertActive() {
+    if (this.invalidated) throw Error(this.invalidated);
+  }
+
+  private requestSignal(timeout = this.timeout) {
+    return AbortSignal.any([this.controller.signal, AbortSignal.timeout(timeout)]);
+  }
+
+  /** Release session-owned registrations and cancel pending requests. Cached bytes are retained. */
+  dispose(reason?: string) {
+    clearTimeout(this.expiryTimer);
+    if (reason && !this.invalidated) this.invalidated = reason;
+    this.controller.abort();
+    if (this.target) {
+      try {
+        this.target.unmount('gateway:content');
+      } catch {
+        // A dependent catalog is an engine/runtime condition; authorization is still cleared.
+      }
+    }
+    this.catalog = undefined;
+    if (reason) {
+      for (const listener of this.listeners) {
+        try {
+          listener(reason);
+        } catch {
+          // Listener errors must not prevent auth cleanup.
+        }
+      }
+      this.listeners.clear();
+    }
+  }
+
+  private invalidate(reason: string) {
+    if (this.invalidated) return;
+    this.dispose(reason);
+    this.onInvalidated?.(reason);
+  }
+
+  private handleFailure(error: unknown, res?: Response) {
+    const status = res?.status ?? (error as GatewayContentError)?.status;
+    const code = (error as GatewayContentError)?.code;
+    if (status === 401 || code === 'session_expired' || code === 'unauthorized') {
+      this.invalidate('Session expired or revoked; reconnect to the gateway');
+    }
+    return error;
   }
 
   can(key: string) {
@@ -104,16 +182,30 @@ export class GatewayContentSession {
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const res = await fetch(new URL(path, this.gateway.url), {
-      ...init,
-      redirect: 'error',
-      headers: {
-        Authorization: 'Bearer ' + this.token,
-        ...(init.headers ?? {}),
-      },
-      signal: AbortSignal.timeout(this.timeout),
-    });
-    return responseJson<T>(res);
+    this.assertActive();
+    try {
+      const res = await fetch(new URL(path, this.gateway.url), {
+        ...init,
+        redirect: 'error',
+        headers: {
+          Authorization: 'Bearer ' + this.token,
+          ...(init.headers ?? {}),
+        },
+        signal: this.requestSignal(),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+        const error = Error(
+          data.error || `Gateway content request failed (${res.status})`,
+        ) as GatewayContentError;
+        error.status = res.status;
+        error.code = data.code;
+        throw this.handleFailure(error, res);
+      }
+      return (await res.json()) as T;
+    } catch (error) {
+      throw this.handleFailure(error);
+    }
   }
 
   private updateAccountMeta(response: { namespace: string; quota: ContentQuota }) {
@@ -122,6 +214,7 @@ export class GatewayContentSession {
   }
 
   async list(query: ContentListQuery = {}): Promise<ContentListResponse> {
+    this.assertActive();
     const url = new URL('/content', this.gateway.url);
     if (query.kind) url.searchParams.set('kind', query.kind);
     if (query.namespace) url.searchParams.set('namespace', query.namespace);
@@ -129,14 +222,18 @@ export class GatewayContentSession {
     if (query.owner) url.searchParams.set('owner', query.owner);
     if (query.includeDrafts) url.searchParams.set('includeDrafts', '1');
     if (query.limit) url.searchParams.set('limit', String(query.limit));
-    const res = await fetch(url, {
-      headers: { Authorization: 'Bearer ' + this.token },
-      redirect: 'error',
-      signal: AbortSignal.timeout(this.timeout),
-    });
-    const data = await responseJson<ContentListResponse>(res);
-    this.updateAccountMeta(data);
-    return data;
+    try {
+      const res = await fetch(url, {
+        headers: { Authorization: 'Bearer ' + this.token },
+        redirect: 'error',
+        signal: this.requestSignal(),
+      });
+      const data = await responseJson<ContentListResponse>(res);
+      this.updateAccountMeta(data);
+      return data;
+    } catch (error) {
+      throw this.handleFailure(error);
+    }
   }
 
   async detail(id: string): Promise<ContentResourceDetail> {
@@ -161,36 +258,47 @@ export class GatewayContentSession {
   }
 
   async refreshCatalog(engineRevision?: string): Promise<Catalog> {
+    this.assertActive();
     const revision = engineRevision ?? this.engineRevisionProvider?.() ?? this.engineRevision;
     const url = new URL('/content/catalog', this.gateway.url);
     if (revision) url.searchParams.set('engineRevision', revision);
-    const res = await fetch(url, {
-      headers: { Authorization: 'Bearer ' + this.token },
-      redirect: 'error',
-      signal: AbortSignal.timeout(this.timeout),
-    });
-    const data = await responseJson<ContentCatalogResponse>(res);
-    this.updateAccountMeta(data);
-    this.catalog = validateCatalog(data.catalog);
-    this.engineRevision = revision;
-    if (this.target) this.target.replace(this.collectionFor(this.catalog));
-    return this.catalog;
+    try {
+      const res = await fetch(url, {
+        headers: { Authorization: 'Bearer ' + this.token },
+        redirect: 'error',
+        signal: this.requestSignal(),
+      });
+      const data = await responseJson<ContentCatalogResponse>(res);
+      this.assertActive();
+      this.updateAccountMeta(data);
+      this.catalog = validateCatalog(data.catalog);
+      this.engineRevision = revision;
+      if (this.target) this.target.replace(this.collectionFor(this.catalog));
+      return this.catalog;
+    } catch (error) {
+      throw this.handleFailure(error);
+    }
   }
 
   async uploadBlob(blob: Blob) {
+    this.assertActive();
     const digest = await sha256(blob);
-    const res = await fetch(new URL('/content/blobs', this.gateway.url), {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer ' + this.token,
-        'Content-Type': 'application/octet-stream',
-        'X-Inkforge-Sha256': digest,
-      },
-      body: blob,
-      redirect: 'error',
-      signal: AbortSignal.timeout(this.timeout),
-    });
-    return responseJson<{ sha256: string; size: number }>(res);
+    try {
+      const res = await fetch(new URL('/content/blobs', this.gateway.url), {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + this.token,
+          'Content-Type': 'application/octet-stream',
+          'X-Inkforge-Sha256': digest,
+        },
+        body: blob,
+        redirect: 'error',
+        signal: this.requestSignal(),
+      });
+      return await responseJson<{ sha256: string; size: number }>(res);
+    } catch (error) {
+      throw this.handleFailure(error);
+    }
   }
 
   async commit(input: ContentCommitRequest): Promise<ContentResourceDetail> {
@@ -230,18 +338,27 @@ export class GatewayContentSession {
   }
 
   async fetchBlob(id: string, revision?: string): Promise<Blob> {
+    this.assertActive();
     const url = new URL(`/content/resources/${encodeURIComponent(id)}/blob`, this.gateway.url);
     if (revision) url.searchParams.set('revision', revision);
-    const res = await fetch(url, {
-      headers: { Authorization: 'Bearer ' + this.token },
-      redirect: 'error',
-      signal: AbortSignal.timeout(this.timeout),
-    });
-    if (!res.ok) {
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      throw Error(data.error || `Could not read ${id}`);
+    try {
+      const res = await fetch(url, {
+        headers: { Authorization: 'Bearer ' + this.token },
+        redirect: 'error',
+        signal: this.requestSignal(),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+        const error = Error(data.error || `Could not read ${id}`) as GatewayContentError;
+        error.status = res.status;
+        error.code = data.code;
+        throw this.handleFailure(error, res);
+      }
+      this.assertActive();
+      return res.blob();
+    } catch (error) {
+      throw this.handleFailure(error);
     }
-    return res.blob();
   }
 
   /**

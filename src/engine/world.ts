@@ -9,6 +9,7 @@ import { parseAiDefinitions, validateAiEntityFields, type AiDefinitions } from '
 import type { ConversationDef, EncounterDef, NarrativeDef } from './gameplay/library';
 import { diffEntityOverrides, validatePrefabOverrides } from './prefab';
 import { validateModelRepresentation } from './representation';
+import { reference, type Ref } from '../resources/catalog';
 export type Asset = { kind: string; source: string };
 export type Destination = {
   zone: string;
@@ -90,7 +91,9 @@ export interface Zone {
   rpg?: string;
   /** Resource ids such as `project:vale`. Bodies are merged at simulation start, never copied back on save. */
   libraryRefs?: string[];
-  imports?: Record<string, import('../resources/catalog').Ref>;
+  /** Exact shared resource references hydrated at load time, never copied into the authored document. */
+  resourceRefs?: Ref[];
+  imports?: Record<string, Ref>;
   id: string;
   name: string;
   terrain: Terrain;
@@ -277,6 +280,12 @@ export async function decode(blob: Blob): Promise<Zone> {
     node.prefabOverrides = diffEntityOverrides(base, node as unknown as Entity, root);
     return node as unknown as Entity;
   });
+  if (data.resourceRefs !== undefined) {
+    if (!Array.isArray(data.resourceRefs) || data.resourceRefs.length > 512) {
+      throw Error('Invalid zone resource references');
+    }
+    data.resourceRefs = data.resourceRefs.map((ref: Ref) => reference(ref));
+  }
   if (data.ai !== undefined) parseAiDefinitions(data.ai, 'zone.ai');
   expanded.forEach((entity: Entity, index: number) => {
     validateAiEntityFields(entity, `zone.entities[${index}]`);

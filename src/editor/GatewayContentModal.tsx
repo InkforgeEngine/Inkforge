@@ -193,12 +193,24 @@ export function GatewayContentModal({
         {
           session: realm.token,
           account: realm.account,
+          expiresAt: realm.expiresAt,
           roles: realm.capabilities.roles,
           effective: realm.capabilities.effective,
         },
         settingsManager.current.online.requestTimeoutMs,
         s.resources,
         () => s.resources.catalog('engine:content')?.revision,
+        (reason) => {
+          if (s.gatewayContent !== connection) return;
+          s.gatewayContent = undefined;
+          setSession(undefined);
+          setItems([]);
+          setSelected(undefined);
+          setPreview(undefined);
+          setError(reason);
+          s.toast(reason);
+          s.notify();
+        },
       );
       await connection.list({ includeDrafts: true });
       await connection.refreshCatalog();
@@ -214,12 +226,7 @@ export function GatewayContentModal({
   };
 
   const disconnect = () => {
-    try {
-      s.resources.unmount('gateway:content');
-      s.resources.clearCache();
-    } catch {
-      // A dependent catalog would be an engine/runtime issue; clear local auth anyway.
-    }
+    session?.dispose();
     s.gatewayContent = undefined;
     setSession(undefined);
     setItems([]);

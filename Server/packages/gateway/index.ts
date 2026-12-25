@@ -4,6 +4,9 @@ import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { MaintenanceValidationError, Realm, type NodeLink } from './realm';
 import { handleContentRequest } from './contentRoutes';
+import { handleNodeRequest } from './nodeRoutes';
+import { MIN_REQUEST_BODY_BYTES, REQUEST_ENVELOPE_BYTES, readJsonBody } from './errors';
+import type { PocketRequest } from './pockets';
 import { check, version } from '@inkforge/shared/protocol';
 import { can, type Access } from '@inkforge/shared/permissions';
 import type { AccessEdit, AccessRequest } from '@inkforge/shared/permissions';
@@ -212,15 +215,22 @@ for (const node of config.nodes) {
   });
 }
 
+const requestBodyLimitBytes = Math.max(
+  MIN_REQUEST_BODY_BYTES,
+  settings.content.maxUploadBytes + REQUEST_ENVELOPE_BYTES,
+);
 const realm = new Realm(config, {
   dataDir: env.dataDir,
   worldsDir: env.worldsDir,
+  assetsDir: env.assetsDir,
   contentDir: env.contentDir,
   settings: settings.gateway,
   content: settings.content,
   logger: log,
   callNode,
+  nodeKey: (key) => keys.get(key),
 });
+await realm.initialize();
 const adminCtx: AdminContext = {
   realm,
   config,
@@ -269,6 +279,7 @@ const adminCtx: AdminContext = {
   persistSettings: () => saveSettingsFile(env.settingsPath, settings),
   broadcastLog: broadcastAdminLog,
   reply,
+  httpRequestLimitBytes: requestBodyLimitBytes,
 };
 const attempts = new Map<string, number>();
 let hashing = 0,
@@ -276,7 +287,10 @@ let hashing = 0,
 const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
   hostname: config.host,
   port: config.port,
-  maxRequestBodySize: Math.max(16 * 1024 * 1024, settings.content.maxUploadBytes + 1024 * 1024),
+  // Startup request limit matches the configured upload limit plus envelope.
+  // Lowering maxUploadBytes at runtime is effective immediately; raising above
+  // this ceiling requires a restart (reported by the admin settings API).
+  maxRequestBodySize: requestBodyLimitBytes,
   async fetch(req, s) {
     const reqUrl = new URL(req.url);
     const path = reqUrl.pathname;
@@ -328,6 +342,17 @@ const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
         },
         [...assigned].every((id) => realm.zones.has(id)) ? 200 : 503,
       );
+    if (!stopping && (path === '/node' || path.startsWith('/node/'))) {
+      return handleNodeRequest(
+        req,
+        reqUrl,
+        realm,
+        log,
+        settings.content.maxUploadBytes,
+        reply,
+        headers,
+      );
+    }
     if (!stopping && (path === '/content' || path.startsWith('/content/'))) {
       return handleContentRequest(
         req,
@@ -337,6 +362,7 @@ const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
         settings.content.maxUploadBytes,
         reply,
         headers,
+        log,
       );
     }
     if (!stopping && req.method === 'GET' && path === '/me') {
@@ -495,7 +521,7 @@ const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
         try {
           const writer = realm.requireLibraryAccess(bearer(req) ?? '', true);
           check(can(writer.access, 'world.scripts.server'), 'Access denied');
-          const body = (await req.json()) as { raw?: string };
+          const body = await readJsonBody<{ raw?: string }>(req, 16 * 1024 * 1024);
           if (typeof body?.raw !== 'string' || !body.raw.trim()) {
             return reply({ error: 'Missing library raw content' }, 400);
           }
@@ -546,7 +572,8 @@ const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
     if (stopping || req.method !== 'POST') return reply({}, 404);
     if (path === '/dimensions') {
       try {
-        return reply(await realm.dimensions(bearer(req) ?? '', await req.json()));
+        const body = await readJsonBody<PocketRequest>(req, 64 * 1024);
+        return reply(await realm.dimensions(bearer(req) ?? '', body));
       } catch (e) {
         return reply({ error: (e as Error).message }, 400);
       }
@@ -564,7 +591,7 @@ const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
     const maintMatch = path.match(/^\/worlds\/([A-Za-z0-9_-]{1,64})\/maintenance$/);
     if (maintMatch) {
       try {
-        const body = (await req.json()) as MaintenanceRequest;
+        const body = await readJsonBody<MaintenanceRequest>(req, 64 * 1024);
         return reply(await realm.maintenanceAction(bearer(req) ?? '', maintMatch[1], body));
       } catch (e) {
         if (e instanceof MaintenanceValidationError) {
@@ -577,7 +604,7 @@ const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
     }
     if (path === '/access') {
       try {
-        const command = (await req.json()) as AccessRequest;
+        const command = await readJsonBody<AccessRequest>(req, 64 * 1024);
         return reply(realm.manage(bearer(req) ?? '', command));
       } catch (e) {
         const denied = ['Access denied', 'Session expired'].includes((e as Error).message);
@@ -604,7 +631,10 @@ const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
       return reply({ error: 'Try again later' }, 429);
     hashing++;
     try {
-      const { name, password } = (await req.json()) as { name: string; password: string };
+      const { name, password } = await readJsonBody<{ name: string; password: string }>(
+        req,
+        16 * 1024,
+      );
       return reply(await realm.authenticate(name, password, path === '/register'));
     } catch {
       return reply({ error: 'Invalid credentials or registration unavailable' }, 401);

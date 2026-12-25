@@ -43,6 +43,8 @@ import type { Grant, State, ZoneConfig } from '@inkforge/shared/deployment';
 import { AI_DIAG_CHANNEL } from '../../../src/engine/ai/diagnosticsContract';
 import type { Collection } from '../../../src/resources/catalog';
 import type { EngineContentRuntime } from '../../../src/resources/engineContent';
+import type { EnvironmentManifest } from '@inkforge/shared/content';
+import type { GatewayNodeClient } from './gatewayContent';
 import { prepare, type Content } from './content';
 
 export type WorldLoadOptions = {
@@ -57,6 +59,9 @@ export type WorldLoadOptions = {
   onAiDiagnosticRequest?: (participant: Participant, event: string, data: Record<string, unknown>) => void;
   onWorldUnloaded?: (zoneId: string, world: World) => void;
   engineContent?: EngineContentRuntime;
+  document?: Uint8Array<ArrayBuffer>;
+  manifest?: EnvironmentManifest;
+  nodeContent?: GatewayNodeClient;
 };
 
 type Packet = Uint8Array<ArrayBuffer>;
@@ -226,6 +231,9 @@ export class World {
         assetsDir: options.assetsDir,
         sharedAssets: options.sharedAssets,
         engineContent: options.engineContent,
+        ...(options.document ? { document: options.document } : {}),
+        ...(options.manifest ? { manifest: options.manifest } : {}),
+        ...(options.nodeContent ? { nodeContent: options.nodeContent } : {}),
       });
       const world = new World(content, options);
       world.db = db;

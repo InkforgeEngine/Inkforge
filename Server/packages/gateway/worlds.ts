@@ -1,0 +1,808 @@
+import type { Database } from 'bun:sqlite';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { decode, type Zone } from '../../../src/engine/world';
+import {
+  reference,
+  resourceId,
+  type Descriptor,
+  type Collection,
+  type Ref,
+  type ResourceId,
+} from '../../../src/resources/catalog';
+import { openAssetPack } from '../../../src/resources/directory';
+import type { ZoneConfig } from '../shared/deployment';
+import type {
+  ContentActor,
+} from './content';
+import type { ContentRepository } from './content';
+import type {
+  EnvironmentManifest,
+  NodeWorldBundle,
+  NodeWorldSummary,
+} from '../shared/content';
+import { GatewayError, badRequest, forbidden, notFound } from './errors';
+
+type WorldRow = {
+  realm: string;
+  id: string;
+  created_at: number;
+  updated_at: number;
+  legacy_refs: string;
+};
+type RevisionRow = {
+  realm: string;
+  world_id: string;
+  revision: string;
+  sequence: number;
+  document_sha256: string;
+  size: number;
+  manifest: string;
+  created_by: string;
+  created_at: number;
+};
+type PublicationRow = {
+  realm: string;
+  world_id: string;
+  published_revision: string;
+  active_revision: string | null;
+  updated_at: number;
+};
+
+function digest(bytes: Uint8Array | string) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function uniqueRefs(refs: readonly Ref[]): Ref[] {
+  const seen = new Set<string>();
+  const out: Ref[] = [];
+  for (const raw of refs) {
+    const ref = reference(raw);
+    const key = `${ref.id}@${ref.revision}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(ref);
+  }
+  return out;
+}
+
+function uniqueDescriptors(descriptors: readonly Descriptor[]): Descriptor[] {
+  const seen = new Map<string, Descriptor>();
+  for (const descriptor of descriptors) {
+    seen.set(`${descriptor.id}@${descriptor.revision}`, descriptor);
+  }
+  return [...seen.values()];
+}
+
+/**
+ * Gateway-owned immutable authored environment repository.
+ *
+ * Authored documents are not generic content resources: they keep their world
+ * identity and lifecycle while their resource references are resolved into
+ * exact immutable revision manifests.
+ */
+export class WorldRepository {
+  readonly documentDir: string;
+
+  constructor(
+    private readonly db: Database,
+    private readonly realm: string,
+    contentDir: string,
+    private readonly content: ContentRepository,
+  ) {
+    this.documentDir = resolve(contentDir, 'worlds');
+    mkdirSync(this.documentDir, { recursive: true });
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS world_environments(
+        realm TEXT NOT NULL,
+        id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        legacy_refs TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY(realm, id)
+      );
+      CREATE TABLE IF NOT EXISTS world_revisions(
+        realm TEXT NOT NULL,
+        world_id TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        sequence INTEGER NOT NULL,
+        document_sha256 TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        manifest TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY(realm, world_id, revision)
+      );
+      CREATE TABLE IF NOT EXISTS world_publications(
+        realm TEXT NOT NULL,
+        world_id TEXT NOT NULL,
+        published_revision TEXT NOT NULL,
+        active_revision TEXT,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY(realm, world_id)
+      );
+      CREATE TABLE IF NOT EXISTS world_legacy_sources(
+        realm TEXT NOT NULL,
+        source_key TEXT NOT NULL,
+        source_hash TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY(realm, source_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_world_revisions_rev
+        ON world_revisions(realm, world_id, sequence DESC);
+    `);
+    const cols = new Set(
+      this.db
+        .query<{ name: string }, []>('PRAGMA table_info(world_environments)')
+        .all()
+        .map((col) => col.name),
+    );
+    if (!cols.has('legacy_refs')) {
+      this.db.exec("ALTER TABLE world_environments ADD COLUMN legacy_refs TEXT NOT NULL DEFAULT '[]'");
+    }
+  }
+
+  private documentPath(sha: string) {
+    if (!/^[a-f0-9]{64}$/.test(sha)) throw badRequest('Invalid world document digest');
+    return join(this.documentDir, sha.slice(0, 2), sha);
+  }
+
+  private writeDocument(sha: string, bytes: Uint8Array) {
+    const path = this.documentPath(sha);
+    if (existsSync(path)) return;
+    mkdirSync(join(this.documentDir, sha.slice(0, 2)), { recursive: true });
+    const tmp = path + '.' + crypto.randomUUID() + '.tmp';
+    writeFileSync(tmp, bytes);
+    renameSync(tmp, path);
+  }
+
+  private readDocument(sha: string): Uint8Array<ArrayBuffer> {
+    const path = this.documentPath(sha);
+    if (!existsSync(path)) throw notFound('World document bytes unavailable');
+    const data = readFileSync(path);
+    const copy = new ArrayBuffer(data.byteLength);
+    new Uint8Array(copy).set(data);
+    return new Uint8Array(copy);
+  }
+
+  private worldRow(worldId: string) {
+    return this.db
+      .query<WorldRow, [string, string]>(
+        'SELECT * FROM world_environments WHERE realm=? AND id=?',
+      )
+      .get(this.realm, worldId);
+  }
+
+  private revisionRow(worldId: string, revision: string) {
+    return this.db
+      .query<RevisionRow, [string, string, string]>(
+        'SELECT * FROM world_revisions WHERE realm=? AND world_id=? AND revision=?',
+      )
+      .get(this.realm, worldId, revision);
+  }
+
+  private publicationRow(worldId: string) {
+    return this.db
+      .query<PublicationRow, [string, string]>(
+        'SELECT * FROM world_publications WHERE realm=? AND world_id=?',
+      )
+      .get(this.realm, worldId);
+  }
+
+  private legacyRefs(worldId: string): Ref[] {
+    const row = this.worldRow(worldId);
+    if (!row?.legacy_refs) return [];
+    try {
+      return uniqueRefs(JSON.parse(row.legacy_refs) as Ref[]);
+    } catch {
+      return [];
+    }
+  }
+
+  private parseManifest(row: RevisionRow): EnvironmentManifest {
+    try {
+      return JSON.parse(row.manifest) as EnvironmentManifest;
+    } catch {
+      throw new GatewayError(500, 'corrupt_manifest', 'World manifest unavailable');
+    }
+  }
+
+  private resolveLogical(actor: ContentActor | undefined, id: string, system = false): Descriptor {
+    let rid: ResourceId;
+    try {
+      rid = resourceId(id);
+    } catch {
+      throw badRequest(`Invalid resource reference "${id}"`);
+    }
+    return system
+      ? this.content.exactPublishedDescriptor(undefined, rid)
+      : this.content.exactPublishedDescriptor(actor, rid);
+  }
+
+  private rootForDescriptor(descriptor: Descriptor): { server: Ref; client?: Ref } {
+    const server = reference(descriptor);
+    if (descriptor.audience === 'client') return { server, client: reference(descriptor) };
+    const projection = this.content.clientProjectionOf(descriptor.id, descriptor.revision);
+    if (projection.id === descriptor.id && projection.revision === descriptor.revision) {
+      return { server };
+    }
+    const projected = this.content.exactDescriptorSystem(projection.id, projection.revision);
+    if (projected.audience !== 'client') {
+      throw badRequest(`Client projection ${projected.id}@${projected.revision} is not client-visible`);
+    }
+    return { server, client: reference(projected) };
+  }
+
+  private closure(
+    roots: readonly Ref[],
+    mode: 'server' | 'client',
+  ): { descriptors: Descriptor[]; engine: Ref[] } {
+    const descriptors = new Map<string, Descriptor>();
+    const engine = new Map<string, Ref>();
+    const visit = (ref: Ref, stack: Set<string>) => {
+      const key = `${ref.id}@${ref.revision}`;
+      if (descriptors.has(key)) return;
+      if (stack.has(key)) {
+        throw badRequest(`Cyclic resource dependency involving ${ref.id}@${ref.revision}`);
+      }
+      if (ref.id.startsWith('engine:')) {
+        engine.set(`${ref.id}@${ref.revision}`, ref);
+        return;
+      }
+      const descriptor = this.content.exactDescriptorSystem(ref.id, ref.revision);
+      if (ref.sha256 && ref.sha256 !== descriptor.sha256) {
+        throw badRequest(`Digest mismatch for ${ref.id}@${ref.revision}`);
+      }
+      if (mode === 'client' && descriptor.audience === 'server') {
+        throw new GatewayError(
+          400,
+          'audience_violation',
+          `Client closure cannot include server resource ${descriptor.id}@${descriptor.revision}`,
+        );
+      }
+      stack.add(key);
+      for (const dep of descriptor.dependencies) visit(dep, stack);
+      stack.delete(key);
+      descriptors.set(key, descriptor);
+      // Derived client projections are separate roots, never implicit raw deps.
+    };
+    for (const root of roots) {
+      if (root.id.startsWith('engine:')) {
+        engine.set(`${root.id}@${root.revision}`, root);
+        continue;
+      }
+      visit(root, new Set());
+    }
+    return {
+      descriptors: [...descriptors.values()].sort(
+        (a, b) => a.id.localeCompare(b.id) || a.revision.localeCompare(b.revision),
+      ),
+      engine: [...engine.values()].sort(
+        (a, b) => a.id.localeCompare(b.id) || a.revision.localeCompare(b.revision),
+      ),
+    };
+  }
+
+  private buildManifest(
+    worldId: string,
+    zone: Zone,
+    config: ZoneConfig,
+    options: {
+      actor?: ContentActor;
+      legacyRefs?: Ref[];
+      authorizeDeclared?: boolean;
+    },
+  ): EnvironmentManifest {
+    const serverRefs: Ref[] = [];
+    const clientRefs: Ref[] = [];
+    const baselineById = new Map<string, Ref>();
+    const baselineRefs = new Set<string>();
+    const addBaseline = (ref: Ref) => {
+      if (!baselineById.has(ref.id)) baselineById.set(ref.id, ref);
+      baselineRefs.add(`${ref.id}@${ref.revision}`);
+    };
+    for (const ref of options.legacyRefs ?? this.legacyRefs(worldId)) addBaseline(ref);
+    const published = this.publicationRow(worldId);
+    if (published) {
+      const priorManifestRow = this.revisionRow(worldId, published.published_revision);
+      if (priorManifestRow) {
+        const prior = this.parseManifest(priorManifestRow);
+        for (const ref of [...prior.serverRoots, ...prior.clientRoots]) addBaseline(ref);
+      }
+    }
+    const addRoot = (descriptor: Descriptor) => {
+      const roots = this.rootForDescriptor(descriptor);
+      serverRefs.push(roots.server);
+      if (roots.client) clientRefs.push(roots.client);
+    };
+    for (const ref of options.legacyRefs ?? this.legacyRefs(worldId)) {
+      addRoot(this.content.exactDescriptorSystem(ref.id, ref.revision));
+    }
+    const systemForLegacy = options.authorizeDeclared === true;
+    const resolveDeclared = (id: string): Descriptor => {
+      if (systemForLegacy || !options.actor) return this.resolveLogical(undefined, id, true);
+      try {
+        // New or explicitly re-pinned references require the saving editor's
+        // current content authorization (including server-audience rules).
+        return this.resolveLogical(options.actor, id, false);
+      } catch (error) {
+        // An existing pinned reference remains valid through the world's
+        // authorized composition even if the editor cannot read it directly.
+        // Never upgrade it to a newer publication through the baseline path.
+        const pinned = baselineById.get(id);
+        if (
+          pinned &&
+          error instanceof GatewayError &&
+          (error.status === 403 || error.status === 404)
+        ) {
+          return this.content.exactDescriptorSystem(pinned.id, pinned.revision);
+        }
+        throw error;
+      }
+    };
+    for (const id of config.dependencies ?? []) {
+      addRoot(resolveDeclared(id));
+    }
+    for (const ref of zone.resourceRefs ?? []) {
+      const known = baselineRefs.has(`${ref.id}@${ref.revision}`);
+      let descriptor: Descriptor;
+      if (options.actor && !known) {
+        descriptor = this.content.exactPublishedDescriptor(options.actor, ref.id, ref.revision);
+      } else {
+        descriptor = this.content.exactDescriptorSystem(ref.id, ref.revision);
+      }
+      addRoot(descriptor);
+    }
+    for (const id of zone.libraryRefs ?? []) {
+      addRoot(resolveDeclared(id));
+    }
+    const serverRoots = uniqueRefs(serverRefs);
+    const clientRoots = uniqueRefs(clientRefs);
+    const serverClosure = this.closure(serverRoots, 'server');
+    const clientClosure = this.closure(clientRoots, 'client');
+    const all = uniqueDescriptors([...serverClosure.descriptors, ...clientClosure.descriptors]);
+    const totalBytes = all.reduce((sum, d) => sum + (d.size ?? 0), 0);
+    const clientBytes = clientClosure.descriptors.reduce((sum, d) => sum + (d.size ?? 0), 0);
+    return {
+      format: 1,
+      worldId,
+      revision: '',
+      documentSha256: '',
+      documentSize: 0,
+      serverRoots,
+      clientRoots,
+      server: serverClosure.descriptors,
+      client: clientClosure.descriptors,
+      engineDependencies: uniqueRefs([...serverClosure.engine, ...clientClosure.engine]),
+      metrics: {
+        resourceCount: serverClosure.descriptors.length,
+        clientResourceCount: clientClosure.descriptors.length,
+        totalBytes,
+        clientBytes,
+        revisionCount: new Set(
+          all.map((d) => `${d.id}@${d.revision}`),
+        ).size,
+      },
+    };
+  }
+
+  private setLegacyRefs(worldId: string, refs: readonly Ref[]) {
+    const serialized = JSON.stringify(uniqueRefs(refs));
+    const now = Date.now();
+    const row = this.worldRow(worldId);
+    if (!row) {
+      this.db.run(
+        'INSERT INTO world_environments(realm, id, created_at, updated_at, legacy_refs) VALUES (?,?,?,?,?)',
+        [this.realm, worldId, now, now, serialized],
+      );
+    } else {
+      this.db.run(
+        'UPDATE world_environments SET legacy_refs=?, updated_at=? WHERE realm=? AND id=?',
+        [serialized, now, this.realm, worldId],
+      );
+      return;
+    }
+  }
+
+  async saveRevision(options: {
+    worldId: string;
+    bytes: Uint8Array<ArrayBuffer>;
+    config: ZoneConfig;
+    createdBy: string;
+    actor?: ContentActor;
+    legacyRefs?: Ref[];
+    sourceKey?: string;
+    setActiveIfMissing?: boolean;
+    authorizeDeclared?: boolean;
+  }): Promise<NodeWorldBundle> {
+    const { worldId, bytes, config } = options;
+    const docSha = digest(bytes);
+    let zone: Zone;
+    try {
+      zone = await decode(new Blob([bytes]));
+    } catch (error) {
+      throw new GatewayError(400, 'invalid_world_document', (error as Error).message);
+    }
+    if (zone.id !== worldId) throw badRequest(`World ID mismatch: expected ${worldId}, got ${zone.id}`);
+    if (config.space?.pocket) {
+      throw badRequest('Player-owned pocket documents remain on the legacy storage path until M6');
+    }
+    if (options.legacyRefs) this.setLegacyRefs(worldId, options.legacyRefs);
+    const manifest = this.buildManifest(worldId, zone, config, {
+      actor: options.actor,
+      legacyRefs: options.legacyRefs,
+      authorizeDeclared: options.authorizeDeclared,
+    });
+    manifest.revision = docSha;
+    manifest.documentSha256 = docSha;
+    manifest.documentSize = bytes.byteLength;
+    this.writeDocument(docSha, bytes);
+    const existingRevision = this.revisionRow(worldId, docSha);
+    if (existingRevision) {
+      const existingManifest = this.parseManifest(existingRevision);
+      // Re-saving/reverting to an existing immutable document still republishes
+      // that exact revision; active simulation stays on its current revision.
+      const now = Date.now();
+      this.db.transaction(() => {
+        if (!this.worldRow(worldId)) {
+          this.db.run(
+            'INSERT INTO world_environments(realm, id, created_at, updated_at, legacy_refs) VALUES (?,?,?,?,?)',
+            [this.realm, worldId, now, now, JSON.stringify(uniqueRefs(options.legacyRefs ?? []))],
+          );
+        } else {
+          this.db.run('UPDATE world_environments SET updated_at=? WHERE realm=? AND id=?', [
+            now,
+            this.realm,
+            worldId,
+          ]);
+        }
+        const pub = this.publicationRow(worldId);
+        if (!pub) {
+          this.db.run(
+            'INSERT INTO world_publications(realm, world_id, published_revision, active_revision, updated_at) VALUES (?,?,?,?,?)',
+            [
+              this.realm,
+              worldId,
+              docSha,
+              options.setActiveIfMissing === false ? null : docSha,
+              now,
+            ],
+          );
+        } else {
+          this.db.run(
+            'UPDATE world_publications SET published_revision=?, updated_at=? WHERE realm=? AND world_id=?',
+            [docSha, now, this.realm, worldId],
+          );
+        }
+        if (options.sourceKey) {
+          this.db.run(
+            `INSERT INTO world_legacy_sources(realm, source_key, source_hash, revision, updated_at)
+             VALUES (?,?,?,?,?)
+             ON CONFLICT(realm, source_key) DO UPDATE SET
+               source_hash=excluded.source_hash, revision=excluded.revision, updated_at=excluded.updated_at`,
+            [this.realm, options.sourceKey, docSha, docSha, now],
+          );
+        }
+      }).immediate();
+      return {
+        worldId,
+        revision: docSha,
+        documentSha256: docSha,
+        documentSize: bytes.byteLength,
+        manifest: existingManifest,
+      };
+    }
+    const now = Date.now();
+    const sequence =
+      (this.db
+        .query<{ n: number | null }, [string, string]>(
+          'SELECT MAX(sequence) AS n FROM world_revisions WHERE realm=? AND world_id=?',
+        )
+        .get(this.realm, worldId)?.n ?? 0) + 1;
+    this.db.transaction(() => {
+      if (!this.worldRow(worldId)) {
+        this.db.run(
+          'INSERT INTO world_environments(realm, id, created_at, updated_at, legacy_refs) VALUES (?,?,?,?,?)',
+          [this.realm, worldId, now, now, JSON.stringify(uniqueRefs(options.legacyRefs ?? []))],
+        );
+      } else {
+        this.db.run('UPDATE world_environments SET updated_at=? WHERE realm=? AND id=?', [
+          now,
+          this.realm,
+          worldId,
+        ]);
+      }
+      this.db.run(
+        `INSERT INTO world_revisions
+           (realm, world_id, revision, sequence, document_sha256, size, manifest, created_by, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
+        [
+          this.realm,
+          worldId,
+          docSha,
+          sequence,
+          docSha,
+          bytes.byteLength,
+          JSON.stringify(manifest),
+          options.createdBy,
+          now,
+        ],
+      );
+      const pub = this.publicationRow(worldId);
+      if (!pub) {
+        this.db.run(
+          'INSERT INTO world_publications(realm, world_id, published_revision, active_revision, updated_at) VALUES (?,?,?,?,?)',
+          [this.realm, worldId, docSha, options.setActiveIfMissing === false ? null : docSha, now],
+        );
+      } else {
+        this.db.run(
+          `UPDATE world_publications
+           SET published_revision=?, active_revision=?, updated_at=?
+           WHERE realm=? AND world_id=?`,
+          [
+            docSha,
+            pub.active_revision ?? (options.setActiveIfMissing === false ? null : docSha),
+            now,
+            this.realm,
+            worldId,
+          ],
+        );
+      }
+      if (options.sourceKey) {
+        this.db.run(
+          `INSERT INTO world_legacy_sources(realm, source_key, source_hash, revision, updated_at)
+           VALUES (?,?,?,?,?)
+           ON CONFLICT(realm, source_key) DO UPDATE SET
+             source_hash=excluded.source_hash, revision=excluded.revision, updated_at=excluded.updated_at`,
+          [this.realm, options.sourceKey, docSha, docSha, now],
+        );
+      }
+    }).immediate();
+    return {
+      worldId,
+      revision: docSha,
+      documentSha256: docSha,
+      documentSize: bytes.byteLength,
+      manifest,
+    };
+  }
+
+  activate(worldId: string, revision: string) {
+    const row = this.revisionRow(worldId, revision);
+    if (!row) throw notFound(`Unknown environment revision ${worldId}@${revision}`);
+    this.db.run(
+      'UPDATE world_publications SET active_revision=?, updated_at=? WHERE realm=? AND world_id=?',
+      [revision, Date.now(), this.realm, worldId],
+    );
+  }
+
+  private bundle(worldId: string, row: RevisionRow): NodeWorldBundle {
+    return {
+      worldId,
+      revision: row.revision,
+      documentSha256: row.document_sha256,
+      documentSize: row.size,
+      manifest: this.parseManifest(row),
+    };
+  }
+
+  bundleFor(worldId: string, mode: 'current' | 'published' | string = 'current'): NodeWorldBundle {
+    const pub = this.publicationRow(worldId);
+    if (!pub) throw notFound('World not found');
+    const revision =
+      mode === 'current'
+        ? pub.active_revision ?? pub.published_revision
+        : mode === 'published'
+          ? pub.published_revision
+          : mode;
+    const row = this.revisionRow(worldId, revision);
+    if (!row) throw notFound('World revision not found');
+    return this.bundle(worldId, row);
+  }
+
+  documentBytes(worldId: string, revision: string): { bytes: Uint8Array<ArrayBuffer>; bundle: NodeWorldBundle } {
+    const row = this.revisionRow(worldId, revision);
+    if (!row) throw notFound('World revision not found');
+    const bundle = this.bundle(worldId, row);
+    return { bytes: this.readDocument(row.document_sha256), bundle };
+  }
+
+  summaries(): NodeWorldSummary[] {
+    const rows = this.db
+      .query<PublicationRow, [string]>('SELECT * FROM world_publications WHERE realm=?')
+      .all(this.realm);
+    return rows.map((row) => {
+      const count =
+        this.db
+          .query<{ n: number }, [string, string]>(
+            'SELECT COUNT(*) AS n FROM world_revisions WHERE realm=? AND world_id=?',
+          )
+          .get(this.realm, row.world_id)?.n ?? 0;
+      return {
+        id: row.world_id,
+        publishedRevision: row.published_revision,
+        ...(row.active_revision ? { activeRevision: row.active_revision } : {}),
+        revisionCount: count,
+      };
+    });
+  }
+
+  has(worldId: string): boolean {
+    return Boolean(this.publicationRow(worldId));
+  }
+
+  /** Verify an exact resource revision is part of the environment closure. */
+  assertResourceInEnvironment(worldId: string, revision: string, resource: Ref): Descriptor {
+    const row = this.revisionRow(worldId, revision);
+    if (!row) throw notFound('World revision not found');
+    const manifest = this.parseManifest(row);
+    const descriptor = [...manifest.server, ...manifest.client].find(
+      (entry) =>
+        entry.id === resource.id &&
+        entry.revision === resource.revision &&
+        (!resource.sha256 || entry.sha256 === resource.sha256),
+    );
+    if (!descriptor) {
+      throw forbidden(
+        `Resource ${resource.id}@${resource.revision} is not in environment ${worldId}@${revision}`,
+      );
+    }
+    return descriptor;
+  }
+
+  /**
+   * Migrate legacy pack resources and authored world files into the gateway
+   * repository. Source files are read-only; repeated runs are idempotent and
+   * reuse unchanged revisions.
+   */
+  async migrateLegacy(options: {
+    assetsDir: string;
+    worldsDir: string;
+    zones: readonly ZoneConfig[];
+  }): Promise<{
+    packs: number;
+    resources: number;
+    worlds: number;
+    diagnostics: string[];
+  }> {
+    const diagnostics: string[] = [];
+    const resourceById = new Map<string, Descriptor>();
+    let packCount = 0;
+    if (existsSync(options.assetsDir)) {
+      const entries = readdirSync(options.assetsDir, { withFileTypes: true }).sort((a, b) =>
+        a.name.localeCompare(b.name),
+      );
+      for (const entry of entries) {
+        if (entry.name.startsWith('.')) continue;
+        const full = join(options.assetsDir, entry.name);
+        const isPackDir =
+          entry.isDirectory() &&
+          (existsSync(join(full, 'pack.yaml')) || existsSync(join(full, 'manifest.json')));
+        if (!isPackDir && !(entry.isFile() && entry.name.toLowerCase().endsWith('.zip'))) continue;
+        try {
+          const pack = await openAssetPack(full, { allowServer: true });
+          packCount++;
+          const imported = await this.importPack(pack, entry.name);
+          for (const descriptor of imported.descriptors) {
+            resourceById.set(descriptor.id, descriptor);
+          }
+        } catch (error) {
+          diagnostics.push(`Pack ${entry.name}: ${(error as Error).message}`);
+        }
+      }
+    }
+    let worlds = 0;
+    for (const zone of options.zones) {
+      if (zone.space?.pocket) continue;
+      const file = resolve(options.worldsDir, zone.file);
+      if (!existsSync(file)) continue;
+      try {
+        const raw = new Uint8Array(readFileSync(file));
+        const bytes = new Uint8Array(raw.byteLength);
+        bytes.set(raw);
+        const decoded = await decode(new Blob([bytes]));
+        const legacy: Ref[] = [];
+        for (const id of [...(zone.dependencies ?? []), ...(decoded.libraryRefs ?? [])]) {
+          // Pack files are import sources, not automatic environment dependencies.
+          // Only resources actually referenced by the environment enter its manifest.
+          const descriptor = resourceById.get(id);
+          if (descriptor) legacy.push(reference(descriptor));
+          else {
+            diagnostics.push(
+              `World ${zone.id}: referenced resource "${id}" was not found in migrated packs`,
+            );
+          }
+        }
+        const sourceKey = `world:${zone.id}`;
+        const prior = this.db
+          .query<{ source_hash: string; revision: string }, [string, string]>(
+            'SELECT source_hash, revision FROM world_legacy_sources WHERE realm=? AND source_key=?',
+          )
+          .get(this.realm, sourceKey);
+        const docSha = digest(bytes);
+        if (prior?.source_hash === docSha && this.revisionRow(zone.id, prior.revision)) {
+          worlds++;
+          continue;
+        }
+        await this.saveRevision({
+          worldId: zone.id,
+          bytes,
+          config: zone,
+          createdBy: 'legacy-migration',
+          legacyRefs: uniqueRefs(legacy),
+          sourceKey,
+          authorizeDeclared: true,
+          setActiveIfMissing: true,
+        });
+        worlds++;
+      } catch (error) {
+        diagnostics.push(`World ${zone.id}: ${(error as Error).message}`);
+      }
+    }
+    return {
+      packs: packCount,
+      resources: resourceById.size,
+      worlds,
+      diagnostics,
+    };
+  }
+
+  private async importPack(pack: Collection, packName: string): Promise<{ descriptors: Descriptor[] }> {
+    const byOriginal = new Map<string, { ref: Ref; descriptor: Descriptor; projection?: Descriptor }>();
+    const order: ResourceId[] = [];
+    const visiting = new Set<ResourceId>();
+    const visit = (id: ResourceId) => {
+      if (byOriginal.has(id) || visiting.has(id)) return;
+      const descriptor = pack.catalog.resources.find((entry) => entry.id === id);
+      if (!descriptor) return;
+      visiting.add(id);
+      for (const dep of descriptor.dependencies) {
+        if (dep.id.startsWith('engine:')) continue;
+        const local = pack.catalog.resources.find((entry) => entry.id === dep.id);
+        if (local) visit(local.id);
+      }
+      visiting.delete(id);
+      order.push(id);
+    };
+    for (const descriptor of pack.catalog.resources) visit(descriptor.id);
+    for (const id of order) {
+      const descriptor = pack.catalog.resources.find((entry) => entry.id === id)!;
+      if (descriptor.kind === 'zone') continue;
+      const bytes = await (await pack.read(descriptor)).arrayBuffer();
+      const dependencies: Ref[] = [];
+      for (const dep of descriptor.dependencies) {
+        if (dep.id.startsWith('engine:')) {
+          dependencies.push(dep);
+          continue;
+        }
+        const mapped = byOriginal.get(dep.id);
+        if (mapped) {
+          dependencies.push({
+            id: mapped.descriptor.id,
+            revision: mapped.descriptor.revision,
+            ...(mapped.descriptor.sha256 ? { sha256: mapped.descriptor.sha256 } : {}),
+          });
+        } else {
+          throw Error(`Unresolved pack dependency ${dep.id} for ${descriptor.id}`);
+        }
+      }
+      const result = await this.content.importLegacyResource({
+        sourceKey: `pack:${packName}:${descriptor.id}`,
+        id: descriptor.id,
+        kind: descriptor.kind,
+        audience: descriptor.audience,
+        bytes: new Uint8Array(bytes) as Uint8Array<ArrayBuffer>,
+        dependencies,
+        visibility: 'public',
+      });
+      byOriginal.set(descriptor.id, {
+        ref: reference(result.descriptor),
+        descriptor: result.descriptor,
+        ...(result.projection ? { projection: result.projection } : {}),
+      });
+    }
+    return { descriptors: [...byOriginal.values()].map((entry) => entry.descriptor) };
+  }
+}
