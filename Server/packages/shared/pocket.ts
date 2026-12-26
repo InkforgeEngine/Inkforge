@@ -1,6 +1,6 @@
 import { support } from '../../../src/engine/surfaces';
 import { Box3, Vector3 } from 'three';
-import { SceneData } from '../../../src/engine/scene';
+import { SceneData, type Entity } from '../../../src/engine/scene';
 import { carve } from '../../../src/engine/dungeon';
 import type { Zone } from '../../../src/engine/world';
 import type { WorldSpaceConfig } from './permissions';
@@ -14,7 +14,34 @@ export function checkPocketStart(zone: Zone, scene = new SceneData(zone.entities
   );
 }
 
-export function validatePocket(z: Zone, space: WorldSpaceConfig, scene = new SceneData(z.entities)) {
+export function validatePassiveNode(e: Entity) {
+  check(
+    !e.scripts.length &&
+      !e.wires.length &&
+      !e.npc &&
+      !e.ai &&
+      !e.transfer &&
+      !e.interactions?.length &&
+      !e.interactive &&
+      !e.faction,
+    'Runtime behaviour disabled in pockets',
+  );
+  for (const entry of e.prefabOverrides ?? []) {
+    check(
+      !['scripts', 'wires', 'npc', 'ai', 'transfer', 'interactions', 'interactive', 'faction'].includes(
+        String(entry.path[0]),
+      ),
+      'Executable override disabled in pockets',
+    );
+  }
+}
+
+export function validatePocket(
+  z: Zone,
+  space: WorldSpaceConfig,
+  scene = new SceneData(z.entities),
+  projected = false,
+) {
   const p = space.pocket;
   if (!p) return;
   const { limits, bounds } = space;
@@ -31,11 +58,12 @@ export function validatePocket(z: Zone, space: WorldSpaceConfig, scene = new Sce
       !Object.keys(z.imports ?? {}).length,
     'Pocket content cannot import code or libraries',
   );
-  check(
-    new TextEncoder().encode(JSON.stringify([z.library, z.assets, z.prefabs])).length <=
-      (limits.maxAssetBytes ?? 2097152),
-    'Resource budget exceeded',
-  );
+  if (!projected)
+    check(
+      new TextEncoder().encode(JSON.stringify([z.library, z.assets, z.prefabs])).length <=
+        (limits.maxAssetBytes ?? 2097152),
+      'Resource budget exceeded',
+    );
   check(scene.nodes.size <= limits.entities, 'Pocket entity quota exceeded');
   const allowed = new Box3(new Vector3().copy(bounds.min), new Vector3().copy(bounds.max));
   check(
@@ -58,6 +86,7 @@ export function validatePocket(z: Zone, space: WorldSpaceConfig, scene = new Sce
   );
   let sections = 0,
     lights = 0;
+  const declared = new Set<string>(z.resourceRefs?.map((r) => r.id));
   for (const e of scene.nodes.values()) {
     check(
       typeof e.id === 'string' &&
@@ -84,19 +113,24 @@ export function validatePocket(z: Zone, space: WorldSpaceConfig, scene = new Sce
     const m = scene.world.get(e.id)!,
       scale = m.getMaxScaleOnAxis();
     check(Number.isFinite(scale) && scale > 0 && scale <= limits.scale, 'Scale limit exceeded');
+    validatePassiveNode(e);
+    // Exact dependency and source checks follow at the gateway, before accepting the edit.
     check(
-      !e.scripts.length &&
-        !e.wires.length &&
-        !e.npc &&
-        !e.ai &&
-        !e.transfer &&
-        !e.interactions?.length &&
-        !e.interactive &&
-        !e.faction,
-      'Runtime behaviour disabled in pockets',
+      projected ||
+        !e.mesh ||
+        (typeof e.mesh === 'string' &&
+          (Object.hasOwn(z.assets, e.mesh) ||
+            e.mesh.startsWith('engine:') ||
+            declared.has(e.mesh) ||
+            !!e.prefabRef)),
+      'Unapproved mesh',
     );
-    check(!e.mesh || (typeof e.mesh === 'string' && Object.hasOwn(z.assets, e.mesh)), 'Unapproved mesh');
-    check(!e.prefab || z.prefabs[e.prefab]?.nodes.some((n) => n.id === e.template), 'Unknown prefab');
+    check(
+      !e.prefab ||
+        z.prefabs[e.prefab]?.nodes.some((n) => n.id === e.template) ||
+        (e.prefabRef?.id === e.prefab && declared.has(e.prefabRef.id)),
+      'Unknown prefab',
+    );
     const radius = Math.max(e.collider ?? 0, e.trigger ?? 0);
     check(Number.isFinite(radius) && radius >= 0, 'Invalid radius');
     const box = new Box3(new Vector3().setScalar(-radius), new Vector3().setScalar(radius));

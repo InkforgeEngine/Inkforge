@@ -77,6 +77,7 @@ export type Command =
   | { op: 'pulse' }
   | { op: 'claim'; ticket: string }
   | { op: 'claimAuthor'; ticket: string }
+  | { op: 'leaveAuthor'; saveToken: string }
   | {
       op: 'save' | 'release' | 'transfer' | 'adminTransfer';
       lease: string;

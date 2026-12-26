@@ -284,9 +284,10 @@ test('one prefab at two revisions survives save, synchronization and Studio proj
   expect(prefabSourceFor(reopened, id, pins[1])?.prefab.name).toBe('2');
   const models: Descriptor[] = pins.map(p => ({ ...p, id: 'test:models/shared', kind: 'model', audience: 'client', dependencies: [] }));
   const prefabs: Descriptor[] = pins.map((p, i) => ({ ...p, kind: 'prefab', audience: 'client', dependencies: [models[i]] }));
-  const entries = [...models, ...prefabs].map(d => [d.id + '@' + d.revision, d] as const);
+  const materials: Descriptor[] = models.map(m => ({ ...m, id: 'test:materials/shared', kind: 'material' }));
+  const entries = [...models, ...prefabs, ...materials].map(d => [d.id + '@' + d.revision, d] as const);
   const hydrated: HydratedAuthoringResources = {
-    descriptors: new Map(entries), descriptorsByLogical: new Map([[id, prefabs], [models[0].id, models]]),
+    descriptors: new Map(entries), descriptorsByLogical: new Map([[id, prefabs], [models[0].id, models], [materials[0].id, materials]]),
     handlesByRef: new Map(entries.map(([key], i) => [key, 'runtime:' + String(i).repeat(64)])),
     refsById: new Map(), refsByHandle: new Map(), renderLibraries: [],
   };
@@ -294,6 +295,28 @@ test('one prefab at two revisions survives save, synchronization and Studio proj
   expect(projected.entities.map(e => e.mesh)).toEqual(['runtime:' + '0'.repeat(64), 'runtime:' + '1'.repeat(64)]);
   expect(projected.entities[0].prefab).not.toBe(projected.entities[1].prefab);
   expect(JSON.stringify(reopened.entities)).not.toContain('runtime:');
+  const direct = {
+    ...reopened,
+    resourceRefs: [...models, ...materials].map((m) => reference(m)),
+    entities: models.map((m, i) => ({
+      ...entity('standalone', {}, m.id),
+      meshRef: reference(m),
+      solid: { width: 1, depth: 1, height: 1, color: '#ffffff', material: materials[i].id },
+      materialRef: reference(materials[i]),
+    })),
+  };
+  const directProjection = projectAuthoringZone(await decode(encode(direct)), hydrated);
+  expect(directProjection.entities.map((e) => e.solid?.material)).toEqual([
+    'runtime:' + '4'.repeat(64), 'runtime:' + '5'.repeat(64),
+  ]);
+  expect(directProjection.entities.map((e) => e.mesh)).toEqual(projected.entities.map((e) => e.mesh));
+  expect(
+    rewriteNodeReferences(
+      direct.entities[0],
+      undefined,
+      (id, _field, deps) => deps?.find((d) => d.id === id)?.revision ?? 'missing',
+    ).mesh,
+  ).toBe('1');
   delete reopened.entities[0].prefabRef;
   expect(() => projectAuthoringZone(reopened, hydrated)).toThrow(/ambiguous/i);
   await expect(decode(encode(reopened))).rejects.toThrow(/ambiguous/i);

@@ -1188,6 +1188,7 @@ export function Inspector({
           <AuthoringReferenceBadge
             s={s}
             id={e.solid.material}
+            instance={e.materialRef ? e : undefined}
             kind="material"
             onOpenGateway={onOpenGateway}
           />
@@ -1265,6 +1266,7 @@ export function Inspector({
         <AuthoringReferenceBadge
           s={s}
           id={selectedModelId}
+          instance={e.meshRef && selectedModelId === e.mesh ? e : undefined}
           kind="model"
           onOpenGateway={onOpenGateway}
         />
@@ -1273,9 +1275,8 @@ export function Inspector({
         <p className="ai-help">
           Bundled {selectedModelInfo.format.toUpperCase()} model ·{' '}
           {selectedModelInfo.capabilities.skinned ? 'skeletal' : 'static'} ·{' '}
-          {selectedModelInfo.capabilities.jointCount} joints ·{' '}
-          {selectedModelInfo.capabilities.clipCount} clips ·{' '}
-          {selectedModelInfo.dependencies.length} dependencies
+          {selectedModelInfo.capabilities.jointCount} joints · {selectedModelInfo.capabilities.clipCount}{' '}
+          clips · {selectedModelInfo.dependencies.length} dependencies
         </p>
       )}
       {showRepresentationEditor && (

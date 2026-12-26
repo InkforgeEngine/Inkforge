@@ -165,8 +165,7 @@ for (const node of config.nodes) {
       !ids.has(node.id) &&
       (node.zones.length || node.pocketHost) &&
       (!node.pocketHost ||
-        (!node.remoteKeyEnv &&
-          Number.isInteger(node.pocketHost.capacity) &&
+        (Number.isInteger(node.pocketHost.capacity) &&
           node.pocketHost.capacity > 0 &&
           node.pocketHost.capacity <= 128 &&
           node.pocketHost.idleSeconds >= 1)) &&
@@ -224,7 +223,16 @@ const requestBodyLimitBytes = Math.max(
   MIN_REQUEST_BODY_BYTES,
   settings.content.maxUploadBytes + REQUEST_ENVELOPE_BYTES,
 );
+const { loadServerEngineContent } = await import('../server/engineContent');
+const { serverEngineContentIndexPath } = await import('../../../src/resources/engineContentNode');
+const engine = await loadServerEngineContent({
+  indexFile: process.env.INK_ENGINE_CONTENT
+    ? resolve(cwd, process.env.INK_ENGINE_CONTENT)
+    : serverEngineContentIndexPath(env.installDir),
+  development: source,
+});
 const realm = new Realm(config, {
+  engineResources: engine.index.catalog.resources,
   dataDir: env.dataDir,
   worldsDir: env.worldsDir,
   assetsDir: env.assetsDir,
@@ -347,16 +355,12 @@ const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
         },
         [...assigned].every((id) => realm.zones.has(id)) ? 200 : 503,
       );
-    if (!stopping && (path === '/node' || path.startsWith('/node/'))) {
-      return handleNodeRequest(
-        req,
-        reqUrl,
-        realm,
-        log,
-        settings.content.maxUploadBytes,
-        reply,
-        headers,
-      );
+    // Keep assigned hosts' final state flush available until the control links drain.
+    if (
+      (!stopping || (req.method === 'PUT' && path.endsWith('/state'))) &&
+      (path === '/node' || path.startsWith('/node/'))
+    ) {
+      return handleNodeRequest(req, reqUrl, realm, log, settings.content.maxUploadBytes, reply, headers);
     }
     if (!stopping && (path === '/content' || path.startsWith('/content/'))) {
       return handleContentRequest(

@@ -180,8 +180,15 @@ export function ProjectDock({
   );
   const localCatalogAll = useMemo(
     () =>
-      catalogAll.filter((d) => !gatewayIds.has(d.id)),
-    [catalogAll, gatewayIds],
+      catalogAll.filter(
+        (d) =>
+          !gatewayIds.has(d.id) &&
+          (!s.remoteAuthor?.space?.pocket ||
+            (d.id.startsWith('engine:') &&
+              d.kind === 'model' &&
+              d.capabilities?.gltf?.capabilities.renderable !== false)),
+      ),
+    [catalogAll, gatewayIds, s.remoteAuthor?.space?.pocket],
   );
   const catalogTree = useMemo(
     () => buildFolderTree('', 'catalog://', localCatalogAll.map((d) => d.id)),
@@ -203,6 +210,7 @@ export function ProjectDock({
       setGatewayError('');
       void gatewaySession
         .list({
+          passive: !!s.remoteAuthor?.space?.pocket,
           ...(gatewayKind ? { kind: gatewayKind as ContentResourceSummary['kind'] } : {}),
           ...(gatewayQuery.trim() ? { q: gatewayQuery.trim() } : {}),
           includeDrafts: true,
@@ -414,7 +422,10 @@ export function ProjectDock({
       s.toast(`Placing ${labelFromId(pinned.id)} by reference (rev ${pinned.revision})`);
     } else if (pinned.kind === 'model') {
       const name = labelFromId(pinned.id);
-      beginPlacement(s, { name, nodes: [entity(name, {}, pinned.id)] });
+      beginPlacement(s, {
+        name,
+        nodes: [{ ...entity(name, {}, pinned.id), meshRef: reference(pinned) }],
+      });
       s.toast(`Placing ${name} by reference (rev ${pinned.revision})`);
     } else if (pinned.kind === 'script') {
       const entity = s.current;
@@ -429,7 +440,7 @@ export function ProjectDock({
     } else if (pinned.kind === 'material') {
       const entity = s.current;
       if (entity?.solid) {
-        s.edit({ solid: { ...entity.solid, material: pinned.id } });
+        s.edit({ solid: { ...entity.solid, material: pinned.id }, materialRef: reference(pinned) });
         s.toast(`Applied gateway material ${pinned.id} (rev ${pinned.revision})`);
       } else {
         s.toast(`Pinned material ${pinned.id} (rev ${pinned.revision})`);
@@ -932,11 +943,17 @@ export function ProjectDock({
                     'rpg',
                     'binary',
                     'content',
-                  ].map((kind) => (
-                    <option key={kind} value={kind}>
-                      {kind}
-                    </option>
-                  ))}
+                  ]
+                    .filter(
+                      (kind) =>
+                        !s.remoteAuthor?.space?.pocket ||
+                        !['ai', 'rpg', 'library', 'script'].includes(kind),
+                    )
+                    .map((kind) => (
+                      <option key={kind} value={kind}>
+                        {kind}
+                      </option>
+                    ))}
                 </select>
               )}
               {canEditEntities && (

@@ -955,7 +955,12 @@ export class Session extends EventTarget {
       return;
     }
     try {
-      const hydrated = await hydrateAuthoringResources(this.zone, this.resources, connection);
+      const hydrated = await hydrateAuthoringResources(
+        this.zone,
+        this.resources,
+        connection,
+        this.remoteAuthor?.space?.pocket ? this.remoteAuthor.zoneId : undefined,
+      );
       if (this.gatewayContent !== connection) return;
       this.authoringDescriptors = hydrated.descriptors;
       this.authoringHydration = hydrated;
@@ -1012,6 +1017,37 @@ export class Session extends EventTarget {
     await this.syncAuthoringResources({ force: true, prune: true });
   }
 
+  async repinDirect(instance: Entity, next: Ref, field: 'meshRef' | 'materialRef') {
+    this.access.edit('editor.entities');
+    const zone = this.zone;
+    if (!zone.entities.includes(instance) || instance[field]?.id !== next.id || !this.gatewayContent)
+      throw Error('Unknown direct resource');
+    const pin = reference(next);
+    const refs = zone.resourceRefs ?? [];
+    const updated = zone.entities.map((e) => (e === instance ? { ...e, [field]: pin } : e));
+    const roots = refs.some((r) => r.id === next.id && r.revision === next.revision)
+      ? refs
+      : [...refs, pin];
+    const candidate = { ...zone, entities: updated, resourceRefs: roots };
+    const gateway = this.gatewayContent;
+    const hydrated = await hydrateAuthoringResources(
+      candidate,
+      this.resources,
+      gateway,
+      this.remoteAuthor?.space?.pocket ? this.remoteAuthor.zoneId : undefined,
+    );
+    if (
+      this.zone !== zone ||
+      this.gatewayContent !== gateway ||
+      !zone.entities.includes(instance) ||
+      zone.resourceRefs !== refs
+    )
+      throw Error('Environment changed while resolving selection');
+    projectAuthoringZone(candidate, hydrated);
+    this.commitPrefabPins(updated, roots);
+    await this.syncAuthoringResources({ force: true });
+  }
+
   async repinPrefab(instance: Entity, next: Ref) {
     this.access.edit('editor.entities');
     const zone = this.zone;
@@ -1041,7 +1077,12 @@ export class Session extends EventTarget {
       ? refs
       : [...refs, pin];
     const candidate = { ...zone, resourceRefs: nextRefs, entities: updated };
-    const hydrated = await hydrateAuthoringResources(candidate, this.resources, gateway);
+    const hydrated = await hydrateAuthoringResources(
+      candidate,
+      this.resources,
+      gateway,
+      this.remoteAuthor?.space?.pocket ? this.remoteAuthor.zoneId : undefined,
+    );
     if (
       this.zone !== zone ||
       this.gatewayContent !== gateway ||
@@ -1777,6 +1818,14 @@ export class Session extends EventTarget {
     this.notify();
   }
   edit(changes: Partial<Entity>) {
+    if ('mesh' in changes && changes.mesh !== this.current?.mesh && !changes.meshRef)
+      changes = { ...changes, meshRef: undefined };
+    if (
+      'solid' in changes &&
+      changes.solid?.material !== this.current?.solid?.material &&
+      !changes.materialRef
+    )
+      changes = { ...changes, materialRef: undefined };
     if (this.current) this.author({ op: 'edit', id: this.selected, changes });
   }
   editId(id: string, changes: Partial<Entity>) {

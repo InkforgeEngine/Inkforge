@@ -43,6 +43,9 @@ export interface Entity {
   enabled: boolean;
   transform: Transform;
   mesh?: string;
+  /** Direct catalog selections. A prefab's inherited fields use its own closure. */
+  meshRef?: import('../resources/catalog').Ref;
+  materialRef?: import('../resources/catalog').Ref;
   clip?: string;
   /** Optional modular model representation; null explicitly clears an inherited default. */
   representation?: ModelRepresentation | null;

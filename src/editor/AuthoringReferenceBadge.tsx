@@ -21,7 +21,10 @@ export function AuthoringReferenceBadge({
 }) {
   const [detail, setDetail] = useState<ContentResourceDetail>();
   const gateway = s.gatewayContent;
-  const pinned = instance?.prefabRef ?? s.zone.resourceRefs?.find(entry => entry.id === id);
+  const field = kind === 'model' ? 'meshRef' : kind === 'material' ? 'materialRef' : undefined;
+  const pinned =
+    (field ? instance?.[field] : instance?.prefabRef) ??
+    s.zone.resourceRefs?.find((entry) => entry.id === id);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!gateway || !id || !id.includes(':') || id.startsWith('engine:') || id.startsWith('project:')) {
@@ -57,16 +60,27 @@ export function AuthoringReferenceBadge({
       </small>
       <div className="row">
         {instance && pinned && detail?.id === id && (
-          <select aria-label="Instance prefab revision" disabled={busy || !s.access.can('editor.entities')}
-            value={pinned.revision} onChange={event => {
-              const revision = detail.revisions.find(r => r.revision === event.target.value);
+          <select
+            aria-label={`Instance ${kind} revision`}
+            disabled={busy || !s.access.can('editor.entities')}
+            value={pinned.revision}
+            onChange={(event) => {
+              const revision = detail.revisions.find((r) => r.revision === event.target.value);
               if (!revision) return;
               setBusy(true);
-              void s.repinPrefab(instance, { id: revision.id, revision: revision.revision, sha256: revision.sha256 })
-                .catch(s.error).finally(() => setBusy(false));
-            }}>
-            {detail.revisions.filter(r => r.state === 'published').map(r =>
-              <option key={r.revision} value={r.revision}>{r.revision}</option>)}
+              const next = { id: revision.id, revision: revision.revision, sha256: revision.sha256 };
+              void (field ? s.repinDirect(instance, next, field) : s.repinPrefab(instance, next))
+                .catch(s.error)
+                .finally(() => setBusy(false));
+            }}
+          >
+            {detail.revisions
+              .filter((r) => r.state === 'published')
+              .map((r) => (
+                <option key={r.revision} value={r.revision}>
+                  {r.revision}
+                </option>
+              ))}
           </select>
         )}
         {!instance && updatable && (

@@ -116,6 +116,7 @@ export async function hydrateAuthoringResources(
   zone: Zone,
   resources: Resources,
   gateway: GatewayContentSession | undefined,
+  pocket?: string,
 ): Promise<HydratedAuthoringResources> {
   resources.clearPreferredExact();
   const refs = zone.resourceRefs ?? [];
@@ -132,7 +133,7 @@ export async function hydrateAuthoringResources(
     return empty();
   }
   // Inspector edits still need the previous exact sources while the refresh awaits I/O.
-  const closure = await gateway.resolveAuthoringRefs(refs);
+  const closure = await gateway.resolveAuthoringRefs(refs, pocket);
   const descriptors = new Map<string, Descriptor>();
   const descriptorsByLogical = new Map<string, Descriptor[]>();
   const refsById = new Map<string, Ref[]>();
@@ -168,9 +169,7 @@ export async function hydrateAuthoringResources(
   const isUnique = (id: string) => (logicalCounts.get(id) ?? 0) === 1;
   const checkLibrary = libraryRevisionGuard();
   const runtimeKey = (descriptor: Descriptor) =>
-    isUnique(descriptor.id)
-      ? descriptor.id
-      : (handlesByRef.get(refKey(descriptor)) ?? descriptor.id);
+    isUnique(descriptor.id) ? descriptor.id : (handlesByRef.get(refKey(descriptor)) ?? descriptor.id);
 
   for (const descriptor of descriptors.values()) {
     if (descriptor.audience === 'client' && isUnique(descriptor.id)) {
@@ -393,8 +392,9 @@ export async function hydrateAuthoringResources(
       : {}),
   };
   exactPrefabs.set(authoredAggregate, pinnedPrefabs);
-  const authoredCombined = [authoredAggregate, ...authoredLibraries].filter(lib =>
-    nonEmptyLibrary(lib) || (lib === authoredAggregate && pinnedPrefabs.size > 0));
+  const authoredCombined = [authoredAggregate, ...authoredLibraries].filter(
+    (lib) => nonEmptyLibrary(lib) || (lib === authoredAggregate && pinnedPrefabs.size > 0),
+  );
   rememberResourceLibraries(zone, authoredCombined);
 
   const renderAggregate: GameLibrary = {
@@ -539,7 +539,8 @@ export function projectAuthoringZone(
         deps = candidates[0]!.dependencies;
       }
     }
-    const rewrite = rewriteFor(deps, label);
+    const direct = [node.meshRef, node.materialRef].filter((ref): ref is Ref => !!ref);
+    const rewrite = rewriteFor([...direct, ...(deps ?? [])], label);
     const next = structuredClone(node);
     if (next.prefab && byLogical.has(next.prefab)) {
       next.prefab = runtimeKeyFor(next.prefabRef ? hydrated.descriptors.get(refKey(next.prefabRef))! : byLogical.get(next.prefab)![0]!);

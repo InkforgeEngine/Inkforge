@@ -208,7 +208,11 @@ export function rewriteNodeReferences(
   rewrite: (id: string, field: string, dependencies?: readonly Ref[]) => string,
 ): Entity {
   const next = structuredClone(node);
-  const dependencies = descriptor?.dependencies;
+  const dependencies = [next.meshRef, next.materialRef, ...(descriptor?.dependencies ?? [])].filter(
+    (ref): ref is Ref => !!ref,
+  );
+  delete next.meshRef;
+  delete next.materialRef;
   if (next.mesh !== undefined) next.mesh = rewrite(next.mesh, 'mesh', dependencies);
   if (next.representation !== undefined) {
     next.representation = rewriteRepresentation(

@@ -302,7 +302,11 @@ export async function decode(blob: Blob): Promise<Zone> {
   expanded.forEach((entity: Entity, index: number) => {
     validateAiEntityFields(entity, `zone.entities[${index}]`);
     // Projected client documents carry their root list in the signed-in manifest.
-    validatePrefabPin(entity, data.resourceRefs ?? (entity.prefabRef ? [entity.prefabRef] : []));
+    validatePrefabPin(
+      entity,
+      data.resourceRefs ??
+        [entity.prefabRef, entity.meshRef, entity.materialRef].filter((r): r is Ref => !!r),
+    );
     validatePrefabOverrides(entity, `zone.entities[${index}]`);
     if (entity.representation !== undefined) {
       validateModelRepresentation(entity.representation, `zone.entities[${index}].representation`);

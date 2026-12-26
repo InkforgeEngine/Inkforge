@@ -90,6 +90,7 @@ export type ContentDuplicateRequest = {
 };
 
 export type ContentListQuery = {
+  passive?: boolean;
   kind?: Kind;
   namespace?: string;
   q?: string;
@@ -99,7 +100,7 @@ export type ContentListQuery = {
   offset?: number;
 };
 
-export type ContentQuota = { usedBytes: number; limitBytes: number };
+export type ContentQuota = { pendingBytes?: number; usedBytes: number; limitBytes: number };
 
 export type ContentListResponse = {
   realm: string;

@@ -33,18 +33,13 @@ import {
   type WorldStatus,
 } from '../../Server/packages/shared/protocol';
 import { readNode } from '../../Server/packages/shared/entity';
-import { discover, checkExternalNamespaces, sha256 } from '../resources/catalog';
-import { foundation } from '../resources/foundation';
 import { engineContentMismatch } from '../resources/engineContent';
-import { Resources } from '../resources/resolver';
-import { loadPublishedZone, zoneId } from '../resources/project';
 import type { DownloadCache } from '../resources/cache';
 import type { Session } from '../engine/session';
 import type { Simulation } from '../engine/simulation';
 import { advance } from '../engine/movement';
 import type { Point } from '../engine/terrain';
 import { DEFAULT_CLIENT_SETTINGS } from '../settingManager';
-import { playerRepresentationForZone } from '../engine/gameplay/appearance';
 
 export type NetworkTimeouts = {
   connectTimeoutMs?: number;
@@ -156,62 +151,6 @@ export async function worldMaintenance(
   }
   return data as WorldSummary;
 }
-export async function downloadZone(
-  endpoint: string,
-  w: Welcome,
-  cache?: DownloadCache,
-  bundled?: Resources,
-  timeoutMs = DEFAULT_CLIENT_SETTINGS.online.downloadTimeoutMs,
-) {
-  const registry = new Resources();
-  registry.mount(await foundation());
-  const engineContent = bundled?.collection('engine:content');
-  if (!engineContent) {
-    throw Error(
-      'Bundled engine content is unavailable; reinstall or rebuild Inkforge before joining a realm',
-    );
-  }
-  registry.mount(engineContent);
-  async function get(path: string, id: string, revision: string) {
-    const url = new URL('/' + path, endpoint);
-    url.searchParams.set('id', id);
-    url.searchParams.set('revision', revision);
-    const response = await fetch(url, {
-      headers: { Authorization: 'Bearer ' + w.access },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    check(response.ok, 'Content unavailable');
-    return response;
-  }
-  for (const ref of w.catalogs) {
-    const collection = await discover(
-      {
-        catalog: async (r) => (await get('catalog', r.id, r.revision)).json(),
-        download: async (r) => {
-          if (bundled) {
-            const key = r.id === w.root.id ? zoneId(w.zone) : r.id;
-            const entry = bundled
-              .list()
-              .find((d) => d.id === key && (d.sha256 === r.sha256 || key === zoneId(w.zone)));
-            if (entry) {
-              const local = await bundled.read(entry).catch(() => undefined);
-              if (local && (await sha256(local)) === r.sha256) return local;
-            }
-          }
-          return (await get('resource', r.id, r.revision)).blob();
-        },
-      },
-      ref,
-      cache,
-    );
-    checkExternalNamespaces(collection.catalog);
-    registry.mount(collection);
-  }
-  const zone = await loadPublishedZone(registry, w.root);
-  check(zone.id === w.zone, 'Unexpected zone');
-  return zone;
-}
-
 /** Gateway identity survives a maintenance eviction. Gameplay and authoring have separate sockets. */
 export class RealmSession {
   zone?: string;
@@ -399,7 +338,7 @@ export class Multiplayer {
           } else if (c.op === 'ai_diag') {
             for (const listener of this.diagListeners) listener(c);
           } else if (c.op === 'zone')
-            void this.load(ws, route.endpoint, c).catch((e) => {
+            void this.load(ws, c).catch((e) => {
               if (ws === this.ws) this.session.leave(String(e));
             });
           else if (c.op === 'access') {
@@ -484,7 +423,7 @@ export class Multiplayer {
       this.timeouts.connectTimeoutMs,
     );
   }
-  private async load(ws: WebSocket, endpoint: string, w: Welcome) {
+  private async load(ws: WebSocket, w: Welcome) {
     check(w.version === version);
     const localEngineContent = this.session.resources.catalog('engine:content');
     const mismatch = engineContentMismatch(
@@ -508,37 +447,14 @@ export class Multiplayer {
     this.playerAppearance = null;
     this.session.playerAppearance = null;
     this.self = w.player;
-    const welcomeVersion = this.localAppearanceVersion + 1;
     await this.updatePeerAppearance(w.player, w.playerAppearance);
     if (ws !== this.ws || generation !== this.generation) return;
-    let zone;
-    if (w.environment) {
-      const opened = await this.session.openGatewayEnvironment(w.environment);
-      if (ws !== this.ws || generation !== this.generation) {
-        this.session.gatewayContent?.closeEnvironment(
-          w.environment.worldId,
-          w.environment.revision,
-        );
-        return;
-      }
-      zone = opened.zone;
-    } else {
-      zone = await downloadZone(
-        endpoint,
-        w,
-        this.cache,
-        this.session.resources,
-        this.timeouts.downloadTimeoutMs,
-      );
-      if (ws !== this.ws || generation !== this.generation) return;
+    const opened = await this.session.openGatewayEnvironment(w.environment);
+    if (ws !== this.ws || generation !== this.generation) {
+      this.session.gatewayContent?.closeEnvironment(w.environment.worldId, w.environment.revision);
+      return;
     }
-    if (!w.playerAppearance && !w.appearanceCleared && !w.environment && this.localAppearanceVersion === welcomeVersion) {
-      const fallback = playerRepresentationForZone(zone);
-      if (fallback) {
-        this.playerAppearance = fallback;
-        this.session.playerAppearance = fallback;
-      }
-    }
+    const zone = opened.zone;
     this.seq = this.elapsed = 0;
     this.pending = [];
     this.exits = w.exits;
@@ -560,7 +476,7 @@ export class Multiplayer {
         );
       }
     });
-    if (w.environment) this.session.activateGatewayEnvironment(w.environment);
+    this.session.activateGatewayEnvironment(w.environment);
     this.session.playerAppearance = this.playerAppearance;
     this.send(new Writer(Op.Ready).finish());
   }

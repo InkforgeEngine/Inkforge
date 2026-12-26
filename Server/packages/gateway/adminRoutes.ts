@@ -787,10 +787,16 @@ export async function handleAdminRequest(req: Request, url: URL, ctx: AdminConte
         if (typeof body.endpoint === 'string' && /^https?:$/.test(new URL(body.endpoint).protocol)) {
           node.endpoint = body.endpoint;
         }
+        if (body.pocketHost !== undefined) {
+          const loaded = ctx.realm.listPocketHosts().find((h) => h.id === nodeId)?.loaded ?? 0;
+          check(
+            loaded <= (body.pocketHost?.capacity ?? 0),
+            'Unload hosted pockets before reducing capacity',
+          );
+        }
         if (body.pocketHost === null) {
           delete node.pocketHost;
         } else if (body.pocketHost) {
-          check(!node.remoteKeyEnv, 'Remote nodes cannot host pocket dimensions');
           check(
             Number.isInteger(body.pocketHost.capacity) &&
               body.pocketHost.capacity >= 1 &&

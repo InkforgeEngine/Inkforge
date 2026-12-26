@@ -35,10 +35,13 @@ import {
 import { hasAuthoritativeAiFields, stripAuthoritativeAiFields } from '../../../src/engine/ai/definitions';
 import { validatePrefab } from '../../../src/resources/project';
 import type { Prefab } from '../../../src/engine/scene';
+import { validatePassiveNode } from '../shared/pocket';
 import { GatewayError, badRequest, conflict, forbidden, notFound, tooLarge } from './errors';
 import {
   can,
   canAuthorContent,
+  canAuthorAllKinds,
+  canPublishAllKinds,
   canManageContent,
   canPublishContent,
   type Access,
@@ -296,7 +299,10 @@ function grantMatches(
   actor: ContentActor,
 ) {
   if (grant.subject_kind === 'account') return grant.subject_id === actor.account.toLowerCase();
-  return actor.access.roles.some((role) => role.toLowerCase() === grant.subject_id.toLowerCase());
+  return (
+    can(actor.access, 'collective.' + grant.subject_id + '.manage') ||
+    actor.access.roles.some((role) => role.toLowerCase() === grant.subject_id.toLowerCase())
+  );
 }
 
 function canReadPublished(
@@ -638,8 +644,19 @@ export class ContentRepository {
     );
   }
 
+  private pendingBytes(account: string, consumed = '') {
+    return (
+      this.db
+        .query<{ used: number }, [string, string, string, number]>(
+          'SELECT COALESCE(SUM(size),0) used FROM content_uploads WHERE realm=? AND account=? AND sha256<>? AND created_at>=?',
+        )
+        .get(this.realm, account, consumed, Date.now() - 86400000)?.used ?? 0
+    );
+  }
+
   private quotaFor(actor: ContentActor): ContentQuota {
     return {
+      pendingBytes: this.pendingBytes(actor.account.toLowerCase()),
       usedBytes: this.usedBytes('account', actor.account.toLowerCase()),
       limitBytes: this.settings.accountQuotaBytes,
     };
@@ -1481,23 +1498,18 @@ export class ContentRepository {
     if (actual !== expectedSha256) throw badRequest('Blob SHA-256 mismatch', 'digest_mismatch');
     const account = actor.account.toLowerCase();
     const now = Date.now();
+    this.db.run('DELETE FROM content_uploads WHERE realm=? AND account=? AND created_at<?', [
+      this.realm,
+      account,
+      now - 86400000,
+    ]);
     const pendingRow = this.db
       .query<{ size: number }, [string, string, string]>(
         'SELECT size FROM content_uploads WHERE realm=? AND account=? AND sha256=?',
       )
       .get(this.realm, account, actual);
     if (!pendingRow) {
-      this.db.run('DELETE FROM content_uploads WHERE realm=? AND account=? AND created_at<?', [
-        this.realm,
-        account,
-        now - 24 * 60 * 60 * 1000,
-      ]);
-      const pending =
-        this.db
-          .query<{ used: number | null }, [string, string]>(
-            'SELECT COALESCE(SUM(size),0) AS used FROM content_uploads WHERE realm=? AND account=?',
-          )
-          .get(this.realm, account)?.used ?? 0;
+      const pending = this.pendingBytes(account);
       const committed = this.usedBytes('account', account);
       if (committed + pending + bytes.byteLength > this.settings.accountQuotaBytes) {
         throw new GatewayError(
@@ -1645,7 +1657,44 @@ export class ContentRepository {
     }
   }
 
+  private passive(kind: Kind, audience: string, deps: readonly Ref[], seen = new Set<string>()) {
+    if (
+      audience !== 'client' ||
+      !['binary', 'texture', 'model', 'prefab', 'representation', 'material', 'content'].includes(kind)
+    )
+      throw forbidden('Only passive client assets are permitted');
+    for (const dep of deps) {
+      if (dep.id.startsWith('engine:')) continue;
+      const key = dep.id + '@' + dep.revision;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const rev = this.revisionRow(dep.id, dep.revision);
+      if (!rev) throw badRequest('Missing dependency');
+      this.passive(rev.kind, rev.audience, JSON.parse(rev.dependencies), seen);
+      if (rev.kind === 'prefab') this.passivePrefab(dep.id, this.readStoredBlob(rev.sha256));
+    }
+  }
+
+  private passiveResource(row: ResourceRow, revision = row.published_revision) {
+    const rev = revision && this.revisionRow(row.id, revision);
+    if (!rev) throw forbidden('No passive revision available');
+    this.passive(row.kind, row.audience, JSON.parse(rev.dependencies));
+    if (rev.kind === 'prefab') this.passivePrefab(row.id, this.readStoredBlob(rev.sha256));
+  }
+
+  private passivePrefab(id: string, bytes: Uint8Array) {
+    try {
+      parseSharedPrefabPayload(new TextDecoder().decode(bytes), id).nodes.forEach(validatePassiveNode);
+    } catch (error) {
+      throw badRequest((error as Error).message);
+    }
+  }
+
   async commit(actor: ContentActor, input: ContentCommitRequest) {
+    return this.commitRevision(actor, input, false);
+  }
+
+  private async commitRevision(actor: ContentActor, input: ContentCommitRequest, duplicate: boolean) {
     if (!canAuthorContent(actor.access)) throw forbidden();
     if (!input || typeof input !== 'object') throw badRequest('Invalid content commit');
     if (!resourceKinds.includes(input.kind)) throw badRequest('Invalid resource kind');
@@ -1696,7 +1745,12 @@ export class ContentRepository {
         throw conflict('Resource audience cannot change between revisions');
       }
       if (input.visibility !== undefined && input.visibility !== existing.visibility) {
-        if (!canPublishContent(actor.access)) throw forbidden();
+        if (
+          !canPublishContent(actor.access) ||
+          (!ownerMatches({ kind: ownerKind, id: ownerId }, actor) && !canManageContent(actor.access))
+        )
+          throw forbidden();
+        if (!canPublishAllKinds(actor.access)) this.passiveResource(existing);
         if (existing.published_revision) {
           const published = this.revisionRow(existing.id, existing.published_revision);
           if (!published) throw conflict('Published revision unavailable');
@@ -1714,6 +1768,20 @@ export class ContentRepository {
       }
     }
 
+    // Runtime delivery reveals digests. Knowledge of one does not authorize publication.
+    const account = actor.account.toLowerCase();
+    if (
+      !duplicate &&
+      !this.db
+        .query(
+          'SELECT 1 FROM content_uploads WHERE realm=? AND account=? AND sha256=? AND created_at>=?',
+        )
+        .get(this.realm, account, input.sha256, Date.now() - 86400000) &&
+      !this.db
+        .query('SELECT 1 FROM content_revisions WHERE realm=? AND created_by=? AND sha256=?')
+        .get(this.realm, account, input.sha256)
+    )
+      throw forbidden('Upload this resource before committing it');
     const bytes = this.readStoredBlob(input.sha256);
     if (bytes.byteLength > this.settings.maxUploadBytes) {
       throw tooLarge(`Upload exceeds limit (${this.settings.maxUploadBytes} bytes)`);
@@ -1757,14 +1825,17 @@ export class ContentRepository {
       dependencies,
       publish,
       inspectionDependencies: inspection?.dependencies,
-      requiredDependencies: this.requiredResourceReferences(
-        id,
-        input.kind,
-        input.audience,
-        bytes,
-      ),
+      requiredDependencies: this.requiredResourceReferences(id, input.kind, input.audience, bytes),
     });
-    const quota = this.usedBytes(ownerKind, ownerId);
+    if (!canAuthorAllKinds(actor.access) || (publish && !canPublishAllKinds(actor.access))) {
+      this.passive(input.kind, input.audience, dependencies);
+      if (input.kind === 'prefab') this.passivePrefab(id, bytes);
+    }
+    const quota =
+      this.usedBytes(ownerKind, ownerId) +
+      (ownerKind === 'account'
+        ? this.pendingBytes(ownerId, ownerId === account ? input.sha256 : '')
+        : 0);
     if (quota + bytes.byteLength > this.settings.accountQuotaBytes) {
       throw new GatewayError(
         409,
@@ -1913,6 +1984,11 @@ export class ContentRepository {
     const targets: Array<{ resource: ResourceRow; revision: RevisionRow }> = [];
     const seen = new Set<string>();
     const collect = (resource: ResourceRow, current: RevisionRow, stack: Set<string>) => {
+      if (!canPublishAllKinds(actor.access)) {
+        this.passive(current.kind, current.audience, JSON.parse(current.dependencies));
+        if (current.kind === 'prefab')
+          this.passivePrefab(resource.id, this.readStoredBlob(current.sha256));
+      }
       const key = `${resource.id}@${current.revision}`;
       if (seen.has(key)) return;
       if (stack.has(key)) throw badRequest('Cyclic dependency closure');
@@ -2035,21 +2111,25 @@ export class ContentRepository {
       throw conflict(`Resource already exists: ${targetId}`, 'resource_exists');
     }
     const bytes = this.readStoredBlob(rev.sha256);
-    await this.commit(actor, {
-      id: targetId,
-      kind: rev.kind,
-      audience: rev.audience,
-      visibility: input.visibility ?? row.visibility,
-      ...(input.title !== undefined
-        ? { title: input.title }
-        : row.title
-          ? { title: `${row.title} (copy)` }
-          : {}),
-      ...(row.description ? { description: row.description } : {}),
-      sha256: rev.sha256,
-      dependencies: JSON.parse(rev.dependencies) as Ref[],
-      publish: input.publish === true,
-    });
+    await this.commitRevision(
+      actor,
+      {
+        id: targetId,
+        kind: rev.kind,
+        audience: rev.audience,
+        visibility: input.visibility ?? row.visibility,
+        ...(input.title !== undefined
+          ? { title: input.title }
+          : row.title
+            ? { title: `${row.title} (copy)` }
+            : {}),
+        ...(row.description ? { description: row.description } : {}),
+        sha256: rev.sha256,
+        dependencies: JSON.parse(rev.dependencies) as Ref[],
+        publish: input.publish === true,
+      },
+      true,
+    );
     this.audit?.(actor.account, 'duplicate', targetId, {
       source: `${sourceId}@${rev.revision}`,
       bytes: bytes.byteLength,
@@ -2079,13 +2159,25 @@ export class ContentRepository {
       if (!row.published_revision && readable && !canEdit && !canManageContent(actor.access)) continue;
       if (row.audience === 'server' && !canSeeServerResource(row, actor, grants)) continue;
       if (query.kind && row.kind !== query.kind) continue;
+      if (query.passive) {
+        const revision = row.published_revision ?? draftRev;
+        if (!revision) continue;
+        try {
+          this.passiveResource(row, revision);
+        } catch {
+          continue;
+        }
+      }
       if (query.namespace && row.namespace !== query.namespace) continue;
       if (query.owner) {
-        const [kind, ...rest] = query.owner.includes(':') ? query.owner.split(':') : ['account', query.owner];
+        const [kind, ...rest] = query.owner.includes(':')
+          ? query.owner.split(':')
+          : ['account', query.owner];
         if (row.owner_kind !== kind || row.owner_id !== rest.join(':').toLowerCase()) continue;
       }
       if (q) {
-        const hay = `${row.id} ${row.title ?? ''} ${row.description ?? ''} ${row.kind} ${row.namespace}`.toLowerCase();
+        const hay =
+          `${row.id} ${row.title ?? ''} ${row.description ?? ''} ${row.kind} ${row.namespace}`.toLowerCase();
         if (!hay.includes(q)) continue;
       }
       resources.push(resourceRowToSummary(row, includeDrafts ? draftRev : undefined));
@@ -2277,10 +2369,15 @@ export class ContentRepository {
     if (!row) throw notFound('Resource not found');
     const isOwner = ownerMatches({ kind: row.owner_kind, id: row.owner_id }, actor);
     if (!isOwner && !canManageContent(actor.access)) throw forbidden();
+    if (!canPublishAllKinds(actor.access))
+      this.passiveResource(row, row.published_revision ?? this.draftRevisionFor(row));
     if (body.visibility !== undefined && !validVisibility(body.visibility)) {
       throw badRequest('Invalid visibility');
     }
-    if ((body.visibility !== undefined || body.grants !== undefined) && !canPublishContent(actor.access)) {
+    if (
+      (body.visibility !== undefined || body.grants !== undefined) &&
+      !canPublishContent(actor.access)
+    ) {
       throw forbidden();
     }
     if (body.visibility !== undefined && body.visibility !== row.visibility && row.published_revision) {

@@ -2,6 +2,7 @@ import { support, settle, clearSight } from '../../../src/engine/surfaces';
 import { parseCatalog, sourceFor, verbs, type Verb } from '../../../src/engine/gameplay/catalog';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
+import { restorePocket, pocketRows } from '../shared/pocketState';
 import { Database } from 'bun:sqlite';
 import { createLuaBridge, jsonBindings } from 'webluabridge';
 import { Simulation, type DeployableRecord } from '../../../src/engine/simulation';
@@ -266,6 +267,12 @@ export class World {
         ...(options.nodeContent ? { nodeContent: options.nodeContent } : {}),
       });
       const world = new World(content, options);
+      if (config.space?.pocket && options.nodeContent) {
+        const snapshot = await options.nodeContent.checkoutPocket(config.id);
+        restorePocket(db, config.id, snapshot);
+        world.savePocket = () =>
+          options.nodeContent!.checkpointPocket(config.id, snapshot.epoch, pocketRows(db, config.id));
+      }
       world.db = db;
       world.runtimeDir = options.runtimeDir;
       world.config = config;
@@ -995,6 +1002,14 @@ export class World {
     }
     this.departed = false;
     this.dirty.clear();
+  }
+  private savePocket?: () => Promise<void>;
+  private saving?: Promise<void>;
+  checkpoint(final = false): Promise<void> {
+    if (!this.savePocket) return Promise.resolve();
+    if (this.saving) return final ? this.saving.catch(() => {}).then(() => this.checkpoint(true)) : this.saving;
+    this.saving = this.savePocket().finally(() => { this.saving = undefined; });
+    return this.saving;
   }
   private departed = false;
   close() {

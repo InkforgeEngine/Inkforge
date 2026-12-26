@@ -1,4 +1,3 @@
-import { Database } from 'bun:sqlite';
 import type { ZoneConfig } from '@inkforge/shared/deployment';
 import { expandLocations } from '@inkforge/shared/deployment';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -32,8 +31,6 @@ import {
   type Route,
   type Welcome,
 } from '@inkforge/shared/protocol';
-import { reference } from '../../../src/resources/catalog';
-import { discoverAssetDirectory } from '../../../src/resources/directory';
 import { AuthorRoom, type EditorSocket } from './author';
 import { ControlLink } from './control';
 import { HostedAiDiagnosticsManager } from './aiDiagnostics';
@@ -118,19 +115,6 @@ check(gatewayUrl && gatewayKey, 'Missing INK_GATEWAY or INK_KEY environment vari
 const nodeContent = new GatewayNodeClient(gatewayUrl, gatewayKey, config.id, env.dataDir, {
   timeoutMs: Math.max(15000, settings.gateway.nodeStartTimeoutMs),
 });
-const hasLegacyPockets = config.zones.some((zone) => Boolean(zone.space?.pocket));
-const sharedAssets =
-  hasLegacyPockets && settings.server.autoloadAssets
-    ? await discoverAssetDirectory(env.assetsDir, { allowServer: true })
-    : [];
-if (sharedAssets.length) {
-  log.info(
-    'Assets',
-    config.id,
-    sharedAssets.map((c) => `${c.catalog.id}@${c.catalog.revision}`),
-  );
-}
-
 const maintenanceZones = new Set<string>();
 const worlds = new Map<string, World>();
 const rooms = new Map<string, AuthorRoom>();
@@ -149,75 +133,59 @@ log.info(
   `${engineContent.index.catalog.resources.length} resources`,
 );
 
-const locks = new Map<string, Database>();
+const mountedPockets = new Set<string>();
 async function mount(zone: ZoneConfig, mode: 'current' | 'published' = 'current') {
-  const worldDataDir = zone.space?.pocket
-    ? dirname(zone.file)
-    : resolveWorldDataDir(env.dataDir, zone.id);
+  const worldDataDir = resolveWorldDataDir(env.dataDir, zone.id);
   mkdirSync(worldDataDir, { recursive: true });
   const started = performance.now();
-  const gatewayWorld = zone.space?.pocket
-    ? undefined
-    : await nodeContent.loadWorld(zone.id, mode);
+  const gatewayWorld = await nodeContent.loadWorld(zone.id, mode);
   const world = await World.load(zone, {
     runtimeDir: env.runtimeDir,
     worldsDir: env.worldsDir,
     assetsDir: env.assetsDir,
-    sharedAssets,
     database: join(worldDataDir, 'properties.sqlite'),
     settings: settings.server,
     logger: log,
     maintenanceZones,
     engineContent,
-    ...(gatewayWorld
-      ? {
-          document: gatewayWorld.bytes,
-          manifest: gatewayWorld.bundle.manifest,
-          nodeContent,
-        }
-      : {}),
-    onAiDiagnosticRequest: (p, event, data) => aiDiagnostics.handleRequest(p, event, data, worlds.values()),
+    document: gatewayWorld.bytes,
+    manifest: gatewayWorld.bundle.manifest,
+    nodeContent,
+    onAiDiagnosticRequest: (p, event, data) =>
+      aiDiagnostics.handleRequest(p, event, data, worlds.values()),
     onWorldUnloaded: (zoneId, w) => aiDiagnostics.onZoneUnloaded(zoneId, w),
   });
-  if (gatewayWorld) {
-    log.info(
-      'Environment',
-      zone.id,
-      gatewayWorld.bundle.revision.slice(0, 12),
-      `${gatewayWorld.bundle.manifest.server.length} server / ${gatewayWorld.bundle.manifest.client.length} client resources`,
-      `${Math.round(performance.now() - started)} ms`,
-      `cache ${nodeContent.cacheStats().memoryEntries} memory, ${nodeContent.cacheStats().diskCacheHits} disk hits`,
-    );
-  }
+  log.info(
+    'Environment',
+    zone.id,
+    gatewayWorld.bundle.revision.slice(0, 12),
+    `${gatewayWorld.bundle.manifest.server.length} server / ${gatewayWorld.bundle.manifest.client.length} client resources`,
+    `${Math.round(performance.now() - started)} ms`,
+    `cache ${nodeContent.cacheStats().memoryEntries} memory, ${nodeContent.cacheStats().diskCacheHits} disk hits`,
+  );
   let authoredWorld = gatewayWorld;
-  if (gatewayWorld) {
-    const published = await nodeContent.loadWorldBundle(zone.id, 'published');
-    if (published.revision !== gatewayWorld.bundle.revision) {
-      authoredWorld = await nodeContent.loadWorld(zone.id, 'published');
-    }
+  const published = await nodeContent.loadWorldBundle(zone.id, 'published');
+  if (published.revision !== gatewayWorld.bundle.revision) {
+    authoredWorld = await nodeContent.loadWorld(zone.id, 'published');
   }
   worlds.set(zone.id, world);
   rooms.set(
     zone.id,
     new AuthorRoom({
       config: zone,
+      sharedAssets: [],
       world,
       worldsDir: env.worldsDir,
       assetsDir: env.assetsDir,
-      sharedAssets,
       engineContent,
       blobDir: join(worldDataDir, 'blobs'),
       log: (message) => log.warn(message),
-      ...(authoredWorld
-        ? {
-            gateway: {
-              node: nodeContent,
-              worldId: zone.id,
-              initialDocument: authoredWorld.bytes,
-              initialRevision: authoredWorld.bundle.revision,
-            },
-          }
-        : {}),
+      gateway: {
+        node: nodeContent,
+        worldId: zone.id,
+        initialDocument: authoredWorld.bytes,
+        initialRevision: authoredWorld.bundle.revision,
+      },
       onSaved: (revision, authoredHash) => {
         void gatewayRef
           ?.call({ op: 'worldSaved', zone: zone.id, revision, authoredHash })
@@ -232,7 +200,6 @@ type PlayPeerData = {
   mode: 'play';
   rejoining?: boolean;
   preparing?: boolean;
-  access: string;
   player?: Participant;
   busy: boolean;
   closed: boolean;
@@ -255,7 +222,6 @@ type AnyPeer = ServerWebSocket<PlayPeerData | AuthorPeerData>;
 type PlayPeer = ServerWebSocket<PlayPeerData>;
 
 const clients = new Set<PlayPeer>(),
-  access = new Map<string, World>(),
   authorAccess = new Map<string, { room: AuthorRoom; grant: AuthorGrant }>();
 const leases = new Map<string, PlayPeer>();
 const playerConnectedAt = new Map<string, number>();
@@ -287,23 +253,20 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
       const z = action.config;
       check(
         config.pocketHost &&
-          locks.size < config.pocketHost.capacity &&
+          mountedPockets.size < config.pocketHost.capacity &&
           !worlds.has(z.id) &&
-          !locks.has(z.id) &&
+          !mountedPockets.has(z.id) &&
           z.space?.pocket,
         'Host full',
       );
-      const lock = new Database(join(dirname(z.file), 'host.sqlite'), { create: true });
+      mountedPockets.add(z.id);
       try {
-        lock.exec('BEGIN IMMEDIATE');
-        locks.set(z.id, lock);
         await mount(z);
         rooms.get(z.id)!.syncLifecycle(action.state, action.revision, action.endsAt, action.reason);
         if (action.state === 'maintenance') maintenanceZones.add(z.id);
         return { ok: true };
       } catch (e) {
-        locks.delete(z.id);
-        lock.close();
+        mountedPockets.delete(z.id);
         throw e;
       }
     }
@@ -312,7 +275,7 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
         w = worlds.get(id),
         room = rooms.get(id);
       if (
-        !locks.has(id) ||
+        !mountedPockets.has(id) ||
         !w ||
         !room ||
         w.playerCount ||
@@ -323,12 +286,13 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
         [...clients].some((ws) => ws.data.player?.world === w)
       )
         return { ok: false };
+      await w.checkpoint(true);
+      if (w.playerCount || room.editorCount || room.busy || room.isDirty) return { ok: false };
       aiDiagnostics.onZoneUnloaded(id, w);
       w.close();
       rooms.delete(id);
       worlds.delete(id);
-      locks.get(id)!.close(true);
-      locks.delete(id);
+      mountedPockets.delete(id);
       return { ok: true };
     }
     case 'syncPocketHost': {
@@ -623,7 +587,7 @@ function collectMetrics(): NodeRuntimeMetrics {
     tickMaxMs: tickMaxMs,
     players: clients.size,
     worlds: worlds.size,
-    pocketsLoaded: locks.size,
+    pocketsLoaded: mountedPockets.size,
     pocketsCapacity: config.pocketHost?.capacity ?? 0,
     logLevel: log.level,
     cpuUserMs: cpu.user / 1000,
@@ -683,7 +647,6 @@ const http = Bun.serve<PlayPeerData | AuthorPeerData>({
         s.upgrade(req, {
           data: {
             mode: 'play',
-            access: '',
             busy: false,
             closed: false,
             since: now,
@@ -747,34 +710,7 @@ const http = Bun.serve<PlayPeerData | AuthorPeerData>({
       return reply({}, 405);
     }
 
-    const world = access.get(bearer(req) ?? '');
-    if (!world) return reply({}, 403);
-    const key = searchParams.get('id') ?? '';
-    if (pathname === '/catalog') {
-      const catalog = world.content.catalogs.get(key);
-      const requestedRevision = searchParams.get('revision');
-      if (catalog && (!requestedRevision || catalog.revision === requestedRevision)) {
-        return reply(catalog);
-      }
-    }
-    if (pathname === '/resource') {
-      // Delivery is keyed by stable resource identity + exact revision, never
-      // by bare digest. Only resources in the active environment's client
-      // projection are present in this world's downloads map.
-      const revision = searchParams.get('revision') ?? '';
-      const read = revision ? world.content.downloads.get(`${key}@${revision}`) : undefined;
-      if (read) {
-        return read().then((blob) =>
-          new Response(blob, {
-            headers: {
-              ...headers,
-              'Access-Control-Expose-Headers': 'X-Inkforge-Revision',
-              'X-Inkforge-Revision': revision,
-            },
-          }),
-        );
-      }
-    }
+    if (!bearer(req)) return reply({}, 403);
     return reply({}, 404);
   },
   websocket: {
@@ -851,6 +787,8 @@ const http = Bun.serve<PlayPeerData | AuthorPeerData>({
       if (ws.data.mode === 'author') {
         ws.data.closed = true;
         if (ws.data.access) authorAccess.delete(ws.data.access);
+        if (ws.data.grant?.saveToken)
+          void gateway.call({ op: 'leaveAuthor', saveToken: ws.data.grant.saveToken }).catch(() => {});
         ws.data.room?.leave(ws as EditorSocket);
         return;
       }
@@ -877,6 +815,8 @@ async function admitAuthor(ws: ServerWebSocket<AuthorPeerData>, raw: string) {
     const grant = (await gateway.call({ op: 'claimAuthor', ticket: hello.ticket })) as AuthorGrant;
     const room = rooms.get(grant.zone);
     if (d.closed || stopping || !room) {
+      if (grant.saveToken)
+        void gateway.call({ op: 'leaveAuthor', saveToken: grant.saveToken }).catch(() => {});
       ws.close(1008, 'Authoring room unavailable');
       return;
     }
@@ -967,19 +907,15 @@ async function admit(ws: PlayPeer, ticket: string, requestedContent?: unknown) {
     playerConnectedAt.set(grant.account, d.since);
     p.reportInterest = targets => gateway.call({ op: 'appearanceInterest', lease: grant.lease, targets });
     leases.set(grant.lease, ws);
-    d.access = token();
-    access.set(d.access, world);
-    const { zone, catalogs, root } = world.content;
+    const { zone, environment } = world.content;
+    check(environment, 'Missing gateway environment');
     const welcome: Welcome = {
       op: 'zone',
       version,
       player: p.avatar.id,
       spawn: p.state.point!,
       zone: zone.id,
-      access: d.access,
-      root,
-      catalogs: Array.from(catalogs.values(), reference),
-      ...(world.content.environment ? { environment: world.content.environment } : {}),
+      environment,
       engineContent: world.content.engineContent,
       playerAppearance: p.appearanceId,
       ...(grant.appearanceCleared ? { appearanceCleared: true } : {}),
@@ -1023,8 +959,7 @@ async function transfer(ws: PlayPeer, destination: State, adminOverride = false)
     })) as Route;
     d.player = undefined;
     leases.delete(p.grant.lease);
-    access.delete(d.access);
-    if (d.closed) return;
+      if (d.closed) return;
     if (worlds.has(route.zone)) {
       d.rejoining = true;
       await admit(ws, route.ticket);
@@ -1046,7 +981,6 @@ async function disconnect(ws: PlayPeer) {
   if (d.closed) return;
   clients.delete(ws);
   d.closed = true;
-  access.delete(d.access);
   const p = d.player;
   if (!p) return;
   leases.delete(p.grant.lease);
@@ -1095,16 +1029,31 @@ loop = setInterval(() => {
   }
 }, step * 1000);
 
+// Outside the simulation loop. Concurrent checkpoints coalesce per mounted pocket.
+const checkpoints = setInterval(() => {
+  for (const id of mountedPockets) void worlds.get(id)?.checkpoint().catch(e => log.warn('Pocket checkpoint', id, e.message));
+}, 30000);
+
 async function shutdown(lost = false) {
   if (stopping) return;
   stopping = true;
   clearInterval(loop);
   clearInterval(logFlusher);
+  clearInterval(checkpoints);
   await Promise.all([...clients].map(disconnect));
   await http.stop(true);
   aiDiagnostics.dispose(worlds.values());
+  if (!lost)
+    await Promise.all(
+      [...worlds.values()].map((w) =>
+        w
+          .checkpoint(true)
+          .catch((error) =>
+            log.warn('Final pocket checkpoint failed', w.content.zone.id, error.message),
+          ),
+      ),
+    );
   for (const w of worlds.values()) w.close();
-  for (const lock of locks.values()) lock.close();
   gateway.close();
   process.exit(lost ? 1 : 0);
 }

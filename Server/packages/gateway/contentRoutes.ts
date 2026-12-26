@@ -46,8 +46,11 @@ export async function handleContentRequest(
     }
   };
   try {
+    if (req.method === 'GET' && path === '/content/authoring') {
+      return reply(realm.pocketAuthorDescriptors(token, reqUrl.searchParams.get('pocket') ?? ''));
+    }
     if (req.method === 'GET' && path === '/content') {
-      const query: ContentListQuery = {};
+      const query: ContentListQuery = { passive: reqUrl.searchParams.get('passive') === '1' };
       const kind = reqUrl.searchParams.get('kind');
       const namespace = reqUrl.searchParams.get('namespace');
       const q = reqUrl.searchParams.get('q');
@@ -193,7 +196,12 @@ export async function handleContentRequest(
     const blobMatch = path.match(/^\/content\/resources\/(.+)\/blob$/);
     if (req.method === 'GET' && blobMatch) {
       const revision = reqUrl.searchParams.get('revision') || undefined;
-      const result = await realm.contentReadBlob(token, decodeId(blobMatch[1]), revision);
+      const result = await realm.contentReadBlob(
+        token,
+        decodeId(blobMatch[1]),
+        revision,
+        reqUrl.searchParams.get('pocket') ?? undefined,
+      );
       return new Response(result.bytes as Uint8Array<ArrayBuffer>, {
         headers: {
           ...headers,

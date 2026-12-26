@@ -481,6 +481,7 @@ export async function applyAuthorDelta(
   if (space?.pocket) {
     check(
       delta.kind === 'entities' ||
+        delta.kind === 'resourceRefs' ||
         delta.kind === 'terrainStroke' ||
         (delta.kind === 'field' && ['camera', 'environment'].includes(delta.field)),
       'Operation disabled by pocket policy',

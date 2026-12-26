@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRight, RefreshCw, RotateCw, Power, Clock3, PencilRuler, Server } from 'lucide-react';
 import type { MaintenanceRequest, WorldSummary } from '../../Server/packages/shared/authoring';
 import type { Session } from '../engine/session';
@@ -73,7 +73,7 @@ export function ZonePanel({
   useEffect(() => {
     if (w && w.id === only) onStatus?.(w);
   }, [w, only, onStatus]);
-  useEffect(() => ask(undefined), [w?.id, w?.state]);
+  useLayoutEffect(() => ask(undefined), [w?.id, w?.state]);
   async function run(fn: () => Promise<void>) {
     report('');
     say('');

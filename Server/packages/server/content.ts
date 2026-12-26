@@ -672,9 +672,11 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   const syncedInstances = syncAllPrefabInstances(mergedZone);
   if (syncedInstances.changed) mergedZone.entities = syncedInstances.entities;
   for (const [index, entity] of mergedZone.entities.entries()) {
-    const exactDependencies = entity.prefab
-      ? prefabDependencies.get(entity.prefab)
-      : undefined;
+    const exactDependencies = [
+      entity.meshRef,
+      entity.materialRef,
+      ...(entity.prefab ? (prefabDependencies.get(entity.prefab) ?? []) : []),
+    ].filter((r): r is Ref => !!r);
     await validateEngineReferences(
       [entity],
       `entity[${index}]`,
@@ -892,6 +894,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     });
     const syncedRuntime = syncAllPrefabInstances(mergedZone);
     if (syncedRuntime.changed) mergedZone.entities = syncedRuntime.entities;
+    if (config.space?.pocket) validatePocket(mergedZone, config.space, undefined, true);
   }
   const scriptDigests = new Map<string, string>();
   for (const [id, script] of Object.entries(mergedZone.scripts)) {

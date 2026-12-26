@@ -203,6 +203,7 @@ export function GatewayContentModal({
       setListLoading(true);
       void session
         .list({
+          passive: !!s.remoteAuthor?.space?.pocket,
           ...(kindFilter ? { kind: kindFilter as ContentResourceSummary['kind'] } : {}),
           ...(search.trim() ? { q: search.trim() } : {}),
           includeDrafts: true,
@@ -755,7 +756,10 @@ export function GatewayContentModal({
         // through the canonical entity shape.
         const { entity } = await import('../engine/scene');
         s.placement = {
-          prefab: { name: pinned.id, nodes: [entity(pinned.id, {}, pinned.id)] },
+          prefab: {
+            name: pinned.id,
+            nodes: [{ ...entity(pinned.id, {}, pinned.id), meshRef: reference(pinned) }],
+          },
         };
         s.shelf = 'Scene';
         onClose();
@@ -764,7 +768,8 @@ export function GatewayContentModal({
         if (target) s.edit({ scripts: [...target.scripts, { script: pinned.id, props: {} }] });
       } else if (pinned.kind === 'material') {
         const target = s.current;
-        if (target?.solid) s.edit({ solid: { ...target.solid, material: pinned.id } });
+        if (target?.solid)
+          s.edit({ solid: { ...target.solid, material: pinned.id }, materialRef: reference(pinned) });
       }
       s.toast(`Pinned ${pinned.id} rev ${pinned.revision} in this environment`);
       s.notify();
@@ -822,7 +827,7 @@ export function GatewayContentModal({
             <h3>Gateway content</h3>
             <small>
               {session
-                ? `${session.gateway.name || session.gateway.url} · ${session.account} · namespace ${session.namespace} · ${formatBytes(session.quota.usedBytes)} / ${formatBytes(session.quota.limitBytes)}`
+                ? `${session.gateway.name || session.gateway.url} · ${session.account} · namespace ${session.namespace} · ${formatBytes(session.quota.usedBytes)} committed + ${formatBytes(session.quota.pendingBytes ?? 0)} pending / ${formatBytes(session.quota.limitBytes)}`
                 : 'Connect Studio to a gateway to author, publish, discover and share reusable content'}
             </small>
           </div>
@@ -852,9 +857,9 @@ export function GatewayContentModal({
               <section className="pal-section gateway-publish-project">
                 <h4>Publish project content</h4>
                 <p className="field-hint">
-                  Publish a reusable definition from the current project. Dependencies are
-                  identified for review and existing gateway resources are referenced without
-                  uploading copies. Local project files are never modified.
+                  Publish a reusable definition from the current project. Dependencies are identified for
+                  review and existing gateway resources are referenced without uploading copies. Local
+                  project files are never modified.
                 </p>
                 <div className="row gateway-import-row">
                   <label>
@@ -871,11 +876,17 @@ export function GatewayContentModal({
                         setPlanError('');
                       }}
                     >
-                      {(Object.keys(projectKindLabel) as ProjectKind[]).map((kind) => (
-                        <option key={kind} value={kind}>
-                          {projectKindLabel[kind]}
-                        </option>
-                      ))}
+                      {(Object.keys(projectKindLabel) as ProjectKind[])
+                        .filter(
+                          (kind) =>
+                            !s.remoteAuthor?.space?.pocket ||
+                            ['material', 'prefab', 'model'].includes(kind),
+                        )
+                        .map((kind) => (
+                          <option key={kind} value={kind}>
+                            {projectKindLabel[kind]}
+                          </option>
+                        ))}
                     </select>
                   </label>
                   {projectKind !== 'rpg' && projectKind !== 'ai' && (
@@ -906,9 +917,7 @@ export function GatewayContentModal({
                       aria-label="Gateway resource path"
                       value={projectPath}
                       placeholder={
-                        projectKind === 'prefab'
-                          ? 'prefabs/chair.json (automatic)'
-                          : 'automatic path'
+                        projectKind === 'prefab' ? 'prefabs/chair.json (automatic)' : 'automatic path'
                       }
                       disabled={planBusy}
                       onChange={(e) => setProjectPath(e.target.value)}
@@ -1233,7 +1242,9 @@ export function GatewayContentModal({
                 <div className="row gateway-import-row">
                   <label className="gateway-file-label">
                     <Upload size={13} />
-                    <span>{files.length ? files.map((file) => file.name).join(', ') : 'Choose model files'}</span>
+                    <span>
+                      {files.length ? files.map((file) => file.name).join(', ') : 'Choose model files'}
+                    </span>
                     <input
                       type="file"
                       multiple
@@ -1288,9 +1299,7 @@ export function GatewayContentModal({
                   <button
                     type="button"
                     className="primary"
-                    disabled={
-                      busy || !files.length || !session.canAuthor() || !session.canPublish()
-                    }
+                    disabled={busy || !files.length || !session.canAuthor() || !session.canPublish()}
                     onClick={() => void importModel(true)}
                   >
                     Publish model
@@ -1359,11 +1368,17 @@ export function GatewayContentModal({
                         'representation',
                         'ai',
                         'rpg',
-                      ].map((kind) => (
-                        <option key={kind} value={kind}>
-                          {kind}
-                        </option>
-                      ))}
+                      ]
+                        .filter(
+                          (kind) =>
+                            !s.remoteAuthor?.space?.pocket ||
+                            !['ai', 'rpg', 'library', 'script'].includes(kind),
+                        )
+                        .map((kind) => (
+                          <option key={kind} value={kind}>
+                            {kind}
+                          </option>
+                        ))}
                     </select>
                     <button
                       type="button"
@@ -1384,37 +1399,33 @@ export function GatewayContentModal({
                     </button>
                   </div>
                   {listLoading && <p className="pal-empty">Loading gateway metadata…</p>}
-                  {!listLoading && items.length ? (
-                    items.map((item) => (
-                      <button
-                        key={item.id + ':' + (item.publishedRevision ?? 'draft')}
-                        type="button"
-                        className={'gateway-resource' + (selected?.id === item.id ? ' chosen' : '')}
-                        data-resource-id={item.id}
-                        data-kind={item.kind}
-                        data-published-revision={item.publishedRevision ?? ''}
-                        data-draft-revision={item.draftRevision ?? ''}
-                        disabled={busy}
-                        onClick={() => void selectItem(session, item.id)}
-                      >
-                        <strong>{item.title || item.id}</strong>
-                        <small>
-                          {item.id} · {item.kind} · {item.owner.kind}:{item.owner.id} ·{' '}
-                          {item.publishedRevision
-                            ? `published r${item.publishedRevision}`
-                            : 'draft'}
-                          {item.draftRevision ? ` · draft r${item.draftRevision}` : ''}
-                        </small>
-                      </button>
-                    ))
-                  ) : (
-                    !listLoading && (
-                      <p className="pal-empty">
-                        No gateway resources match this account and filter. Publish project content
-                        or import a model.
-                      </p>
-                    )
-                  )}
+                  {!listLoading && items.length
+                    ? items.map((item) => (
+                        <button
+                          key={item.id + ':' + (item.publishedRevision ?? 'draft')}
+                          type="button"
+                          className={'gateway-resource' + (selected?.id === item.id ? ' chosen' : '')}
+                          data-resource-id={item.id}
+                          data-kind={item.kind}
+                          data-published-revision={item.publishedRevision ?? ''}
+                          data-draft-revision={item.draftRevision ?? ''}
+                          disabled={busy}
+                          onClick={() => void selectItem(session, item.id)}
+                        >
+                          <strong>{item.title || item.id}</strong>
+                          <small>
+                            {item.id} · {item.kind} · {item.owner.kind}:{item.owner.id} ·{' '}
+                            {item.publishedRevision ? `published r${item.publishedRevision}` : 'draft'}
+                            {item.draftRevision ? ` · draft r${item.draftRevision}` : ''}
+                          </small>
+                        </button>
+                      ))
+                    : !listLoading && (
+                        <p className="pal-empty">
+                          No gateway resources match this account and filter. Publish project content or
+                          import a model.
+                        </p>
+                      )}
                 </section>
 
                 <section
@@ -1540,9 +1551,7 @@ export function GatewayContentModal({
                             <select
                               aria-label="Resource visibility"
                               value={shareVisibility}
-                              onChange={(e) =>
-                                setShareVisibility(e.target.value as ContentVisibility)
-                              }
+                              onChange={(e) => setShareVisibility(e.target.value as ContentVisibility)}
                             >
                               <option value="public">Public</option>
                               <option value="restricted">Restricted</option>
@@ -1556,9 +1565,7 @@ export function GatewayContentModal({
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    setShareGrants((current) =>
-                                      current.filter((_, i) => i !== index),
-                                    )
+                                    setShareGrants((current) => current.filter((_, i) => i !== index))
                                   }
                                 >
                                   Remove
@@ -1570,9 +1577,7 @@ export function GatewayContentModal({
                             <select
                               aria-label="Grant subject kind"
                               value={grantKind}
-                              onChange={(e) =>
-                                setGrantKind(e.target.value as ContentGrantSubjectKind)
-                              }
+                              onChange={(e) => setGrantKind(e.target.value as ContentGrantSubjectKind)}
                             >
                               <option value="account">Account</option>
                               <option value="collective">Collective / role</option>
