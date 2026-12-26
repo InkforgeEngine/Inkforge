@@ -329,9 +329,22 @@ test('passive pocket publication, inherited grants, placement costs and executio
     });
     world.resourceRefs.push(reference(unsafe.descriptor));
     await expect(validate()).rejects.toThrow(/passive/i);
+    world.resourceRefs.pop();
+    const outer = await realm.content.importLegacyResource({
+      id: 'sample:prefabs/outer',
+      sourceKey: 'test-outer',
+      kind: 'prefab',
+      audience: 'client',
+      visibility: 'public',
+      bytes: new TextEncoder().encode(json),
+      dependencies: [reference(unsafe.descriptor)],
+    });
+    world.resourceRefs.push(reference(outer.descriptor));
+    await expect(validate()).rejects.toThrow(/passive/i);
+    world.resourceRefs.pop();
     expect(
       (await realm.contentList(owner.session, { passive: true })).resources.some(
-        (r) => r.id === unsafe.descriptor.id,
+        (r) => r.id === unsafe.descriptor.id || r.id === outer.descriptor.id,
       ),
     ).toBe(false);
     expect(realm.worlds.summaries()[0].revisionCount).toBe(1);
