@@ -543,7 +543,9 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
                 {s.prefabEdit.originalPrefab.name} ·{' '}
                 {s.prefabEdit.owner === 'local'
                   ? 'This Zone (Local)'
-                  : `Shared library${s.prefabEdit.libraryId ? ' · ' + s.prefabEdit.libraryId : ''}`}
+                  : s.prefabEdit.owner === 'resource'
+                    ? 'Gateway resource'
+                    : `Shared library${s.prefabEdit.libraryId ? ' · ' + s.prefabEdit.libraryId : ''}`}
               </span>
               <small>
                 Changes update instances while preserving explicit overrides. Root transform defines
@@ -554,6 +556,10 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
                   type="button"
                   className="primary"
                   onClick={() => {
+                    if (s.prefabEdit?.owner === 'resource') {
+                      void s.commitGatewayPrefabEdit(false).catch(s.error);
+                      return;
+                    }
                     try {
                       s.commitPrefabEdit();
                     } catch (err) {
@@ -561,8 +567,19 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
                     }
                   }}
                 >
-                  Done
+                  {s.prefabEdit?.owner === 'resource' ? 'Save draft revision' : 'Done'}
                 </button>
+                {s.prefabEdit?.owner === 'resource' &&
+                  s.gatewayContent?.canPublish() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void s.commitGatewayPrefabEdit(true).catch(s.error);
+                      }}
+                    >
+                      Publish new revision
+                    </button>
+                  )}
                 <button
                   type="button"
                   onClick={() => {
@@ -617,6 +634,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
             onOpenScript={openScriptInIDE}
             onOpenRpgNpc={(archId) => openRpgRecord('npcs', archId)}
             onOpenAi={openAiRecord}
+            onOpenGateway={() => setGatewayOpen(true)}
           />
         </aside>
       )}

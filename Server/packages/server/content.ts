@@ -25,6 +25,11 @@ import {
   validateModelRepresentation,
   type ModelRepresentation,
 } from '../../../src/engine/representation';
+import {
+  parseAiPayload,
+  parseRepresentationPayload,
+  parseRpgPayload,
+} from '../../../src/resources/authoringSchemas';
 import { clientZone, importContent, validatePrefab } from '../../../src/resources/project';
 import { openAssetPack, orderCollections } from '../../../src/resources/directory';
 import {
@@ -626,6 +631,19 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
           }
         } else if (descriptor.kind === 'material' && descriptor.audience === 'client') {
           Object.assign(zone, await importContent(zone, resources, descriptor));
+        } else if (descriptor.kind === 'rpg') {
+          const raw = await (await resources.read(descriptor)).text();
+          parseRpgPayload(raw, descriptor.id);
+          serverLibraries.push({ version: 1, id: descriptor.id, rpg: raw });
+        } else if (descriptor.kind === 'ai') {
+          const raw = await (await resources.read(descriptor)).text();
+          const ai = parseAiPayload(raw, descriptor.id);
+          serverLibraries.push({ version: 1, id: descriptor.id, rpg: '{}', ai });
+        } else if (descriptor.kind === 'representation') {
+          parseRepresentationPayload(
+            await (await resources.read(descriptor)).text(),
+            descriptor.id,
+          );
         }
       } catch (error) {
         diagnostics.push(`Resource ${descriptor.id}@${descriptor.revision}: ${(error as Error).message}`);

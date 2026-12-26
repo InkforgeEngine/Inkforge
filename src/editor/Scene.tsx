@@ -1,5 +1,6 @@
 import { support } from '../engine/surfaces';
 import { MaterialSelect } from './MaterialSelect';
+import { AuthoringReferenceBadge } from './AuthoringReferenceBadge';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
@@ -758,14 +759,20 @@ export function Attachments({
   s,
   e,
   onOpenScript,
-}: Props & { e: Entity; onOpenScript?: (scriptId: string) => void }) {
+  onOpenGateway,
+}: Props & { e: Entity; onOpenScript?: (scriptId: string) => void; onOpenGateway?: () => void }) {
   const [signal, setSignal] = useState('interacted'),
     [method, setMethod] = useState('OnSignal'),
     [target, setTarget] = useState('');
   const attached = new Set(e.scripts.map((a) => a.script));
+  const availableScripts = useMemo(
+    () => effectiveZone(s.zone).scripts,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [s.zone, s.zone.scripts, s.zone.resourceRefs, s.version],
+  );
   const scriptItems = useMemo<PickerItem[]>(
     () =>
-      Object.entries(s.zone.scripts)
+      Object.entries(availableScripts)
         .filter(([, sc]) => (sc.kind ?? 'behaviour') === 'behaviour')
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([k, sc]) => ({
@@ -776,7 +783,7 @@ export function Attachments({
           badge: sc.audience ?? 'client',
           disabled: attached.has(k),
         })),
-    [s.zone.scripts, e.scripts],
+    [availableScripts, e.scripts],
   );
   return (
     <fieldset disabled={!s.access.can('editor.scripts')}>
@@ -784,11 +791,24 @@ export function Attachments({
       {e.scripts.map((a, i) => (
         <div key={`${a.script}-${i}`}>
           <div className="row">
+            <AuthoringReferenceBadge
+              s={s}
+              id={a.script}
+              kind="script"
+              onOpenGateway={onOpenGateway}
+            />
             <button
               type="button"
               className="script-link"
-              title={'Open ' + a.script + ' in Lua IDE'}
-              onClick={() => onOpenScript?.(a.script)}
+              title={
+                Object.hasOwn(s.zone.scripts, a.script)
+                  ? 'Open ' + a.script + ' in Lua IDE'
+                  : 'Gateway script · edit its source in the Gateway content dialog'
+              }
+              onClick={() => {
+                if (Object.hasOwn(s.zone.scripts, a.script)) onOpenScript?.(a.script);
+                else onOpenGateway?.();
+              }}
             >
               <Code2 />
               <span>{a.script}</span>
@@ -802,7 +822,7 @@ export function Attachments({
             </button>
           </div>
           <PropertiesView
-            values={{ ...s.zone.scripts[a.script]?.defaults, ...a.props }}
+            values={{ ...availableScripts[a.script]?.defaults, ...a.props }}
             set={(props) =>
               s.edit({ scripts: e.scripts.map((b, j) => (i === j ? { ...a, props } : b)) })
             }
@@ -865,10 +885,12 @@ export function Inspector({
   onOpenScript,
   onOpenRpgNpc,
   onOpenAi,
+  onOpenGateway,
 }: Props & {
   focus: () => void;
   onOpenScript?: (scriptId: string) => void;
   onOpenRpgNpc?: (archetypeId: string) => void;
+  onOpenGateway?: () => void;
   onOpenAi?: (
     kind:
       | 'channel'
@@ -884,7 +906,8 @@ export function Inspector({
 }) {
   const [zones, setZones] = useState<{ name: string; id: string }[]>([]);
   const [dropActive, setDropActive] = useState(false);
-  const modelPicker = useModelPicker(s.zone.assets, s.resources, s.version);
+  const activeZone = effectiveZone(s.zone);
+  const modelPicker = useModelPicker(activeZone.assets, s.resources, s.version);
   const zoneLibs = librariesFor(s.zone);
   const rpgCatalog = useMemo(() => {
     try {
@@ -1015,16 +1038,27 @@ export function Inspector({
           </div>
           <small>
             {prefabSource
-              ? `${prefabSource.owner === 'local' ? 'This Zone (Local)' : `Shared library${prefabSource.libraryId ? ' · ' + prefabSource.libraryId : ''}`} · template ${e.template}`
+              ? prefabSource.owner === 'resource'
+                ? `Gateway resource · template ${e.template}`
+                : `${prefabSource.owner === 'local' ? 'This Zone (Local)' : `Shared library${prefabSource.libraryId ? ' · ' + prefabSource.libraryId : ''}`} · template ${e.template}`
               : 'Source unavailable'}
           </small>
+          <AuthoringReferenceBadge
+            s={s}
+            id={e.prefab}
+            kind="prefab"
+            onOpenGateway={onOpenGateway}
+          />
           {prefabSource && (
             <button
               type="button"
               className="wide"
-              onClick={() => tryEdit(() => s.openPrefabEdit(e.prefab!))}
+              onClick={() => {
+                if (prefabSource.owner === 'resource') onOpenGateway?.();
+                else tryEdit(() => s.openPrefabEdit(e.prefab!));
+              }}
             >
-              Edit source prefab
+              {prefabSource.owner === 'resource' ? 'Edit source & sharing' : 'Edit source prefab'}
             </button>
           )}
           {overrides.length > 0 && (
@@ -1151,8 +1185,14 @@ export function Inspector({
               set={(v) => tryEdit(() => s.edit({ solid: { ...e.solid!, [k]: v } }))}
             />
           ))}
+          <AuthoringReferenceBadge
+            s={s}
+            id={e.solid.material}
+            kind="material"
+            onOpenGateway={onOpenGateway}
+          />
           <MaterialSelect
-            library={s.zone.library}
+            library={activeZone.library}
             label="Material"
             value={e.solid.material}
             onChange={(material) =>
@@ -1222,6 +1262,12 @@ export function Inspector({
           }
         />
         <OverrideReset s={s} e={e} path={['mesh']} label="mesh" />
+        <AuthoringReferenceBadge
+          s={s}
+          id={selectedModelId}
+          kind="model"
+          onOpenGateway={onOpenGateway}
+        />
       </div>
       {selectedModelInfo && (
         <p className="ai-help">
@@ -1463,7 +1509,7 @@ export function Inspector({
           )}
         </div>
       )}
-      <Attachments s={s} e={e} onOpenScript={onOpenScript} />
+        <Attachments s={s} e={e} onOpenScript={onOpenScript} onOpenGateway={onOpenGateway} />
       <h3>Gameplay &amp; AI</h3>
       <div className="component-box">
         <ResourcePicker

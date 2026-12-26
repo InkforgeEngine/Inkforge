@@ -177,12 +177,15 @@ export function projectClientEnvironment(zone: Zone): Zone {
 }
 
 /** Client-safe authored environment document (encoded). */
-export function clientEnvironmentDocument(zone: Zone) {
-  return clientZone(projectClientEnvironment(zone));
+export function clientEnvironmentDocument(
+  zone: Zone,
+  clientResourceScripts?: ReadonlySet<string>,
+) {
+  return clientZone(projectClientEnvironment(zone), clientResourceScripts);
 }
 
 /** Export only the client projection. Full author saves are kept separately. */
-export function clientZone(zone: Zone) {
+export function clientZone(zone: Zone, clientResourceScripts?: ReadonlySet<string>) {
   for (const script of Object.values(zone.scripts))
     if (
       script.audience !== undefined &&
@@ -194,16 +197,39 @@ export function clientZone(zone: Zone) {
   const scripts = Object.fromEntries(
     Object.entries(zone.scripts).filter(([, s]) => s.audience !== 'server'),
   );
+  const scriptVisible = (id: string) =>
+    Object.hasOwn(scripts, id) || clientResourceScripts?.has(id) === true;
   const filter = (nodes: Zone['entities']) =>
     nodes.map(({ transfer: _transfer, ...e }) => {
       const projected = {
         ...stripAuthoritativeAiFields(e),
-        scripts: e.scripts.filter((a) => Object.hasOwn(scripts, a.script)),
+        scripts: e.scripts.filter((a) => scriptVisible(a.script)),
       };
       if (projected.prefabOverrides) {
-        const kept = projected.prefabOverrides.filter(
-          (o) => !['ai', 'affordances', 'affordanceProfile', 'scripts'].includes(o.path[0] ?? ''),
-        );
+        const kept: typeof projected.prefabOverrides = [];
+        for (const override of projected.prefabOverrides) {
+          const root = override.path[0] ?? '';
+          if (root === 'ai' || root === 'affordances' || root === 'affordanceProfile') continue;
+          if (root === 'scripts') {
+            if (
+              override.path.length === 1 &&
+              !override.remove &&
+              Array.isArray(override.value)
+            ) {
+              const attachments = override.value.filter(
+                (entry) =>
+                  entry &&
+                  typeof entry === 'object' &&
+                  !Array.isArray(entry) &&
+                  typeof (entry as { script?: unknown }).script === 'string' &&
+                  scriptVisible((entry as { script: string }).script),
+              );
+              if (attachments.length) kept.push({ ...override, value: attachments });
+            }
+            continue;
+          }
+          kept.push(override);
+        }
         if (kept.length) projected.prefabOverrides = kept;
         else delete projected.prefabOverrides;
       }

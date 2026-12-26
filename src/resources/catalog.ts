@@ -13,7 +13,10 @@ export type Kind =
   | 'zone'
   | 'library'
   | 'binary'
-  | 'content';
+  | 'content'
+  | 'representation'
+  | 'ai'
+  | 'rpg';
 export type Audience = 'client' | 'server';
 export type PublisherId = string;
 export type CollectionVisibility = 'public' | 'restricted' | 'private';
@@ -126,6 +129,9 @@ const kinds: Kind[] = [
   'library',
   'binary',
   'content',
+  'representation',
+  'ai',
+  'rpg',
 ];
 export const resourceKinds: readonly Kind[] = kinds;
 export const resourceFormats: readonly ResourceFormat[] = [
@@ -502,7 +508,9 @@ export function validateCatalog(input: Catalog, editable = false): Catalog {
           throw Error(`Model capabilities require kind "model" for ${ref.id}`);
         }
       } else if (d.kind === 'model') {
-        throw Error(`Model resources require glTF/GLB capabilities for ${ref.id}`);
+        if (capabilities.format !== 'yam') {
+          throw Error(`Model capabilities must be glTF/GLB or Yam for ${ref.id}`);
+        }
       } else if (d.kind !== 'texture' && d.kind !== 'binary' && d.kind !== 'content') {
         throw Error(`Capabilities are not supported for ${d.kind} resource ${ref.id}`);
       }

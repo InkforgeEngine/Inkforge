@@ -8,7 +8,7 @@ import type { PickerItem } from './ResourcePicker';
 export interface ModelPickerInfo {
   readonly id: string;
   readonly resourceId: Descriptor['id'];
-  readonly format: 'gltf' | 'glb';
+  readonly format: 'gltf' | 'glb' | 'yam';
   readonly capabilities: NonNullable<ResourceGltfMetadata['capabilities']>;
   readonly skeletons: readonly (readonly string[])[];
   readonly clipNames: readonly string[];
@@ -21,20 +21,38 @@ function pickerLabel(id: string): string {
   return leaf.replace(/\.lua$/i, '').replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+const YAM_CAPABILITIES: NonNullable<ResourceGltfMetadata['capabilities']> = {
+  renderable: true,
+  animationOnly: false,
+  skinned: false,
+  static: true,
+  clipCount: 0,
+  jointCount: 0,
+};
+
 function descriptorModelInfo(
   descriptor: Descriptor,
   metadata: ResourceGltfMetadata | undefined,
   id: string,
   group: string,
-  format?: 'gltf' | 'glb',
+  format?: 'gltf' | 'glb' | 'yam',
 ): { item: PickerItem; info: ModelPickerInfo } | undefined {
-  if (descriptor.kind !== 'model' || !metadata) return undefined;
-  const capabilities = metadata.capabilities;
+  if (descriptor.kind !== 'model') return undefined;
+  const yam =
+    format === 'yam' ||
+    descriptor.capabilities?.format === 'yam' ||
+    /\.ya?ml$/i.test(descriptor.id);
+  if (!metadata && !yam) return undefined;
+  const capabilities = metadata?.capabilities ?? YAM_CAPABILITIES;
   if (!capabilities.renderable) return undefined;
   const modelFormat =
     format ??
-    (descriptor.capabilities?.format === 'glb' || descriptor.id.endsWith('.glb') ? 'glb' : 'gltf');
-  const clipNames = metadata.clips.map((clip) => clip.name).filter(Boolean).join(' ');
+    (yam
+      ? 'yam'
+      : descriptor.capabilities?.format === 'glb' || descriptor.id.endsWith('.glb')
+        ? 'glb'
+        : 'gltf');
+  const clipNames = metadata?.clips.map((clip) => clip.name).filter(Boolean).join(' ') ?? '';
   return {
     item: {
       id,
@@ -59,10 +77,11 @@ function descriptorModelInfo(
       resourceId: descriptor.id,
       format: modelFormat,
       capabilities,
-      skeletons: metadata.skeletons,
-      clipNames: metadata.clips
-        .map((clip) => clip.name)
-        .filter((name): name is string => !!name),
+      skeletons: metadata?.skeletons ?? [],
+      clipNames:
+        metadata?.clips
+          .map((clip) => clip.name)
+          .filter((name): name is string => !!name) ?? [],
       dependencies: descriptor.dependencies.map((dependency) => dependency.id),
     },
   };
@@ -113,8 +132,11 @@ export function modelEntriesFromDescriptors(
   const items: PickerItem[] = [];
   const info = new Map<string, ModelPickerInfo>();
   for (const descriptor of descriptors) {
+    if (descriptor.kind !== 'model') continue;
     const gltf = descriptor.capabilities?.gltf;
-    if (!gltf) continue;
+    const yam =
+      descriptor.capabilities?.format === 'yam' || /\.ya?ml$/i.test(descriptor.id);
+    if (!gltf && !yam) continue;
     const id = descriptor.id.startsWith('engine:')
       ? contentPath(descriptor.id)
       : options.resourceIdPrefix

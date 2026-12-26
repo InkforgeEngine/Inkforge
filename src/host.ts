@@ -179,18 +179,37 @@ export async function ready(session: Session) {
       password?: string;
       plainAccount?: string;
       plainPassword?: string;
+      collabAccount?: string;
+      collabPassword?: string;
+      m4Join?: boolean;
+      m4Studio?: boolean;
     };
   };
   if (verification?.testRealm) {
     try {
-      const { exerciseRealm } = await import('../desktop/verifyRealm');
-      const result = await exerciseRealm(
-        session,
-        verification.testRealm,
-        editor,
-        downloads,
-        verification.verifyAuth,
-      );
+      const result = verification.verifyAuth?.m4Join
+        ? await (await import('../desktop/verifyM4')).exerciseM4Join(
+            session,
+            verification.testRealm,
+            downloads,
+            verification.verifyAuth,
+          )
+        : verification.verifyAuth?.m4Studio
+          ? await (await import('../desktop/verifyM4Studio')).exerciseM4Studio(
+              session,
+              verification.testRealm,
+              downloads,
+              verification.verifyAuth,
+            )
+          : await (
+              await import('../desktop/verifyRealm')
+            ).exerciseRealm(
+              session,
+              verification.testRealm,
+              editor,
+              downloads,
+              verification.verifyAuth,
+            );
       await client.run('multiplayerResult', result);
     } catch (error) {
       await client.run('multiplayerResult', { error: String(error) });

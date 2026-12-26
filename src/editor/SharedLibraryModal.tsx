@@ -69,12 +69,24 @@ export function SharedLibraryModal({
   onClose: () => void;
 }) {
   const [available, setAvailable] = useState<SharedLibraryEntry[]>([]);
-  const [newId, setNewId] = useState('game:shared/core');
+  const [newId, setNewId] = useState(
+    () => `${s.gatewayContent?.namespace || 'game'}:shared/core`,
+  );
   const [newName, setNewName] = useState('Shared Core');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const attachedRefs = s.zone.libraryRefs ?? [];
+  const attachedRefs = Array.from(
+    new Set([
+      ...(s.zone.libraryRefs ?? []),
+      ...(s.zone.resourceRefs ?? [])
+        .filter(
+          (ref) =>
+            s.authoringDescriptors.get(`${ref.id}@${ref.revision}`)?.kind === 'library',
+        )
+        .map((ref) => ref.id),
+    ]),
+  );
   const loadedLibs = librariesFor(s.zone) ?? [];
   const canEdit = s.access.can('editor.scripts');
 

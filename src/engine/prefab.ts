@@ -1,12 +1,16 @@
 import type { Entity, Prefab, PrefabOverride } from './scene';
 import { SceneData, transform as decomposeTransform, uid } from './scene';
-import { librariesFor, type GameLibrary } from './gameplay/library';
+import {
+  librariesFor,
+  resourceLibrariesFor,
+  type GameLibrary,
+} from './gameplay/library';
 import type { Zone } from './world';
 
 export type PrefabSource = {
   id: string;
   prefab: Prefab;
-  owner: 'local' | 'library';
+  owner: 'local' | 'library' | 'resource';
   libraryId?: string;
   libraryIndex?: number;
   library?: GameLibrary;
@@ -47,17 +51,32 @@ export function prefabSourceFor(zone: Zone, prefabId: string): PrefabSource | un
     if (prefab) return { id: prefabId, prefab, owner: 'local' };
   }
   const libs = librariesFor(zone);
-  if (!libs) return undefined;
-  for (let i = libs.length - 1; i >= 0; i--) {
-    const prefab = libs[i].prefabs?.[prefabId];
+  if (libs) {
+    for (let i = libs.length - 1; i >= 0; i--) {
+      const prefab = libs[i].prefabs?.[prefabId];
+      if (prefab) {
+        return {
+          id: prefabId,
+          prefab,
+          owner: 'library',
+          libraryId: libs[i].id,
+          libraryIndex: i,
+          library: libs[i],
+        };
+      }
+    }
+  }
+  const resourceLibs = resourceLibrariesFor(zone) ?? [];
+  for (let i = resourceLibs.length - 1; i >= 0; i--) {
+    const lib = resourceLibs[i]!;
+    const prefab = lib.prefabs?.[prefabId];
     if (prefab) {
       return {
         id: prefabId,
         prefab,
-        owner: 'library',
-        libraryId: libs[i].id,
-        libraryIndex: i,
-        library: libs[i],
+        owner: 'resource',
+        libraryId: lib.id,
+        library: lib,
       };
     }
   }

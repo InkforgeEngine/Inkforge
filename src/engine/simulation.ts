@@ -7,7 +7,13 @@ import {
   type Sheet,
   type Verb,
 } from './gameplay/catalog';
-import { applyLibraries, librariesFor, type DialogueView, type JournalView } from './gameplay/library';
+import {
+  applyLibraries,
+  librariesFor,
+  resourceLibrariesFor,
+  type DialogueView,
+  type JournalView,
+} from './gameplay/library';
 import { heightfieldLos } from './gameplay/los';
 import type { EngineBridge } from '../scripting/runtime';
 import { walk, advance } from './movement';
@@ -250,8 +256,11 @@ export class Simulation {
     spawn = zone.spawns.start,
     readonly context: ExecutionContext = { side: 'standalone' },
   ) {
-    const remembered = librariesFor(zone);
-    if (remembered?.length) {
+    const remembered = [
+      ...(librariesFor(zone) ?? []),
+      ...(resourceLibrariesFor(zone) ?? []),
+    ];
+    if (remembered.length) {
       this.zone = applyLibraries(zone, remembered);
       zone = this.zone;
     }

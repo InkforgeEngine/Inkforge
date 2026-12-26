@@ -18,6 +18,7 @@ import {
   type LocalPlayerDataDocument,
 } from './gameplay/localPlayerData';
 import {
+  clearResourceLibraries,
   effectiveZone,
   librariesFor,
   rememberLibraries,
@@ -44,7 +45,12 @@ import type { Network } from '../../Server/packages/shared/network';
 import type { ModelCacheStats } from '../render/modelCache';
 import { Resources } from '../resources/resolver';
 import { content, importContent, validatePrefab } from '../resources/project';
-import type { Descriptor } from '../resources/catalog';
+import { reference, type Descriptor, type Ref, type ResourceId } from '../resources/catalog';
+import {
+  hydrateAuthoringResources,
+  referencedAuthoringResourceIds,
+} from '../resources/authoringHydration';
+import { payloadRequiredReferences, serializePrefab } from '../resources/authoringSchemas';
 import { History, Modes, type Mode, type Grant } from './access';
 import { syncLandmarks, type Zone, instance, type Destination } from './world';
 import { SceneData, instantiate, uid, type Entity, type Prefab } from './scene';
@@ -62,6 +68,7 @@ import {
   resolvePrefabNode,
   setOverrideEntry,
   syncPrefabInstances,
+  syncAllPrefabInstances,
   validatePrefabEntity,
   validatePrefabOverrides,
   type PrefabSource,
@@ -93,7 +100,7 @@ export type DungeonTool = 'select' | 'move' | 'resize' | 'rotate' | 'drawTunnel'
 export type DungeonSelection = { entityId: string; kind: 'section' | 'tunnel'; id: string };
 export interface PrefabEditContext {
   prefabId: string;
-  owner: 'local' | 'library';
+  owner: 'local' | 'library' | 'resource';
   libraryId?: string;
   libraryIndex?: number;
   originalPrefab: Prefab;
@@ -646,6 +653,299 @@ export class Session extends EventTarget {
   realm?: RealmSession;
   gatewayContent?: GatewayContentSession;
   environmentKey = '';
+  /** Exact descriptors hydrated for the active authored environment. */
+  authoringDescriptors = new Map<string, Descriptor>();
+  authoringError = '';
+  private authoringHydratedKey = '';
+  private authoringSyncQueued = false;
+  private authoringChain: Promise<void> = Promise.resolve();
+
+  private clearAuthoringState(zone = this.zone) {
+    this.resources.clearPreferredExact();
+    if (zone) clearResourceLibraries(zone);
+    this.authoringDescriptors.clear();
+    this.authoringHydratedKey = '';
+    this.authoringError = '';
+  }
+
+  private findAuthoringDescriptor(id: string, revision?: string): Descriptor | undefined {
+    const catalog = this.gatewayContent?.catalog;
+    if (!catalog) return undefined;
+    const candidates = catalog.resources.filter((entry) => entry.id === id);
+    if (revision) return candidates.find((entry) => entry.revision === revision);
+    return candidates[0];
+  }
+
+  /**
+   * Resolve and pin one gateway resource before placing/attaching it. The
+   * descriptor is read through the authenticated session; a missing pin is
+   * recorded through normal undo/remote-authoring state.
+   */
+  async ensureAuthoringResource(
+    input: Descriptor | Ref | string,
+    revision?: string,
+  ): Promise<Descriptor> {
+    const connection = this.gatewayContent;
+    if (!connection || connection.invalidated) throw Error('Connect Studio to a gateway first');
+    let descriptor: Descriptor;
+    let ref: Ref;
+    if (typeof input === 'string') {
+      const found = this.findAuthoringDescriptor(input, revision);
+      if (found) {
+        descriptor = found;
+        ref = reference(found);
+      } else {
+        let rev = revision;
+        if (!rev) {
+          const detail = await connection.detail(input);
+          rev = detail.publishedRevision;
+          if (!rev) throw Error(`${input} has no published revision`);
+        }
+        const closure = await connection.resolveAuthoringRefs([
+          reference({ id: input as ResourceId, revision: rev }),
+        ]);
+        const target = closure.descriptors.find(
+          (entry) => entry.id === input && entry.revision === rev,
+        );
+        if (!target) throw Error(`Could not resolve ${input}@${rev}`);
+        descriptor = target;
+        ref = reference(target);
+      }
+    } else if ('kind' in input) {
+      descriptor = input;
+      ref = reference(input);
+    } else {
+      ref = reference(input);
+      const found = this.findAuthoringDescriptor(ref.id, ref.revision);
+      if (!found) {
+        const closure = await connection.resolveAuthoringRefs([ref]);
+        const target = closure.descriptors.find(
+          (entry) => entry.id === ref.id && entry.revision === ref.revision,
+        );
+        if (!target) throw Error(`Could not resolve ${ref.id}@${ref.revision}`);
+        descriptor = target;
+      } else {
+        descriptor = found;
+      }
+    }
+    const normalized = reference({
+      id: descriptor.id,
+      revision: descriptor.revision,
+      ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
+    });
+    const existing = this.zone.resourceRefs ?? [];
+    if (!existing.some((entry) => entry.id === normalized.id && entry.revision === normalized.revision)) {
+      const next = [...existing.filter((entry) => entry.id !== normalized.id), normalized];
+      this.change('resourceRefs', next, 'editor.entities');
+    }
+    await this.syncAuthoringResources({ force: true });
+    return descriptor;
+  }
+
+  private emitEntityDiff(previous: readonly Entity[], next: readonly Entity[]) {
+    if (!this.remoteAuthor || this.applyingRemote) return;
+    const before = new Map(previous.map((entry) => [entry.id, entry]));
+    const after = new Map(next.map((entry) => [entry.id, entry]));
+    const upsert = next.filter((entry) => before.get(entry.id) !== entry);
+    const remove = previous.filter((entry) => !after.has(entry.id)).map((entry) => entry.id);
+    if (upsert.length || remove.length) {
+      this.emitRemoteDelta({
+        kind: 'entities',
+        ...(upsert.length ? { upsert } : {}),
+        ...(remove.length ? { remove } : {}),
+      });
+    }
+  }
+
+  private async runAuthoringSync(options: {
+    force?: boolean;
+    prune?: boolean;
+    resyncPrefabs?: boolean;
+  }): Promise<void> {
+    if (this.mode !== 'editor' && !this.remoteAuthor) return;
+    const connection = this.gatewayContent;
+    if (!connection || connection.invalidated) {
+      this.clearAuthoringState();
+      return;
+    }
+    const packageKinds = new Set(['library', 'rpg', 'ai', 'representation']);
+    const referenced = referencedAuthoringResourceIds(this.zone);
+    const catalog = connection.catalog;
+    const catalogById = new Map<string, Descriptor>();
+    for (const entry of catalog?.resources ?? []) {
+      if (!catalogById.has(entry.id)) catalogById.set(entry.id, entry);
+    }
+    const describeKind = (ref: Ref) =>
+      this.authoringDescriptors.get(`${ref.id}@${ref.revision}`) ??
+      catalogById.get(ref.id) ??
+      this.findAuthoringDescriptor(ref.id);
+    const canPin = this.access.can('editor.entities');
+    let refs = [...(this.zone.resourceRefs ?? [])];
+    if (options.prune && canPin) {
+      refs = refs.filter((ref) => {
+        if (referenced.has(ref.id)) return true;
+        const descriptor = describeKind(ref);
+        return !descriptor || packageKinds.has(descriptor.kind);
+      });
+    }
+    const exactByRef = new Map<string, Descriptor>();
+    for (const descriptor of catalog?.resources ?? []) {
+      exactByRef.set(`${descriptor.id}@${descriptor.revision}`, descriptor);
+    }
+    for (const [key, descriptor] of this.authoringDescriptors) exactByRef.set(key, descriptor);
+    const covered = new Set<string>();
+    const cover = (ref: Ref, stack = new Set<string>()) => {
+      const key = `${ref.id}@${ref.revision}`;
+      if (stack.has(key)) return;
+      const descriptor = exactByRef.get(key);
+      if (!descriptor) return;
+      stack.add(key);
+      for (const dependency of descriptor.dependencies) {
+        if (dependency.id.startsWith('engine:')) continue;
+        covered.add(dependency.id);
+        cover(dependency, stack);
+      }
+      stack.delete(key);
+    };
+    for (const ref of refs) cover(ref);
+    const pinned = new Set<string>(refs.map((ref) => ref.id));
+    if (canPin) {
+      for (const id of referenced) {
+        if (pinned.has(id) || covered.has(id)) continue;
+        const preferred = catalogById.get(id);
+        const descriptor = preferred ?? catalog?.resources.find((entry) => entry.id === id);
+        if (!descriptor) continue;
+        refs.push({
+          id: descriptor.id,
+          revision: descriptor.revision,
+          ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
+        });
+        pinned.add(id);
+      }
+    }
+    const previousRefs = this.zone.resourceRefs;
+    const refsChanged =
+      canPin && JSON.stringify(previousRefs ?? []) !== JSON.stringify(refs);
+    if (refsChanged) {
+      if (refs.length) this.zone.resourceRefs = refs;
+      else delete this.zone.resourceRefs;
+      this.emitRemoteDelta({ kind: 'resourceRefs', refs });
+    }
+    const refKey = refs
+      .map((ref) => `${ref.id}@${ref.revision}@${ref.sha256 ?? ''}`)
+      .sort()
+      .join('|');
+    const hydratedKey = `${refKey}#${catalog?.revision ?? ''}`;
+    if (!options.force && !refsChanged && hydratedKey === this.authoringHydratedKey) {
+      return;
+    }
+    if (!refs.length) {
+      this.clearAuthoringState();
+      this.authoringHydratedKey = hydratedKey;
+      if (refsChanged) this.notify();
+      return;
+    }
+    try {
+      const hydrated = await hydrateAuthoringResources(this.zone, this.resources, connection);
+      if (this.gatewayContent !== connection) return;
+      this.authoringDescriptors = hydrated.descriptors;
+      this.authoringHydratedKey = hydratedKey;
+      this.authoringError = '';
+      if (options.resyncPrefabs) {
+        const previousEntities = this.zone.entities;
+        const synced = syncAllPrefabInstances(this.zone);
+        if (synced.changed) {
+          this.zone.entities = synced.entities;
+          this.scene = new SceneData(this.zone.entities);
+          this.emitEntityDiff(previousEntities, this.zone.entities);
+        }
+        if (synced.diagnostics.length) this.toast(formatPrefabDiagnostics(synced.diagnostics));
+      }
+      if (refsChanged || options.force || options.resyncPrefabs) this.notify();
+    } catch (error) {
+      if (this.gatewayContent !== connection) return;
+      this.resources.clearPreferredExact();
+      clearResourceLibraries(this.zone);
+      this.authoringDescriptors.clear();
+      this.authoringHydratedKey = '';
+      this.authoringError = (error as Error).message;
+      throw error;
+    }
+  }
+
+  /** Serialize authoring hydration/pin updates and coalesce background syncs. */
+  syncAuthoringResources(
+    options: { force?: boolean; prune?: boolean; resyncPrefabs?: boolean } = {},
+  ): Promise<void> {
+    const run = this.authoringChain.then(() => this.runAuthoringSync(options));
+    this.authoringChain = run.catch(() => undefined);
+    return run;
+  }
+
+  queueAuthoringSync(force = false) {
+    if (this.authoringSyncQueued) return;
+    this.authoringSyncQueued = true;
+    queueMicrotask(() => {
+      this.authoringSyncQueued = false;
+      void this.syncAuthoringResources({ force }).catch(() => {
+        this.notify();
+      });
+    });
+  }
+
+  async refreshAuthoringResources(): Promise<void> {
+    await this.syncAuthoringResources({ force: true, prune: true });
+  }
+
+  /** Explicitly update one pinned resource root to a newer compatible revision. */
+  async updateAuthoringResourceReference(
+    id: string,
+    next: Ref | Descriptor,
+  ): Promise<Descriptor> {
+    const connection = this.gatewayContent;
+    if (!connection || connection.invalidated) throw Error('Connect Studio to a gateway first');
+    const requested = reference(
+      'kind' in next
+        ? {
+            id: next.id,
+            revision: next.revision,
+            ...(next.sha256 ? { sha256: next.sha256 } : {}),
+          }
+        : next,
+    );
+    const closure = await connection.resolveAuthoringRefs([requested]);
+    const descriptor = closure.descriptors.find(
+      (entry) => entry.id === requested.id && entry.revision === requested.revision,
+    );
+    if (!descriptor) throw Error(`Could not resolve ${requested.id}@${requested.revision}`);
+    const normalized = reference({
+      id: descriptor.id,
+      revision: descriptor.revision,
+      ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
+    });
+    const existing = this.zone.resourceRefs ?? [];
+    const replacing = existing.some((entry) => entry.id === normalized.id);
+    if (!replacing) {
+      throw Error(`${normalized.id} is not pinned in this environment; place/use it first`);
+    }
+    const nextRefs = [
+      ...existing.filter((entry) => entry.id !== normalized.id),
+      normalized,
+    ];
+    this.change('resourceRefs', nextRefs, 'editor.entities');
+    await this.syncAuthoringResources({ force: true, resyncPrefabs: true });
+    return descriptor;
+  }
+
+  /** Detach a pinned package resource that is not referenced by authored fields. */
+  async detachAuthoringResource(id: string): Promise<void> {
+    const existing = this.zone.resourceRefs ?? [];
+    if (!existing.some((entry) => entry.id === id)) return;
+    const next = existing.filter((entry) => entry.id !== id);
+    this.change('resourceRefs', next, 'editor.entities');
+    await this.syncAuthoringResources({ force: true });
+  }
+
   /** Attach (or reuse) the authenticated gateway resource session for this realm. */
   private installGatewayContent(
     gateway: Gateway,
@@ -669,6 +969,7 @@ export class Session extends EventTarget {
         this.gatewayContent = undefined;
         this.environmentKey = '';
         this.realm = undefined;
+        this.clearAuthoringState();
         if (this.remote) {
           this.remote.dispose();
           this.remote = undefined;
@@ -682,6 +983,7 @@ export class Session extends EventTarget {
       cache,
     );
     this.gatewayContent = connection;
+    if (this.mode === 'editor' && this.zone) this.queueAuthoringSync(true);
     return connection;
   }
 
@@ -699,7 +1001,8 @@ export class Session extends EventTarget {
     ) {
       return existing;
     }
-    existing?.dispose();
+    existing?.dispose('Gateway session changed');
+    this.clearAuthoringState();
     return this.installGatewayContent(
       realm.gateway,
       {
@@ -727,7 +1030,8 @@ export class Session extends EventTarget {
     ) {
       return existing;
     }
-    existing?.dispose();
+    existing?.dispose('Gateway session changed');
+    this.clearAuthoringState();
     return this.installGatewayContent(
       gateway,
       {
@@ -757,6 +1061,7 @@ export class Session extends EventTarget {
   signOutGatewayContent(connection: GatewayContentSession | undefined = this.gatewayContent) {
     if (!connection) return;
     if (this.gatewayContent === connection) this.gatewayContent = undefined;
+    this.clearAuthoringState();
     const sameRealm = this.realm?.token === connection.token;
     if (sameRealm) {
       this.realm = undefined;
@@ -858,6 +1163,7 @@ export class Session extends EventTarget {
             this.history = new History(this.access);
             this.zone = nextZone;
             this.scene = nextScene;
+            this.queueAuthoringSync(true);
             this.notify();
           } finally {
             this.applyingRemote = false;
@@ -879,6 +1185,13 @@ export class Session extends EventTarget {
     try {
       await author.connect();
       this.syncRemoteGrants();
+      if (this.realm) {
+        const connection = this.attachGatewayContent(this.realm, cache);
+        void connection
+          .refreshCatalog()
+          .then(() => this.queueAuthoringSync(true))
+          .catch(() => undefined);
+      }
       this.notify();
     } catch (err) {
       if (this.remoteAuthor === author) this.closeRemote();
@@ -933,6 +1246,7 @@ export class Session extends EventTarget {
       this.realm = undefined;
       this.gatewayContent = undefined;
       this.environmentKey = '';
+      this.clearAuthoringState();
       connection?.dispose();
     } else {
       connection?.closeAllEnvironments();
@@ -954,6 +1268,7 @@ export class Session extends EventTarget {
     const connection = this.gatewayContent;
     this.gatewayContent = undefined;
     this.environmentKey = '';
+    this.clearAuthoringState();
     connection?.closeAllEnvironments();
     connection?.dispose();
     this.realm = undefined;
@@ -1052,17 +1367,27 @@ export class Session extends EventTarget {
   }
   async save() {
     if (this.prefabEdit) {
-      if (!this.commitPrefabEdit()) return;
+      const committed =
+        this.prefabEdit.owner === 'resource'
+          ? await this.commitGatewayPrefabEdit(false)
+          : this.commitPrefabEdit();
+      if (!committed) return;
     }
     this.access.edit('editor.save');
     this.finish();
     if (!this.applyDrafts()) return;
     if (this.remoteAuthor) {
       await this.flushSharedPersistence();
+      await this.syncAuthoringResources({ prune: true }).catch((error) => {
+        this.toast('Save continues with unresolved references: ' + (error as Error).message);
+      });
       this.remoteAuthor.save();
       return;
     }
     await this.flushSharedPersistence();
+    await this.syncAuthoringResources({ prune: true }).catch((error) => {
+      this.toast('Saved locally; gateway references unresolved: ' + (error as Error).message);
+    });
     const h = this.history,
       rev = h.revision;
     await this.store.save(this.zone);
@@ -1096,6 +1421,8 @@ export class Session extends EventTarget {
     this.brush.material = firstBase >= 0 ? firstBase : 0;
     this.history = new History(this.access);
     this.saved = saved ? 0 : -1;
+    this.clearAuthoringState(zone);
+    if (this.gatewayContent && this.mode === 'editor') this.queueAuthoringSync(true);
     this.notify();
   }
   select(id: string) {
@@ -1117,6 +1444,7 @@ export class Session extends EventTarget {
       | 'rpg'
       | 'ai'
       | 'libraryRefs'
+      | 'resourceRefs'
       | 'dialogue'
       | 'narrative'
       | 'encounters'
@@ -1153,6 +1481,11 @@ export class Session extends EventTarget {
           field: 'libraryRefs',
           value: cur as string[] | undefined,
         });
+      } else if (key === 'resourceRefs') {
+        this.emitRemoteDelta({
+          kind: 'resourceRefs',
+          refs: (cur as Zone['resourceRefs']) ?? [],
+        });
       } else if (key === 'name' || key === 'camera' || key === 'environment' || key === 'generator') {
         this.emitRemoteDelta({ kind: 'field', field: key, value: cur as Zone['name'] });
       } else if (key === 'transitions') {
@@ -1179,6 +1512,7 @@ export class Session extends EventTarget {
     };
     this.history.commit({ grant, apply: () => assign(value), revert: () => assign(old) });
     emit();
+    this.queueAuthoringSync();
     this.notify();
   }
   async mountPack(file: Blob) {
@@ -1272,6 +1606,7 @@ export class Session extends EventTarget {
       true,
     );
     this.selected = result.selected;
+    this.queueAuthoringSync();
     this.notify();
   }
   edit(changes: Partial<Entity>) {
@@ -1395,6 +1730,9 @@ export class Session extends EventTarget {
   commitPrefabEdit() {
     const ctx = this.prefabEdit;
     if (!ctx) return false;
+    if (ctx.owner === 'resource') {
+      throw Error('Gateway prefab sources are saved with commitGatewayPrefabEdit');
+    }
     const nodes = structuredClone(this.zone.entities);
     const nextPrefab: Prefab = { ...structuredClone(ctx.originalPrefab), nodes };
     validatePrefab(nextPrefab);
@@ -1486,6 +1824,126 @@ export class Session extends EventTarget {
     this.notify();
     return true;
   }
+
+  /**
+   * Save an edited gateway-hosted prefab source as a new draft or published
+   * revision. Environments remain pinned to their existing revision until the
+   * creator explicitly updates a reference.
+   */
+  async commitGatewayPrefabEdit(publish = false): Promise<boolean> {
+    const ctx = this.prefabEdit;
+    if (!ctx) return false;
+    if (ctx.owner !== 'resource') return this.commitPrefabEdit();
+    const gateway = this.gatewayContent;
+    if (!gateway || gateway.invalidated) throw Error('Connect Studio to a gateway first');
+    if (!gateway.canAuthor()) throw Error('This account lacks content authoring permission');
+    if (publish && !gateway.canPublish()) throw Error('This account lacks content publishing permission');
+    const nodes = structuredClone(this.zone.entities);
+    const nextPrefab: Prefab = { ...structuredClone(ctx.originalPrefab), nodes };
+    validatePrefab(nextPrefab);
+    const changed = JSON.stringify(ctx.originalPrefab.nodes) !== JSON.stringify(nodes);
+    if (!changed) {
+      this.cancelPrefabEdit();
+      return true;
+    }
+    const scriptsChanged =
+      JSON.stringify(ctx.originalPrefab.nodes.map((n) => [n.ai, n.scripts, n.wires])) !==
+      JSON.stringify(nodes.map((n) => [n.ai, n.scripts, n.wires]));
+    this.access.edit(scriptsChanged ? 'editor.scripts' : 'editor.entities');
+    const bytes = new TextEncoder().encode(serializePrefab(nextPrefab)) as Uint8Array<ArrayBuffer>;
+    const required = payloadRequiredReferences('prefab', ctx.prefabId, bytes);
+    const detail = await gateway.detail(ctx.prefabId);
+    const pinned = this.zone.resourceRefs?.find((entry) => entry.id === ctx.prefabId);
+    const currentDescriptor = this.authoringDescriptors.get(
+      `${ctx.prefabId}@${pinned?.revision ?? detail.publishedRevision}`,
+    );
+    const publishedRevision = detail.revisions.find(
+      (entry) => entry.revision === (pinned?.revision ?? detail.publishedRevision),
+    );
+    const previousDependencies =
+      currentDescriptor?.dependencies ?? publishedRevision?.dependencies ?? [];
+    const dependencies: Ref[] = [];
+    for (const requirement of required) {
+      const existing = previousDependencies.find((dep) => dep.id === requirement.id);
+      if (existing) {
+        dependencies.push(existing);
+        continue;
+      }
+      const candidate =
+        [...this.authoringDescriptors.values()].find(
+          (entry) => entry.id === requirement.id && entry.kind === requirement.kind,
+        ) ??
+        gateway.catalog?.resources.find(
+          (entry) => entry.id === requirement.id && entry.kind === requirement.kind,
+        );
+      if (candidate) {
+        dependencies.push(
+          reference({
+            id: candidate.id,
+            revision: candidate.revision,
+            ...(candidate.sha256 ? { sha256: candidate.sha256 } : {}),
+          }),
+        );
+        continue;
+      }
+      const depDetail = await gateway.detail(requirement.id);
+      const depRevision = depDetail.revisions.find(
+        (entry) =>
+          entry.revision === depDetail.publishedRevision && entry.kind === requirement.kind,
+      );
+      if (!depRevision) {
+        throw Error(
+          `Prefab ${ctx.prefabId} references ${requirement.kind} ${requirement.id}, which is not published or authorized`,
+        );
+      }
+      dependencies.push(
+        reference({
+          id: depRevision.id,
+          revision: depRevision.revision,
+          ...(depRevision.sha256 ? { sha256: depRevision.sha256 } : {}),
+        }),
+      );
+    }
+    const uploaded = await gateway.uploadBlob(new Blob([bytes]));
+    await gateway.commit(
+      {
+        id: ctx.prefabId,
+        kind: 'prefab',
+        audience: detail.audience,
+        visibility: detail.visibility,
+        ...(detail.title ? { title: detail.title } : {}),
+        ...(detail.description ? { description: detail.description } : {}),
+        sha256: uploaded.sha256,
+        dependencies,
+        publish: false,
+      },
+      false,
+    );
+    let revision = '';
+    if (publish) {
+      const published = await gateway.publish(ctx.prefabId, undefined, false);
+      revision = published.publishedRevision ?? '';
+    } else {
+      const draft = await gateway.detail(ctx.prefabId);
+      revision = draft.draftRevision ?? '';
+    }
+    await gateway.refreshCatalog().catch(() => undefined);
+    this.prefabEdit = undefined;
+    this.zone = ctx.originalZone;
+    this.scene = ctx.originalScene;
+    this.history = ctx.originalHistory;
+    this.saved = ctx.originalSaved;
+    this.selected = ctx.originalSelected;
+    this.shelf = ctx.originalShelf;
+    this.placement = ctx.originalPlacement;
+    await this.syncAuthoringResources({ force: true });
+    this.toast(
+      `${publish ? 'Published' : 'Saved draft'} ${ctx.prefabId} r${revision || '?'}; this environment remains pinned until you update its reference.`,
+    );
+    this.notify();
+    return true;
+  }
+
   private resolveOverrideEntity(entity: Entity, overrides: Entity['prefabOverrides']): Entity {
     if (!entity.prefab || !entity.template) throw Error('Entity is not a prefab instance');
     const source = prefabSourceFor(this.zone, entity.prefab);
@@ -1562,6 +2020,7 @@ export class Session extends EventTarget {
     this.finish();
     const rpg = this.zone.rpg;
     const prior = this.zone.entities;
+    const priorRefs = this.zone.resourceRefs;
     this.history.step(redo);
     if (this.remoteAuthor && this.zone.entities !== prior) {
       const before = new Map(prior.map((e) => [e.id, e]));
@@ -1571,6 +2030,9 @@ export class Session extends EventTarget {
     }
     if (this.zone.rpg !== rpg)
       this.emitRemoteDelta({ kind: 'field', field: 'rpg', value: sourceFor(this.zone) });
+    if (this.zone.resourceRefs !== priorRefs)
+      this.emitRemoteDelta({ kind: 'resourceRefs', refs: this.zone.resourceRefs ?? [] });
+    this.queueAuthoringSync();
     if (
       this.placement &&
       !this.placement.ref &&

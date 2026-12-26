@@ -26,7 +26,7 @@ import {
   validatePrefabOverrides,
 } from '../../../src/engine/prefab';
 import { validatePrefab } from '../../../src/resources/project';
-import { sha256, type Ref } from '../../../src/resources/catalog';
+import { reference, sha256, type Ref } from '../../../src/resources/catalog';
 import { check, type WorldStatus } from './protocol';
 import type { WorldPermissionSet, WorldSpaceConfig } from './permissions';
 
@@ -101,6 +101,11 @@ export type AuthorDelta =
         | Zone['camera']
         | Zone['libraryRefs']
         | Zone['ai'];
+    }
+  | {
+      /** Exact reusable resource roots pinned by this environment. */
+      kind: 'resourceRefs';
+      refs: Ref[];
     }
   | {
       kind: 'prefabs';
@@ -351,6 +356,7 @@ export function deltasConflict(a: AuthorDelta, b: AuthorDelta): boolean {
     }
     case 'library':
     case 'transitions':
+    case 'resourceRefs':
       return true;
   }
 }
@@ -489,9 +495,12 @@ export async function applyAuthorDelta(
         validatePrefabOverrides(e, `entities.${e.id}`);
         if (e.prefab !== undefined || e.template !== undefined) {
           const source = e.prefab ? prefabSourceFor(zone, e.prefab) : undefined;
+          const pinnedResourcePrefab = e.prefab
+            ? zone.resourceRefs?.some((ref) => ref.id === e.prefab)
+            : false;
           if (source) {
             validatePrefabEntity(zone, e, `entities.${e.id}`);
-          } else if (zone.libraryRefs?.length) {
+          } else if (zone.libraryRefs?.length || pinnedResourcePrefab) {
             // The authoring room can carry instances of shared-library prefabs before the
             // library bundle is hydrated; structural validation plus prepare-time resolution
             // reject bad references once the effective content is assembled.
@@ -705,6 +714,24 @@ export async function applyAuthorDelta(
       });
       validateAuthoringAiReferences(zone, { prefabs: working.prefabs, entities: working.entities });
       return { zone: working, scene: nextScene };
+    }
+
+    case 'resourceRefs': {
+      check(perms.edit, 'Missing world edit permission');
+      check(Array.isArray(delta.refs) && delta.refs.length <= 512, 'Invalid resourceRefs');
+      const refs: Ref[] = [];
+      const seen = new Set<string>();
+      for (const raw of delta.refs) {
+        const ref = reference(raw);
+        const key = `${ref.id}@${ref.revision}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        refs.push(ref);
+      }
+      return {
+        zone: { ...zone, ...(refs.length ? { resourceRefs: refs } : { resourceRefs: undefined }) },
+        scene,
+      };
     }
 
     case 'scripts': {

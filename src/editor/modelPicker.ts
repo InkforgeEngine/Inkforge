@@ -71,10 +71,14 @@ export function useModelPicker(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resources, revision]);
   const source = mounted ?? engine;
-  const items = useMemo(
-    () => [...assetPickerItems(zoneAssets), ...(source?.items ?? [])],
-    [zoneAssets, source],
-  );
+  const items = useMemo(() => {
+    const merged = new Map<string, PickerItem>();
+    for (const item of assetPickerItems(zoneAssets)) merged.set(item.id, item);
+    for (const item of source?.items ?? []) merged.set(item.id, item);
+    return [...merged.values()].sort(
+      (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+    );
+  }, [zoneAssets, source]);
   return {
     items,
     info: (id) => (id ? source?.info.get(id) : undefined),

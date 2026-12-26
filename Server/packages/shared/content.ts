@@ -77,6 +77,18 @@ export type ContentCommitRequest = {
 export type ContentPublishRequest = { revision?: string };
 export type ContentAccessRequest = { visibility?: ContentVisibility; grants?: ContentGrant[] };
 
+export type ContentDuplicateRequest = {
+  /** Source revision; defaults to published, or draft when explicitly requested by an editor. */
+  revision?: string;
+  /** Optional destination path in the actor's personal namespace or explicit namespace. */
+  namespace?: string;
+  path?: string;
+  title?: string;
+  visibility?: ContentVisibility;
+  /** Publish the duplicated root immediately when authorized; dependencies remain existing refs. */
+  publish?: boolean;
+};
+
 export type ContentListQuery = {
   kind?: Kind;
   namespace?: string;
@@ -84,6 +96,7 @@ export type ContentListQuery = {
   owner?: string;
   includeDrafts?: boolean;
   limit?: number;
+  offset?: number;
 };
 
 export type ContentQuota = { usedBytes: number; limitBytes: number };
@@ -93,6 +106,8 @@ export type ContentListResponse = {
   namespace: string;
   quota: ContentQuota;
   resources: ContentResourceSummary[];
+  /** Total matching resources before offset/limit pagination. */
+  total: number;
 };
 
 export type ContentCatalogResponse = {

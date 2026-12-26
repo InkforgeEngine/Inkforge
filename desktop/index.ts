@@ -155,6 +155,10 @@ registerMethod('ready', (payload) => {
           password: process.env.INKFORGE_VERIFY_PASSWORD,
           plainAccount: process.env.INKFORGE_VERIFY_PLAIN_ACCOUNT,
           plainPassword: process.env.INKFORGE_VERIFY_PLAIN_PASSWORD,
+          collabAccount: process.env.INKFORGE_VERIFY_COLLAB_ACCOUNT,
+          collabPassword: process.env.INKFORGE_VERIFY_COLLAB_PASSWORD,
+          m4Join: process.env.INKFORGE_VERIFY_M4_JOIN === '1',
+          m4Studio: process.env.INKFORGE_VERIFY_M4_STUDIO === '1',
         },
       };
     setTimeout(() => void exit('main'), 100);

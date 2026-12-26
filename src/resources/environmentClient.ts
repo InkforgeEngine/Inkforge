@@ -17,6 +17,7 @@ import {
   type RuntimeBindings,
 } from './environmentHydration';
 import { hashZoneScripts, validatePrefab } from './project';
+import { parseRpgPayload } from './authoringSchemas';
 import type { Resources, Resolved } from './resolver';
 
 type ClientManifest = RuntimeEnvironmentResponse['manifest'];
@@ -203,6 +204,16 @@ export async function hydrateClientEnvironment(
     } else if (descriptor.kind === 'material') {
       // Materials are loaded lazily when a hydrated prefab/entity references one.
       if (descriptor.audience !== 'client') throw Error('Private material in client environment');
+    } else if (descriptor.kind === 'ai') {
+      throw Error('AI definitions in client environment');
+    } else if (descriptor.kind === 'rpg') {
+      const raw = await (await resources.read({
+        id: descriptor.id,
+        revision: descriptor.revision,
+        ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
+      })).text();
+      parseRpgPayload(raw, descriptor.id);
+      libraries.push({ version: 1, id: descriptor.id, rpg: raw });
     }
   }
 

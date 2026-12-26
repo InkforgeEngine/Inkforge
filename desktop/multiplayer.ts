@@ -371,6 +371,7 @@ const gateway = Bun.spawn([join(server, 'gateway.exe'), '--settings', settingsPa
 });
 
 const verifyPassword = 'verify-' + crypto.randomUUID();
+const collabAccount = 'studio_collab';
 const accounts = {
   player: { authorized: 'player_check', ordinary: 'player_plain' },
   studio: { authorized: 'studio_check', ordinary: 'studio_plain' },
@@ -392,6 +393,8 @@ async function client(studio: boolean) {
       INKFORGE_VERIFY_PASSWORD: verifyPassword,
       INKFORGE_VERIFY_PLAIN_ACCOUNT: names.ordinary,
       INKFORGE_VERIFY_PLAIN_PASSWORD: verifyPassword,
+      INKFORGE_VERIFY_COLLAB_ACCOUNT: collabAccount,
+      INKFORGE_VERIFY_COLLAB_PASSWORD: verifyPassword,
     },
   });
   const output = await new Response(child.stdout).text();
@@ -457,6 +460,91 @@ async function client(studio: boolean) {
       (studio ? 'Studio' : 'Player') + ' failed: ' + (result?.error ?? 'missing desktop response'),
     );
 }
+async function verifyM4Studio() {
+  const cwd = resolve(import.meta.dir, '../build', 'Studio x64');
+  const child = Bun.spawn([join(cwd, 'InkforgeEngine.exe')], {
+    cwd,
+    stdout: 'pipe',
+    stderr: 'inherit',
+    env: {
+      ...process.env,
+      INKFORGE_VERIFY: '1',
+      INKFORGE_VERIFY_DIR: join(temp, 'verify-m4-studio'),
+      INKFORGE_TEST_REALM: config.realm,
+      INKFORGE_VERIFY_M4_STUDIO: '1',
+      INKFORGE_VERIFY_ACCOUNT: accounts.studio.authorized,
+      INKFORGE_VERIFY_PASSWORD: verifyPassword,
+      INKFORGE_VERIFY_PLAIN_ACCOUNT: accounts.studio.ordinary,
+      INKFORGE_VERIFY_PLAIN_PASSWORD: verifyPassword,
+      INKFORGE_VERIFY_COLLAB_ACCOUNT: collabAccount,
+      INKFORGE_VERIFY_COLLAB_PASSWORD: verifyPassword,
+    },
+  });
+  const output = await new Response(child.stdout).text();
+  const read = (tag: string) => {
+    const line = output.split('\n').find((entry) => entry.startsWith(tag + ' '));
+    return line && JSON.parse(line.slice(tag.length + 1));
+  };
+  const ready = read('INKFORGE_READY');
+  const result = read('INKFORGE_MULTIPLAYER');
+  console.log('M4 Studio', JSON.stringify(ready), JSON.stringify(result));
+  const m4 = result?.m4Studio;
+  if (
+    (await child.exited) !== 0 ||
+    !ready?.editor ||
+    !m4?.imported ||
+    !m4?.materialPublished ||
+    !m4?.prefabPublished ||
+    !m4?.scriptPublished ||
+    !m4?.shared ||
+    !m4?.duplicatedIndependently ||
+    !m4?.harborSaved ||
+    !m4?.millSaved ||
+    !m4?.revisionUpdated ||
+    !m4?.unauthorizedDenied
+  ) {
+    throw Error('M4 Studio failed: ' + (result?.error ?? JSON.stringify(result ?? null)));
+  }
+}
+async function verifyM4Join() {
+  const cwd = resolve(import.meta.dir, '../build', 'Windows x64');
+  const child = Bun.spawn([join(cwd, 'InkforgeEngine.exe')], {
+    cwd,
+    stdout: 'pipe',
+    stderr: 'inherit',
+    env: {
+      ...process.env,
+      INKFORGE_VERIFY: '1',
+      INKFORGE_VERIFY_DIR: join(temp, 'verify-m4-player'),
+      INKFORGE_TEST_REALM: config.realm,
+      INKFORGE_VERIFY_M4_JOIN: '1',
+      INKFORGE_VERIFY_ACCOUNT: accounts.player.authorized,
+      INKFORGE_VERIFY_PASSWORD: verifyPassword,
+      INKFORGE_VERIFY_PLAIN_ACCOUNT: accounts.player.ordinary,
+      INKFORGE_VERIFY_PLAIN_PASSWORD: verifyPassword,
+    },
+  });
+  const output = await new Response(child.stdout).text();
+  const read = (tag: string) => {
+    const line = output.split('\n').find((entry) => entry.startsWith(tag + ' '));
+    return line && JSON.parse(line.slice(tag.length + 1));
+  };
+  const ready = read('INKFORGE_READY');
+  const result = read('INKFORGE_MULTIPLAYER');
+  console.log('M4 Player', JSON.stringify(ready), JSON.stringify(result));
+  if (
+    (await child.exited) !== 0 ||
+    !ready ||
+    !result?.m4Join?.harbor?.rendered ||
+    !result?.m4Join?.harbor?.overrideOverridden ||
+    !result?.m4Join?.harbor?.scriptAttached ||
+    !result?.m4Join?.harbor?.scriptLoaded ||
+    !result?.m4Join?.mill?.rendered ||
+    !result?.m4Join?.mill?.updatedRevision
+  ) {
+    throw Error('M4 Player failed: ' + (result?.error ?? JSON.stringify(result ?? null)));
+  }
+}
 try {
   const deadline = Date.now() + 15000;
   for (;;) {
@@ -468,15 +556,16 @@ try {
     if (response?.ok && (await response.json()).realm === config.realm) break;
     await Bun.sleep(100);
   }
-  for (const names of Object.values(accounts)) {
-    for (const account of [names.authorized, names.ordinary]) {
-      const registered = await fetch('http://127.0.0.1:7310/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: account, password: verifyPassword }),
-      });
-      if (!registered.ok) throw Error(`Could not provision packaged verification account ${account}`);
-    }
+  for (const account of [
+    ...Object.values(accounts).flatMap((names) => [names.authorized, names.ordinary]),
+    collabAccount,
+  ]) {
+    const registered = await fetch('http://127.0.0.1:7310/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: account, password: verifyPassword }),
+    });
+    if (!registered.ok) throw Error(`Could not provision packaged verification account ${account}`);
   }
   for (const names of Object.values(accounts)) {
     const grantFile = join(temp, `grant-${names.authorized}.json`);
@@ -502,12 +591,46 @@ try {
       throw Error(`Could not grant hosted diagnostics permission to ${names.authorized}: ${cliOutput}`);
     }
   }
+  const collabGrant = join(temp, `grant-${collabAccount}.json`);
+  await Bun.write(
+    collabGrant,
+    JSON.stringify({
+      op: 'override',
+      account: collabAccount,
+      permissions: {
+        'editor.access': true,
+        'content.create': true,
+        'content.edit': true,
+        'content.publish': true,
+        'world.list': true,
+        'world.read': true,
+        'world.maintenance': true,
+        'world.edit': true,
+        'world.resources': true,
+        'world.scripts': true,
+        'world.save': true,
+        'world.publish': true,
+      },
+    }),
+  );
+  {
+    const cli = Bun.spawn(
+      [join(server, 'gateway.exe'), '--settings', settingsPath, 'access', 'apply', collabGrant],
+      { cwd: temp, stdout: 'pipe', stderr: 'inherit' },
+    );
+    const cliOutput = await new Response(cli.stdout).text();
+    if ((await cli.exited) !== 0) {
+      throw Error(`Could not grant collaborator permissions: ${cliOutput}`);
+    }
+  }
   const playerResult = client(false);
   // Let the server run the runtime spawner before Studio joins, exercising the
   // late-join snapshot path for the runtime-spawned assembled NPC as well.
   await Bun.sleep(2500);
   const results = await Promise.allSettled([playerResult, client(true)]);
   for (const result of results) if (result.status === 'rejected') throw result.reason;
+  await verifyM4Studio();
+  await verifyM4Join();
 } finally {
   gateway.stdin.end();
   await gateway.exited;

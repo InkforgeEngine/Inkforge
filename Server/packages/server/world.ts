@@ -52,6 +52,12 @@ import { prepare, type Content } from './content';
  * VM call. That bounded startup work must not fail under CPU contention using
  * the short per-gameplay-call `luaTimeoutMs`; the configured timeout is
  * restored immediately after the Simulation constructor returns.
+ *
+ * WebLuaBridge currently exposes no public dynamic execution-timeout setter
+ * (only the constructor option), so this uses its runtime `lua.global`
+ * timeout handle and fails explicitly if that shape changes. Proposed
+ * upstream improvement: a public `setFunctionTimeout(ms)` or scoped
+ * `withExecutionBudget(ms, fn)` API on LuaBridge.
  */
 const LUA_BOOTSTRAP_TIMEOUT_MS = 2000;
 type TimeoutControllableBridge = {

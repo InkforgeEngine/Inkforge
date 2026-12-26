@@ -1,6 +1,11 @@
 import { generateDungeon } from './dungeon';
 import { parseCatalog } from './gameplay/catalog';
-import { librariesFor, rememberLibraries } from './gameplay/library';
+import {
+  librariesFor,
+  rememberLibraries,
+  rememberResourceLibraries,
+  resourceLibrariesFor,
+} from './gameplay/library';
 import { Terrain, defaults, type Point, type Grid, HOLE } from './terrain';
 import { settings, generate, type Settings } from './generator';
 import { entity, type Entity, type Prefab, type Script, SceneData, uid } from './scene';
@@ -200,6 +205,8 @@ export function instance(zone: Zone): Zone {
   const copy: Zone = { ...structuredClone(rest), terrain: terrain.clone() };
   const libs = librariesFor(zone);
   if (libs?.length) rememberLibraries(copy, libs);
+  const resources = resourceLibrariesFor(zone);
+  if (resources?.length) rememberResourceLibraries(copy, resources);
   return copy;
 }
 type Packed = Partial<Entity> & Pick<Entity, 'id'>;

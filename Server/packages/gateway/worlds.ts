@@ -353,9 +353,15 @@ export class WorldRepository {
       } else {
         descriptor = this.content.exactDescriptorSystem(ref.id, ref.revision);
       }
+      if (ref.sha256 && descriptor.sha256 !== ref.sha256) {
+        throw badRequest(
+          `Pinned resource digest mismatch for ${ref.id}@${ref.revision}`,
+        );
+      }
       addRoot(descriptor);
     }
     for (const id of zone.libraryRefs ?? []) {
+      if (zone.resourceRefs?.some((ref) => ref.id === id)) continue;
       addRoot(resolveDeclared(id));
     }
     const serverRoots = uniqueRefs(serverRefs);

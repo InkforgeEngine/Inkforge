@@ -14,6 +14,7 @@ import {
   type Descriptor,
   type Kind,
   type Ref,
+  type ResourceCapabilities,
   type ResourceId,
 } from '../../../src/resources/catalog';
 import { capabilitiesForBlob } from '../../../src/resources/capabilities';
@@ -22,6 +23,15 @@ import { parse as parseYaml } from 'yaml';
 import { readMaterials } from '../../../src/engine/materials';
 import { parseModel } from '../../../src/vendor/yam';
 import { parseLibrary, clientLibrary, type GameLibrary } from '../../../src/engine/gameplay/library';
+import {
+  parseAiPayload,
+  parseMaterialPayload,
+  parsePrefabPayload as parseSharedPrefabPayload,
+  parseRepresentationPayload,
+  parseRpgPayload,
+  payloadRequiredReferences,
+  uniqueRequiredResources,
+} from '../../../src/resources/authoringSchemas';
 import { hasAuthoritativeAiFields, stripAuthoritativeAiFields } from '../../../src/engine/ai/definitions';
 import { validatePrefab } from '../../../src/resources/project';
 import type { Prefab } from '../../../src/engine/scene';
@@ -40,6 +50,7 @@ import type {
   ContentCommitRequest,
   ContentGrant,
   ContentGrantLevel,
+  ContentDuplicateRequest,
   ContentListQuery,
   ContentListResponse,
   ContentOwner,
@@ -61,6 +72,9 @@ const CONTENT_KINDS: readonly Kind[] = [
   'prefab',
   'script',
   'library',
+  'representation',
+  'ai',
+  'rpg',
 ];
 const MAX_CATALOG_RESOURCES = 4096;
 
@@ -116,15 +130,21 @@ function namespaceRefs(value: unknown): string[] {
   }
 }
 
-function prefabResourceReferences(prefab: Prefab): { mesh: string[]; script: string[] } {
+function prefabResourceReferences(prefab: Prefab): {
+  mesh: string[];
+  script: string[];
+  material: string[];
+} {
   const mesh: string[] = [];
   const script: string[] = [];
+  const material: string[] = [];
   for (const node of prefab.nodes) {
     for (const ref of namespaceRefs(node.mesh)) mesh.push(ref);
     for (const ref of namespaceRefs(node.representation?.base)) mesh.push(ref);
     for (const part of node.representation?.parts ?? []) {
       for (const ref of namespaceRefs(part.mesh)) mesh.push(ref);
     }
+    for (const ref of namespaceRefs(node.solid?.material)) material.push(ref);
     for (const attachment of node.scripts) {
       if (typeof attachment.script !== 'string' || !/^[a-z][a-z0-9.-]*:/i.test(attachment.script)) {
         throw new GatewayError(
@@ -136,7 +156,11 @@ function prefabResourceReferences(prefab: Prefab): { mesh: string[]; script: str
       for (const ref of namespaceRefs(attachment.script)) script.push(ref);
     }
   }
-  return { mesh: [...new Set(mesh)], script: [...new Set(script)] };
+  return {
+    mesh: [...new Set(mesh)],
+    script: [...new Set(script)],
+    material: [...new Set(material)],
+  };
 }
 
 function materialTextureReferences(text: string, id: string): string[] {
@@ -294,6 +318,25 @@ function canEditResource(
   if (ownerMatches({ kind: resource.owner_kind, id: resource.owner_id }, actor)) return true;
   if (canManageContent(actor.access)) return true;
   return grants.some((grant) => grant.level === 'edit' && grantMatches(grant, actor));
+}
+
+function hasExplicitGrant(
+  grants: readonly Pick<GrantRow, 'subject_kind' | 'subject_id'>[],
+  actor: ContentActor,
+) {
+  return grants.some((grant) => grantMatches(grant, actor));
+}
+
+function canSeeServerResource(
+  resource: Pick<ResourceRow, 'owner_kind' | 'owner_id'>,
+  actor: ContentActor,
+  grants: readonly Pick<GrantRow, 'subject_kind' | 'subject_id'>[],
+) {
+  return (
+    ownerMatches({ kind: resource.owner_kind, id: resource.owner_id }, actor) ||
+    canManageContent(actor.access) ||
+    hasExplicitGrant(grants, actor)
+  );
 }
 
 function revisionRowToSummary(row: RevisionRow): ContentRevisionSummary {
@@ -651,11 +694,7 @@ export class ContentRepository {
       if (!canReadPublished(row, actor, grants) && !canEditResource(row, actor, grants)) {
         throw forbidden(`Access denied to ${id}@${chosen}`);
       }
-      if (
-        row.audience === 'server' &&
-        !ownerMatches({ kind: row.owner_kind, id: row.owner_id }, actor) &&
-        !canManageContent(actor.access)
-      ) {
+      if (row.audience === 'server' && !canSeeServerResource(row, actor, grants)) {
         throw forbidden(`Access denied to server resource ${id}@${chosen}`);
       }
     }
@@ -792,6 +831,27 @@ export class ContentRepository {
       const source = this.requirePayloadText(bytes, id);
       if (!source.trim()) throw new GatewayError(400, 'invalid_script', `Script ${id} is empty`);
     }
+    if (kind === 'representation') {
+      try {
+        parseRepresentationPayload(this.requirePayloadText(bytes, id), id);
+      } catch (error) {
+        throw new GatewayError(400, 'invalid_representation', (error as Error).message);
+      }
+    }
+    if (kind === 'ai') {
+      try {
+        parseAiPayload(this.requirePayloadText(bytes, id), id);
+      } catch (error) {
+        throw new GatewayError(400, 'invalid_ai', (error as Error).message);
+      }
+    }
+    if (kind === 'rpg') {
+      try {
+        parseRpgPayload(this.requirePayloadText(bytes, id), id);
+      } catch (error) {
+        throw new GatewayError(400, 'invalid_rpg', (error as Error).message);
+      }
+    }
     return capabilities;
   }
 
@@ -806,6 +866,7 @@ export class ContentRepository {
       return [
         ...refs.mesh.map((ref) => ({ id: ref, kind: 'model' as Kind })),
         ...refs.script.map((ref) => ({ id: ref, kind: 'script' as Kind })),
+        ...refs.material.map((ref) => ({ id: ref, kind: 'material' as Kind })),
       ];
     }
     if (kind === 'material') {
@@ -837,6 +898,16 @@ export class ContentRepository {
       }
       return [...refs].map((ref) => ({ id: ref, kind: 'material' as Kind }));
     }
+    if (kind === 'representation' || kind === 'ai' || kind === 'rpg') {
+      try {
+        return uniqueRequiredResources(payloadRequiredReferences(kind, id, bytes)).map(
+          (ref) => ({ id: ref.id, kind: ref.kind }),
+        );
+      } catch (error) {
+        if (error instanceof GatewayError) throw error;
+        throw new GatewayError(400, `invalid_${kind}`, (error as Error).message);
+      }
+    }
     return [];
   }
 
@@ -854,6 +925,218 @@ export class ContentRepository {
          target_id=excluded.target_id, target_revision=excluded.target_revision, kind=excluded.kind`,
       [this.realm, sourceId, sourceRevision, targetId, targetRevision, kind],
     );
+  }
+
+  private hasClientProjectionResource(id: ResourceId) {
+    const derived = clientDerivedId(id);
+    return (
+      Boolean(this.resourceRow(derived)) ||
+      Boolean(
+        this.db
+          .query<{ target_id: string }, [string, string]>(
+            'SELECT target_id FROM content_derivations WHERE realm=? AND source_id=? LIMIT 1',
+          )
+          .get(this.realm, id),
+      )
+    );
+  }
+
+  private async computeClientProjection(input: {
+    id: ResourceId;
+    kind: Kind;
+    bytes: Uint8Array<ArrayBuffer>;
+    dependencies: Ref[];
+    title?: string;
+    description?: string;
+  }): Promise<
+    | {
+        id: ResourceId;
+        kind: Kind;
+        bytes: Uint8Array<ArrayBuffer>;
+        dependencies: Ref[];
+        title?: string;
+        description?: string;
+        capabilities?: ResourceCapabilities;
+      }
+    | undefined
+  > {
+    if (input.kind !== 'library' && input.kind !== 'prefab') return undefined;
+    const text = this.requirePayloadText(input.bytes, input.id);
+    const existing = this.hasClientProjectionResource(input.id);
+    let projectedBytes: Uint8Array<ArrayBuffer>;
+    if (input.kind === 'library') {
+      const library = parseLibrary(text);
+      const projected = clientLibrary(library);
+      if (!existing && JSON.stringify(projected) === JSON.stringify(library)) return undefined;
+      projectedBytes = new TextEncoder().encode(JSON.stringify(projected)) as Uint8Array<ArrayBuffer>;
+    } else {
+      const prefab = parsePrefabPayload(text, input.id);
+      const clientScripts = new Set<string>();
+      let hasNonClientDependency = false;
+      for (const dependency of input.dependencies) {
+        try {
+          const target = this.exactDescriptorSystem(dependency.id, dependency.revision);
+          if (target.audience === 'client') {
+            if (target.kind === 'script') clientScripts.add(target.id);
+          } else hasNonClientDependency = true;
+        } catch {
+          hasNonClientDependency = true;
+        }
+      }
+      const hasAuthoritative = prefab.nodes.some((node) => hasAuthoritativeAiFields(node));
+      const referencesServerScript = prefab.nodes.some((node) =>
+        node.scripts.some((attachment) => !clientScripts.has(attachment.script)),
+      );
+      if (!existing && !hasAuthoritative && !hasNonClientDependency && !referencesServerScript) {
+        return undefined;
+      }
+      projectedBytes = new TextEncoder().encode(
+        JSON.stringify(projectPrefabClient(prefab, clientScripts)),
+      ) as Uint8Array<ArrayBuffer>;
+    }
+    const dependencies = input.dependencies.filter((dependency) => {
+      try {
+        return this.exactDescriptorSystem(dependency.id, dependency.revision).audience === 'client';
+      } catch {
+        return false;
+      }
+    });
+    const id = clientDerivedId(input.id);
+    const capabilities = await this.inspectPayload(id, input.kind, 'client', projectedBytes);
+    return {
+      id,
+      kind: input.kind,
+      bytes: projectedBytes,
+      dependencies,
+      ...(input.title ? { title: `${input.title} (client)` } : {}),
+      ...(input.description ? { description: input.description } : {}),
+      ...(capabilities ? { capabilities } : {}),
+    };
+  }
+
+  private persistClientProjection(
+    sourceRow: ResourceRow,
+    sourceRevision: string,
+    projection: {
+      id: ResourceId;
+      kind: Kind;
+      bytes: Uint8Array<ArrayBuffer>;
+      dependencies: Ref[];
+      title?: string;
+      description?: string;
+      capabilities?: ResourceCapabilities;
+    },
+  ) {
+    const sha = sha256Hex(projection.bytes);
+    const dependenciesJson = JSON.stringify(projection.dependencies);
+    const now = Date.now();
+    const namespace = namespaceOf(projection.id);
+    this.db
+      .transaction(() => {
+        const existing = this.resourceRow(projection.id);
+        if (existing && (existing.kind !== projection.kind || existing.audience !== 'client')) {
+          throw conflict(`Derived client projection ${projection.id} has an incompatible kind or audience`);
+        }
+        const same = this.db
+          .query<RevisionRow, [string, string, string, string, string]>(
+            `SELECT * FROM content_revisions
+             WHERE realm=? AND id=? AND sha256=? AND kind=? AND audience='client'
+               AND dependencies=? AND state='published'
+             ORDER BY CAST(revision AS INTEGER) DESC LIMIT 1`,
+          )
+          .get(this.realm, projection.id, sha, projection.kind, dependenciesJson);
+        let targetRevision: string;
+        if (same) {
+          targetRevision = same.revision;
+          if (existing) {
+            this.db.run(
+              'UPDATE content_resources SET visibility=?, published_revision=?, updated_at=? WHERE realm=? AND id=?',
+              [sourceRow.visibility, targetRevision, now, this.realm, projection.id],
+            );
+          }
+        } else {
+          const countRow = this.db
+            .query<{ n: number }, [string, string]>(
+              'SELECT COUNT(*) AS n FROM content_revisions WHERE realm=? AND id=?',
+            )
+            .get(this.realm, projection.id);
+          targetRevision = String((countRow?.n ?? 0) + 1);
+          const title = projection.title ?? existing?.title ?? null;
+          const description = projection.description ?? existing?.description ?? null;
+          if (existing) {
+            this.db.run(
+              `UPDATE content_resources
+               SET visibility=?, title=?, description=?, published_revision=?, updated_at=?
+               WHERE realm=? AND id=?`,
+              [sourceRow.visibility, title, description, targetRevision, now, this.realm, projection.id],
+            );
+          } else {
+            const namespaceRow = this.db
+              .query<{ namespace: string }, [string, string]>(
+                'SELECT namespace FROM content_namespaces WHERE realm=? AND namespace=?',
+              )
+              .get(this.realm, namespace);
+            if (!namespaceRow) {
+              this.db.run(
+                'INSERT INTO content_namespaces(realm, namespace, owner_kind, owner_id, created_at) VALUES (?,?,?,?,?)',
+                [this.realm, namespace, 'operator', this.realm, now],
+              );
+            }
+            this.db.run(
+              `INSERT INTO content_resources
+                 (realm, id, namespace, kind, audience, owner_kind, owner_id, visibility, title, description, published_revision, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+              [
+                this.realm,
+                projection.id,
+                namespace,
+                projection.kind,
+                'client',
+                'operator',
+                this.realm,
+                sourceRow.visibility,
+                title,
+                description,
+                targetRevision,
+                now,
+                now,
+              ],
+            );
+          }
+          this.db.run(
+            `INSERT INTO content_revisions
+               (realm, id, revision, kind, audience, sha256, size, dependencies, capabilities,
+                title, description, state, created_by, created_at, published_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            [
+              this.realm,
+              projection.id,
+              targetRevision,
+              projection.kind,
+              'client',
+              sha,
+              projection.bytes.byteLength,
+              dependenciesJson,
+              projection.capabilities ? JSON.stringify(projection.capabilities) : null,
+              title,
+              description,
+              'published',
+              'client-projection',
+              now,
+              now,
+            ],
+          );
+        }
+        this.recordDerivation(
+          sourceRow.id,
+          sourceRevision,
+          projection.id,
+          targetRevision,
+          projection.kind,
+        );
+      })
+      .immediate();
+    this.writeBlob(sha, projection.bytes);
   }
 
   /**
@@ -1442,11 +1725,12 @@ export class ContentRepository {
     const relativePath = id.slice(namespace.length + 1);
     const inspection =
       input.kind === 'model' &&
-      (!capabilities || capabilities.format === 'gltf' || capabilities.format === 'glb')
+      capabilities &&
+      (capabilities.format === 'gltf' || capabilities.format === 'glb')
         ? inspectEngineContent(
             /\.(?:gltf|glb)$/i.test(relativePath)
               ? relativePath
-              : relativePath + (capabilities?.format === 'glb' ? '.glb' : '.gltf'),
+              : relativePath + (capabilities.format === 'glb' ? '.glb' : '.gltf'),
             bytes,
           )
         : undefined;
@@ -1490,6 +1774,8 @@ export class ContentRepository {
     }
 
     const now = Date.now();
+    const projectionTitle = title ?? existing?.title ?? undefined;
+    const projectionDescription = description ?? existing?.description ?? undefined;
     const result = this.db.transaction(() => {
       const countRow = this.db
         .query<{ n: number }, [string, string]>(
@@ -1569,6 +1855,24 @@ export class ContentRepository {
       );
       return { id, revision, state };
     }).immediate();
+    if (
+      publish &&
+      input.audience === 'server' &&
+      (input.kind === 'library' || input.kind === 'prefab')
+    ) {
+      const sourceRow = this.resourceRow(id);
+      if (sourceRow) {
+        const projection = await this.computeClientProjection({
+          id,
+          kind: input.kind,
+          bytes,
+          dependencies,
+          ...(projectionTitle ? { title: projectionTitle } : {}),
+          ...(projectionDescription ? { description: projectionDescription } : {}),
+        });
+        if (projection) this.persistClientProjection(sourceRow, result.revision, projection);
+      }
+    }
 
     this.audit?.(actor.account, publish ? 'publish' : 'revise', id, {
       revision: result.revision,
@@ -1657,11 +1961,100 @@ export class ContentRepository {
         );
       }
     }).immediate();
+    for (const target of targets) {
+      if (
+        target.revision.audience !== 'server' ||
+        (target.revision.kind !== 'library' && target.revision.kind !== 'prefab')
+      ) {
+        continue;
+      }
+      const sourceRow = this.resourceRow(target.resource.id);
+      const sourceRevision = this.revisionRow(target.resource.id, target.revision.revision);
+      if (!sourceRow || !sourceRevision) continue;
+      const projection = await this.computeClientProjection({
+        id: resourceId(sourceRow.id),
+        kind: target.revision.kind as Kind,
+        bytes: this.readStoredBlob(sourceRevision.sha256),
+        dependencies: JSON.parse(sourceRevision.dependencies) as Ref[],
+        ...(sourceRevision.title ? { title: sourceRevision.title } : {}),
+        ...(sourceRevision.description ? { description: sourceRevision.description } : {}),
+      });
+      if (projection) {
+        this.persistClientProjection(sourceRow, sourceRevision.revision, projection);
+      }
+    }
     this.audit?.(actor.account, 'publish', id, {
       revision: chosen,
       closure: targets.map((target) => `${target.resource.id}@${target.revision.revision}`),
     });
     return this.detail(actor, id);
+  }
+
+  async duplicate(
+    actor: ContentActor,
+    rawId: string,
+    input: ContentDuplicateRequest = {},
+  ): Promise<ContentResourceDetail> {
+    if (!canAuthorContent(actor.access)) throw forbidden();
+    if (input.publish === true && !canPublishContent(actor.access)) throw forbidden();
+    let sourceId: ResourceId;
+    try {
+      sourceId = resourceId(rawId);
+    } catch {
+      throw badRequest('Invalid resource ID');
+    }
+    const row = this.resourceRow(sourceId);
+    if (!row) throw notFound('Resource not found');
+    const grants = this.grantRows(sourceId);
+    const canEdit = canEditResource(row, actor, grants);
+    const chosen = input.revision ?? row.published_revision ?? (canEdit ? this.draftRevisionFor(row) : undefined);
+    if (!chosen) throw conflict('Resource has no published revision to duplicate', 'not_published');
+    const rev = this.revisionRow(sourceId, chosen);
+    if (!rev) throw notFound('Unknown revision');
+    if (rev.state === 'draft') {
+      if (!canEdit) throw forbidden();
+    } else if (!canReadPublished(row, actor, grants)) {
+      throw forbidden();
+    }
+    if (row.audience === 'server' && !canSeeServerResource(row, actor, grants)) {
+      throw forbidden();
+    }
+    if (input.visibility !== undefined && !validVisibility(input.visibility)) {
+      throw badRequest('Invalid visibility');
+    }
+    if (input.title !== undefined && (typeof input.title !== 'string' || input.title.length > 512)) {
+      throw badRequest('Invalid title');
+    }
+    const namespace = input.namespace !== undefined ? safeNamespace(input.namespace) : this.personalNamespace(actor);
+    this.ensureNamespace(actor, namespace);
+    const sourcePath = sourceId.slice(namespaceOf(sourceId).length + 1);
+    const leaf = sourcePath.includes('/') ? sourcePath.slice(sourcePath.lastIndexOf('/') + 1) : sourcePath;
+    const path = safePath(input.path ?? `${leaf}-copy`);
+    const targetId = resourceId(`${namespace}:${path}`);
+    if (this.resourceRow(targetId)) {
+      throw conflict(`Resource already exists: ${targetId}`, 'resource_exists');
+    }
+    const bytes = this.readStoredBlob(rev.sha256);
+    await this.commit(actor, {
+      id: targetId,
+      kind: rev.kind,
+      audience: rev.audience,
+      visibility: input.visibility ?? row.visibility,
+      ...(input.title !== undefined
+        ? { title: input.title }
+        : row.title
+          ? { title: `${row.title} (copy)` }
+          : {}),
+      ...(row.description ? { description: row.description } : {}),
+      sha256: rev.sha256,
+      dependencies: JSON.parse(rev.dependencies) as Ref[],
+      publish: input.publish === true,
+    });
+    this.audit?.(actor.account, 'duplicate', targetId, {
+      source: `${sourceId}@${rev.revision}`,
+      bytes: bytes.byteLength,
+    });
+    return this.detail(actor, targetId);
   }
 
   async list(actor: ContentActor, query: ContentListQuery = {}): Promise<ContentListResponse> {
@@ -1671,6 +2064,7 @@ export class ContentRepository {
     const includeDrafts = query.includeDrafts === true;
     const q = typeof query.q === 'string' ? query.q.trim().toLowerCase() : '';
     const limit = Number.isInteger(query.limit) ? Math.max(1, Math.min(500, query.limit!)) : 200;
+    const offset = Number.isInteger(query.offset) ? Math.max(0, query.offset!) : 0;
     const rows = this.db
       .query<ResourceRow, [string]>('SELECT * FROM content_resources WHERE realm=?')
       .all(this.realm);
@@ -1683,9 +2077,7 @@ export class ContentRepository {
       if (!readable && !draftRev) continue;
       if (!row.published_revision && !(includeDrafts && draftRev)) continue;
       if (!row.published_revision && readable && !canEdit && !canManageContent(actor.access)) continue;
-      if (row.audience === 'server' && !ownerMatches({ kind: row.owner_kind, id: row.owner_id }, actor) && !canManageContent(actor.access)) {
-        continue;
-      }
+      if (row.audience === 'server' && !canSeeServerResource(row, actor, grants)) continue;
       if (query.kind && row.kind !== query.kind) continue;
       if (query.namespace && row.namespace !== query.namespace) continue;
       if (query.owner) {
@@ -1703,7 +2095,8 @@ export class ContentRepository {
       realm: this.realm,
       namespace: this.personalNamespace(actor),
       quota: this.quotaFor(actor),
-      resources: resources.slice(0, limit),
+      resources: resources.slice(offset, offset + limit),
+      total: resources.length,
     };
   }
 
@@ -1721,11 +2114,7 @@ export class ContentRepository {
     const readable = canReadPublished(row, actor, grants);
     const draftRev = canEdit ? this.draftRevisionFor(row) : undefined;
     if (!readable && !draftRev && !canEdit) throw forbidden();
-    if (
-      row.audience === 'server' &&
-      !ownerMatches({ kind: row.owner_kind, id: row.owner_id }, actor) &&
-      !canManageContent(actor.access)
-    ) {
+    if (row.audience === 'server' && !canSeeServerResource(row, actor, grants)) {
       throw forbidden();
     }
     const revisions = this.revisionRows(id)
@@ -1767,7 +2156,7 @@ export class ContentRepository {
     } else if (!canReadPublished(row, actor, grants)) {
       throw forbidden();
     }
-    if (rev.audience === 'server' && !ownerMatches({ kind: row.owner_kind, id: row.owner_id }, actor) && !canManageContent(actor.access)) {
+    if (rev.audience === 'server' && !canSeeServerResource(row, actor, grants)) {
       throw forbidden();
     }
     const bytes = this.readStoredBlob(rev.sha256);
@@ -1939,6 +2328,18 @@ export class ContentRepository {
           this.db.run(
             'INSERT INTO content_grants(realm, id, subject_kind, subject_id, level) VALUES (?,?,?,?,?)',
             [this.realm, id, grant.subjectKind, grant.subjectId, grant.level],
+          );
+        }
+      }
+      if (
+        row.audience === 'server' &&
+        (row.kind === 'library' || row.kind === 'prefab')
+      ) {
+        const projectionId = clientDerivedId(row.id);
+        if (this.resourceRow(projectionId)) {
+          this.db.run(
+            'UPDATE content_resources SET visibility=?, updated_at=? WHERE realm=? AND id=?',
+            [visibility, now, this.realm, projectionId],
           );
         }
       }

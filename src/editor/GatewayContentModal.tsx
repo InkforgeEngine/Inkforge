@@ -1,28 +1,74 @@
 import { useEffect, useRef, useState } from 'react';
 import * as T from 'three';
-import { Eye, LogOut, RefreshCw, Upload, X } from 'lucide-react';
+import {
+  Copy,
+  Download,
+  Eye,
+  LogOut,
+  RefreshCw,
+  Share2,
+  Upload,
+  X,
+} from 'lucide-react';
 import type { Session } from '../engine/session';
 import { RealmLogin } from '../multiplayer/RealmLogin';
 import type { RealmSession } from '../multiplayer/client';
 import { ModelAssetCache } from '../render/modelCache';
 import type { GatewayContentSession } from '../resources/gatewayContent';
 import type {
+  ContentGrant,
+  ContentGrantLevel,
+  ContentGrantSubjectKind,
   ContentResourceDetail,
   ContentResourceSummary,
   ContentRevisionSummary,
+  ContentVisibility,
 } from '../../Server/packages/shared/content';
+import { payloadRequiredReferences } from '../resources/authoringSchemas';
+import {
+  describePublicationPlan,
+  executePublicationPlan,
+  planMaterialFromTextures,
+  planProjectGameplayPublication,
+  planProjectMaterialPublication,
+  planProjectModelPublication,
+  planProjectPrefabPublication,
+  planGatewayPrefabPublication,
+  planProjectScriptPublication,
+  planRepresentationPublication,
+  type PublicationPlan,
+} from '../resources/authoringPublish';
+import { exportPortableResourcePack } from '../resources/authoringExport';
+import { prefabSourceFor } from '../engine/prefab';
+import { reference, type Ref } from '../resources/catalog';
 
 function formatBytes(value: number) {
-  if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MiB`;
+  if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MiB`;
   if (value >= 1024) return `${(value / 1024).toFixed(1)} KiB`;
   return `${value} B`;
 }
 
-function latestRevision(detail: ContentResourceDetail, state: 'draft' | 'published'): ContentRevisionSummary | undefined {
+function latestRevision(
+  detail: ContentResourceDetail,
+  state: 'draft' | 'published',
+): ContentRevisionSummary | undefined {
   const revision = state === 'published' ? detail.publishedRevision : detail.draftRevision;
   if (revision) return detail.revisions.find((entry) => entry.revision === revision);
   const matches = detail.revisions.filter((entry) => entry.state === state);
   return matches[matches.length - 1];
+}
+
+function canEditDetail(session: GatewayContentSession, detail: ContentResourceDetail | undefined) {
+  if (!detail) return false;
+  if (detail.grants !== undefined) return true;
+  if (detail.owner.kind === 'account' && detail.owner.id === session.account.toLowerCase()) return true;
+  return session.can('content.manage');
+}
+
+function canShareDetail(session: GatewayContentSession, detail: ContentResourceDetail | undefined) {
+  if (!detail || !session.canPublish()) return false;
+  if (session.can('content.manage')) return true;
+  return detail.owner.kind === 'account' && detail.owner.id === session.account.toLowerCase();
 }
 
 function GatewayModelPreview({
@@ -71,12 +117,23 @@ function GatewayModelPreview({
       }
       const model = lease.asset.template;
       scene.add(model);
-      const bounds = lease.asset.bounds.isEmpty() ? new T.Box3(new T.Vector3(-1, 0, -1), new T.Vector3(1, 2, 1)) : lease.asset.bounds;
+      const bounds = lease.asset.bounds.isEmpty()
+        ? new T.Box3(new T.Vector3(-1, 0, -1), new T.Vector3(1, 2, 1))
+        : lease.asset.bounds;
       const center = bounds.getCenter(new T.Vector3());
       const size = bounds.getSize(new T.Vector3());
       const radius = Math.max(0.5, size.length() * 0.5);
-      const camera = new T.PerspectiveCamera(42, 480 / 260, 0.01, Math.max(100, radius * 20));
-      camera.position.set(center.x + radius * 1.6, center.y + radius * 0.8, center.z + radius * 2.1);
+      const camera = new T.PerspectiveCamera(
+        42,
+        480 / 260,
+        0.01,
+        Math.max(100, radius * 20),
+      );
+      camera.position.set(
+        center.x + radius * 1.6,
+        center.y + radius * 0.8,
+        center.z + radius * 2.1,
+      );
       camera.lookAt(center);
       const spin = (time: number) => {
         if (disposed) return;
@@ -139,6 +196,19 @@ function GatewayModelPreview({
   );
 }
 
+type ProjectKind = 'prefab' | 'material' | 'model' | 'script' | 'rpg' | 'ai';
+
+const projectKindLabel: Record<ProjectKind, string> = {
+  prefab: 'Prefab',
+  material: 'Material',
+  model: 'Model (Yam)',
+  script: 'Lua script',
+  rpg: 'RPG / narrative package',
+  ai: 'AI behaviour package',
+};
+
+const EDITABLE_KINDS = ['script', 'representation', 'rpg', 'ai', 'prefab'] as const;
+
 export function GatewayContentModal({
   s,
   open,
@@ -150,25 +220,92 @@ export function GatewayContentModal({
 }) {
   const [session, setSession] = useState<GatewayContentSession>();
   const [items, setItems] = useState<ContentResourceSummary[]>([]);
+  const [total, setTotal] = useState(0);
+  const [kindFilter, setKindFilter] = useState('');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(0);
+  const [listLoading, setListLoading] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
   const [selected, setSelected] = useState<ContentResourceDetail>();
   const [preview, setPreview] = useState<{ id: string; revision?: string }>();
   const [files, setFiles] = useState<File[]>([]);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [visibility, setVisibility] = useState<'public' | 'restricted' | 'private'>('public');
+  const [visibility, setVisibility] = useState<ContentVisibility>('public');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const refreshList = async (active: GatewayContentSession) => {
-    const list = await active.list({ includeDrafts: true });
-    setItems(list.resources);
-    setSelected((current) => {
-      if (current) {
-        const found = list.resources.find((item) => item.id === current.id);
-        if (found) return current;
-      }
-      return undefined;
-    });
+  const [textureOptions, setTextureOptions] = useState<ContentResourceSummary[]>([]);
+  const [modelOptions, setModelOptions] = useState<ContentResourceSummary[]>([]);
+  const [projectKind, setProjectKind] = useState<ProjectKind>('prefab');
+  const [projectId, setProjectId] = useState('');
+  const [projectPath, setProjectPath] = useState('');
+  const [projectTitle, setProjectTitle] = useState('');
+  const [plan, setPlan] = useState<PublicationPlan>();
+  const [planError, setPlanError] = useState('');
+  const [planBusy, setPlanBusy] = useState(false);
+  const [materialColor, setMaterialColor] = useState('');
+  const [materialNormal, setMaterialNormal] = useState('');
+  const [materialEmissive, setMaterialEmissive] = useState('');
+  const [materialHeight, setMaterialHeight] = useState('');
+  const [representationBase, setRepresentationBase] = useState('');
+  const [representationParts, setRepresentationParts] = useState<string[]>([]);
+  const [prefabModel, setPrefabModel] = useState('');
+  const [prefabMaterial, setPrefabMaterial] = useState('');
+  const [materialOptions, setMaterialOptions] = useState<ContentResourceSummary[]>([]);
+  const [duplicatePath, setDuplicatePath] = useState('');
+  const [shareVisibility, setShareVisibility] = useState<ContentVisibility>('public');
+  const [shareGrants, setShareGrants] = useState<ContentGrant[]>([]);
+  const [grantKind, setGrantKind] = useState<ContentGrantSubjectKind>('account');
+  const [grantId, setGrantId] = useState('');
+  const [grantLevel, setGrantLevel] = useState<ContentGrantLevel>('read');
+  const [editSource, setEditSource] = useState('');
+  const [editRevision, setEditRevision] = useState('');
+  const [editDirty, setEditDirty] = useState(false);
+
+  const zone = s.zone;
+  const projectOptions = (() => {
+    if (projectKind === 'prefab') return Object.keys(zone.prefabs);
+    if (projectKind === 'material') return zone.library.surfaces.map((surface) => surface.id);
+    if (projectKind === 'model')
+      return Object.entries(zone.assets)
+        .filter(([, asset]) => asset.kind === 'yam')
+        .map(([id]) => id);
+    if (projectKind === 'script') return Object.keys(zone.scripts);
+    return [];
+  })();
+  const selectedDescriptor = selected
+    ? session?.catalog?.resources.find(
+        (entry) =>
+          entry.id === selected.id && entry.revision === selected.publishedRevision,
+      )
+    : undefined;
+  const editableSelected =
+    !!selected &&
+    (EDITABLE_KINDS as readonly string[]).includes(selected.kind) &&
+    !!session &&
+    canEditDetail(session, selected);
+  const canDuplicate =
+    !!selected &&
+    !!session &&
+    session.canAuthor() &&
+    (Boolean(selected.publishedRevision) || canEditDetail(session, selected));
+  const canShare = !!session && canShareDetail(session, selected);
+
+  const loadOptions = async (active: GatewayContentSession) => {
+    const [textures, models] = await Promise.all([
+      active.list({ kind: 'texture', limit: 100 }),
+      active.list({ kind: 'model', limit: 100 }),
+    ]);
+    const materials = await active.list({ kind: 'material', limit: 100 });
+    if (s.gatewayContent !== active) return;
+    setTextureOptions(textures.resources);
+    setModelOptions(models.resources);
+    setMaterialOptions(materials.resources);
+    if (!materialColor && textures.resources[0]) setMaterialColor(textures.resources[0].id);
+    if (!representationBase && models.resources[0]) setRepresentationBase(models.resources[0].id);
+    if (!prefabModel && models.resources[0]) setPrefabModel(models.resources[0].id);
+    if (!prefabMaterial && materials.resources[0]) setPrefabMaterial(materials.resources[0].id);
   };
 
   useEffect(() => {
@@ -179,24 +316,71 @@ export function GatewayContentModal({
       setSession(existing);
       void (async () => {
         try {
+          await existing.list({ limit: 1 });
           if (!existing.catalog) await existing.refreshCatalog();
-          await refreshList(existing);
+          await loadOptions(existing);
+          if (s.gatewayContent === existing) setRefreshTick((value) => value + 1);
         } catch (err) {
-          setError((err as Error).message);
+          if (s.gatewayContent === existing) setError((err as Error).message);
         }
       })();
     }
-    // Re-open uses the persistent session unless the user signed out.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  useEffect(() => {
+    if (!open || !session || !s.gatewayContent || s.gatewayContent !== session) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      setListLoading(true);
+      void session
+        .list({
+          ...(kindFilter ? { kind: kindFilter as ContentResourceSummary['kind'] } : {}),
+          ...(search.trim() ? { q: search.trim() } : {}),
+          includeDrafts: true,
+          limit: 50,
+          offset: page * 50,
+        })
+        .then((result) => {
+          if (!active || s.gatewayContent !== session) return;
+          setItems(result.resources);
+          setTotal(result.total);
+          if (page > 0 && result.resources.length === 0 && result.total > 0) {
+            setPage(Math.max(0, Math.ceil(result.total / 50) - 1));
+          }
+        })
+        .catch((err) => {
+          if (!active || s.gatewayContent !== session) return;
+          setItems([]);
+          setTotal(0);
+          setError((err as Error).message);
+        })
+        .finally(() => {
+          if (active) setListLoading(false);
+        });
+    }, 120);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [open, session, kindFilter, search, page, refreshTick, s.gatewayContent]);
 
   useEffect(() => {
     if (!session) return;
     const off = session.onInvalidate((reason) => {
       setSession(undefined);
       setItems([]);
+      setTotal(0);
       setSelected(undefined);
       setPreview(undefined);
+      setPlan(undefined);
+      setPlanError('');
+      setEditSource('');
+      setEditRevision('');
+      setEditDirty(false);
+      setTextureOptions([]);
+      setModelOptions([]);
+      setMaterialOptions([]);
       setError(reason);
       s.notify();
     });
@@ -205,6 +389,63 @@ export function GatewayContentModal({
     };
   }, [session, s]);
 
+  useEffect(() => {
+    if (!selected || !session) {
+      setEditSource('');
+      setEditRevision('');
+      setEditDirty(false);
+      return;
+    }
+    setShareVisibility(selected.visibility);
+    setShareGrants(
+      (selected.grants ?? []).map((grant) => ({
+        subjectKind: grant.subjectKind,
+        subjectId: grant.subjectId,
+        level: grant.level,
+      })),
+    );
+    setDuplicatePath('');
+    setPreview(undefined);
+    if (
+      !(EDITABLE_KINDS as readonly string[]).includes(selected.kind) ||
+      !canEditDetail(session, selected)
+    ) {
+      setEditSource('');
+      setEditRevision('');
+      setEditDirty(false);
+      return;
+    }
+    const revision = latestRevision(
+      selected,
+      selected.publishedRevision ? 'published' : 'draft',
+    );
+    if (!revision) {
+      setEditSource('');
+      return;
+    }
+    let active = true;
+    void session
+      .fetchBlob(selected.id, revision.revision)
+      .then((blob) => blob.text())
+      .then((text) => {
+        if (active) {
+          setEditSource(text);
+          setEditRevision(revision.revision);
+          setEditDirty(false);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setEditSource('');
+          setEditRevision(revision.revision);
+          setEditDirty(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [session, selected?.id, selected?.publishedRevision, selected?.draftRevision, selected?.grants]);
+
   if (!open) return null;
 
   const connect = async (realm: RealmSession) => {
@@ -212,10 +453,12 @@ export function GatewayContentModal({
     setError('');
     try {
       const connection = s.attachGatewayContent(realm);
-      await connection.list({ includeDrafts: true });
+      await connection.list({ limit: 1 });
       await connection.refreshCatalog();
       setSession(connection);
-      await refreshList(connection);
+      await loadOptions(connection);
+      setRefreshTick((value) => value + 1);
+      void s.syncAuthoringResources({ force: true }).catch(() => undefined);
       s.notify();
     } catch (err) {
       setError((err as Error).message);
@@ -229,9 +472,18 @@ export function GatewayContentModal({
     else s.gatewayContent = undefined;
     setSession(undefined);
     setItems([]);
+    setTotal(0);
+    setSearch('');
+    setKindFilter('');
+    setPage(0);
     setSelected(undefined);
     setPreview(undefined);
     setFiles([]);
+    setPlan(undefined);
+    setEditSource('');
+    setTextureOptions([]);
+    setModelOptions([]);
+    setMaterialOptions([]);
     s.notify();
   };
 
@@ -240,10 +492,16 @@ export function GatewayContentModal({
     setBusy(true);
     try {
       const detail = await active.detail(id);
+      if (s.gatewayContent !== active) return;
       setSelected(detail);
+      setEditSource('');
+      setEditRevision('');
+      setEditDirty(false);
       setPreview(undefined);
+      setPlan(undefined);
+      setPlanError('');
     } catch (err) {
-      setError((err as Error).message);
+      if (s.gatewayContent === active) setError((err as Error).message);
     } finally {
       setBusy(false);
     }
@@ -251,8 +509,15 @@ export function GatewayContentModal({
 
   const refreshSelected = async (active: GatewayContentSession, id: string) => {
     const detail = await active.detail(id);
+    if (s.gatewayContent !== active) return;
+    if (selected?.id !== id) {
+      setEditSource('');
+      setEditRevision('');
+      setEditDirty(false);
+    }
     setSelected(detail);
-    await refreshList(active);
+    setRefreshTick((value) => value + 1);
+    await loadOptions(active).catch(() => undefined);
   };
 
   const importModel = async (publish: boolean) => {
@@ -266,15 +531,11 @@ export function GatewayContentModal({
         description: description.trim() || undefined,
         visibility,
       });
-      await refreshList(session);
-      setSelected(detail);
+      await refreshSelected(session, detail.id);
       setPreview(detail.kind === 'model' ? { id: detail.id } : undefined);
       setTitle('');
       setDescription('');
       setFiles([]);
-      s.toast(
-        `${publish ? 'Published' : 'Saved draft'} ${detail.id} (${detail.publishedRevision ? 'r' + detail.publishedRevision : 'draft'})`,
-      );
       s.notify();
     } catch (err) {
       setError((err as Error).message);
@@ -291,10 +552,379 @@ export function GatewayContentModal({
     setError('');
     try {
       const detail = await session.publish(selected.id, draft.revision);
-      await refreshList(session);
+      await refreshSelected(session, detail.id);
       setSelected(detail);
       s.toast(`Published ${detail.id} r${draft.revision}`);
       s.notify();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reviewProjectPlan = async () => {
+    if (!session) return;
+    setPlanBusy(true);
+    setPlanError('');
+    setPlan(undefined);
+    try {
+      if (!session.canAuthor()) throw Error('This account lacks content authoring permission');
+      if (!projectOptions.length && projectKind !== 'rpg' && projectKind !== 'ai') {
+        throw Error(`The project has no ${projectKind} content to publish`);
+      }
+      if (projectKind !== 'rpg' && projectKind !== 'ai' && !projectId) {
+        throw Error(`Choose a project ${projectKind}`);
+      }
+      const request = {
+        ...(projectPath.trim() ? { path: projectPath.trim() } : {}),
+        ...(projectTitle.trim() ? { title: projectTitle.trim() } : {}),
+        ...(description.trim() ? { description: description.trim() } : {}),
+        visibility,
+        publish: false,
+      };
+      const nextPlan =
+        projectKind === 'prefab'
+          ? await planProjectPrefabPublication(session, zone, projectId, request)
+          : projectKind === 'material'
+            ? await planProjectMaterialPublication(session, zone, projectId, request)
+            : projectKind === 'model'
+              ? await planProjectModelPublication(session, zone, projectId, request)
+              : projectKind === 'script'
+                ? await planProjectScriptPublication(session, zone, projectId, request)
+                : await planProjectGameplayPublication(session, zone, projectKind, request);
+      setPlan(nextPlan);
+    } catch (err) {
+      setPlanError((err as Error).message);
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+
+  const reviewMaterialPlan = async () => {
+    if (!session) return;
+    setPlanBusy(true);
+    setPlanError('');
+    setPlan(undefined);
+    try {
+      if (!materialColor) throw Error('Choose a base colour texture');
+      const nextPlan = await planMaterialFromTextures(session, {
+        ...(projectPath.trim() ? { path: projectPath.trim() } : {}),
+        ...(projectTitle.trim() ? { title: projectTitle.trim() } : {}),
+        ...(description.trim() ? { description: description.trim() } : {}),
+        visibility,
+        publish: false,
+        textures: {
+          color: materialColor,
+          ...(materialNormal ? { normal: materialNormal } : {}),
+          ...(materialEmissive ? { emissive: materialEmissive } : {}),
+          ...(materialHeight ? { height: materialHeight } : {}),
+        },
+      });
+      setPlan(nextPlan);
+    } catch (err) {
+      setPlanError((err as Error).message);
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+
+  const reviewRepresentationPlan = async () => {
+    if (!session) return;
+    setPlanBusy(true);
+    setPlanError('');
+    setPlan(undefined);
+    try {
+      if (!representationBase) throw Error('Choose a base model');
+      const nextPlan = await planRepresentationPublication(session, {
+        ...(projectPath.trim() ? { path: projectPath.trim() } : {}),
+        ...(projectTitle.trim() ? { title: projectTitle.trim() } : {}),
+        ...(description.trim() ? { description: description.trim() } : {}),
+        visibility,
+        publish: false,
+        base: representationBase,
+        parts: representationParts.map((mesh) => ({ mesh })),
+      });
+      setPlan(nextPlan);
+    } catch (err) {
+      setPlanError((err as Error).message);
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+
+  const reviewGatewayPrefabPlan = async () => {
+    if (!session) return;
+    setPlanBusy(true);
+    setPlanError('');
+    setPlan(undefined);
+    try {
+      if (!prefabModel) throw Error('Choose a gateway model');
+      const nextPlan = await planGatewayPrefabPublication(session, {
+        ...(projectPath.trim() ? { path: projectPath.trim() } : {}),
+        ...(projectTitle.trim() ? { title: projectTitle.trim() } : {}),
+        ...(description.trim() ? { description: description.trim() } : {}),
+        visibility,
+        publish: false,
+        model: prefabModel,
+        ...(prefabMaterial ? { material: prefabMaterial } : {}),
+      });
+      setPlan(nextPlan);
+    } catch (err) {
+      setPlanError((err as Error).message);
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+
+  const executePlan = async (publishNow: boolean) => {
+    if (!session || !plan) return;
+    setPlanBusy(true);
+    setPlanError('');
+    try {
+      if (publishNow && !session.canPublish()) {
+        throw Error('This account lacks content publishing permission');
+      }
+      const result = await executePublicationPlan(session, plan, publishNow);
+      if (s.gatewayContent !== session) return;
+      if (selected?.id !== result.root.id) {
+        setEditSource('');
+        setEditRevision('');
+        setEditDirty(false);
+      }
+      setSelected(result.root);
+      setPlan(undefined);
+      setPlanError('');
+      setRefreshTick((value) => value + 1);
+      await loadOptions(session).catch(() => undefined);
+      if (result.root.kind === 'model') setPreview({ id: result.root.id });
+      s.toast(
+        `${publishNow ? 'Published' : 'Saved draft'} ${result.root.id}` +
+          (result.committed.size > 1 ? ` with ${result.committed.size} resources` : ''),
+      );
+      s.notify();
+    } catch (err) {
+      setPlanError((err as Error).message);
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+
+  const duplicateSelected = async () => {
+    if (!session || !selected) return;
+    setBusy(true);
+    setError('');
+    try {
+      const detail = await session.duplicate(selected.id, {
+        ...(duplicatePath.trim() ? { path: duplicatePath.trim() } : {}),
+        visibility: selected.visibility,
+        publish: false,
+      });
+      setEditSource('');
+      setEditRevision('');
+      setEditDirty(false);
+      await refreshSelected(session, detail.id);
+      s.toast(`Duplicated ${selected.id} as ${detail.id}`);
+      s.notify();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addGrant = () => {
+    const subjectId = grantId.trim();
+    if (!subjectId) return;
+    setShareGrants((current) => {
+      const rest = current.filter(
+        (grant) => !(grant.subjectKind === grantKind && grant.subjectId === subjectId),
+      );
+      return [...rest, { subjectKind: grantKind, subjectId, level: grantLevel }];
+    });
+    setGrantId('');
+  };
+
+  const applySharing = async () => {
+    if (!session || !selected) return;
+    setBusy(true);
+    setError('');
+    try {
+      const detail = await session.updateAccess(selected.id, {
+        visibility: shareVisibility,
+        grants: shareGrants,
+      });
+      setSelected(detail);
+      setRefreshTick((value) => value + 1);
+      s.toast(`Updated sharing for ${detail.id}`);
+      s.notify();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resolveEditedDependencies = async (
+    active: GatewayContentSession,
+    bytes: Uint8Array<ArrayBuffer>,
+    previous: ContentRevisionSummary | undefined,
+  ): Promise<Ref[]> => {
+    if (!selected) return [];
+    const required = payloadRequiredReferences(selected.kind, selected.id, bytes);
+    if (!required.length) {
+      return previous?.dependencies ?? [];
+    }
+    const deps: Ref[] = [];
+    for (const requirement of required) {
+      const existing = previous?.dependencies.find((dep) => dep.id === requirement.id);
+      if (existing) {
+        deps.push(existing);
+        continue;
+      }
+      const descriptor = active.catalog?.resources.find(
+        (entry) => entry.id === requirement.id && entry.kind === requirement.kind,
+      );
+      if (descriptor) {
+        deps.push(
+          reference({
+            id: descriptor.id,
+            revision: descriptor.revision,
+            ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
+          }),
+        );
+        continue;
+      }
+      const detail = await active.detail(requirement.id);
+      const revision = detail.revisions.find(
+        (entry) => entry.revision === detail.publishedRevision && entry.kind === requirement.kind,
+      );
+      if (!revision) {
+        throw Error(
+          `Edited definition references ${requirement.kind} ${requirement.id}, which is not published or authorized`,
+        );
+      }
+      deps.push(
+        reference({
+          id: revision.id,
+          revision: revision.revision,
+          ...(revision.sha256 ? { sha256: revision.sha256 } : {}),
+        }),
+      );
+    }
+    return deps;
+  };
+
+  const saveEditedSource = async (publishNow: boolean) => {
+    if (!session || !selected || !editSource.trim()) return;
+    setBusy(true);
+    setError('');
+    try {
+      if (!session.canAuthor()) throw Error('This account lacks content authoring permission');
+      if (publishNow && !session.canPublish()) {
+        throw Error('This account lacks content publishing permission');
+      }
+      const bytes = new TextEncoder().encode(editSource) as Uint8Array<ArrayBuffer>;
+      const previous = selected.revisions.find((entry) => entry.revision === editRevision);
+      const dependencies = await resolveEditedDependencies(session, bytes, previous);
+      const uploaded = await session.uploadBlob(new Blob([bytes]));
+      const committed = await session.commit(
+        {
+          id: selected.id,
+          kind: selected.kind,
+          audience: selected.audience,
+          visibility: selected.visibility,
+          ...(selected.title ? { title: selected.title } : {}),
+          ...(selected.description ? { description: selected.description } : {}),
+          sha256: uploaded.sha256,
+          dependencies,
+          publish: false,
+        },
+        false,
+      );
+      let detail = committed;
+      if (publishNow) {
+        detail = await session.publish(selected.id, undefined, false);
+      }
+      await session.refreshCatalog().catch(() => undefined);
+      await refreshSelected(session, selected.id);
+      setEditDirty(false);
+      setSelected(detail);
+      s.toast(
+        `${publishNow ? 'Published' : 'Saved draft'} ${detail.id} ${publishNow ? 'r' + detail.publishedRevision : 'draft'}`,
+      );
+      s.notify();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const placeSelectedReference = async () => {
+    if (!session || !selected || !selectedDescriptor) return;
+    setBusy(true);
+    setError('');
+    try {
+      const pinned = await s.ensureAuthoringResource(selectedDescriptor);
+      if (pinned.kind === 'prefab') {
+        const source = prefabSourceFor(s.zone, pinned.id);
+        if (!source) throw Error(`Prefab source ${pinned.id} is unavailable`);
+        s.placement = {
+          prefab: source.prefab,
+          ref: pinned.id,
+        };
+        s.scale = source.prefab.nodes[0]?.transform.scale ?? 1;
+        s.rotation = source.prefab.nodes[0]?.transform.yaw ?? 0;
+        s.shelf = 'Scene';
+        onClose();
+      } else if (pinned.kind === 'model') {
+        s.placement = {
+          prefab: { name: pinned.id, nodes: [] },
+        };
+        // Models are placed directly as entities; use a tiny temporary prefab
+        // through the canonical entity shape.
+        const { entity } = await import('../engine/scene');
+        s.placement = {
+          prefab: { name: pinned.id, nodes: [entity(pinned.id, {}, pinned.id)] },
+        };
+        s.shelf = 'Scene';
+        onClose();
+      } else if (pinned.kind === 'script') {
+        const target = s.current;
+        if (target) s.edit({ scripts: [...target.scripts, { script: pinned.id, props: {} }] });
+      } else if (pinned.kind === 'material') {
+        const target = s.current;
+        if (target?.solid) s.edit({ solid: { ...target.solid, material: pinned.id } });
+      }
+      s.toast(`Pinned ${pinned.id} rev ${pinned.revision} in this environment`);
+      s.notify();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const exportPack = async () => {
+    if (!session || !selected?.publishedRevision) return;
+    setBusy(true);
+    setError('');
+    try {
+      const pack = await exportPortableResourcePack(
+        session,
+        selected.id,
+        selected.publishedRevision,
+      );
+      const url = URL.createObjectURL(pack.blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = pack.fileName;
+      anchor.click();
+      URL.revokeObjectURL(url);
+      s.toast(
+        `Exported ${pack.fileName} (${pack.included.length} resources${pack.engine.length ? `, ${pack.engine.length} engine refs` : ''})`,
+      );
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -324,7 +954,7 @@ export function GatewayContentModal({
             <small>
               {session
                 ? `${session.gateway.name || session.gateway.url} · ${session.account} · namespace ${session.namespace} · ${formatBytes(session.quota.usedBytes)} / ${formatBytes(session.quota.limitBytes)}`
-                : 'Connect Studio to a gateway to import, publish, discover and preview shared resources'}
+                : 'Connect Studio to a gateway to author, publish, discover and share reusable content'}
             </small>
           </div>
           <button type="button" onClick={onClose} aria-label="Close gateway content">
@@ -338,6 +968,11 @@ export function GatewayContentModal({
               <strong>{error}</strong>
             </div>
           )}
+          {planError && (
+            <div className="remote-error" role="alert">
+              <strong>{planError}</strong>
+            </div>
+          )}
 
           {!session ? (
             <div className="gateway-login">
@@ -345,6 +980,381 @@ export function GatewayContentModal({
             </div>
           ) : (
             <>
+              <section className="pal-section gateway-publish-project">
+                <h4>Publish project content</h4>
+                <p className="field-hint">
+                  Publish a reusable definition from the current project. Dependencies are
+                  identified for review and existing gateway resources are referenced without
+                  uploading copies. Local project files are never modified.
+                </p>
+                <div className="row gateway-import-row">
+                  <label>
+                    Content type
+                    <select
+                      aria-label="Project content type"
+                      value={projectKind}
+                      disabled={planBusy}
+                      onChange={(e) => {
+                        const next = e.target.value as ProjectKind;
+                        setProjectKind(next);
+                        setProjectId('');
+                        setPlan(undefined);
+                        setPlanError('');
+                      }}
+                    >
+                      {(Object.keys(projectKindLabel) as ProjectKind[]).map((kind) => (
+                        <option key={kind} value={kind}>
+                          {projectKindLabel[kind]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {projectKind !== 'rpg' && projectKind !== 'ai' && (
+                    <label>
+                      Project {projectKind}
+                      <select
+                        aria-label="Project resource"
+                        value={projectId}
+                        disabled={planBusy}
+                        onChange={(e) => {
+                          setProjectId(e.target.value);
+                          setPlan(undefined);
+                        }}
+                      >
+                        <option value="">Choose…</option>
+                        {projectOptions.map((id) => (
+                          <option key={id} value={id}>
+                            {id}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <label>
+                    Gateway path
+                    <input
+                      type="text"
+                      aria-label="Gateway resource path"
+                      value={projectPath}
+                      placeholder={
+                        projectKind === 'prefab'
+                          ? 'prefabs/chair.json (automatic)'
+                          : 'automatic path'
+                      }
+                      disabled={planBusy}
+                      onChange={(e) => setProjectPath(e.target.value)}
+                    />
+                  </label>
+                </div>
+                <div className="row gateway-import-row">
+                  <label>
+                    Title
+                    <input
+                      type="text"
+                      aria-label="Project content title"
+                      value={projectTitle}
+                      placeholder="Optional display title"
+                      disabled={planBusy}
+                      onChange={(e) => setProjectTitle(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Description
+                    <input
+                      type="text"
+                      value={description}
+                      placeholder="Optional description"
+                      disabled={planBusy}
+                      onChange={(e) => setDescription(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Visibility
+                    <select
+                      aria-label="New content visibility"
+                      value={visibility}
+                      disabled={planBusy}
+                      onChange={(e) => setVisibility(e.target.value as ContentVisibility)}
+                    >
+                      <option value="public">Public</option>
+                      <option value="restricted">Restricted</option>
+                      <option value="private">Private</option>
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={planBusy || busy || !session.canAuthor()}
+                    onClick={() => void reviewProjectPlan()}
+                  >
+                    Review publication
+                  </button>
+                </div>
+              </section>
+
+              <details className="pal-section gateway-publish-material">
+                <summary>Create material from gateway textures</summary>
+                <div className="row gateway-import-row">
+                  <label>
+                    Base texture
+                    <select
+                      aria-label="Base texture"
+                      value={materialColor}
+                      disabled={planBusy}
+                      onChange={(e) => setMaterialColor(e.target.value)}
+                    >
+                      <option value="">Choose texture…</option>
+                      {textureOptions.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.title || item.id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Normal
+                    <select
+                      aria-label="Normal texture"
+                      value={materialNormal}
+                      disabled={planBusy}
+                      onChange={(e) => setMaterialNormal(e.target.value)}
+                    >
+                      <option value="">None</option>
+                      {textureOptions.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.title || item.id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Emissive
+                    <select
+                      aria-label="Emissive texture"
+                      value={materialEmissive}
+                      disabled={planBusy}
+                      onChange={(e) => setMaterialEmissive(e.target.value)}
+                    >
+                      <option value="">None</option>
+                      {textureOptions.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.title || item.id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Height
+                    <select
+                      aria-label="Height texture"
+                      value={materialHeight}
+                      disabled={planBusy}
+                      onChange={(e) => setMaterialHeight(e.target.value)}
+                    >
+                      <option value="">None</option>
+                      {textureOptions.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.title || item.id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <div className="row gateway-import-row">
+                  <label>
+                    Material path
+                    <input
+                      type="text"
+                      aria-label="Material resource path"
+                      value={projectPath}
+                      placeholder="materials/material.yaml (automatic)"
+                      disabled={planBusy}
+                      onChange={(e) => setProjectPath(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Title
+                    <input
+                      type="text"
+                      aria-label="Material title"
+                      value={projectTitle}
+                      placeholder="Optional material title"
+                      disabled={planBusy}
+                      onChange={(e) => setProjectTitle(e.target.value)}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={planBusy || busy || !session.canAuthor() || !materialColor}
+                    onClick={() => void reviewMaterialPlan()}
+                  >
+                    Review material publication
+                  </button>
+                </div>
+              </details>
+
+              <details className="pal-section gateway-publish-prefab">
+                <summary>Create prefab from gateway model and material</summary>
+                <div className="row gateway-import-row">
+                  <label>
+                    Prefab model
+                    <select
+                      aria-label="Prefab model"
+                      value={prefabModel}
+                      disabled={planBusy}
+                      onChange={(e) => setPrefabModel(e.target.value)}
+                    >
+                      <option value="">Choose model…</option>
+                      {modelOptions.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.title || item.id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Prefab material
+                    <select
+                      aria-label="Prefab material"
+                      value={prefabMaterial}
+                      disabled={planBusy}
+                      onChange={(e) => setPrefabMaterial(e.target.value)}
+                    >
+                      <option value="">None</option>
+                      {materialOptions.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.title || item.id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Prefab path
+                    <input
+                      type="text"
+                      aria-label="Prefab resource path"
+                      value={projectPath}
+                      placeholder="prefabs/furniture.json (automatic)"
+                      disabled={planBusy}
+                      onChange={(e) => setProjectPath(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Title
+                    <input
+                      type="text"
+                      aria-label="Prefab title"
+                      value={projectTitle}
+                      placeholder="Optional prefab title"
+                      disabled={planBusy}
+                      onChange={(e) => setProjectTitle(e.target.value)}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={planBusy || busy || !session.canAuthor() || !prefabModel}
+                    onClick={() => void reviewGatewayPrefabPlan()}
+                  >
+                    Review prefab publication
+                  </button>
+                </div>
+              </details>
+
+              <details className="pal-section gateway-publish-representation">
+                <summary>Create modular representation</summary>
+                <div className="row gateway-import-row">
+                  <label>
+                    Base model
+                    <select
+                      aria-label="Representation base model"
+                      value={representationBase}
+                      disabled={planBusy}
+                      onChange={(e) => setRepresentationBase(e.target.value)}
+                    >
+                      <option value="">Choose model…</option>
+                      {modelOptions.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.title || item.id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Modular parts
+                    <select
+                      aria-label="Representation parts"
+                      multiple
+                      value={representationParts}
+                      disabled={planBusy}
+                      onChange={(e) =>
+                        setRepresentationParts(Array.from(e.target.selectedOptions, (o) => o.value))
+                      }
+                    >
+                      {modelOptions.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.title || item.id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Representation path
+                    <input
+                      type="text"
+                      aria-label="Representation resource path"
+                      value={projectPath}
+                      placeholder="representations/character.json (automatic)"
+                      disabled={planBusy}
+                      onChange={(e) => setProjectPath(e.target.value)}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={planBusy || busy || !session.canAuthor() || !representationBase}
+                    onClick={() => void reviewRepresentationPlan()}
+                  >
+                    Review representation publication
+                  </button>
+                </div>
+              </details>
+
+              {plan && (
+                <section className="pal-section gateway-publication-plan" aria-label="Publication plan">
+                  <h4>Publication plan · {plan.steps.length} resource(s)</h4>
+                  <ul>
+                    {describePublicationPlan(plan).map((line, index) => (
+                      <li key={index}>{line}</li>
+                    ))}
+                  </ul>
+                  <div className="row">
+                    <button
+                      type="button"
+                      disabled={planBusy || busy || !session.canAuthor()}
+                      onClick={() => void executePlan(false)}
+                    >
+                      Save drafts
+                    </button>
+                    <button
+                      type="button"
+                      className="primary"
+                      data-action="publish-plan"
+                      disabled={planBusy || busy || !session.canPublish()}
+                      onClick={() => void executePlan(true)}
+                    >
+                      Publish {plan.steps.length} resource(s)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlan(undefined);
+                        setPlanError('');
+                      }}
+                    >
+                      Cancel plan
+                    </button>
+                  </div>
+                </section>
+              )}
+
               <section className="pal-section gateway-import">
                 <h4>Import a model into the gateway</h4>
                 <p className="field-hint">
@@ -368,7 +1378,7 @@ export function GatewayContentModal({
                     <select
                       value={visibility}
                       disabled={busy}
-                      onChange={(e) => setVisibility(e.target.value as typeof visibility)}
+                      onChange={(e) => setVisibility(e.target.value as ContentVisibility)}
                     >
                       <option value="public">Public</option>
                       <option value="restricted">Restricted</option>
@@ -425,18 +1435,19 @@ export function GatewayContentModal({
               <div className="gateway-content-split">
                 <section className="pal-section gateway-content-list">
                   <div className="row gateway-list-head">
-                    <h4>Available content ({items.length})</h4>
+                    <h4>Available content ({total})</h4>
                     <button
                       type="button"
                       title="Refresh catalog"
-                      disabled={busy}
+                      disabled={busy || listLoading}
                       onClick={() =>
                         void (async () => {
                           setBusy(true);
                           setError('');
                           try {
                             await session.refreshCatalog();
-                            await refreshList(session);
+                            await loadOptions(session);
+                            setRefreshTick((value) => value + 1);
                             s.notify();
                           } catch (err) {
                             setError((err as Error).message);
@@ -449,12 +1460,71 @@ export function GatewayContentModal({
                       <RefreshCw size={12} /> Refresh
                     </button>
                   </div>
-                  {items.length ? (
+                  <div className="row gateway-list-filters">
+                    <input
+                      type="search"
+                      aria-label="Search gateway content"
+                      placeholder="Search gateway content…"
+                      value={search}
+                      onChange={(e) => {
+                        setSearch(e.target.value);
+                        setPage(0);
+                      }}
+                    />
+                    <select
+                      aria-label="Gateway resource kind"
+                      value={kindFilter}
+                      onChange={(e) => {
+                        setKindFilter(e.target.value);
+                        setPage(0);
+                      }}
+                    >
+                      <option value="">All kinds</option>
+                      {[
+                        'model',
+                        'texture',
+                        'material',
+                        'prefab',
+                        'script',
+                        'library',
+                        'representation',
+                        'ai',
+                        'rpg',
+                      ].map((kind) => (
+                        <option key={kind} value={kind}>
+                          {kind}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={page <= 0 || listLoading}
+                      onClick={() => setPage((value) => Math.max(0, value - 1))}
+                    >
+                      Previous
+                    </button>
+                    <span>
+                      {page + 1} / {Math.max(1, Math.ceil(total / 50))}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={(page + 1) * 50 >= total || listLoading}
+                      onClick={() => setPage((value) => value + 1)}
+                    >
+                      Next
+                    </button>
+                  </div>
+                  {listLoading && <p className="pal-empty">Loading gateway metadata…</p>}
+                  {!listLoading && items.length ? (
                     items.map((item) => (
                       <button
-                        key={item.id}
+                        key={item.id + ':' + (item.publishedRevision ?? 'draft')}
                         type="button"
                         className={'gateway-resource' + (selected?.id === item.id ? ' chosen' : '')}
+                        data-resource-id={item.id}
+                        data-kind={item.kind}
+                        data-published-revision={item.publishedRevision ?? ''}
+                        data-draft-revision={item.draftRevision ?? ''}
                         disabled={busy}
                         onClick={() => void selectItem(session, item.id)}
                       >
@@ -469,14 +1539,20 @@ export function GatewayContentModal({
                       </button>
                     ))
                   ) : (
-                    <p className="pal-empty">
-                      No gateway resources match this account yet. Import a model or refresh the
-                      catalog.
-                    </p>
+                    !listLoading && (
+                      <p className="pal-empty">
+                        No gateway resources match this account and filter. Publish project content
+                        or import a model.
+                      </p>
+                    )
                   )}
                 </section>
 
-                <section className="pal-section gateway-content-detail">
+                <section
+                  className="pal-section gateway-content-detail"
+                  data-resource-id={selected?.id ?? ''}
+                  data-published-revision={selected?.publishedRevision ?? ''}
+                >
                   {selected ? (
                     <>
                       <div className="row gateway-detail-head">
@@ -536,6 +1612,20 @@ export function GatewayContentModal({
                             Publish draft r{draft.revision}
                           </button>
                         )}
+                        {selectedDescriptor && session.canAuthor() && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void placeSelectedReference()}
+                          >
+                            Use by reference
+                          </button>
+                        )}
+                        {selected.publishedRevision && (
+                          <button type="button" disabled={busy} onClick={() => void exportPack()}>
+                            <Download size={13} /> Export portable pack
+                          </button>
+                        )}
                       </div>
                       {preview && (
                         <GatewayModelPreview
@@ -543,6 +1633,150 @@ export function GatewayContentModal({
                           id={preview.id}
                           revision={preview.revision}
                         />
+                      )}
+
+                      {canDuplicate && (
+                        <div className="gateway-duplicate">
+                          <h5>Duplicate into independent resource</h5>
+                          <div className="row">
+                            <input
+                              type="text"
+                              aria-label="Duplicate resource path"
+                              placeholder="Optional new path (automatic)"
+                              value={duplicatePath}
+                              onChange={(e) => setDuplicatePath(e.target.value)}
+                            />
+                            <button
+                              type="button"
+                              disabled={busy || !session.canAuthor()}
+                              onClick={() => void duplicateSelected()}
+                            >
+                              <Copy size={13} /> Duplicate resource
+                            </button>
+                          </div>
+                          <small>
+                            Creates a new independently editable draft; shared dependencies are
+                            referenced rather than duplicated.
+                          </small>
+                        </div>
+                      )}
+
+                      {canShare && (
+                        <div className="gateway-sharing">
+                          <h5>
+                            <Share2 size={13} /> Sharing and access
+                          </h5>
+                          <label>
+                            Visibility
+                            <select
+                              aria-label="Resource visibility"
+                              value={shareVisibility}
+                              onChange={(e) =>
+                                setShareVisibility(e.target.value as ContentVisibility)
+                              }
+                            >
+                              <option value="public">Public</option>
+                              <option value="restricted">Restricted</option>
+                              <option value="private">Private</option>
+                            </select>
+                          </label>
+                          <ul>
+                            {shareGrants.map((grant, index) => (
+                              <li key={grant.subjectKind + ':' + grant.subjectId}>
+                                {grant.subjectKind}:{grant.subjectId} · {grant.level}{' '}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setShareGrants((current) =>
+                                      current.filter((_, i) => i !== index),
+                                    )
+                                  }
+                                >
+                                  Remove
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                          <div className="row">
+                            <select
+                              aria-label="Grant subject kind"
+                              value={grantKind}
+                              onChange={(e) =>
+                                setGrantKind(e.target.value as ContentGrantSubjectKind)
+                              }
+                            >
+                              <option value="account">Account</option>
+                              <option value="collective">Collective / role</option>
+                            </select>
+                            <input
+                              type="text"
+                              aria-label="Grant subject"
+                              placeholder="Account name or collective"
+                              value={grantId}
+                              onChange={(e) => setGrantId(e.target.value)}
+                            />
+                            <select
+                              aria-label="Grant level"
+                              value={grantLevel}
+                              onChange={(e) => setGrantLevel(e.target.value as ContentGrantLevel)}
+                            >
+                              <option value="read">Read / consume</option>
+                              <option value="edit">Edit</option>
+                            </select>
+                            <button type="button" onClick={addGrant}>
+                              Add grant
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            className="primary"
+                            disabled={busy}
+                            onClick={() => void applySharing()}
+                          >
+                            Apply sharing
+                          </button>
+                        </div>
+                      )}
+
+                      {editableSelected && editSource && (
+                        <div className="gateway-source-editor">
+                          <h5>Edit definition source (r{editRevision || '?'})</h5>
+                          <textarea
+                            aria-label="Gateway definition source"
+                            rows={8}
+                            value={editSource}
+                            disabled={busy}
+                            onChange={(e) => {
+                              setEditSource(e.target.value);
+                              setEditDirty(true);
+                            }}
+                          />
+                          <div className="row">
+                            <button
+                              type="button"
+                              data-action="save-draft-revision"
+                              disabled={busy || !editDirty || !session.canAuthor()}
+                              onClick={() => void saveEditedSource(false)}
+                            >
+                              Save draft revision
+                            </button>
+                            <button
+                              type="button"
+                              className="primary"
+                              data-action="publish-new-revision"
+                              disabled={
+                                busy || !editDirty || !session.canAuthor() || !session.canPublish()
+                              }
+                              onClick={() => void saveEditedSource(true)}
+                            >
+                              Publish new revision
+                            </button>
+                          </div>
+                          <small>
+                            Publishing a new revision does not change environments pinned to older
+                            revisions until you explicitly update their reference.
+                          </small>
+                        </div>
                       )}
                     </>
                   ) : (

@@ -21,6 +21,7 @@ import type { MaintenanceRequest, WorldMaintenance, WorldSummary } from '@inkfor
 import type {
   ContentAccessRequest,
   ContentCommitRequest,
+  ContentDuplicateRequest,
   ContentListQuery,
   ContentListResponse,
   ContentCatalogResponse,
@@ -808,6 +809,15 @@ export class Realm {
     return this.content.commit(actor, input);
   }
 
+  async contentDuplicate(
+    session: string,
+    id: string,
+    body: ContentDuplicateRequest,
+  ): Promise<ContentResourceDetail> {
+    const actor = this.authenticated(session);
+    return this.content.duplicate(actor, id, body);
+  }
+
   async contentPublish(
     session: string,
     id: string,
@@ -920,7 +930,12 @@ export class Realm {
     this.admittedOwner(account, worldId, revision);
     const { bytes, bundle } = this.worlds.documentBytes(worldId, revision);
     const zone = await decode(new Blob([bytes]));
-    const projected = clientEnvironmentDocument(zone);
+    const clientResourceScripts = new Set(
+      bundle.manifest.client
+        .filter((descriptor) => descriptor.kind === 'script')
+        .map((descriptor) => descriptor.id),
+    );
+    const projected = clientEnvironmentDocument(zone, clientResourceScripts);
     const array = new Uint8Array(await projected.arrayBuffer());
     return {
       bytes: array,

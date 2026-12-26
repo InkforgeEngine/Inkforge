@@ -9,12 +9,14 @@ import {
 import type { Session } from '../engine/session';
 import { SceneData } from '../engine/scene';
 import { hydrateZoneLibraries, storage } from '../host';
+import type { Descriptor } from '../resources/catalog';
 
 export type SharedLibraryEntry = {
   id: string;
   name?: string;
   pack?: string;
   affectedZones?: { id: string; state: string }[];
+  gateway?: boolean;
 };
 
 export type SaveLibraryOutcome = {
@@ -24,8 +26,23 @@ export type SaveLibraryOutcome = {
 
 export async function listAvailableLibraries(s: Session): Promise<SharedLibraryEntry[]> {
   const seen = new Map<string, SharedLibraryEntry>();
-  for (const d of s.resources.list()) {
-    if (d.kind === 'library') seen.set(d.id, { id: d.id });
+  for (const d of s.resources.list('library')) {
+    seen.set(d.id, { id: d.id });
+  }
+  if (s.gatewayContent) {
+    try {
+      const page = await s.gatewayContent.list({ kind: 'library', includeDrafts: true, limit: 200 });
+      for (const item of page.resources) {
+        seen.set(item.id, {
+          id: item.id,
+          name: item.title ?? item.id,
+          gateway: true,
+        });
+      }
+    } catch {
+      // Keep locally mounted libraries discoverable if gateway listing fails.
+    }
+    return [...seen.values()].sort((a, b) => a.id.localeCompare(b.id));
   }
   if (s.remoteAuthor) {
     try {
@@ -63,7 +80,41 @@ export async function listAvailableLibraries(s: Session): Promise<SharedLibraryE
 }
 
 export async function loadSharedLibrary(s: Session, id: string): Promise<GameLibrary> {
-  if (s.remoteAuthor) {
+  const gateway = s.gatewayContent;
+  if (gateway) {
+    const pinned = s.zone.resourceRefs?.find((entry) => entry.id === id);
+    if (pinned) {
+      try {
+        const text = await (await s.resources.read(pinned)).text();
+        return parseLibrary(text);
+      } catch {
+        // Fall through to direct authorized fetch/hydration.
+      }
+    }
+    const catalog = gateway.catalog?.resources.find(
+      (entry) => entry.id === id && entry.kind === 'library',
+    );
+    if (catalog) {
+      try {
+        const text = await (await s.resources.read(catalog)).text();
+        return parseLibrary(text);
+      } catch {
+        // Fall through to direct authorized fetch.
+      }
+    }
+    try {
+      const detail = await gateway.detail(id);
+      const revision =
+        detail.revisions.find((entry) => entry.revision === detail.publishedRevision) ??
+        detail.revisions[detail.revisions.length - 1];
+      if (revision) {
+        return parseLibrary(await (await gateway.fetchBlob(id, revision.revision)).text());
+      }
+    } catch {
+      // Fall through to legacy file-backed lookup for migrated worlds.
+    }
+  }
+  if (s.remoteAuthor && !s.gatewayContent) {
     const res = await fetch(
       new URL(`/libraries/${encodeURIComponent(id)}`, s.remoteAuthor.gateway.url),
       { headers: { Authorization: 'Bearer ' + s.remoteAuthor.token } },
@@ -89,6 +140,45 @@ export async function saveSharedLibrary(
 ): Promise<SaveLibraryOutcome> {
   const stamped: GameLibrary = { ...nextLib, version: 1, id };
   const out: SaveLibraryOutcome = {};
+  if (s.gatewayContent) {
+    const gateway = s.gatewayContent;
+    if (!gateway.canAuthor()) throw Error('This account lacks content authoring permission');
+    const existingDetail = await gateway.detail(id).catch(() => undefined);
+    const existingDescriptor = gateway.catalog?.resources.find(
+      (entry) => entry.id === id && entry.kind === 'library',
+    );
+    if (!existingDetail && !existingDescriptor && !id.startsWith(gateway.namespace + ':')) {
+      throw Error(`Library ${id} is not available for gateway authoring`);
+    }
+    const pinned = s.zone.resourceRefs?.find((entry) => entry.id === id);
+    const previousRevision =
+      existingDetail?.revisions.find(
+        (entry) => entry.revision === (pinned?.revision ?? existingDetail.publishedRevision),
+      ) ?? undefined;
+    const bytes = new TextEncoder().encode(libraryResourceText(stamped)) as Uint8Array<ArrayBuffer>;
+    const uploaded = await gateway.uploadBlob(new Blob([bytes]));
+    const canPublish = gateway.canPublish();
+    const detail = await gateway.commit(
+      {
+        id,
+        kind: 'library',
+        audience: existingDescriptor?.audience ?? previousRevision?.audience ?? 'client',
+        visibility: existingDetail?.visibility ?? 'public',
+        ...(existingDetail?.title ? { title: existingDetail.title } : {}),
+        ...(existingDetail?.description ? { description: existingDetail.description } : {}),
+        sha256: uploaded.sha256,
+        dependencies: previousRevision?.dependencies ?? [],
+        publish: canPublish,
+      },
+      false,
+    );
+    await gateway.refreshCatalog().catch(() => undefined);
+    out.warning = canPublish
+      ? `Published library revision r${detail.publishedRevision}; environments pinned to older revisions are unchanged. Use Gateway → Use by reference to update this environment explicitly.`
+      : `Saved library draft revision; publish it in Gateway content before another environment can use it.`;
+    s.notify();
+    return out;
+  }
   if (s.remoteAuthor) {
     const res = await fetch(
       new URL(`/libraries/${encodeURIComponent(id)}`, s.remoteAuthor.gateway.url),
@@ -121,7 +211,40 @@ export async function saveSharedLibrary(
   return out;
 }
 
+function gatewayLibraryDescriptor(s: Session, id: string): Descriptor | undefined {
+  const gateway = s.gatewayContent;
+  if (gateway) {
+    const descriptor = gateway.catalog?.resources.find(
+      (entry) => entry.id === id && entry.kind === 'library',
+    );
+    if (descriptor) return descriptor;
+  }
+  const pinned = s.zone.resourceRefs?.find((entry) => entry.id === id);
+  return pinned
+    ? {
+        id: pinned.id,
+        revision: pinned.revision,
+        ...(pinned.sha256 ? { sha256: pinned.sha256 } : {}),
+        kind: 'library',
+        audience: 'client',
+        dependencies: [],
+      }
+    : undefined;
+}
+
 export async function attachLibrary(s: Session, id: string): Promise<void> {
+  const gateway = s.gatewayContent;
+  const descriptor = gatewayLibraryDescriptor(s, id);
+  if (gateway && descriptor) {
+    await s.ensureAuthoringResource(descriptor);
+    const refs = s.zone.libraryRefs ?? [];
+    if (!refs.includes(id)) {
+      s.change('libraryRefs', [...refs, id], 'editor.scripts');
+    }
+    s.scene = new SceneData(s.zone.entities);
+    s.notify();
+    return;
+  }
   const refs = s.zone.libraryRefs ?? [];
   if (refs.includes(id)) return;
   s.change('libraryRefs', [...refs, id], 'editor.scripts');
@@ -132,10 +255,15 @@ export async function attachLibrary(s: Session, id: string): Promise<void> {
 
 export async function detachLibrary(s: Session, id: string): Promise<void> {
   const refs = s.zone.libraryRefs ?? [];
-  if (!refs.includes(id)) return;
-  const next = refs.filter((r) => r !== id);
-  s.change('libraryRefs', next.length ? next : undefined, 'editor.scripts');
-  await hydrateZoneLibraries(s.zone, s.resources);
+  if (refs.includes(id)) {
+    const next = refs.filter((r) => r !== id);
+    s.change('libraryRefs', next.length ? next : undefined, 'editor.scripts');
+  }
+  if (s.zone.resourceRefs?.some((ref) => ref.id === id)) {
+    await s.detachAuthoringResource(id);
+  } else {
+    await hydrateZoneLibraries(s.zone, s.resources);
+  }
   s.scene = new SceneData(s.zone.entities);
   s.notify();
 }
@@ -159,6 +287,45 @@ export async function createAndAttachLibrary(
     assets: {},
     materials: { surfaces: [], palette: [], images: {} },
   };
+  if (s.gatewayContent) {
+    const gateway = s.gatewayContent;
+    if (!gateway.canAuthor() || !gateway.canPublish()) {
+      throw Error('Creating a shared gateway library requires content authoring and publishing permission');
+    }
+    const bytes = new TextEncoder().encode(libraryResourceText(lib)) as Uint8Array<ArrayBuffer>;
+    const uploaded = await gateway.uploadBlob(new Blob([bytes]));
+    const detail = await gateway.commit(
+      {
+        id,
+        kind: 'library',
+        audience: 'client',
+        visibility: 'public',
+        title: displayName?.trim() || id,
+        sha256: uploaded.sha256,
+        dependencies: [],
+        publish: true,
+      },
+      true,
+    );
+    const revision = detail.revisions.find(
+      (entry) => entry.revision === detail.publishedRevision,
+    );
+    if (!revision) throw Error('Gateway did not return the published library revision');
+    const descriptor: Descriptor & { size: number; sha256: string } = {
+      id: revision.id,
+      revision: revision.revision,
+      sha256: revision.sha256,
+      size: revision.size,
+      kind: 'library',
+      audience: revision.audience,
+      dependencies: revision.dependencies,
+    };
+    await s.ensureAuthoringResource(descriptor);
+    const refs = s.zone.libraryRefs ?? [];
+    if (!refs.includes(id)) s.change('libraryRefs', [...refs, id], 'editor.scripts');
+    s.notify();
+    return lib;
+  }
   await saveSharedLibrary(s, id, lib);
   await attachLibrary(s, id);
   return lib;

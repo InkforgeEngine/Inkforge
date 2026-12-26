@@ -506,11 +506,31 @@ export async function loadLibraryRefs(
   return out;
 }
 
+const LIBRARY_SLOT = Symbol('inkforge.libraries');
+const RESOURCE_SLOT = Symbol('inkforge.resourceLibraries');
+type ZoneWithLibrarySlots = Zone & {
+  [LIBRARY_SLOT]?: GameLibrary[];
+  [RESOURCE_SLOT]?: GameLibrary[];
+};
+function setLibrarySlot(zone: Zone, slot: symbol, libraries: GameLibrary[] | undefined) {
+  if (libraries?.length) {
+    Object.defineProperty(zone, slot, {
+      value: libraries,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+  } else {
+    delete (zone as ZoneWithLibrarySlots)[slot as typeof LIBRARY_SLOT];
+  }
+}
 const prepared = new WeakMap<Zone, GameLibrary[]>();
+const resourcePrepared = new WeakMap<Zone, GameLibrary[]>();
 const effectiveCache = new WeakMap<
   Zone,
   {
-    libs: GameLibrary[];
+    libs: GameLibrary[] | undefined;
+    resourceLibs: GameLibrary[] | undefined;
     library: Zone['library'];
     assets: Zone['assets'];
     scripts: Zone['scripts'];
@@ -525,19 +545,44 @@ export function rememberLibraries(zone: Zone, libraries: GameLibrary[]) {
   effectiveCache.delete(zone);
   if (libraries.length) prepared.set(zone, libraries);
   else prepared.delete(zone);
+  setLibrarySlot(zone, LIBRARY_SLOT, libraries);
 }
 
 export function librariesFor(zone: Zone) {
-  return prepared.get(zone);
+  return prepared.get(zone) ?? (zone as ZoneWithLibrarySlots)[LIBRARY_SLOT];
+}
+
+/**
+ * Runtime-only resource definitions hydrated from gateway references. These are
+ * never serialized into the authored zone and remain separate from deliberate
+ * attached library resources.
+ */
+export function rememberResourceLibraries(zone: Zone, libraries: GameLibrary[]) {
+  effectiveCache.delete(zone);
+  if (libraries.length) resourcePrepared.set(zone, libraries);
+  else resourcePrepared.delete(zone);
+  setLibrarySlot(zone, RESOURCE_SLOT, libraries);
+}
+
+export function resourceLibrariesFor(zone: Zone) {
+  return resourcePrepared.get(zone) ?? (zone as ZoneWithLibrarySlots)[RESOURCE_SLOT];
+}
+
+export function clearResourceLibraries(zone: Zone) {
+  effectiveCache.delete(zone);
+  resourcePrepared.delete(zone);
+  setLibrarySlot(zone, RESOURCE_SLOT, undefined);
 }
 
 export function effectiveZone(zone: Zone): Zone {
-  const libs = librariesFor(zone);
-  if (!libs?.length) return zone;
+  const attached = librariesFor(zone);
+  const resources = resourceLibrariesFor(zone);
+  if (!attached?.length && !resources?.length) return zone;
   const cached = effectiveCache.get(zone);
   if (
     cached &&
-    cached.libs === libs &&
+    cached.libs === attached &&
+    cached.resourceLibs === resources &&
     cached.library === zone.library &&
     cached.assets === zone.assets &&
     cached.scripts === zone.scripts &&
@@ -547,9 +592,10 @@ export function effectiveZone(zone: Zone): Zone {
   ) {
     return cached.result;
   }
-  const result = applyLibraries(zone, libs);
+  const result = applyLibraries(zone, [...(attached ?? []), ...(resources ?? [])]);
   effectiveCache.set(zone, {
-    libs,
+    libs: attached,
+    resourceLibs: resources,
     library: zone.library,
     assets: zone.assets,
     scripts: zone.scripts,

@@ -137,6 +137,71 @@ export function rewriteRepresentation(
   return next;
 }
 
+function rewriteOverrideValue(
+  path: readonly string[],
+  raw: unknown,
+  dependencies: readonly Ref[] | undefined,
+  rewrite: (id: string, field: string, dependencies?: readonly Ref[]) => string,
+): unknown {
+  const value = structuredClone(raw);
+  if (!path.length) return value;
+  if (path.length === 1 && path[0] === 'mesh' && typeof value === 'string') {
+    return rewrite(value, 'mesh', dependencies);
+  }
+  if (path[0] === 'solid' && value && typeof value === 'object' && !Array.isArray(value)) {
+    if (path.length === 1) {
+      const solid = value as Record<string, unknown>;
+      return typeof solid.material === 'string'
+        ? { ...solid, material: rewrite(solid.material, 'material', dependencies) }
+        : value;
+    }
+    if (path.length === 2 && path[1] === 'material' && typeof value === 'string') {
+      return rewrite(value, 'material', dependencies);
+    }
+  }
+  if (path.length === 1 && path[0] === 'scripts' && Array.isArray(value)) {
+    return value.map((entry) =>
+      entry && typeof entry === 'object' && !Array.isArray(entry)
+        ? {
+            ...(entry as Record<string, unknown>),
+            ...(typeof (entry as { script?: unknown }).script === 'string'
+              ? {
+                  script: rewrite(
+                    (entry as { script: string }).script,
+                    'script',
+                    dependencies,
+                  ),
+                }
+              : {}),
+          }
+        : entry,
+    );
+  }
+  if (path[0] === 'representation'){
+    if (path.length === 1 && value && typeof value === 'object' && !Array.isArray(value)) {
+      return rewriteRepresentation(
+        value as ModelRepresentation,
+        (id, field) => rewrite(id, field, dependencies),
+      );
+    }
+    if (path.length === 2 && path[1] === 'base' && typeof value === 'string') {
+      return rewrite(value, 'base', dependencies);
+    }
+    if (path[1] === 'parts') {
+      if (path.length === 3 && value && typeof value === 'object' && !Array.isArray(value)) {
+        const part = value as Record<string, unknown>;
+        return typeof part.mesh === 'string'
+          ? { ...part, mesh: rewrite(part.mesh, 'part', dependencies) }
+          : value;
+      }
+      if (path.length === 4 && path[3] === 'mesh' && typeof value === 'string') {
+        return rewrite(value, 'part', dependencies);
+      }
+    }
+  }
+  return value;
+}
+
 export function rewriteNodeReferences(
   node: Entity,
   descriptor: Pick<Descriptor, 'dependencies'> | undefined,
@@ -157,6 +222,15 @@ export function rewriteNodeReferences(
   }
   for (const attachment of next.scripts) {
     attachment.script = rewrite(attachment.script, 'script', dependencies);
+  }
+  if (next.prefabOverrides?.length) {
+    next.prefabOverrides = next.prefabOverrides.map((entry) => {
+      if (entry.remove || entry.value === undefined) return { ...entry, path: [...entry.path] };
+      return {
+        path: [...entry.path],
+        value: rewriteOverrideValue(entry.path, entry.value, dependencies, rewrite),
+      };
+    });
   }
   return next;
 }

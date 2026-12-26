@@ -31,6 +31,7 @@ import type {
   ContentAccessRequest,
   ContentCatalogResponse,
   ContentCommitRequest,
+  ContentDuplicateRequest,
   ContentListQuery,
   ContentListResponse,
   ContentQuota,
@@ -272,6 +273,7 @@ export class GatewayContentSession {
     if (query.owner) url.searchParams.set('owner', query.owner);
     if (query.includeDrafts) url.searchParams.set('includeDrafts', '1');
     if (query.limit) url.searchParams.set('limit', String(query.limit));
+    if (query.offset) url.searchParams.set('offset', String(query.offset));
     try {
       const res = await fetch(url, {
         headers: { Authorization: 'Bearer ' + this.token },
@@ -351,17 +353,37 @@ export class GatewayContentSession {
     }
   }
 
-  async commit(input: ContentCommitRequest): Promise<ContentResourceDetail> {
+  async commit(input: ContentCommitRequest, refresh = true): Promise<ContentResourceDetail> {
     const data = await this.request<ContentResourceDetail>('/content/resources', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     });
+    if (refresh) await this.refreshCatalog().catch(() => undefined);
+    return data;
+  }
+
+  async duplicate(
+    id: string,
+    input: ContentDuplicateRequest = {},
+  ): Promise<ContentResourceDetail> {
+    const data = await this.request<ContentResourceDetail>(
+      `/content/resources/${encodeURIComponent(id)}/duplicate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      },
+    );
     await this.refreshCatalog().catch(() => undefined);
     return data;
   }
 
-  async publish(id: string, revision?: string): Promise<ContentResourceDetail> {
+  async publish(
+    id: string,
+    revision?: string,
+    refresh = true,
+  ): Promise<ContentResourceDetail> {
     const data = await this.request<ContentResourceDetail>(
       `/content/resources/${encodeURIComponent(id)}/publish`,
       {
@@ -370,7 +392,7 @@ export class GatewayContentSession {
         body: JSON.stringify(revision ? { revision } : {}),
       },
     );
-    await this.refreshCatalog().catch(() => undefined);
+    if (refresh) await this.refreshCatalog().catch(() => undefined);
     return data;
   }
 
@@ -670,6 +692,86 @@ export class GatewayContentSession {
     } catch (error) {
       throw this.handleFailure(error);
     }
+  }
+
+  /**
+   * Resolve exact resources needed to author a pinned environment. Client
+   * descriptors are mounted into the shared resolver (hidden, exact revision)
+   * so renderers/previews can resolve them without copying bytes into the zone.
+   * Server-audience resources are fetched directly for authorized Studio tools
+   * and never mounted into the client resolver.
+   */
+  async resolveAuthoringRefs(refs: readonly Ref[]): Promise<{
+    descriptors: Descriptor[];
+    read(ref: Ref): Promise<Blob>;
+  }> {
+    this.assertActive();
+    const descriptors = new Map<string, Descriptor>();
+    const visiting = new Set<string>();
+    const visit = async (raw: Ref, known?: ContentResourceDetail): Promise<void> => {
+      const ref = reference(raw);
+      if (ref.id.startsWith('engine:')) return;
+      const key = `${ref.id}@${ref.revision}`;
+      if (descriptors.has(key)) return;
+      if (visiting.has(key)) return;
+      visiting.add(key);
+      const detail = known ?? (await this.detail(ref.id));
+      const revision = detail.revisions.find((entry) => entry.revision === ref.revision);
+      if (!revision) throw Error(`Unknown resource revision ${ref.id}@${ref.revision}`);
+      if (ref.sha256 && ref.sha256 !== revision.sha256) {
+        throw Error(`Digest mismatch for ${ref.id}@${ref.revision}`);
+      }
+      if (revision.state !== 'published') {
+        throw Error(`Resource ${ref.id}@${ref.revision} is not published`);
+      }
+      const descriptor: Descriptor = {
+        id: revision.id,
+        revision: revision.revision,
+        sha256: revision.sha256,
+        kind: revision.kind,
+        audience: revision.audience,
+        size: revision.size,
+        dependencies: revision.dependencies,
+        ...(revision.capabilities ? { capabilities: revision.capabilities } : {}),
+      };
+      for (const dependency of revision.dependencies) await visit(dependency);
+      descriptors.set(key, descriptor);
+      visiting.delete(key);
+    };
+    for (const ref of refs) await visit(ref);
+    const all = [...descriptors.values()];
+    const client = all.filter((descriptor) => descriptor.audience === 'client');
+    if (this.target) {
+      const pinId = resourceId('gateway:authoring-pins');
+      if (this.target.catalog(pinId)) this.target.unmount(pinId);
+      const requires: Ref[] = [];
+      for (const id of ['engine:foundation', 'engine:content']) {
+        const installed = this.target.catalog(id);
+        if (installed) requires.push(reference({ id: installed.id, revision: installed.revision }));
+      }
+      if (client.length) {
+        const catalog = validateCatalog({
+          format: 1,
+          id: pinId,
+          revision: 'pin' + (await sha256(new Blob([JSON.stringify(client.map((d) => [d.id, d.revision, d.sha256]))]))).slice(0, 32),
+          requires,
+          resources: client,
+        });
+        this.target.mount({
+          catalog,
+          retention: 'transient',
+          read: async (ref) => this.fetchBlob(ref.id, ref.revision),
+        }, { hidden: true });
+      }
+    }
+    return {
+      descriptors: all,
+      read: async (raw) => {
+        const ref = reference(raw);
+        if (ref.id.startsWith('engine:')) return this.target ? this.target.read(ref) : (await foundation()).read(ref);
+        return this.fetchBlob(ref.id, ref.revision);
+      },
+    };
   }
 
   /**

@@ -18,9 +18,13 @@ import {
   Trash2,
 } from 'lucide-react';
 import { entity } from '../engine/scene';
+import { prefabSourceFor } from '../engine/prefab';
 import { surfaceRole } from '../engine/materials';
 import { effectiveZone, librariesFor } from '../engine/gameplay/library';
 import type { Session } from '../engine/session';
+import type { Descriptor } from '../resources/catalog';
+import type { ContentResourceSummary } from '../../Server/packages/shared/content';
+import { labelFromId } from './ResourcePicker';
 import { copyToSharedLibrary } from './sharedLibraryClient';
 import type { TerrainLayer } from '../engine/terrain';
 import { UploadFiles, nameFor } from './fields';
@@ -91,6 +95,13 @@ export function ProjectDock({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['']));
   const [query, setQuery] = useState('');
   const [catalogQuery, setCatalogQuery] = useState('');
+  const [gatewayQuery, setGatewayQuery] = useState('');
+  const [gatewayKind, setGatewayKind] = useState('');
+  const [gatewayPage, setGatewayPage] = useState(0);
+  const [gatewayItems, setGatewayItems] = useState<ContentResourceSummary[]>([]);
+  const [gatewayTotal, setGatewayTotal] = useState(0);
+  const [gatewayLoading, setGatewayLoading] = useState(false);
+  const [gatewayError, setGatewayError] = useState('');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [pending, setPending] = useState('');
   const [dropFolder, setDropFolder] = useState<string | null>(null);
@@ -162,10 +173,70 @@ export function ProjectDock({
     () => s.resources.list().filter((d) => d.kind !== 'zone' && !z.imports?.[d.id]),
     [s.resources, z.imports, s.version],
   );
-  const catalogTree = useMemo(
-    () => buildFolderTree('', 'catalog://', catalogAll.map((d) => d.id)),
-    [catalogAll],
+  const gatewayCatalog = s.gatewayContent?.catalog;
+  const gatewayIds = useMemo(
+    () => new Set(gatewayCatalog?.resources.map((d) => d.id) ?? []),
+    [gatewayCatalog],
   );
+  const localCatalogAll = useMemo(
+    () =>
+      catalogAll.filter((d) => !gatewayIds.has(d.id)),
+    [catalogAll, gatewayIds],
+  );
+  const catalogTree = useMemo(
+    () => buildFolderTree('', 'catalog://', localCatalogAll.map((d) => d.id)),
+    [localCatalogAll],
+  );
+  const gatewaySession = s.gatewayContent;
+  const gatewayCatalogRevision = gatewayCatalog?.revision;
+  useEffect(() => {
+    if (tab !== 'Catalog' || !gatewaySession || gatewaySession.invalidated) {
+      if (!gatewaySession) {
+        setGatewayItems([]);
+        setGatewayTotal(0);
+      }
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      setGatewayLoading(true);
+      setGatewayError('');
+      void gatewaySession
+        .list({
+          ...(gatewayKind ? { kind: gatewayKind as ContentResourceSummary['kind'] } : {}),
+          ...(gatewayQuery.trim() ? { q: gatewayQuery.trim() } : {}),
+          includeDrafts: true,
+          limit: 50,
+          offset: gatewayPage * 50,
+        })
+        .then((result) => {
+          if (!active || s.gatewayContent !== gatewaySession) return;
+          setGatewayItems(result.resources);
+          setGatewayTotal(result.total);
+        })
+        .catch((err) => {
+          if (!active || s.gatewayContent !== gatewaySession) return;
+          setGatewayItems([]);
+          setGatewayTotal(0);
+          setGatewayError((err as Error).message);
+        })
+        .finally(() => {
+          if (active) setGatewayLoading(false);
+        });
+    }, 120);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [
+    tab,
+    gatewaySession,
+    gatewayCatalogRevision,
+    gatewayKind,
+    gatewayQuery,
+    gatewayPage,
+    s.gatewayContent,
+  ]);
 
   const findNode = (root: FolderNode, path: string): FolderNode | undefined => {
     if (root.path === path) return root;
@@ -315,13 +386,106 @@ export function ProjectDock({
 
   const catalogItems = useMemo(() => {
     const q = catalogQuery.trim().toLowerCase();
-    return catalogAll.filter((d) => {
+    return localCatalogAll.filter((d) => {
       if (q) return d.id.toLowerCase().includes(q) || d.kind.toLowerCase().includes(q);
       if (!catalogFolder) return true;
       const normalized = d.id.replaceAll('\\', '/').replaceAll(':', '/');
       return normalized.startsWith(catalogFolder + '/');
     });
-  }, [catalogAll, catalogFolder, catalogQuery]);
+  }, [localCatalogAll, catalogFolder, catalogQuery]);
+
+  const placeReferenceDescriptor = async (descriptor: Descriptor) => {
+    if (!s.access.can('editor.entities')) return;
+    if (descriptor.id.startsWith('engine:')) {
+      if (descriptor.kind === 'model') {
+        const name = labelFromId(descriptor.id);
+        beginPlacement(s, { name, nodes: [entity(name, {}, descriptor.id)] });
+        s.notify();
+      } else {
+        s.toast('Engine-bundled resources are already available by reference.');
+      }
+      return;
+    }
+    const pinned = await s.ensureAuthoringResource(descriptor);
+    if (pinned.kind === 'prefab') {
+      const source = prefabSourceFor(s.zone, pinned.id);
+      if (!source) throw Error(`Prefab source ${pinned.id} is not available in the authoring context`);
+      beginPlacement(s, source.prefab, pinned.id);
+      s.toast(`Placing ${labelFromId(pinned.id)} by reference (rev ${pinned.revision})`);
+    } else if (pinned.kind === 'model') {
+      const name = labelFromId(pinned.id);
+      beginPlacement(s, { name, nodes: [entity(name, {}, pinned.id)] });
+      s.toast(`Placing ${name} by reference (rev ${pinned.revision})`);
+    } else if (pinned.kind === 'script') {
+      const entity = s.current;
+      if (entity) {
+        s.edit({
+          scripts: [...entity.scripts, { script: pinned.id, props: {} }],
+        });
+        s.toast(`Attached gateway script ${pinned.id} (rev ${pinned.revision})`);
+      } else {
+        s.toast(`Pinned script ${pinned.id}; select an entity and attach it from Behaviours.`);
+      }
+    } else if (pinned.kind === 'material') {
+      const entity = s.current;
+      if (entity?.solid) {
+        s.edit({ solid: { ...entity.solid, material: pinned.id } });
+        s.toast(`Applied gateway material ${pinned.id} (rev ${pinned.revision})`);
+      } else {
+        s.toast(`Pinned material ${pinned.id} (rev ${pinned.revision})`);
+      }
+    } else {
+      s.toast(`Attached ${pinned.kind} ${pinned.id} by reference (rev ${pinned.revision})`);
+    }
+    s.notify();
+  };
+
+  const placeGatewayItem = async (item: ContentResourceSummary) => {
+    const session = s.gatewayContent;
+    if (!session) return;
+    if (!item.publishedRevision) {
+      s.toast(`Publish ${item.id} before placing it in an environment.`);
+      return;
+    }
+    const exact = () =>
+      session.catalog?.resources.find(
+        (entry) => entry.id === item.id && entry.revision === item.publishedRevision,
+      );
+    let descriptor = exact();
+    if (!descriptor) {
+      await session.refreshCatalog().catch(() => undefined);
+      descriptor = exact();
+    }
+    if (!descriptor) {
+      throw Error(
+        `Gateway catalog does not expose ${item.id} revision ${item.publishedRevision}; refresh and try again`,
+      );
+    }
+    await placeReferenceDescriptor(descriptor);
+  };
+
+  const placeMountedCatalogItem = async (descriptor: Descriptor) => {
+    if (descriptor.id.startsWith('engine:')) {
+      await placeReferenceDescriptor(descriptor);
+      return;
+    }
+    setPending(descriptor.id);
+    try {
+      await s.install(descriptor);
+      if (descriptor.kind === 'prefab') {
+        const source = prefabSourceFor(s.zone, descriptor.id);
+        if (source) beginPlacement(s, source.prefab, descriptor.id);
+      } else if (descriptor.kind === 'model') {
+        beginPlacement(s, {
+          name: labelFromId(descriptor.id),
+          nodes: [entity(labelFromId(descriptor.id), {}, descriptor.id)],
+        });
+      }
+      s.toast('Imported ' + descriptor.id);
+    } finally {
+      setPending('');
+    }
+  };
 
   const createFolder = () => {
     const parent =
@@ -729,13 +893,52 @@ export function ProjectDock({
           </div>
           <div className="dock-content">
             <div className="dock-toolbar">
-              {breadcrumbs('catalog://', catalogFolder, setCatalogFolder)}
+              {gatewaySession ? (
+                <span className="dock-scope-label">Gateway</span>
+              ) : (
+                breadcrumbs('catalog://', catalogFolder, setCatalogFolder)
+              )}
               <input
                 type="search"
-                placeholder="Filter catalog…"
-                value={catalogQuery}
-                onChange={(e) => setCatalogQuery(e.target.value)}
+                aria-label="Filter catalog"
+                placeholder={gatewaySession ? 'Search gateway content…' : 'Filter catalog…'}
+                value={gatewaySession ? gatewayQuery : catalogQuery}
+                onChange={(e) => {
+                  if (gatewaySession) {
+                    setGatewayQuery(e.target.value);
+                    setGatewayPage(0);
+                  } else setCatalogQuery(e.target.value);
+                }}
               />
+              {gatewaySession && (
+                <select
+                  aria-label="Catalog resource kind"
+                  value={gatewayKind}
+                  onChange={(e) => {
+                    setGatewayKind(e.target.value);
+                    setGatewayPage(0);
+                  }}
+                >
+                  <option value="">All kinds</option>
+                  {[
+                    'model',
+                    'texture',
+                    'material',
+                    'prefab',
+                    'script',
+                    'library',
+                    'representation',
+                    'ai',
+                    'rpg',
+                    'binary',
+                    'content',
+                  ].map((kind) => (
+                    <option key={kind} value={kind}>
+                      {kind}
+                    </option>
+                  ))}
+                </select>
+              )}
               {canEditEntities && (
                 <UploadFiles
                   label="Mount ZIP"
@@ -745,7 +948,81 @@ export function ProjectDock({
                 />
               )}
             </div>
+            {gatewaySession && (
+              <div className="gateway-browser-meta">
+                <span aria-live="polite">
+                  {gatewayLoading ? 'Loading gateway content…' : `${gatewayTotal} gateway resources`}
+                </span>
+                {gatewayTotal > 50 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={gatewayPage <= 0 || gatewayLoading}
+                      onClick={() => setGatewayPage((page) => Math.max(0, page - 1))}
+                    >
+                      Previous
+                    </button>
+                    <span>
+                      Page {gatewayPage + 1} / {Math.max(1, Math.ceil(gatewayTotal / 50))}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={(gatewayPage + 1) * 50 >= gatewayTotal || gatewayLoading}
+                      onClick={() => setGatewayPage((page) => page + 1)}
+                    >
+                      Next
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+            {gatewayError && (
+              <p className="remote-error" role="alert">
+                {gatewayError}
+              </p>
+            )}
             <div className={'dock-items ' + viewMode}>
+              {gatewaySession &&
+                gatewayItems.map((item) => (
+                  <button
+                    type="button"
+                    key={'gateway:' + item.id + ':' + (item.publishedRevision ?? 'draft')}
+                    className="dock-tile catalog gateway-resource"
+                    data-resource-id={item.id}
+                    data-kind={item.kind}
+                    data-published-revision={item.publishedRevision ?? ''}
+                    disabled={!!pending || !canEditEntities}
+                    title={
+                      item.publishedRevision
+                        ? `Use ${item.id} by reference · published r${item.publishedRevision}`
+                        : `${item.id} is a draft; publish it before placing it in an environment`
+                    }
+                    onClick={async () => {
+                      try {
+                        setPending(item.id);
+                        await placeGatewayItem(item);
+                      } catch (err) {
+                        s.error(err);
+                      } finally {
+                        setPending('');
+                      }
+                    }}
+                  >
+                    <Plus />
+                    <span>{item.title || labelFromId(item.id)}</span>
+                    <small>
+                      {pending === item.id
+                        ? 'Loading…'
+                        : `${item.kind} · ${item.publishedRevision ? 'r' + item.publishedRevision : 'draft'}`}
+                    </small>
+                  </button>
+                ))}
+              {gatewaySession &&
+                !gatewayLoading &&
+                !gatewayError &&
+                gatewayItems.length === 0 && (
+                  <p>No gateway resources match this filter.</p>
+                )}
               {catalogItems.slice(0, 80).map((d) => (
                 <button
                   type="button"
@@ -753,21 +1030,18 @@ export function ProjectDock({
                   className="dock-tile catalog"
                   disabled={!!pending || !canEditEntities}
                   draggable={canEditEntities}
-                  title={`Import ${s.resources.plan(d).length} resources · rev ${d.revision}`}
+                  title={
+                    d.id.startsWith('engine:')
+                      ? `Use engine resource ${d.id} by reference`
+                      : `Import ${s.resources.plan(d).length} resources · rev ${d.revision}`
+                  }
                   onDragStart={(e) => startDrag(e, { kind: 'catalog', id: d.id })}
                   onDragEnd={endDrag}
                   onClick={async () => {
                     try {
-                      setPending(d.id);
-                      await s.install(d);
-                      if (d.kind === 'prefab') beginPlacement(s, z.prefabs[d.id], d.id);
-                      if (d.kind === 'model')
-                        beginPlacement(s, { name: d.id, nodes: [entity(d.id, {}, d.id)] });
-                      s.toast('Added ' + d.id);
+                      await placeMountedCatalogItem(d);
                     } catch (err) {
                       s.error(err);
-                    } finally {
-                      setPending('');
                     }
                   }}
                 >
@@ -776,7 +1050,7 @@ export function ProjectDock({
                   <small>{pending === d.id ? 'Loading…' : d.kind}</small>
                 </button>
               ))}
-              {catalogItems.length === 0 && (
+              {!gatewaySession && catalogItems.length === 0 && (
                 <p>No mounted pack resources. Click Mount ZIP to browse a resource pack.</p>
               )}
               {catalogItems.length > 80 && (

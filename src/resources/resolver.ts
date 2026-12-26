@@ -106,6 +106,7 @@ export class Resources {
   private hiddenCatalogs = new Set<ResourceId>();
   private entries = new Map<string, Entry>();
   private preferred = new Map<string, string>();
+  private preferredExact = new Map<string, Ref>();
   private aliases = new Map<string, Ref>();
   private bytes = new Map<string, Promise<Blob>>();
   private decoded = new Map<Decoder<unknown>, Map<string, Promise<unknown>>>();
@@ -124,6 +125,14 @@ export class Resources {
     if (!matches.length) {
       this.preferred.delete(id);
       return;
+    }
+    const pinned = this.preferredExact.get(id);
+    if (pinned) {
+      const key = refKey(pinned);
+      if (this.entries.has(key)) {
+        this.preferred.set(id, key);
+        return;
+      }
     }
     const visible = matches.find(([, entry]) => this.discoverable(entry));
     this.preferred.set(id, (visible ?? matches[0])![0]);
@@ -164,6 +173,29 @@ export class Resources {
     }
     return entry.descriptor;
   }
+  /**
+   * Prefer an exact mounted revision for bare-ID authoring lookups. Used while
+   * Studio edits a pinned environment; runtime environment scopes use explicit
+   * handles instead and never call this.
+   */
+  setPreferredExact(ref: Ref) {
+    const descriptor = this.describe(reference(ref));
+    const normalized = reference({
+      id: descriptor.id,
+      revision: descriptor.revision,
+      ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
+    });
+    this.preferredExact.set(descriptor.id, normalized);
+    this.recomputePreferred(descriptor.id);
+  }
+
+  clearPreferredExact() {
+    if (!this.preferredExact.size) return;
+    const ids = [...this.preferredExact.keys()];
+    this.preferredExact.clear();
+    for (const id of ids) this.recomputePreferred(id);
+  }
+
   /** Bind a deterministic internal runtime handle to an already mounted exact revision. */
   bindAlias(handle: string, ref: Ref) {
     if (!/^runtime:[a-zA-Z0-9_-]+$/.test(handle)) throw Error('Invalid runtime resource handle');

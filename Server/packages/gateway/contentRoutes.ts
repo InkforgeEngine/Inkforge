@@ -1,4 +1,9 @@
-import type { ContentAccessRequest, ContentCommitRequest, ContentListQuery } from '../shared/content';
+import type {
+  ContentAccessRequest,
+  ContentCommitRequest,
+  ContentDuplicateRequest,
+  ContentListQuery,
+} from '../shared/content';
 import type { Logger } from '../shared/settings';
 import type { Realm } from './realm';
 import { GatewayError, badRequest, readBoundedBody, readJsonBody, readOptionalJsonBody } from './errors';
@@ -49,12 +54,14 @@ export async function handleContentRequest(
       const owner = reqUrl.searchParams.get('owner');
       const includeDrafts = reqUrl.searchParams.get('includeDrafts') === '1';
       const rawLimit = Number(reqUrl.searchParams.get('limit'));
+      const rawOffset = Number(reqUrl.searchParams.get('offset'));
       if (kind) query.kind = kind as ContentListQuery['kind'];
       if (namespace) query.namespace = namespace;
       if (q) query.q = q;
       if (owner) query.owner = owner;
       if (includeDrafts) query.includeDrafts = true;
       if (Number.isInteger(rawLimit) && rawLimit > 0) query.limit = rawLimit;
+      if (Number.isInteger(rawOffset) && rawOffset > 0) query.offset = rawOffset;
       return reply(await realm.contentList(token, query));
     }
     if (req.method === 'GET' && path === '/content/catalog') {
@@ -128,6 +135,12 @@ export async function handleContentRequest(
       realm.contentAuth(token, true);
       const body = await readJsonBody<ContentCommitRequest>(req, 1024 * 1024);
       return reply(await realm.contentCommit(token, body));
+    }
+    const duplicateMatch = path.match(/^\/content\/resources\/(.+)\/duplicate$/);
+    if (req.method === 'POST' && duplicateMatch) {
+      realm.contentAuth(token, true);
+      const body = await readJsonBody<ContentDuplicateRequest>(req, 64 * 1024);
+      return reply(await realm.contentDuplicate(token, decodeId(duplicateMatch[1]), body));
     }
     const publishMatch = path.match(/^\/content\/resources\/(.+)\/publish$/);
     if (req.method === 'POST' && publishMatch) {
