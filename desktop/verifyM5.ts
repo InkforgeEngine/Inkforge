@@ -114,7 +114,121 @@ export async function exerciseM5Join(
   const isObserver = auth.account === 'appearance_observer';
   const expected = isObserver ? '#228844' : '#663322';
   if (s.playerAppearance?.parts?.[0].color !== expected) throw Error('Wrong local tint');
-  if (s.active.id === 'harbor') return { restarted: true, key: initial.key };
+  const openOnline = async () => {
+    const viewport = document.querySelector('canvas')!;
+    viewport.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await waitFor(s, 'Game menu', () => document.querySelector('.game-menu[open]'), 15000);
+    await click('Online');
+  };
+  const directory = async () => {
+    const response = await fetch(url + '/dimensions', {
+      headers,
+      method: 'POST',
+      body: JSON.stringify({ op: 'list' }),
+    });
+    if (!response.ok) throw Error('Pocket listing failed');
+    return (await response.json()).spaces as { id: string; name: string; loaded: boolean }[];
+  };
+  const legacy = (await directory()).find((space) => space.name === 'Legacy garden');
+  const visits: Record<string, unknown>[] = [];
+  const enter = async (name: string) => {
+    const before = { ...s.gatewayContent!.counters };
+    await openOnline();
+    await click('Dimensions');
+    const destination = () =>
+      Array.from(
+        document.querySelectorAll<HTMLButtonElement>('.realm[open] .pocket-list button.destination'),
+      ).find((b) => b.textContent?.startsWith(name));
+    await waitFor(s, 'Pocket ' + name, destination);
+    destination()!.click();
+    const start = performance.now();
+    await click('Visit ' + name);
+    await waitFor(
+      s,
+      'Pocket ready ' + name,
+      () =>
+        s.active.name === name &&
+        s.remote?.isReady &&
+        !s.loading &&
+        s.playerAppearance?.base === initialBase &&
+        s.modelState?.('local')?.parts === 1,
+    );
+    const node = (title: string) => [...s.graph.nodes.values()].find((n) => n.name === title);
+    const ready = (title: string) => {
+      const e = node(title);
+      const model = e && s.modelState?.(e.id);
+      return model?.state === 'ready' && !!model.meshes && !!model.materials;
+    };
+    const old = name === 'Legacy garden';
+    await waitFor(s, 'Visitor rendering ' + name, () =>
+      ready(old ? 'Garden override' : 'Garden figure'),
+    );
+    if (old) {
+      await waitFor(
+        s,
+        'Both pinned statues',
+        () => ready('Gateway Statue V1') && ready('Gateway Statue V2'),
+      );
+      const keys = ['Gateway Statue V1', 'Gateway Statue V2'].map(
+        (n) => s.modelState?.(node(n)!.id)?.key,
+      );
+      if (keys[0] === keys[1] || !node('Retained marker'))
+        throw Error('Lost migrated contents or revisions');
+      const engine = [...s.graph.nodes.values()].find((e) =>
+        e.mesh?.endsWith('Superhero_Female_FullBody.gltf'),
+      );
+      if (!engine) throw Error('Engine placement lost');
+      await waitFor(s, 'Bundled figure', () => s.modelState?.(engine.id)?.state === 'ready');
+    }
+    const after = s.gatewayContent!.counters;
+    visits.push({
+      name,
+      ms: performance.now() - start,
+      resourceBytes: after.runtimeResourceBytes - before.runtimeResourceBytes,
+      documentBytes: after.runtimeDocumentBytesFetched - before.runtimeDocumentBytesFetched,
+      documentHits: after.runtimeDocumentCacheHits - before.runtimeDocumentCacheHits,
+      stats: s.modelStats?.(),
+    });
+  };
+  const leave = async (zone = 'amberwind') => {
+    await openOnline();
+    await click('return');
+    await waitFor(
+      s,
+      'Return from pocket',
+      () =>
+        s.active.id === zone &&
+        !s.loading &&
+        s.remote?.isReady &&
+        s.playerAppearance?.base === initialBase &&
+        s.modelState?.('local')?.parts === 1,
+    );
+    Object.assign(visits.at(-1)!, {
+      after: s.modelStats?.(),
+      scopes: s.gatewayContent?.activeAppearanceCount,
+    });
+  };
+  if (s.active.id === 'harbor') {
+    if (legacy) {
+      await openOnline();
+      await click('amberwind');
+      await waitFor(
+        s,
+        'Reconnected',
+        () => s.active.id === 'amberwind' && !s.loading && s.remote?.isReady,
+      );
+      await enter('Legacy garden');
+      await leave();
+    }
+    return { restarted: true, key: initial.key, visits };
+  }
   const barrier = async (step: string) => {
     const endpoint = 'http://127.0.0.1:' + auth.m5Port + '/' + step;
     const deadline = performance.now() + 20000;
@@ -169,6 +283,19 @@ export async function exerciseM5Join(
     await barrier('departed');
     await waitFor(s, 'Peer interest reentry', peerReady);
     await barrier('returned');
+    if (legacy) {
+      await enter('Legacy garden');
+      await waitFor(s, 'Pocket peer', peerReady);
+      await barrier('personal');
+      await waitFor(
+        s,
+        'Pocket lost interest',
+        () => !s.remote?.others.size && s.gatewayContent?.activeAppearanceCount === 1,
+      );
+      await barrier('pocketAway');
+      await waitFor(s, 'Pocket regained interest', peerReady);
+      await barrier('pocketBack');
+    }
     await waitFor(s, 'Observed live clear', () =>
       [...s.remote!.others.keys()].some(
         (id) => s.remote?.appearances.get(id) === null && s.modelState?.(id)?.state === 'fallback',
@@ -186,7 +313,7 @@ export async function exerciseM5Join(
     const response = await fetch(url + '/admin/players/appearance_observer/teleport', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ zone: 'amberwind', point }),
+      body: JSON.stringify({ zone: s.active.id, point }),
     });
     if (!response.ok) throw Error('Interest teleport failed ' + (await response.text()));
   };
@@ -197,6 +324,24 @@ export async function exerciseM5Join(
   await teleport(0);
   await waitFor(s, 'Interest reentry', peerReady);
   await barrier('returned');
+  if (legacy) {
+    await enter('Legacy garden');
+    await waitFor(s, 'Pocket observer', peerReady);
+    await barrier('personal');
+    await teleport(200);
+    await barrier('pocketAway');
+    await teleport(0);
+    await barrier('pocketBack');
+    const resource =
+      url + '/content/resources/' + encodeURIComponent('u-space-author:prefabs/garden.json');
+    for (const res of [
+      await fetch(resource, { headers }),
+      await fetch(resource + '/duplicate', { headers, method: 'POST', body: '{}' }),
+    ])
+      if (![403, 404].includes(res.status)) throw Error('Visitor reused restricted resource');
+    const edit = await fetch(url + '/worlds/' + legacy.id + '/author', { headers, method: 'POST' });
+    if (edit.ok) throw Error('Visitor became editor');
+  }
   const listing = await (await fetch(url + '/content?kind=representation', { headers })).json();
   const source = listing.resources.find((item: { id: string }) =>
     item.id.endsWith(':appearances/hero.json'),
@@ -255,6 +400,22 @@ export async function exerciseM5Join(
       released,
       ready: s.modelStats?.(),
     });
+  }
+  if (legacy) {
+    await leave();
+    await enter('New garden');
+    await leave();
+    for (let i = 0; i < 2; i++) {
+      const start = performance.now();
+      while ((await directory()).find((p) => p.id === legacy.id)?.loaded) {
+        if (performance.now() - start > 20000) throw Error('Pocket was not unloaded');
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      const idleMs = performance.now() - start;
+      await enter('Legacy garden');
+      Object.assign(visits.at(-1)!, { idleMs });
+      await leave();
+    }
   }
   // Complete an older, already-authorized load after the operator has assigned a new appearance.
   let resume!: () => void;
@@ -325,19 +486,6 @@ export async function exerciseM5Join(
     () => s.playerAppearance?.base === initialBase && s.modelState?.('local')?.parts === 1,
   );
   await press('.admin-topbar button', 'Close');
-  const openOnline = async () => {
-    const viewport = document.querySelector('canvas')!;
-    viewport.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'Escape',
-        code: 'Escape',
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-    await waitFor(s, 'Game menu', () => document.querySelector('.game-menu[open]'), 15000);
-    await click('Online');
-  };
   await openOnline();
   await click('mill');
   await waitFor(
@@ -374,7 +522,9 @@ export async function exerciseM5Join(
   await openOnline();
   await click('Dimensions');
   const template = () =>
-    document.querySelector<HTMLButtonElement>('.realm[open] .pocket-list button.destination');
+    Array.from(
+      document.querySelectorAll<HTMLButtonElement>('.realm[open] .pocket-list button.destination'),
+    ).find((b) => b.textContent?.startsWith('Cavern'));
   await waitFor(s, 'Cavern template', template);
   template()!.click();
   const field = () =>
@@ -409,6 +559,7 @@ export async function exerciseM5Join(
   await travel('harbor', 'harbor');
   return {
     m5Join: {
+      visits,
       joinMs,
       coldMs,
       coldBytes,

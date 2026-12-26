@@ -23,6 +23,8 @@ export function pocketRows(db: Database, id: string): PocketRows {
 }
 
 export function validateRows(rows: PocketRows) {
+  if (!rows || typeof rows !== 'object' || Array.isArray(rows))
+    throw Error('Invalid pocket state');
   for (const [name, items] of Object.entries(rows)) {
     if (!Object.hasOwn(tables, name) || !Array.isArray(items)) throw Error('Invalid pocket state');
     const width = tables[name as keyof typeof tables].split(',').length;

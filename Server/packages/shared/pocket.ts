@@ -121,8 +121,7 @@ export function validatePocket(
         (typeof e.mesh === 'string' &&
           (Object.hasOwn(z.assets, e.mesh) ||
             e.mesh.startsWith('engine:') ||
-            declared.has(e.mesh) ||
-            !!e.prefabRef)),
+            (/^[a-z][a-z0-9.-]*:/i.test(e.mesh) && (declared.has(e.mesh) || !!e.prefabRef)))),
       'Unapproved mesh',
     );
     check(

@@ -40,6 +40,7 @@ export type AuthorRoomOptions = {
   engineContent?: EngineContentRuntime;
   blobDir: string;
   onSaved: (revision: number, authoredHash: string) => void;
+  onDraftReset?: () => void | Promise<void>;
   log?: (message: string) => void;
   /** Authoritative online storage. When present, world documents live in the gateway. */
   gateway?: {
@@ -457,6 +458,7 @@ export class AuthorRoom {
         this.savedRevision = this.revision;
         this.dirty = false;
         this.history = [];
+        await this.opts.onDraftReset?.();
         this.broadcast({
           op: 'reverted',
           revision: this.revision,

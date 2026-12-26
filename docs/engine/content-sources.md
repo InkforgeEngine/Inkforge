@@ -118,7 +118,7 @@ Each resolution builds a fresh `Resources` resolver over that collection's exact
 - A client resource whose dependency requires a server-private resource fails resolution instead of silently publishing a broken projection.
 - An ambient server `assets/` directory does not satisfy this contract unless the corresponding trusted source/collection is available to the client scope.
 
-`Server/packages/server/content.ts` accepts an optional `contentScope` in `PrepareOptions` for legacy/local preparation. Online servers use the gateway's exact `EnvironmentManifest` closure (`Server/packages/server/gatewayContent.ts`); the ambient `sharedAssets` path is now limited to legacy/pocket fallback.
+`Server/packages/server/content.ts` accepts an optional `contentScope` in `PrepareOptions` for legacy/local preparation. Online servers use the gateway's exact `EnvironmentManifest` closure (`Server/packages/server/gatewayContent.ts`); the ambient `sharedAssets` path is now limited to local/offline preparation.
 
 ## Characteristics and limits
 
@@ -130,7 +130,7 @@ Each resolution builds a fresh `Resources` resolver over that collection's exact
 ## Remaining migration paths
 
 1. M1 added the gateway content repository and Studio model import/publish/browse/preview workflow; M2 extended the gateway to reusable definition kinds and exact server-side manifests.
-2. M2 added gateway-authored world documents, legacy migration, node-scoped delivery and exact manifest hydration. Local/offline preparation and pocket hosts still use transient legacy projection; M3 removes the client delivery adapter/per-environment client projection, and M4 migrates full Studio authoring UI.
+2. M2 added gateway-authored world documents, legacy migration, node-scoped delivery and exact manifest hydration. M3 moved client delivery to the gateway, M4 integrated Studio and M6 moved pocket hosts to the same path. Local/offline preparation remains available.
 3. Client long-lived gateway sessions, client multi-revision rendering and closure-keyed decoded/model caches, character appearance persistence and player-space references follow in M3/M5/M6.
 
 ## C4 integration requirement

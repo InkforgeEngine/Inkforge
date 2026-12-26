@@ -68,7 +68,7 @@ Client caches remain authorization-neutral: verified raw bytes may survive envir
 
 ## Remaining compatibility paths
 
-- Player-owned pocket hosting still uses the legacy server `/catalog` and `/resource` path until M6 migrates pocket repositories. Gateway-hosted authored worlds use only the runtime environment endpoints above.
+- Pocket hosts and static worlds use the same runtime environment endpoints. The legacy node catalog and resource handlers have been removed.
 - Local/offline authoring and playtesting continue to use local files and portable packs.
 - Server-side world hydration remains authoritative for simulation; no gameplay tick or entity state is routed through the gateway.
 
@@ -80,7 +80,7 @@ Gateway startup runs idempotent migration before serving:
 2. Configured authored worlds under `paths.worlds` are decoded and saved as immutable environment revisions. Resources referenced by config dependencies and `zone.libraryRefs` are pinned; unreferenced pack resources are imported but do not become environment dependencies automatically.
 3. Repeat runs with the same source content create no duplicate revisions. If a source file changes, a new environment revision is published while `active_revision` remains unchanged until explicit reload.
 
-Player-owned pocket documents remain on the legacy pocket filesystem path until M6; their authored references do not enter the content repository yet.
+Pocket registration supplies dynamic assignments. Authored revisions use the environment repository. Gameplay checkpoints follow the assignment separately. See [M6 verification](m6-verification.md).
 
 ## Storage maintenance
 

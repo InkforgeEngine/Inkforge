@@ -1675,6 +1675,14 @@ export class ContentRepository {
     }
   }
 
+  assertPassiveRevision(id: string, revision: string) {
+    const row = this.resourceRow(id);
+    const rev = row ? this.revisionRow(id, revision) : undefined;
+    if (!row || !rev) throw badRequest('Missing pocket resource ' + id + '@' + revision);
+    this.passive(row.kind, row.audience, JSON.parse(rev.dependencies));
+    if (rev.kind === 'prefab') this.passivePrefab(id, this.readStoredBlob(rev.sha256));
+  }
+
   private passiveResource(row: ResourceRow, revision = row.published_revision) {
     const rev = revision && this.revisionRow(row.id, revision);
     if (!rev) throw forbidden('No passive revision available');

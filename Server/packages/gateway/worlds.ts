@@ -12,6 +12,7 @@ import {
 } from '../../../src/engine/prefab';
 import { rememberResourceLibraries } from '../../../src/engine/gameplay/library';
 import { parsePrefabPayload, prefabResourceReferences } from '../../../src/resources/authoringSchemas';
+import { referencedAuthoringResourceIds } from '../../../src/resources/authoringHydration';
 import type { Prefab } from '../../../src/engine/scene';
 import { decode, type Zone } from '../../../src/engine/world';
 import {
@@ -34,6 +35,26 @@ import type {
   NodeWorldSummary,
 } from '../shared/content';
 import { GatewayError, badRequest, forbidden, notFound } from './errors';
+
+function pocketRootRefs(zone: Zone): Ref[] {
+  const referenced = referencedAuthoringResourceIds(zone);
+  const exactUsed = new Set<string>();
+  const exactIds = new Set<string>();
+  for (const entity of zone.entities) {
+    for (const pin of [entity.prefabRef, entity.meshRef, entity.materialRef]) {
+      if (!pin || pin.id.startsWith('engine:')) continue;
+      exactUsed.add(`${pin.id}@${pin.revision}`);
+      exactIds.add(pin.id);
+    }
+  }
+  return (zone.resourceRefs ?? []).filter((ref) => {
+    if (ref.id.startsWith('engine:')) return true;
+    return (
+      exactUsed.has(`${ref.id}@${ref.revision}`) ||
+      (!exactIds.has(ref.id) && referenced.has(ref.id))
+    );
+  });
+}
 
 type WorldRow = {
   realm: string;
@@ -357,7 +378,8 @@ export class WorldRepository {
     for (const id of config.dependencies ?? []) {
       addRoot(resolveDeclared(id));
     }
-    for (const ref of zone.resourceRefs ?? []) {
+    const declaredRoots = config.space?.pocket ? pocketRootRefs(zone) : zone.resourceRefs ?? [];
+    for (const ref of declaredRoots) {
       const known =
         baselineRefs.has(`${ref.id}@${ref.revision}`) ||
         (config.space?.pocket && this.drafts.get(worldId)?.roots.has(ref.id + '@' + ref.revision));
@@ -454,6 +476,11 @@ export class WorldRepository {
   closePocket(id: string) {
     this.drafts.delete(id);
   }
+  closeDraftsExcept(activeZones: ReadonlySet<string>) {
+    for (const id of [...this.drafts.keys()]) {
+      if (!activeZones.has(id)) this.drafts.delete(id);
+    }
+  }
 
   private validateSpace(
     zone: Zone,
@@ -473,6 +500,17 @@ export class WorldRepository {
         (ref.sha256 && ref.sha256 !== d.sha256)
       )
         throw badRequest('Invalid engine dependency ' + ref.id);
+    }
+    const keyOf = (ref: Ref) => ref.id + '@' + ref.revision;
+    const usedRoots = new Set(pocketRootRefs(zone).map(keyOf));
+    for (const ref of zone.resourceRefs ?? []) {
+      if (ref.id.startsWith('engine:')) continue;
+      this.content.assertPassiveRevision(ref.id, ref.revision);
+      if (durable && !usedRoots.has(keyOf(ref)))
+        throw badRequest('Unreferenced pocket resource ' + ref.id + '@' + ref.revision);
+      const descriptor = this.content.exactDescriptorSystem(ref.id, ref.revision);
+      if (ref.sha256 && descriptor.sha256 !== ref.sha256)
+        throw badRequest('Pinned resource digest mismatch for ' + ref.id);
     }
     const descriptors = new Map(manifest.server.map((d) => [d.id + '@' + d.revision, d]));
     const lib = { version: 1 as const, rpg: '' };
@@ -516,6 +554,13 @@ export class WorldRepository {
     const placements = new Map<string, Ref>();
     const validateBindings = (e: Zone['entities'][number]) => {
       validatePrefabPin(e, zone.resourceRefs);
+      for (const pin of [e.prefabRef, e.meshRef, e.materialRef]) {
+        if (!pin || pin.id.startsWith('engine:')) continue;
+        const descriptor = descriptors.get(pin.id + '@' + pin.revision);
+        if (!descriptor) throw badRequest('Missing pocket resource ' + pin.id);
+        if (pin.sha256 && descriptor.sha256 !== pin.sha256)
+          throw badRequest('Pinned resource digest mismatch for ' + pin.id);
+      }
       const key = (ref: Ref) => JSON.stringify([e.id, ref.id, ref.revision]);
       if (e.prefab) validatePrefabEntity(zone, e);
       if (e.prefabRef) placements.set(key(e.prefabRef), e.prefabRef);
@@ -594,7 +639,7 @@ export class WorldRepository {
       this.drafts.set(config.id, {
         client: [...manifest.client],
         placements: new Set(placements.keys()),
-        roots: new Set(zone.resourceRefs?.map((ref) => ref.id + '@' + ref.revision)),
+        roots: new Set(pocketRootRefs(zone).map((ref) => ref.id + '@' + ref.revision)),
       });
   }
 
@@ -648,6 +693,7 @@ export class WorldRepository {
       const now = Date.now();
       this.db
         .transaction(() => {
+          options.onCommit?.();
           if (!this.worldRow(worldId)) {
             this.db.run(
               'INSERT INTO world_environments(realm, id, created_at, updated_at, legacy_refs) VALUES (?,?,?,?,?)',

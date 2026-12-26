@@ -656,10 +656,12 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
       'private entry rejected without detaching',
     );
     expect(p2.active.id).toBe('amberwind');
+    await pockets({ op: 'grant', id, account: 'collabuser', rights: ['visit', 'edit'] });
     await worldMaintenance(url, ownerAuth2.session, id, { op: 'enter' });
     const routes = await Promise.all([1, 2].map(() => requestAuthorRoute(url, ownerAuth2.session, id)));
     const editors = await Promise.all(routes.map(openRawEditor));
     const editor = editors[0];
+    expect(editor.welcome.space?.pocket?.grants).toEqual({});
     editor.send({
       op: 'apply',
       clientSeq: 1,

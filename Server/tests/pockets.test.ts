@@ -256,15 +256,41 @@ test('passive pocket publication, inherited grants, placement costs and executio
     );
     world.resourceRefs = [pin];
     world.entities.push(...instantiate(prefab, { x: 5, z: 6 }, pin.id, pin));
-    const validate = async (account = 'alice') =>
+    const validate = async (account = 'alice', durable = false) =>
       realm.worlds.validatePocketEdit(
         pocket,
         { account, access: realm.access.resolve(account) },
         new Uint8Array(await encode(world).arrayBuffer()),
+        durable,
       );
     await validate();
     expect((await quota()).usedBytes).toBe(json.length);
+    realm.worlds.closePocket(pocket.id);
+    await expect(validate('bob')).rejects.toThrow(/denied|not found|not authorized/i);
+    await validate();
     await validate('bob');
+    const extra = await realm.contentCommit(owner.session, {
+      ...input,
+      path: 'unused.json',
+      sha256: await upload(JSON.stringify({ name: 'Unused', nodes: [entity('Unused')] })),
+    });
+    world.resourceRefs.push(reference(extra.revisions[0]));
+    await validate();
+    await expect(validate('alice', true)).rejects.toThrow(/Unreferenced pocket resource/);
+    world.resourceRefs.pop();
+    const placed = world.entities.at(-1)!;
+    const originalPin = placed.prefabRef;
+    const rootPin = world.resourceRefs[0]!;
+    const rootIndex = world.resourceRefs.indexOf(rootPin);
+    const { sha256: _rootSha, ...rootWithoutDigest } = rootPin;
+    world.resourceRefs[rootIndex] = rootWithoutDigest;
+    placed.prefabRef = { ...originalPin!, sha256: '0'.repeat(64) };
+    await expect(validate()).rejects.toThrow(/digest mismatch/);
+    placed.prefabRef = originalPin;
+    world.resourceRefs[rootIndex] = rootPin;
+    placed.mesh = 'not-namespaced';
+    await expect(validate()).rejects.toThrow(/Unapproved mesh/);
+    delete placed.mesh;
     const space = pocket.space!;
     space.limits.maxDocumentBytes = 1;
     await expect(validate()).rejects.toThrow(/document quota/);

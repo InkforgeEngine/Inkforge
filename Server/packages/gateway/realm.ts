@@ -75,6 +75,11 @@ import {
   type ZoneConfig,
 } from '@inkforge/shared/deployment';
 
+function authorSpace(space: NonNullable<ZoneConfig['space']>) {
+  if (!space.pocket) return space;
+  return { ...space, pocket: { ...space.pocket, grants: {} } };
+}
+
 export type NodeLink = ServerWebSocket<{ config: NodeConfig; ready: boolean; last: number }>;
 export type NodeDispatch = (node: NodeLink, action: NodeAction) => Promise<NodeActionResult>;
 export type RealmOptions = {
@@ -776,6 +781,10 @@ export class Realm {
     return { bytes: data.bytes, descriptor };
   }
 
+  private pruneAuthorDrafts() {
+    this.worlds.closeDraftsExcept(new Set([...this.authorTokens.values()].map((token) => token.zone)));
+  }
+
   private authorSaveActor(key: string, worldId: string, authorToken: string) {
     const node = this.nodeByKey(key);
     this.assertNodeAssigned(node, worldId);
@@ -791,6 +800,7 @@ export class Realm {
       token.expires <= Date.now()
     ) {
       this.authorTokens.delete(authorToken);
+      this.pruneAuthorDrafts();
       throw new GatewayError(403, 'author_forbidden', 'Authoring session expired');
     }
     const account = token.account;
@@ -959,6 +969,7 @@ export class Realm {
     for (const [key, token] of this.authorTokens) {
       if (token.session === session) this.authorTokens.delete(key);
     }
+    this.pruneAuthorDrafts();
     this.revoke(auth.account, false);
     return { ok: true as const };
   }
@@ -1257,6 +1268,7 @@ export class Realm {
           if (res.environmentRevision && this.worlds.has(zoneId)) {
             this.worlds.activate(zoneId, res.environmentRevision);
           }
+          if (this.pockets.entries.has(zoneId)) this.worlds.closePocket(zoneId);
           this.pushMaintenanceList();
           this.pushLifecycle(zoneId);
           return this.summary(zoneId, account, access);
@@ -1321,6 +1333,7 @@ export class Realm {
     for (const [token, auth] of this.authorTokens) {
       if (auth.account === account) this.authorTokens.delete(token);
     }
+    this.pruneAuthorDrafts();
     const editing = this.activeEditors.get(account);
     if (editing) {
       for (const zoneId of editing) {
@@ -1769,6 +1782,12 @@ export class Realm {
         )
           this.activeEditors.get(t.account)?.delete(t.zone);
       }
+      this.pruneAuthorDrafts();
+      return true;
+    }
+    if (c.op === 'draftReset') {
+      check(this.zones.get(c.zone) === node, 'Wrong node for world');
+      this.worlds.closePocket(c.zone);
       return true;
     }
     if (c.op === 'claimAuthor') {
@@ -1801,7 +1820,7 @@ export class Realm {
         zone: t.zone,
         access,
         permissions: worldPermissions(access, t.account, t.zone, meta.zone.space),
-        ...(meta.zone.space ? { space: meta.zone.space } : {}),
+        ...(meta.zone.space ? { space: authorSpace(meta.zone.space) } : {}),
         saveToken,
       };
     }
@@ -1921,6 +1940,7 @@ export class Realm {
       }
     for (const [key, t] of this.authorTickets) if (t.node === node) this.authorTickets.delete(key);
     for (const [key, t] of this.authorTokens) if (t.node === node) this.authorTokens.delete(key);
+    this.pruneAuthorDrafts();
   }
 
   sweep(now = Date.now()) {
@@ -1935,6 +1955,7 @@ export class Realm {
       }
     for (const [key, t] of this.authorTickets) if (now >= t.expires) this.authorTickets.delete(key);
     for (const [key, t] of this.authorTokens) if (now >= t.expires) this.authorTokens.delete(key);
+    this.pruneAuthorDrafts();
 
     // Server-managed maintenance countdowns continue even if Studio disconnects.
     for (const zoneId of this.zoneConfigs.keys()) {

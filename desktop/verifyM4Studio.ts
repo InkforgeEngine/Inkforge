@@ -236,6 +236,94 @@ export async function exerciseM4Studio(
     );
   }
 
+  if (creator === 'space_author') {
+    const begin = performance.now();
+    await openRemoteWorld('legacy garden', { name: creator, secret: creatorSecret });
+    if (!s.remoteAuthor?.space?.pocket || !s.zone.entities.some((e) => e.name === 'Retained marker'))
+      throw Error('Legacy pocket content missing');
+    const legacyMs = performance.now() - begin;
+    const before = encode(s.zone).size;
+    await openGatewayModal();
+    await openDetails('Create prefab from gateway model and material');
+    const field = (label: string) =>
+      modal()!.querySelector<HTMLInputElement | HTMLSelectElement>('[aria-label="' + label + '"]')!;
+    await waitFor('Pocket model list', () =>
+      Array.from((field('Prefab model') as HTMLSelectElement).options).some(
+        (o) => o.value === 'demo:models/hero.gltf',
+      ),
+    );
+    setControl(field('Prefab model'), 'demo:models/hero.gltf');
+    setControl(field('Prefab material'), '');
+    setControl(field('Prefab resource path'), 'prefabs/garden.json');
+    setControl(field('Prefab title'), 'Garden figure');
+    await waitFor(
+      'Pocket publication',
+      () => !buttonByText(modal()!, 'Review prefab publication')?.disabled,
+    );
+    buttonByText(modal()!, 'Review prefab publication')!.click();
+    await publishPlan('Garden figure', ':prefabs/garden.json');
+    const owned = detailId();
+    await waitFor('Pocket sharing', () => field('Resource visibility'));
+    const apply = () => buttonByText(modal()!, 'Apply sharing');
+    await waitFor('Sharing ready', () => apply() && !apply()!.disabled);
+    setControl(field('Resource visibility'), 'restricted');
+    await sleep(50);
+    await waitFor('Restricted visibility selected', () => {
+      if (field('Resource visibility').value !== 'restricted') {
+        setControl(field('Resource visibility'), 'restricted');
+        return false;
+      }
+      return !apply()!.disabled;
+    });
+    apply()!.click();
+    await waitFor('Pocket restricted', () =>
+      detail()?.querySelector('.gateway-detail-head small')?.textContent?.includes('restricted'),
+    );
+    await closeGatewayModal();
+    const quota = async () => (await s.gatewayContent!.list({ limit: 1 })).quota.usedBytes;
+    const uploaded = await quota();
+    await placeGatewayPrefab(owned, 1);
+    await renameSelectedRoot(owned, 'Garden override');
+    const shared = 'demo:prefabs/statue-v1';
+    await placeGatewayPrefab(shared, 2);
+    if (s.zone.entities.filter((e) => e.prefab === shared).length !== 2)
+      throw Error('Failed to place two shared prefabs');
+    const selector = () =>
+      document.querySelector<HTMLSelectElement>('select[aria-label="Instance prefab revision"]');
+    await waitFor('Earlier revision', () =>
+      Array.from(selector()?.options ?? []).some((o) => o.value === '1'),
+    );
+    setControl(selector()!, '1');
+    await waitFor(
+      'Concurrent pocket revisions',
+      () =>
+        new Set(s.zone.entities.filter((e) => e.prefab === shared).map((e) => e.prefabRef?.revision))
+          .size === 2,
+    );
+    await placeGatewayPrefab('engine:models/characters/SuperheroBase/Superhero_Female_FullBody.gltf', 1);
+    await saveRemote('Save personal space');
+    const growth = encode(s.zone).size - before;
+    await bringOnlineAndLeave('legacy garden');
+    const start = performance.now();
+    await openRemoteWorld('new garden');
+    const createMs = performance.now() - start;
+    await placeGatewayPrefab(owned, 1);
+    await saveRemote('Reused player asset');
+    const reused = await quota();
+    if (uploaded !== reused) throw Error('Reuse changed upload accounting');
+    await bringOnlineAndLeave('new garden');
+    await openRemoteWorld('legacy garden');
+    await s.syncAuthoringResources({ force: true });
+    if (
+      !s.zone.entities.some((e) => e.name === 'Garden override') ||
+      new Set(s.zone.entities.filter((e) => e.prefab === shared).map((e) => e.prefabRef?.revision))
+        .size !== 2
+    )
+      throw Error('Pocket overrides or pins not preserved');
+    await bringOnlineAndLeave('legacy garden');
+    return { m6Studio: { legacyMs, createMs, growth, uploaded, reused, owned } };
+  }
+
   // ---- Creator: sign in and import a real glTF model with companion files ----
   await signInGateway(creator, creatorSecret);
   const creatorQuotaBefore = (await s.gatewayContent!.list({ limit: 1 })).quota.usedBytes;
@@ -502,6 +590,44 @@ export async function exerciseM4Studio(
       submit.click();
     }
     await waitFor('Remote zone panel', () => remoteDialog()?.querySelector('.zone-panel'), 20000);
+    if (worldId === 'new garden' && !s.remoteAuthor) {
+      const dialog = remoteDialog()!;
+      buttonByText(dialog, 'Dimensions')!.click();
+      const garden = () =>
+        Array.from(dialog.querySelectorAll<HTMLButtonElement>('.pocket-list button.destination')).find(
+          (b) => b.textContent?.startsWith('Garden'),
+        );
+      await waitFor('Garden template', garden);
+      garden()!.click();
+      const input = () => dialog.querySelector<HTMLInputElement>('.pocket-list input[maxlength="64"]');
+      await waitFor('Garden name', input);
+      setControl(input()!, 'New garden');
+      buttonByText(dialog, 'Create dimension')!.click();
+      const invite = () => dialog.querySelector<HTMLInputElement>('.invite-account input');
+      await waitFor('Garden invitation', invite);
+      setControl(invite()!, 'appearance_player');
+      dialog.querySelectorAll<HTMLInputElement>('.rights-grid input')[1]!.click();
+      buttonByText(dialog, 'Invite player')!.click();
+      await waitFor('Visitor access', () =>
+        dialog.querySelector('.collaborator-row')?.textContent?.includes('appearance_player'),
+      );
+      await waitFor('Editor access granted', () =>
+        dialog.querySelector('.collaborator-rights')?.textContent?.includes('edit'),
+      );
+      dialog.querySelector<HTMLButtonElement>('.collaborator-actions button')!.click();
+      await waitFor('Update rights', () => buttonByText(dialog, 'Update access'));
+      dialog.querySelectorAll<HTMLInputElement>('.rights-grid input')[1]!.click();
+      buttonByText(dialog, 'Update access')!.click();
+      await waitFor(
+        'Editor access revoked',
+        () => dialog.querySelector('.collaborator-rights')?.textContent === 'visit',
+      );
+      buttonByText(dialog, 'Authored worlds')!.click();
+      await waitFor(
+        'Garden list',
+        () => !dialog.querySelector('.pocket-list') && dialog.querySelector('.zone-panel'),
+      );
+    }
     const panel = () => remoteDialog()!.querySelector<HTMLElement>('.zone-panel')!;
     const worldButton = () =>
       Array.from(panel().querySelectorAll<HTMLButtonElement>('.zone-picker button')).find(
@@ -523,6 +649,10 @@ export async function exerciseM4Studio(
     if (takeOffline()) {
       await waitFor('Take offline enabled', () => !takeOffline()!.disabled, 15000);
       takeOffline()!.click();
+      // A status refresh can invalidate the confirmation. Reopen only the prompt.
+      await sleep(200);
+      if (!details()!.querySelector('.zone-confirm') && worldButton()?.getAttribute('aria-pressed') === 'true')
+        takeOffline()?.click();
       await waitFor('Take offline confirmation', () => details()!.querySelector('.zone-confirm'), 15000);
       const confirm = Array.from(
         details()!.querySelectorAll<HTMLButtonElement>('.zone-confirm button'),
@@ -539,8 +669,8 @@ export async function exerciseM4Studio(
     await waitFor(
       'Remote world loaded ' + worldId,
       () =>
-        s.remoteAuthor?.zoneId === worldId &&
-        s.remoteAuthor.syncStatus === 'ready' &&
+        (s.remoteAuthor?.zoneId === worldId || s.zone.name.toLowerCase() === worldId) &&
+        s.remoteAuthor?.syncStatus === 'ready' &&
         s.mode === 'editor',
       30000,
     );
@@ -550,6 +680,8 @@ export async function exerciseM4Studio(
     await waitFor('Remote Worlds button', () => headerButton('Worlds'), 10000);
     headerButton('Worlds')!.click();
     await waitFor('Remote dialog', remoteDialog, 15000);
+    if (remoteDialog()?.querySelector('.pocket-list'))
+      buttonByText(remoteDialog()!, 'Authored worlds')!.click();
     await waitFor('Remote zone panel', () => remoteDialog()?.querySelector('.zone-panel'), 20000);
     const panel = () => remoteDialog()!.querySelector<HTMLElement>('.zone-panel')!;
     const worldButton = () =>
@@ -610,13 +742,39 @@ export async function exerciseM4Studio(
       document.querySelector<HTMLInputElement>('.dock input[aria-label="Filter catalog"]');
     await waitFor('Catalog filter', filter, 10000);
     setControl(filter()!, prefab);
+    const engine = prefab.startsWith('engine:');
     const tile = () =>
-      Array.from(document.querySelectorAll<HTMLButtonElement>('.dock-tile.gateway-resource')).find(
-        (button) => button.dataset.resourceId === prefab,
+      Array.from(document.querySelectorAll<HTMLButtonElement>('.dock-tile.catalog')).find((button) =>
+        engine ? button.title.includes(prefab) : button.dataset.resourceId === prefab,
       );
     await waitFor('Gateway prefab tile', tile, 20000);
     tile()!.click();
-    await waitFor('Placement armed', () => s.placement?.ref === prefab, 20000);
+    let seenMessage = '';
+    await waitFor(
+      'Placement armed',
+      () => {
+        if (s.message) seenMessage = s.message;
+        return engine
+          ? s.placement?.prefab.nodes[0].mesh === prefab
+          : s.placement?.ref === prefab;
+      },
+      20000,
+    ).catch((error) => {
+      throw Error(
+        error +
+          ' ' +
+          JSON.stringify({
+            requested: prefab,
+            placement: s.placement?.ref ?? s.placement?.prefab?.nodes[0]?.mesh,
+            zone: s.zone.id,
+            remoteZone: s.remoteAuthor?.zoneId,
+            message: seenMessage || s.message,
+            authoringError: s.authoringError,
+            catalogRevision: s.gatewayContent?.catalog?.revision,
+            canEdit: s.access.can('editor.entities'),
+          }),
+      );
+    });
     const canvas = document.querySelector<HTMLCanvasElement>('canvas')!;
     for (const method of ['setPointerCapture', 'releasePointerCapture'] as const) {
       try {
@@ -633,8 +791,11 @@ export async function exerciseM4Studio(
       }
     }
     const rootCount = () =>
-      s.zone.entities.filter(
-        (entity) => entity.prefab === prefab && entity.template === 'gateway-root',
+      s.zone.entities.filter((entity) =>
+        engine
+          ? entity.mesh === prefab
+          : entity.prefab === prefab &&
+            (entity.template === 'gateway-root' || entity.template === 'statue-v1-root'),
       ).length;
     const before = rootCount();
     const probes: Array<[number, number]> = [];

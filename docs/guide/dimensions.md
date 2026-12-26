@@ -39,7 +39,7 @@ Restart the gateway. Authored Dimensions use the same remote authoring, maintena
 
 ## Enable player-owned Pocket Dimensions
 
-1. Add a top-level `pocketDimensions` policy block to `realm.json` and add `"pocketHost"` on at least one gateway-managed local node:
+1. Add a top-level `pocketDimensions` policy block to `realm.json` and add `"pocketHost"` on at least one managed or independently registered node:
 
 ```json
 "pocketHost": {
@@ -81,6 +81,16 @@ Templates control `preset` (`interior`, `exterior` or `dungeon`), `extent` (`16`
 - `allowTerrain` enables exterior terrain brush strokes.
 - Pocket dimensions never permit uploaded server code, custom AI/RPG catalogs or unrestricted transfer logic — `limits.scripts` stays at `0`.
 
+### Reuse a model or prefab
+
+In the scoped Studio session, open **Catalog**. Search for a compatible model or prefab, select its tile and click in the viewport to place it. To apply a material, select a solid first and choose the material from the catalog. Select an instance to change its revision explicitly or edit supported overrides. Save and bring the space online. A later resource publication leaves existing pins intact.
+
+For a creator who needs to publish passive assets, grant `content.passive.create` and `content.passive.publish` separately from space permissions. Use the gateway import or prefab form, review dependencies and publish. Use sharing controls to grant reuse. A visitor can render a restricted placement during admission. Editing the room alone gives no right to duplicate the source.
+
+Uploads reserve pending bytes and committed revisions consume the owner's logical quota. Placement consumes document and scene capacity. Use optional `limits.maxDocumentBytes` and `limits.prefabInstances` for tighter budgets. Expanded nodes still count toward `limits.entities`.
+
 ## Backup & recovery
 
-Each pocket stores its state in `data/pocket-dimensions/<id>/` (`world.inkforge`, property database and lock file), while ownership, grants and lifecycle live in `data/accounts.sqlite`. Always stop the gateway before backing up both together.
+Save Studio edits, drain hosts and shut down cleanly so gameplay checkpoints reach the gateway. Back up the gateway data directory (including the realm database, environment documents and content blobs), configuration and template sources together. Retain node data for local recovery. Unsaved edits stay in memory.
+
+On upgrade, keep the old registry and `data/pocket-dimensions/<id>/` directories in place. Startup imports registered spaces with available templates. The first state checkout reads the old `properties.sqlite` if there is no gateway snapshot. The original files remain intact. Repeated startup skips an already imported pocket, so editing its old file will not update it. Verify placement, access and saved state through Studio and Player before retiring any backup.

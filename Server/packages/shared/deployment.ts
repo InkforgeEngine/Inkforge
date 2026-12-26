@@ -78,6 +78,7 @@ export type Command =
   | { op: 'claim'; ticket: string }
   | { op: 'claimAuthor'; ticket: string }
   | { op: 'leaveAuthor'; saveToken: string }
+  | { op: 'draftReset'; zone: string }
   | {
       op: 'save' | 'release' | 'transfer' | 'adminTransfer';
       lease: string;

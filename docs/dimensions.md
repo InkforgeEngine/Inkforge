@@ -1,6 +1,6 @@
 # Dimensions and Pocket Dimensions
 
-Use an authored Dimension for a permanent location such as a guildhall, cave or island. Use a Pocket Dimension when each player or group needs an independent copy with its own access list and save file.
+Use an authored Dimension for a permanent location such as a guildhall, cave or island. Use a Pocket Dimension when each player or group needs an independent copy with its own access list and revision history.
 
 ## Build and connect a location
 
@@ -20,7 +20,7 @@ Copy the full author file into the server's `worlds` directory. Add a `spaces` a
 ]
 ```
 
-Restart the gateway after changing deployment. From Studio's Remote dialog choose the authored world, put it in maintenance, edit, save and bring it online. Normal world permissions and server script approvals apply. Save writes the author file. Bringing it online validates and activates the saved content. Keep author files and the server data directory private.
+Restart the gateway after changing deployment. From Studio's Remote dialog choose the authored world, put it in maintenance, edit, save and bring it online. Normal world permissions and server script approvals apply. Save publishes a gateway document revision. Bringing it online validates and activates the saved content. Keep author files and the server data directory private.
 
 ## Enable player spaces
 
@@ -47,16 +47,26 @@ The gateway supplies the eligible templates and visible instances. Each template
 
 - To enable group ownership add `"collectives": { "wardens": "Silver Wardens" }` under `pocketDimensions` and set `"collective": true` on a template. Grant the creator both its creation permission and `collective.wardens.manage`. Members of the `wardens` role can visit. Management follows the current permission holder.
 - Set `limits.entities`, `limits.scale`, `limits.maxAssetBytes` and `limits.sections` to bound content. Vertical bounds default to −64 through 128. Dungeon sections default to a budget of 48. `allowGeometry` enables dungeon editing and defaults on for dungeons. `allowTerrain` enables exterior brush strokes.
-- The server checks edits and rechecks content on load. Pockets allow scene placement, camera and lighting changes within policy. They exclude code, uploaded assets, library changes, AI, RPG definitions and custom transfer logic. Keep `limits.scripts` at zero.
-- Removing a template hides its instances while retaining their records. Tightening limits can prevent a saved world from mounting. Back up first, then restore compatible limits or repair the file offline.
+- The server checks edits and rechecks content on load. Pockets allow scene placement, camera and lighting changes within policy. They exclude code, changes to embedded assets and libraries, AI, RPG definitions and custom transfer logic. Keep `limits.scripts` at zero.
+- Removing a template hides its instances while retaining their records. Tightening limits can prevent a saved world from mounting. Back up first, then restore compatible limits or recover a compatible document.
+
+### Reuse a model or prefab
+
+In the scoped Studio session, open **Catalog**. Search for a compatible model or prefab, select its tile and click in the viewport to place it. To apply a material, select a solid first and choose the material from the catalog. Select an instance to change its revision explicitly or edit supported overrides. Save and bring the space online. A later resource publication leaves existing pins intact.
+
+For a creator who needs to publish passive assets, grant `content.passive.create` and `content.passive.publish` separately from space permissions. Use the gateway import or prefab form, review dependencies and publish. Use sharing controls to grant reuse. A visitor can render a restricted placement during admission. Editing the room alone gives no right to duplicate the source.
+
+Uploads reserve pending bytes and committed revisions consume the owner's logical quota. Placement consumes document and scene capacity. Use optional `limits.maxDocumentBytes` and `limits.prefabInstances` for tighter budgets. Expanded nodes still count toward `limits.entities`.
 
 ### Hosting and recovery
 
-A gateway-launched node with `"pocketHost": { "capacity": 8, "idleSeconds": 90 }` can host eight mounted pockets. A dedicated node can use `"zones": []`. Independently deployed remote nodes support authored locations only. No per-instance deployment entries are required.
+A managed or independently registered node with `"pocketHost": { "capacity": 8, "idleSeconds": 90 }` can host eight mounted pockets. A dedicated node can use `"zones": []`. No per-instance deployment entries are required.
 
-The gateway checks access and reserves capacity before moving a player. Concurrent admissions share the allocation. A storage lock prevents simultaneous writers. Idle unloading waits for residents, reservations, editors, queued author operations and unsaved edits to clear. If all hosts are occupied, leave the current location running and retry after capacity frees up.
+The gateway checks access and reserves capacity before moving a player. Concurrent admissions share the allocation. The gateway assigns one host and rejects checkpoints from obsolete assignments. Idle unloading waits for residents, reservations, editors, queued author operations and unsaved edits to clear. If all hosts are occupied, leave the current location running and retry after capacity frees up.
 
-Back up the realm database and `data/pocket-dimensions/<id>/` together with the service stopped. The database stores ownership, grants and lifecycle state. The directory stores `world.inkforge`, the property database and host lock database. Unsaved Studio edits are in memory.
+Save Studio edits, drain hosts and shut down cleanly so gameplay checkpoints reach the gateway. Back up the gateway data directory (including the realm database, environment documents and content blobs), configuration and template sources together. Retain node data for local recovery. Unsaved edits stay in memory.
+
+On upgrade, keep the old registry and `data/pocket-dimensions/<id>/` directories in place. Startup imports registered spaces with available templates. The first state checkout reads the old `properties.sqlite` if there is no gateway snapshot. The original files remain intact. Repeated startup skips an already imported pocket, so editing its old file will not update it. Verify placement, access and saved state through Studio and Player before retiring any backup.
 
 ## World format and movement
 

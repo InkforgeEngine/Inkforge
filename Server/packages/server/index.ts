@@ -191,6 +191,12 @@ async function mount(zone: ZoneConfig, mode: 'current' | 'published' = 'current'
           ?.call({ op: 'worldSaved', zone: zone.id, revision, authoredHash })
           .catch(() => {});
       },
+      onDraftReset: () => {
+        if (zone.space?.pocket && gatewayRef)
+          return gatewayRef
+            .call({ op: 'draftReset', zone: zone.id })
+            .then(() => undefined, () => undefined);
+      },
     }),
   );
 }
@@ -286,7 +292,7 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
         [...clients].some((ws) => ws.data.player?.world === w)
       )
         return { ok: false };
-      await w.checkpoint(true);
+      await w.finalize();
       if (w.playerCount || room.editorCount || room.busy || room.isDirty) return { ok: false };
       aiDiagnostics.onZoneUnloaded(id, w);
       w.close();
@@ -1047,7 +1053,7 @@ async function shutdown(lost = false) {
     await Promise.all(
       [...worlds.values()].map((w) =>
         w
-          .checkpoint(true)
+          .finalize()
           .catch((error) =>
             log.warn('Final pocket checkpoint failed', w.content.zone.id, error.message),
           ),

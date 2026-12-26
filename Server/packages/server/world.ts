@@ -1005,6 +1005,11 @@ export class World {
   }
   private savePocket?: () => Promise<void>;
   private saving?: Promise<void>;
+  finalize(): Promise<void> {
+    if (!this.config.space?.pocket) return Promise.resolve();
+    this.saveNpcState();
+    return this.checkpoint(true);
+  }
   checkpoint(final = false): Promise<void> {
     if (!this.savePocket) return Promise.resolve();
     if (this.saving) return final ? this.saving.catch(() => {}).then(() => this.checkpoint(true)) : this.saving;

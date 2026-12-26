@@ -1,4 +1,5 @@
-import { mkdtemp, rm, mkdir, copyFile, readdir } from 'node:fs/promises';
+import { Database } from 'bun:sqlite';
+import { mkdtemp, rm, mkdir, cp, copyFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Deployment } from '../Server/packages/shared/deployment';
@@ -25,9 +26,19 @@ if (
 config.realm = 'test-' + crypto.randomUUID();
 config.database = 'accounts.sqlite';
 // Disposable realm only. Both clients exercise a private generated world.
-config.nodes[0].pocketHost = { capacity: 2, idleSeconds: 5 };
+delete config.nodes[0].pocketHost;
+config.nodes[1].pocketHost = { capacity: 2, idleSeconds: 5 };
 config.pocketDimensions = {
   templates: {
+    garden: {
+      name: 'Garden',
+      preset: 'exterior',
+      extent: 64,
+      allowTerrain: true,
+      createPermission: 'space.create.garden',
+      maxOwned: 2,
+      limits: { scale: 5, entities: 40, scripts: 0 },
+    },
     cavern: {
       name: 'Cavern',
       preset: 'dungeon',
@@ -369,15 +380,26 @@ try {
   bootstrapRealm.close();
 }
 await Bun.write(settingsPath, stringifyServerSettings(settings));
-const independent = process.argv.includes('--m5-only');
+// Seed the previous file-and-registry format after bootstrap so the packaged gateway performs migration.
+const legacyId = 'pd_' + crypto.randomUUID();
+const legacy = makeDimension('Legacy garden', smokeWorld.library, 'exterior', 64);
+legacy.id = legacyId;
+legacy.transitions = { return: { zone: config.start, spawn: 'start' } };
+legacy.entities.push(entity('Retained marker', {x:12, y:3, z:10}));
+await Bun.write(join(settings.paths.data, 'pocket-dimensions', legacyId, 'world.inkforge'), encode(legacy));
+const db = new Database(join(settings.paths.data, config.database));
+if (!process.argv.includes('--m5-only')) db.run('INSERT INTO pockets VALUES (?,?,?,?,?,?)', [config.realm, legacyId, legacy.name, 'space_author', 'garden',
+  JSON.stringify({appearance_player:['visit'],appearance_observer:['visit']})]);
+db.close();
 const remoteKey = crypto.randomUUID();
 const remoteDir = join(temp, 'independent-east');
 const east = config.nodes.find(node => node.id === 'east')!;
-if (independent) {
+{
   east.remoteKeyEnv = 'INK_M5_EAST_KEY';
   await mkdir(remoteDir, { recursive: true });
   const nodeSettings = structuredClone(DEFAULT_SERVER_SETTINGS);
-  nodeSettings.paths.runtime = settings.paths.runtime;
+  nodeSettings.paths.runtime = join(remoteDir, 'runtime');
+  await cp(settings.paths.runtime, nodeSettings.paths.runtime, { recursive: true });
   await Bun.write(join(remoteDir, 'server.yaml'), stringifyServerSettings(nodeSettings));
   await Bun.write(join(remoteDir, 'node.json'), JSON.stringify(east));
 }
@@ -394,7 +416,6 @@ const launchGateway = () => Bun.spawn([join(server, 'gateway.exe'), '--settings'
 let gateway = launchGateway();
 let remote: Bun.Subprocess | undefined;
 async function startIndependentServer() {
-  if (!independent) return;
   if (remote) await remote.exited;
   remote = Bun.spawn([join(server, 'server.exe')], {
     cwd: remoteDir,
@@ -500,7 +521,7 @@ async function client(studio: boolean) {
       (studio ? 'Studio' : 'Player') + ' failed: ' + (result?.error ?? 'missing desktop response'),
     );
 }
-async function verifyM4Studio() {
+async function verifyM4Studio(pocket = false) {
   const cwd = resolve(import.meta.dir, '../build', 'Studio x64');
   const child = Bun.spawn([join(cwd, 'InkforgeEngine.exe')], {
     cwd,
@@ -509,10 +530,10 @@ async function verifyM4Studio() {
     env: {
       ...process.env,
       INKFORGE_VERIFY: '1',
-      INKFORGE_VERIFY_DIR: join(temp, 'verify-m4-studio'),
+      INKFORGE_VERIFY_DIR: join(temp, pocket ? 'verify-m6-studio' : 'verify-m4-studio'),
       INKFORGE_TEST_REALM: config.realm,
       INKFORGE_VERIFY_M4_STUDIO: '1',
-      INKFORGE_VERIFY_ACCOUNT: accounts.studio.authorized,
+      INKFORGE_VERIFY_ACCOUNT: pocket ? 'space_author' : accounts.studio.authorized,
       INKFORGE_VERIFY_PASSWORD: verifyPassword,
       INKFORGE_VERIFY_PLAIN_ACCOUNT: accounts.studio.ordinary,
       INKFORGE_VERIFY_PLAIN_PASSWORD: verifyPassword,
@@ -528,6 +549,10 @@ async function verifyM4Studio() {
   const ready = read('INKFORGE_READY');
   const result = read('INKFORGE_MULTIPLAYER');
   console.log('M4 Studio', JSON.stringify(ready), JSON.stringify(result));
+  if (pocket) {
+    if ((await child.exited) || !result?.m6Studio) throw Error('M6 Studio failed: ' + result?.error);
+    return;
+  }
   const m4 = result?.m4Studio;
   if (
     (await child.exited) !== 0 ||
@@ -803,7 +828,7 @@ async function verifyM5() {
   const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
     const health = await fetch(api + '/health').catch(() => undefined);
-    if (health && (independent || health.ok) && (await health.json()).realm === config.realm) break;
+    if (health && (await health.json()).realm === config.realm) break;
     await Bun.sleep(200);
   }
   await startIndependentServer();
@@ -819,14 +844,16 @@ try {
     const response = await fetch('http://127.0.0.1:7310/health', {
       signal: AbortSignal.timeout(1000),
     }).catch(() => undefined);
-    if (response && (independent || response.ok) && (await response.json()).realm === config.realm) break;
+    if (response && (await response.json()).realm === config.realm) break;
     await Bun.sleep(100);
   }
   await startIndependentServer();
   for (const account of [
     ...Object.values(accounts).flatMap((names) => [names.authorized, names.ordinary]),
     collabAccount,
-    appearanceAccount, observer,
+    'space_author',
+    appearanceAccount,
+    observer,
   ]) {
     const registered = await fetch('http://127.0.0.1:7310/register', {
       method: 'POST',
@@ -918,7 +945,26 @@ try {
       throw Error(`Could not grant appearance permissions: ${cliOutput}`);
     }
   }
-  if (!process.argv.includes('--m5-only')) {
+  const spaceGrant = join(temp, 'space-grant.json');
+  await Bun.write(
+    spaceGrant,
+    JSON.stringify({
+      op: 'override',
+      account: 'space_author',
+      permissions: {
+        'editor.access': true,
+        'content.passive.create': true,
+        'content.passive.publish': true,
+        'space.create.garden': true,
+      },
+    }),
+  );
+  const apply = Bun.spawn(
+    [join(server, 'gateway.exe'), '--settings', settingsPath, 'access', 'apply', spaceGrant],
+    { cwd: temp, stdout: 'ignore', stderr: 'inherit' },
+  );
+  if (await apply.exited) throw Error('Pocket permissions failed');
+  if (!process.argv.includes('--m5-only') && !process.argv.includes('--m6-only')) {
     const playerResult = client(false);
     // Let the server run the runtime spawner before Studio joins, exercising the
     // late-join snapshot path for the runtime-spawned assembled NPC as well.
@@ -928,7 +974,8 @@ try {
     await verifyM4Studio();
     await verifyM4Join();
   }
-  await verifyM5();
+  if (!process.argv.includes('--m5-only')) await verifyM4Studio(true);
+  if (!process.argv.includes('--studio-only')) await verifyM5();
 } finally {
   gateway.stdin.end();
   await gateway.exited;

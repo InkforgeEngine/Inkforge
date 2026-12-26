@@ -64,7 +64,7 @@ Server/build/
     <world-id>/
       properties.sqlite     World PlayerData, GameKeys, NPC minds & ServerProperties
       blobs/                Content-addressed authoring blobs
-    pocket-dimensions/<id>/ Pocket world.inkforge, properties & host lock
+    pocket-dimensions/<id>/ Legacy import source (world and properties)
 ```
 
 ## Common npm / bun scripts
