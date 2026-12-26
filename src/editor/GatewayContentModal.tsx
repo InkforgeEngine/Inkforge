@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import * as T from 'three';
+import { useEffect, useState } from 'react';
+import { GatewayModelPreview, formatBytes } from './GatewayModelPreview';
 import {
   Copy,
   Download,
@@ -13,7 +13,6 @@ import {
 import type { Session } from '../engine/session';
 import { RealmLogin } from '../multiplayer/RealmLogin';
 import type { RealmSession } from '../multiplayer/client';
-import { ModelAssetCache } from '../render/modelCache';
 import type { GatewayContentSession } from '../resources/gatewayContent';
 import type {
   ContentGrant,
@@ -42,12 +41,6 @@ import { exportPortableResourcePack } from '../resources/authoringExport';
 import { prefabSourceFor } from '../engine/prefab';
 import { reference, type Ref } from '../resources/catalog';
 
-function formatBytes(value: number) {
-  if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MiB`;
-  if (value >= 1024) return `${(value / 1024).toFixed(1)} KiB`;
-  return `${value} B`;
-}
-
 function latestRevision(
   detail: ContentResourceDetail,
   state: 'draft' | 'published',
@@ -69,131 +62,6 @@ function canShareDetail(session: GatewayContentSession, detail: ContentResourceD
   if (!detail || !session.canPublish()) return false;
   if (session.can('content.manage')) return true;
   return detail.owner.kind === 'account' && detail.owner.id === session.account.toLowerCase();
-}
-
-function GatewayModelPreview({
-  session,
-  id,
-  revision,
-}: {
-  session: GatewayContentSession;
-  id: string;
-  revision?: string;
-}) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [state, setState] = useState<{
-    status: 'loading' | 'ready' | 'error';
-    error?: string;
-    revision?: ContentRevisionSummary;
-  }>({ status: 'loading' });
-
-  useEffect(() => {
-    let disposed = false;
-    let renderer: T.WebGLRenderer | undefined;
-    let cache: ModelAssetCache | undefined;
-    let lease: Awaited<ReturnType<ModelAssetCache['acquire']>> | undefined;
-    let frame = 0;
-    setState({ status: 'loading' });
-    const run = async () => {
-      const preview = await session.previewResolver(id, revision);
-      if (disposed) return;
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true });
-      renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-      renderer.setSize(480, 260, false);
-      renderer.setClearColor(0x11151d, 1);
-      const scene = new T.Scene();
-      scene.add(new T.HemisphereLight(0xffffff, 0x3a4352, 2.2));
-      const sun = new T.DirectionalLight(0xffffff, 2.5);
-      sun.position.set(4, 6, 5);
-      scene.add(sun);
-      cache = new ModelAssetCache(preview.resources);
-      lease = await cache.acquire(preview.root);
-      if (disposed) {
-        lease.release();
-        cache.dispose();
-        return;
-      }
-      const model = lease.asset.template;
-      scene.add(model);
-      const bounds = lease.asset.bounds.isEmpty()
-        ? new T.Box3(new T.Vector3(-1, 0, -1), new T.Vector3(1, 2, 1))
-        : lease.asset.bounds;
-      const center = bounds.getCenter(new T.Vector3());
-      const size = bounds.getSize(new T.Vector3());
-      const radius = Math.max(0.5, size.length() * 0.5);
-      const camera = new T.PerspectiveCamera(
-        42,
-        480 / 260,
-        0.01,
-        Math.max(100, radius * 20),
-      );
-      camera.position.set(
-        center.x + radius * 1.6,
-        center.y + radius * 0.8,
-        center.z + radius * 2.1,
-      );
-      camera.lookAt(center);
-      const spin = (time: number) => {
-        if (disposed) return;
-        model.rotation.y = Math.sin(time / 1800) * 0.35;
-        renderer?.render(scene, camera);
-        frame = requestAnimationFrame(spin);
-      };
-      frame = requestAnimationFrame(spin);
-      if (!disposed) setState({ status: 'ready', revision: preview.revision });
-    };
-    void run().catch((error) => {
-      if (!disposed) setState({ status: 'error', error: (error as Error).message });
-    });
-    return () => {
-      disposed = true;
-      cancelAnimationFrame(frame);
-      lease?.release();
-      cache?.dispose();
-      renderer?.dispose();
-    };
-  }, [session, id, revision]);
-
-  return (
-    <div className="gateway-preview" data-state={state.status}>
-      <div className="gateway-preview-head">
-        <strong>{state.revision ? `${state.revision.revision} · ${state.revision.kind}` : 'Preview'}</strong>
-        {state.status === 'loading' && <small>Resolving model resources…</small>}
-        {state.status === 'ready' && state.revision && (
-          <small>
-            {formatBytes(state.revision.size)} · {state.revision.dependencies.length} dependencies
-          </small>
-        )}
-      </div>
-      {state.status === 'error' && (
-        <p className="remote-error" role="alert">
-          {state.error}
-        </p>
-      )}
-      <canvas ref={canvasRef} width={480} height={260} aria-label="Gateway model preview" />
-      {state.status === 'ready' && state.revision && (
-        <dl className="gateway-preview-meta">
-          <div>
-            <dt>Format</dt>
-            <dd>{state.revision.capabilities?.format ?? 'unknown'}</dd>
-          </div>
-          <div>
-            <dt>Clips / joints</dt>
-            <dd>
-              {state.revision.capabilities?.gltf?.clips.length ?? 0} /{' '}
-              {state.revision.capabilities?.gltf?.capabilities.jointCount ?? 0}
-            </dd>
-          </div>
-          <div>
-            <dt>Dependencies</dt>
-            <dd>{state.revision.dependencies.map((dep) => dep.id).join(', ') || 'none'}</dd>
-          </div>
-        </dl>
-      )}
-    </div>
-  );
 }
 
 type ProjectKind = 'prefab' | 'material' | 'model' | 'script' | 'rpg' | 'ai';
@@ -868,11 +736,12 @@ export function GatewayContentModal({
     try {
       const pinned = await s.ensureAuthoringResource(selectedDescriptor);
       if (pinned.kind === 'prefab') {
-        const source = prefabSourceFor(s.zone, pinned.id);
+        const source = prefabSourceFor(s.zone, pinned.id, pinned);
         if (!source) throw Error(`Prefab source ${pinned.id} is unavailable`);
         s.placement = {
           prefab: source.prefab,
           ref: pinned.id,
+          pin: reference(pinned),
         };
         s.scale = source.prefab.nodes[0]?.transform.scale ?? 1;
         s.rotation = source.prefab.nodes[0]?.transform.yaw ?? 0;

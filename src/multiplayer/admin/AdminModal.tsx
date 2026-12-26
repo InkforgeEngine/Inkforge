@@ -99,7 +99,7 @@ export function AdminModal({
       ref={ref}
       className="admin-dialog"
       aria-label="Realm Administration"
-      onClose={onClose}
+      onClose={event => { if (event.target === event.currentTarget) onClose(); }}
     >
       {open && current && (
         <div className="admin-shell">
@@ -141,7 +141,7 @@ export function AdminModal({
               {current === 'Overview' && (
                 <OverviewTab api={api} onJump={(t) => setTab(t as AdminTab)} />
               )}
-              {current === 'Accounts' && <AccountsTab api={api} />}
+              {current === 'Accounts' && <AccountsTab api={api} content={s.gatewayContent} />}
               {current === 'Players' && <PlayersTab api={api} />}
               {current === 'Roles' && <RolesTab api={api} />}
               {current === 'Gateway' && <GatewayTab api={api} />}

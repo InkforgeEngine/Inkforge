@@ -22,7 +22,7 @@ import { prefabSourceFor } from '../engine/prefab';
 import { surfaceRole } from '../engine/materials';
 import { effectiveZone, librariesFor } from '../engine/gameplay/library';
 import type { Session } from '../engine/session';
-import type { Descriptor } from '../resources/catalog';
+import { reference, type Descriptor } from '../resources/catalog';
 import type { ContentResourceSummary } from '../../Server/packages/shared/content';
 import { labelFromId } from './ResourcePicker';
 import { copyToSharedLibrary } from './sharedLibraryClient';
@@ -408,9 +408,9 @@ export function ProjectDock({
     }
     const pinned = await s.ensureAuthoringResource(descriptor);
     if (pinned.kind === 'prefab') {
-      const source = prefabSourceFor(s.zone, pinned.id);
+      const source = prefabSourceFor(s.zone, pinned.id, pinned);
       if (!source) throw Error(`Prefab source ${pinned.id} is not available in the authoring context`);
-      beginPlacement(s, source.prefab, pinned.id);
+      beginPlacement(s, source.prefab, pinned.id, reference(pinned));
       s.toast(`Placing ${labelFromId(pinned.id)} by reference (rev ${pinned.revision})`);
     } else if (pinned.kind === 'model') {
       const name = labelFromId(pinned.id);

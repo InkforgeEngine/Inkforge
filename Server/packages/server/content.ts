@@ -15,6 +15,7 @@ import {
   applyLibraries,
   clientLibrary,
   parseLibrary,
+  libraryRevisionGuard,
   rememberLibraries,
   type GameLibrary,
 } from '../../../src/engine/gameplay/library';
@@ -452,6 +453,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
 
   // Resolve shared GameLibrary refs for this zone (keeping server scripts authoritative & private).
   const serverLibraries: GameLibrary[] = [];
+  const checkLibrary = libraryRevisionGuard();
   const prefabDependencies = new Map<string, readonly Ref[]>();
   const clientLibResources: {
     id: ResourceId;
@@ -583,7 +585,13 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       try {
         if (descriptor.kind === 'library') {
           const raw = await (await resources.read(descriptor)).text();
-          serverLibraries.push(parseLibrary(raw));
+          const lib = parseLibrary(raw);
+          for (const [id, prefab] of Object.entries(lib.prefabs ?? {})) {
+            lib.prefabs![id] = rewritePrefabReferences(prefab, descriptor, (locator) =>
+              resolveRuntimeHandle(bindings, locator, descriptor.dependencies) ?? locator);
+          }
+          checkLibrary(descriptor.id, lib);
+          serverLibraries.push(lib);
         } else if (descriptor.kind === 'prefab') {
           const raw = await (await resources.read(descriptor)).text();
           const parsed = (
@@ -592,8 +600,17 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
               : parse(raw, { maxAliasCount: 30 })
           ) as unknown;
           validatePrefab(parsed as never);
-          zone.prefabs[descriptor.id] = parsed as typeof zone.prefabs[string];
-          prefabDependencies.set(descriptor.id, descriptor.dependencies);
+          const concurrent = (bindings.refsById.get(descriptor.id)?.length ?? 0) > 1;
+          const key = concurrent ? runtimeHandleForRef(bindings, descriptor)! : descriptor.id;
+          zone.prefabs[key] = parsed as typeof zone.prefabs[string];
+          prefabDependencies.set(key, descriptor.dependencies);
+          for (const entity of zone.entities) {
+            if (entity.prefab !== descriptor.id) continue;
+            if (!entity.prefabRef && concurrent) throw Error('Ambiguous prefab revision for ' + descriptor.id);
+            if (entity.prefabRef?.revision !== descriptor.revision) continue;
+            entity.prefab = key;
+            delete entity.prefabRef;
+          }
           for (const dependency of resources.plan(descriptor)) {
             if (dependency.id.startsWith('engine:')) continue;
             if (dependency.kind === 'model') {

@@ -185,9 +185,9 @@ export async function exerciseM4Join(
   const millRoot = nodesByName(M4_PREFAB_TITLE_V2)[0]!;
   const millModel = await modelReady(millRoot.id);
   if ((millModel.meshes ?? 0) < 1) throw Error('M4 updated prefab did not render');
-  if (nodesByName(M4_PREFAB_TITLE).length) {
-    throw Error('Updated mill environment still contains old prefab revision');
-  }
+  const sibling = nodesByName('Mill saved override')[0];
+  if (!sibling || sibling.prefab === millRoot.prefab || !((await modelReady(sibling.id)).meshes ?? 0))
+    throw Error('Concurrent prefab revision did not render independently');
   return {
     m4Join: {
       harbor: {

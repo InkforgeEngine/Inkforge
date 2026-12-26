@@ -67,6 +67,8 @@ export interface Entity {
   scripts: Attachment[];
   wires: Wire[];
   prefab?: string;
+  /** Authored exact gateway source, independent of transient render handles. */
+  prefabRef?: import('../resources/catalog').Ref;
   template?: string;
   /** Explicit authored instance overrides; runtime state never writes this list. */
   prefabOverrides?: PrefabOverride[];
@@ -232,7 +234,7 @@ export class SceneData {
     return { ...e, parent, transform: transform(m) };
   }
 }
-export function instantiate(prefab: Prefab, at: Partial<Transform>, ref?: string) {
+export function instantiate(prefab: Prefab, at: Partial<Transform>, ref?: string, pin?: Entity['prefabRef']) {
   const nodes = structuredClone(prefab.nodes),
     ids = new Map(nodes.map((e) => [e.id, uid()]));
   for (const [i, e] of nodes.entries()) {
@@ -243,6 +245,7 @@ export function instantiate(prefab: Prefab, at: Partial<Transform>, ref?: string
     if (ref) {
       e.template = e.id;
       e.prefab = ref;
+      if (pin) e.prefabRef = { ...pin };
       e.prefabOverrides = [];
     }
     delete e.build;

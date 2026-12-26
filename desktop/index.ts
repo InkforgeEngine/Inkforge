@@ -159,6 +159,7 @@ registerMethod('ready', (payload) => {
           collabPassword: process.env.INKFORGE_VERIFY_COLLAB_PASSWORD,
           m4Join: process.env.INKFORGE_VERIFY_M4_JOIN === '1',
           m4Studio: process.env.INKFORGE_VERIFY_M4_STUDIO === '1',
+          m5Port: Number(process.env.INKFORGE_VERIFY_M5_PORT),
           m5Join: process.env.INKFORGE_VERIFY_M5 === '1',
         },
       };

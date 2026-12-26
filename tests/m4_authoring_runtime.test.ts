@@ -7,6 +7,7 @@ import { clientEnvironmentDocument } from '../src/resources/project';
 import { rewriteNodeReferences } from '../src/resources/environmentHydration';
 import { payloadRequiredReferences } from '../src/resources/authoringSchemas';
 import {
+  hydrateAuthoringResources,
   projectAuthoringZone,
   type HydratedAuthoringResources,
 } from '../src/resources/authoringHydration';
@@ -247,4 +248,62 @@ test('prefab sync resolves resource libraries through a spread working zone and 
   expect(root?.name).toBe('Bench Override');
   expect(root?.scripts).toEqual([{ script: 'u:scripts/client.lua', props: {} }]);
   expect(root?.prefabOverrides?.length).toBe(2);
+});
+
+test('one prefab at two revisions survives save, synchronization and Studio projection', async () => {
+  const { encode } = await import('../src/engine/world');
+  const { reference } = await import('../src/resources/catalog');
+  const { exactPrefabs, prefabSourceFor, recordEntityOverrides } = await import('../src/engine/prefab');
+  const zone = await decode(Bun.file(starter));
+  const id = 'test:prefabs/same';
+  const make = (revision: string) => reference({ id, revision });
+  const pins = [make('1'), make('2')];
+  const sources = pins.map(pin => ({
+    name: pin.revision,
+    nodes: [{ ...entity(pin.revision), id: 'root', mesh: 'test:models/shared' }],
+  }));
+  zone.resourceRefs = pins;
+  zone.entities = sources.flatMap((source, i) => instantiate(source, { x: i }, id, pins[i]));
+  zone.entities[0].prefabOverrides = [{ path: ['name'], value: 'Personal' }];
+  const reopened = await decode(encode(zone));
+  const lib = { version: 1 as const, rpg: '' };
+  exactPrefabs.set(lib, new Map(sources.map((source, i) => [id + '@' + (i + 1), source])));
+  rememberResourceLibraries(reopened, [lib]);
+  // A pending refresh must not turn a transient inspector change into an untracked edit.
+  const refresh = hydrateAuthoringResources(
+    reopened,
+    { clearPreferredExact() {} } as Parameters<typeof hydrateAuthoringResources>[1],
+    { async resolveAuthoringRefs() { throw Error('simulated outage'); } } as unknown as Parameters<typeof hydrateAuthoringResources>[2],
+  );
+  const older = reopened.entities[0];
+  const edited = recordEntityOverrides(reopened, older, { ...older, name: 'During refresh' });
+  expect(edited.prefabOverrides).toContainEqual({ path: ['name'], value: 'During refresh' });
+  await expect(refresh).rejects.toThrow('simulated outage');
+  reopened.entities = syncAllPrefabInstances(reopened).entities;
+  expect(reopened.entities.map(e => e.name)).toEqual(['Personal', '2']);
+  expect(prefabSourceFor(reopened, id, pins[1])?.prefab.name).toBe('2');
+  const models: Descriptor[] = pins.map(p => ({ ...p, id: 'test:models/shared', kind: 'model', audience: 'client', dependencies: [] }));
+  const prefabs: Descriptor[] = pins.map((p, i) => ({ ...p, kind: 'prefab', audience: 'client', dependencies: [models[i]] }));
+  const entries = [...models, ...prefabs].map(d => [d.id + '@' + d.revision, d] as const);
+  const hydrated: HydratedAuthoringResources = {
+    descriptors: new Map(entries), descriptorsByLogical: new Map([[id, prefabs], [models[0].id, models]]),
+    handlesByRef: new Map(entries.map(([key], i) => [key, 'runtime:' + String(i).repeat(64)])),
+    refsById: new Map(), refsByHandle: new Map(), renderLibraries: [],
+  };
+  const projected = projectAuthoringZone(reopened, hydrated);
+  expect(projected.entities.map(e => e.mesh)).toEqual(['runtime:' + '0'.repeat(64), 'runtime:' + '1'.repeat(64)]);
+  expect(projected.entities[0].prefab).not.toBe(projected.entities[1].prefab);
+  expect(JSON.stringify(reopened.entities)).not.toContain('runtime:');
+  delete reopened.entities[0].prefabRef;
+  expect(() => projectAuthoringZone(reopened, hydrated)).toThrow(/ambiguous/i);
+  await expect(decode(encode(reopened))).rejects.toThrow(/ambiguous/i);
+});
+
+test('concurrent library exports can coexist and conflicting bare exports fail explicitly', async () => {
+  const { libraryRevisionGuard } = await import('../src/engine/gameplay/library');
+  const add = libraryRevisionGuard();
+  const lib = { version: 1 as const, rpg: '' };
+  add('test:library', { ...lib, prefabs: { chair: { name: 'Chair', nodes: [] } } });
+  add('test:library', { ...lib, prefabs: { table: { name: 'Table', nodes: [] } } });
+  expect(() => add('test:library', { ...lib, prefabs: { chair: { name: 'Other', nodes: [] } } })).toThrow(/ambiguous/i);
 });

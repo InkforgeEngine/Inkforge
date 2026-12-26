@@ -32,6 +32,7 @@ export type Welcome = {
   engineContent: Ref;
   /** Opaque gateway appearance token for the joining player; null means procedural fallback. */
   playerAppearance: string | null;
+  appearanceCleared?: boolean;
   exits: string[];
   capabilities: Capabilities;
 };

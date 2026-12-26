@@ -723,12 +723,13 @@ export async function exerciseM4Studio(
       Array.from(document.querySelectorAll<HTMLLabelElement>('.right label')).find((label) =>
         label.textContent?.trim().startsWith('Name'),
       );
-    await waitFor('Inspector Name field', nameLabel, 15000);
+    await waitFor('Inspector Name field', () => nameLabel()?.querySelector('input')?.value === s.current?.name, 15000);
     const input = nameLabel()!.querySelector<HTMLInputElement>('input')!;
     input.value = value;
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
     input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    const immediate = [s.current?.name, s.current?.prefabOverrides, s.message];
     await waitFor(
       'Instance name override',
       () =>
@@ -737,7 +738,13 @@ export async function exerciseM4Studio(
           (entry) => entry.path.length === 1 && entry.path[0] === 'name' && entry.value === value,
         ),
       15000,
-    );
+    ).catch((error) => {
+      throw Error(String(error) + JSON.stringify({
+        immediate, current: s.current?.name, selected: s.selected, overrides: s.current?.prefabOverrides,
+        field: nameLabel()?.querySelector('input')?.value, connected: input.isConnected,
+        message: s.message, status: s.remoteAuthor?.syncStatus,
+      }));
+    });
   }
 
   async function attachGatewayScript(script: string) {
@@ -928,7 +935,7 @@ export async function exerciseM4Studio(
   await openRemoteWorld('mill');
   await waitFor('Mill gateway session', () => s.gatewayContent?.account === collab, 15000);
   const millStartedAt = performance.now();
-  await placeGatewayPrefab(prefabId, 1);
+  await placeGatewayPrefab(prefabId, 2);
   await saveRemote('Mill saved at prefab revision 1');
   const millPlacementMs = performance.now() - millStartedAt;
 
@@ -962,22 +969,11 @@ export async function exerciseM4Studio(
   );
   const nextPrefabRevision = detail()!.dataset.publishedRevision!;
   await closeGatewayModal();
-  await waitFor(
-    'Update reference button',
-    () =>
-      Boolean(
-        document.querySelector<HTMLButtonElement>(
-          `button[aria-label="Update prefab reference to r${nextPrefabRevision}"]`,
-        ),
-      ),
-    30000,
-  );
+  const selector = () => document.querySelector<HTMLSelectElement>('select[aria-label="Instance prefab revision"]');
+  await waitFor('Instance revision selector', () => Array.from(selector()?.options ?? [])
+    .some(option => option.value === nextPrefabRevision), 30000);
   const revisionUpdateStarted = performance.now();
-  document
-    .querySelector<HTMLButtonElement>(
-      `button[aria-label="Update prefab reference to r${nextPrefabRevision}"]`,
-    )!
-    .click();
+  setControl(selector()!, nextPrefabRevision);
   await waitFor(
     'Mill prefab reference updated',
     () =>
@@ -1017,7 +1013,37 @@ export async function exerciseM4Studio(
     );
   });
   const revisionUpdateMs = performance.now() - revisionUpdateStarted;
-  await saveRemote('Mill saved at prefab revision 2');
+  const revisions = () => s.zone.entities.filter(e => e.prefab === prefabId && e.template === 'gateway-root')
+    .map(e => e.prefabRef?.revision);
+  if (!revisions().includes(prefabRevision)) throw Error('Sibling revision changed');
+  s.step();
+  if (revisions().some(r => r !== prefabRevision)) throw Error('Revision undo failed');
+  s.step(true);
+  if (new Set(revisions()).size !== 2) throw Error('Revision redo failed');
+  await s.syncAuthoringResources();
+  await saveRemote('Mill saved with both prefab revisions');
+  await bringOnlineAndLeave('mill');
+  await openRemoteWorld('mill');
+  await s.syncAuthoringResources({ force: true });
+  if (!revisions().includes(prefabRevision) || !revisions().includes(nextPrefabRevision))
+    throw Error('Remote reopen lost an exact instance revision');
+  for (const root of s.zone.entities.filter(
+    (e) => e.prefab === prefabId && e.template === 'gateway-root',
+  )) {
+    s.openPrefabEdit(prefabId, root.prefabRef);
+    const expected = root.prefabRef?.revision === prefabRevision ? M4_PREFAB_TITLE : M4_PREFAB_TITLE_V2;
+    if (s.zone.entities[0]?.name !== expected) throw Error('Incorrect exact source ' + expected);
+    s.cancelPrefabEdit();
+  }
+  const older = s.zone.entities.find(
+    (e) =>
+      e.prefab === prefabId && e.prefabRef?.revision === prefabRevision && e.template === 'gateway-root',
+  )!;
+  s.select(older.id);
+  await waitFor('Older instance inspector', () =>
+    document.querySelector<HTMLSelectElement>('select[aria-label="Instance prefab revision"]')?.value === prefabRevision);
+  await renameSelectedRoot(prefabId, 'Mill saved override');
+  await saveRemote('Mill override after concurrent reopen');
   await bringOnlineAndLeave('mill');
 
   // ---- Ordinary collaborator/visitor account checks ----

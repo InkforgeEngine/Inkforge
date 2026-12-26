@@ -12,7 +12,7 @@ import { entity, type Entity, type Prefab, type Script, SceneData, uid } from '.
 import type { Library } from './materials';
 import { parseAiDefinitions, validateAiEntityFields, type AiDefinitions } from './ai/definitions';
 import type { ConversationDef, EncounterDef, NarrativeDef } from './gameplay/library';
-import { diffEntityOverrides, validatePrefabOverrides } from './prefab';
+import { validatePrefabPin, diffEntityOverrides, validatePrefabOverrides } from './prefab';
 import { validateModelRepresentation } from './representation';
 import { reference, type Ref } from '../resources/catalog';
 export type Asset = {
@@ -301,6 +301,8 @@ export async function decode(blob: Blob): Promise<Zone> {
   if (data.ai !== undefined) parseAiDefinitions(data.ai, 'zone.ai');
   expanded.forEach((entity: Entity, index: number) => {
     validateAiEntityFields(entity, `zone.entities[${index}]`);
+    // Projected client documents carry their root list in the signed-in manifest.
+    validatePrefabPin(entity, data.resourceRefs ?? (entity.prefabRef ? [entity.prefabRef] : []));
     validatePrefabOverrides(entity, `zone.entities[${index}]`);
     if (entity.representation !== undefined) {
       validateModelRepresentation(entity.representation, `zone.entities[${index}].representation`);
@@ -315,7 +317,7 @@ export async function decode(blob: Blob): Promise<Zone> {
           `zone.prefabs.${id}.nodes[${index}].representation`,
         );
       }
-      if (node.prefab || node.template || node.prefabOverrides !== undefined)
+      if (node.prefabRef || node.prefab || node.template || node.prefabOverrides !== undefined)
         throw Error('Prefab nodes cannot be prefab instances');
     });
   }

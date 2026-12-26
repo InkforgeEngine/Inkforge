@@ -6,10 +6,143 @@ import type {
   PaginatedResult,
 } from '../../../Server/packages/shared/admin';
 import type { Permissions } from '../../../Server/packages/shared/permissions';
+import { GatewayModelPreview } from '../../editor/GatewayModelPreview';
+import type { GatewayContentSession } from '../../resources/gatewayContent';
+import { ResourcePicker } from '../../editor/ResourcePicker';
+import type { ContentResourceDetail, ContentResourceSummary } from '../../../Server/packages/shared/content';
+import type { Ref } from '../../resources/catalog';
 import { DataTable, type Column } from './DataTable';
 import { fmtTime, type AdminClient } from './client';
 
-export function AccountsTab({ api }: { api: AdminClient }) {
+function AppearanceField({
+  api,
+  detail,
+  busy,
+  save,
+  content,
+}: {
+  content?: GatewayContentSession;
+  api: AdminClient;
+  detail: AdminAccountDetail;
+  busy: boolean;
+  save: (ref?: Ref) => void;
+}) {
+  const [items, setItems] = useState<ContentResourceSummary[]>([]);
+  const [id, setId] = useState<string>();
+  const [resource, setResource] = useState<ContentResourceDetail>();
+  const [revision, setRevision] = useState('');
+  const [error, setError] = useState('');
+  const source = detail.appearance?.source;
+  const editable =
+    api.realm.can('admin.accounts.edit') ||
+    (api.realm.account === detail.name && api.realm.can('character.appearance.assign'));
+  useEffect(() => {
+    let active = true;
+    if (editable)
+      api.representations().then(
+        (list) => {
+          if (active)
+            setItems(list.filter((item) => item.audience === 'client' && item.publishedRevision));
+        },
+        (e) => {
+          if (active) setError(e.message);
+        },
+      );
+    return () => {
+      active = false;
+    };
+  }, [api, editable]);
+  useEffect(() => {
+    let active = true;
+    if (id)
+      api.representation(id).then(
+        (value) => {
+          if (!active) return;
+          setResource(value);
+          setRevision(value.publishedRevision ?? '');
+        },
+        (e) => {
+          if (active) setError(e.message);
+        },
+      );
+    return () => {
+      active = false;
+    };
+  }, [api, id]);
+  const versions = resource?.revisions.filter((r) => r.state === 'published') ?? [];
+  const selected = versions.find((r) => r.revision === revision);
+  return (
+    <section>
+      <strong>Appearance</strong>
+      <p style={{ overflowWrap: 'anywhere' }}>
+        {source
+          ? source.id + ' @ ' + source.revision
+          : detail.appearance
+            ? 'World default'
+            : 'No saved appearance'}
+      </p>
+      {editable && (
+        <>
+          <ResourcePicker
+            title="Published representations"
+            placeholder="Choose representation"
+            disabled={busy}
+            value={id}
+            items={items.map((item) => ({
+              id: item.id,
+              name: item.title || item.id,
+              subtitle: item.id,
+              group: item.namespace,
+            }))}
+            onChange={(value) => {
+              if (value === id) return;
+              setId(value);
+              setResource(undefined);
+              setError('');
+            }}
+          />
+          {resource && (
+            <select
+              aria-label="Representation revision"
+              value={revision}
+              disabled={busy}
+              onChange={(e) => setRevision(e.target.value)}
+            >
+              {versions.map((r) => (
+                <option key={r.revision} value={r.revision}>
+                  {r.revision}
+                </option>
+              ))}
+            </select>
+          )}
+          {content && selected && (
+            <GatewayModelPreview session={content} id={selected.id} revision={selected.revision} />
+          )}
+          {selected && (
+            <p>{selected.dependencies.map((dep) => dep.id + ' @ ' + dep.revision).join(', ')}</p>
+          )}
+          <div className="adm-actions">
+            <button
+              className="adm-btn xs"
+              disabled={busy || !selected}
+              onClick={() =>
+                selected && resource && save({ id: resource.id, revision, sha256: selected.sha256 })
+              }
+            >
+              {detail.appearance ? 'Replace' : 'Assign'}
+            </button>
+            <button className="adm-btn xs" disabled={busy || !detail.appearance} onClick={() => save()}>
+              Clear
+            </button>
+          </div>
+          {error && <p role="alert">{error}</p>}
+        </>
+      )}
+    </section>
+  );
+}
+
+export function AccountsTab({ api, content }: { api: AdminClient; content?: GatewayContentSession }) {
   const [data, setData] = useState<PaginatedResult<AdminAccountSummary>>({
     items: [],
     total: 0,
@@ -362,6 +495,8 @@ export function AccountsTab({ api }: { api: AdminClient }) {
               Created: {fmtTime(detail.createdAt)} · Last seen: {fmtTime(detail.lastSeenAt)} · Pockets: {detail.pocketCount}
             </p>
             {detail.note && <p style={{ margin: 0, color: '#dce6ee' }}>Note: {detail.note}</p>}
+            <AppearanceField content={content} key={detail.name} api={api} detail={detail} busy={busy}
+              save={ref => void runAction(() => api.setAppearance(detail.name, ref), 'Appearance updated')} />
             {detail.character && (
               <p style={{ margin: 0, color: '#dce6ee' }}>
                 Character: <code>{detail.character.zone}</code>

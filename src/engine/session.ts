@@ -66,6 +66,7 @@ import {
   formatPrefabDiagnostics,
   mappedParentFor,
   prefabSourceFor,
+  instanceGroups,
   recordEntityOverrides,
   resolvePrefabNode,
   setOverrideEntry,
@@ -102,6 +103,7 @@ export type DungeonTool = 'select' | 'move' | 'resize' | 'rotate' | 'drawTunnel'
 export type DungeonSelection = { entityId: string; kind: 'section' | 'tunnel'; id: string };
 export interface PrefabEditContext {
   prefabId: string;
+  pin?: Ref;
   owner: 'local' | 'library' | 'resource';
   libraryId?: string;
   libraryIndex?: number;
@@ -169,7 +171,7 @@ export class Session extends EventTarget {
     layer: 'base',
   };
   stroke?: Stroke;
-  placement?: { prefab: Prefab; ref?: string };
+  placement?: { prefab: Prefab; ref?: string; pin?: Ref };
   prefabEdit?: PrefabEditContext;
   gizmo: 'translate' | 'rotate' = 'translate';
   snap = false;
@@ -206,12 +208,7 @@ export class Session extends EventTarget {
         session: Session,
         id: string,
         library: GameLibrary,
-      ) =>
-        | void
-        | Promise<
-            | void
-            | { affectedZones?: { id: string; state: string }[]; warning?: string }
-          >;
+      ) => void | Promise<void | { affectedZones?: { id: string; state: string }[]; warning?: string }>;
     } = {},
   ) {
     super();
@@ -285,9 +282,7 @@ export class Session extends EventTarget {
   /** Authoritative appearance for the local player (null means procedural fallback). */
   playerAppearance: ModelRepresentation | null = null;
   /** Read-only visual model state hook installed by the active viewport. */
-  modelState?: (
-    target: string | number,
-  ) =>
+  modelState?: (target: string | number) =>
     | {
         state: string;
         ref?: string;
@@ -614,9 +609,7 @@ export class Session extends EventTarget {
       this.persistUnsub = this.localData.onChanged(() => this.scheduleLocalSave());
     }
     const runtimeZone =
-      zone === this.zone && this.authoringHydration
-        ? this.authoringRenderZone()
-        : zone;
+      zone === this.zone && this.authoringHydration ? this.authoringRenderZone() : zone;
     this.sim = new Simulation(instance(runtimeZone), this.bridge, this.bootstrap, this.log, spawn, {
       side: 'standalone',
       playerData: store,
@@ -715,7 +708,7 @@ export class Session extends EventTarget {
       return cached.projection;
     }
     try {
-      const projection = projectAuthoringZone(zone, this.authoringHydration);
+      const projection = projectAuthoringZone(zone, this.authoringHydration, this.prefabEdit?.pin);
       const scene = new SceneData(projection.entities);
       this.projectionCache = {
         zone,
@@ -737,9 +730,7 @@ export class Session extends EventTarget {
       this.projectionError = { key, error: typed };
       this.authoringError = typed.message;
       const fallback =
-        cached?.zone === zone
-          ? cached.projection
-          : { ...zone, entities: zone.entities.slice() };
+        cached?.zone === zone ? cached.projection : { ...zone, entities: zone.entities.slice() };
       const scene = new SceneData(fallback.entities);
       return fallback;
     }
@@ -791,9 +782,7 @@ export class Session extends EventTarget {
         const closure = await connection.resolveAuthoringRefs([
           reference({ id: input as ResourceId, revision: rev }),
         ]);
-        const target = closure.descriptors.find(
-          (entry) => entry.id === input && entry.revision === rev,
-        );
+        const target = closure.descriptors.find((entry) => entry.id === input && entry.revision === rev);
         if (!target) throw Error(`Could not resolve ${input}@${rev}`);
         descriptor = target;
         ref = reference(target);
@@ -821,23 +810,57 @@ export class Session extends EventTarget {
       ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
     });
     const existing = this.zone.resourceRefs ?? [];
-    if (!existing.some((entry) => entry.id === normalized.id && entry.revision === normalized.revision)) {
+    if (
+      !existing.some((entry) => entry.id === normalized.id && entry.revision === normalized.revision)
+    ) {
       const next = [...existing, normalized];
-      this.change('resourceRefs', next, 'editor.entities');
+      const prior = existing.filter((r) => r.id === normalized.id);
+      if (
+        descriptor.kind === 'prefab' &&
+        prior.length === 1 &&
+        this.zone.entities.some((e) => e.prefab === normalized.id && !e.prefabRef)
+      ) {
+        const updated = this.zone.entities.map((e) =>
+          e.prefab === normalized.id && !e.prefabRef ? { ...e, prefabRef: prior[0] } : e,
+        );
+        this.commitPrefabPins(updated, next);
+      } else {
+        this.change('resourceRefs', next, 'editor.entities');
+      }
     }
     await this.syncAuthoringResources({ force: true });
     return descriptor;
   }
 
-  private emitEntityDiff(previous: readonly Entity[], next: readonly Entity[]) {
+  private commitPrefabPins(updated: Entity[], nextRefs: Ref[]) {
+    const zone = this.zone;
+    const previous = zone.entities;
+    const refs = zone.resourceRefs ?? [];
+    const install = (entities: Entity[], roots: Ref[]) => {
+      zone.resourceRefs = roots;
+      zone.entities = entities;
+      this.scene = new SceneData(entities);
+      this.queueAuthoringSync(true);
+    };
+    this.history.commit({
+      grant: 'editor.entities',
+      apply: () => install(updated, nextRefs),
+      revert: () => install(previous, refs),
+    });
+    this.emitEntityDiff(previous, updated, nextRefs !== refs ? nextRefs : undefined);
+    this.notify();
+  }
+
+  private emitEntityDiff(previous: readonly Entity[], next: readonly Entity[], refs?: Ref[]) {
     if (!this.remoteAuthor || this.applyingRemote) return;
     const before = new Map(previous.map((entry) => [entry.id, entry]));
     const after = new Map(next.map((entry) => [entry.id, entry]));
     const upsert = next.filter((entry) => before.get(entry.id) !== entry);
     const remove = previous.filter((entry) => !after.has(entry.id)).map((entry) => entry.id);
-    if (upsert.length || remove.length) {
+    if (upsert.length || remove.length || refs) {
       this.emitRemoteDelta({
         kind: 'entities',
+        ...(refs ? { refs } : {}),
         ...(upsert.length ? { upsert } : {}),
         ...(remove.length ? { remove } : {}),
       });
@@ -911,8 +934,7 @@ export class Session extends EventTarget {
       }
     }
     const previousRefs = this.zone.resourceRefs;
-    const refsChanged =
-      canPin && JSON.stringify(previousRefs ?? []) !== JSON.stringify(refs);
+    const refsChanged = canPin && JSON.stringify(previousRefs ?? []) !== JSON.stringify(refs);
     if (refsChanged) {
       if (refs.length) this.zone.resourceRefs = refs;
       else delete this.zone.resourceRefs;
@@ -990,11 +1012,52 @@ export class Session extends EventTarget {
     await this.syncAuthoringResources({ force: true, prune: true });
   }
 
+  async repinPrefab(instance: Entity, next: Ref) {
+    this.access.edit('editor.entities');
+    const zone = this.zone;
+    const gateway = this.gatewayContent;
+    const id = instance.prefab;
+    if (!gateway || !id || id !== next.id || !zone.entities.includes(instance))
+      throw Error('Unknown prefab instance');
+    const previous = zone.entities;
+    const refs = zone.resourceRefs ?? [];
+    const old = instance.prefabRef ?? refs.find((r) => r.id === id);
+    const source = prefabSourceFor(zone, id, instance.prefabRef);
+    if (!source || !old) throw Error('Unknown prefab source');
+    const group = instanceGroups(zone, id, source.prefab.nodes[0].id, instance.prefabRef?.revision).find(
+      (g) => g.nodes.includes(instance),
+    );
+    if (!group) throw Error('Unknown prefab group');
+    const pin = reference(next);
+    const updated = previous.map((e) =>
+      e.prefab !== id
+        ? e
+        : {
+            ...e,
+            prefabRef: group.nodes.includes(e) ? pin : (e.prefabRef ?? old),
+          },
+    );
+    const nextRefs = refs.some((r) => r.id === id && r.revision === pin.revision)
+      ? refs
+      : [...refs, pin];
+    const candidate = { ...zone, resourceRefs: nextRefs, entities: updated };
+    const hydrated = await hydrateAuthoringResources(candidate, this.resources, gateway);
+    if (
+      this.zone !== zone ||
+      this.gatewayContent !== gateway ||
+      previous !== zone.entities ||
+      refs !== zone.resourceRefs
+    )
+      throw Error('Environment changed while resolving prefab');
+    if (!prefabSourceFor(candidate, id, pin)) throw Error('Missing exact prefab source');
+    const synced = syncAllPrefabInstances(candidate);
+    projectAuthoringZone({ ...candidate, entities: synced.entities }, hydrated);
+    this.commitPrefabPins(synced.entities, nextRefs);
+    await this.syncAuthoringResources();
+  }
+
   /** Explicitly update one pinned resource root to a newer compatible revision. */
-  async updateAuthoringResourceReference(
-    id: string,
-    next: Ref | Descriptor,
-  ): Promise<Descriptor> {
+  async updateAuthoringResourceReference(id: string, next: Ref | Descriptor): Promise<Descriptor> {
     const connection = this.gatewayContent;
     if (!connection || connection.invalidated) throw Error('Connect Studio to a gateway first');
     const requested = reference(
@@ -1021,10 +1084,12 @@ export class Session extends EventTarget {
     if (!replacing) {
       throw Error(`${normalized.id} is not pinned in this environment; place/use it first`);
     }
-    const nextRefs = [
-      ...existing.filter((entry) => entry.id !== normalized.id),
-      normalized,
-    ];
+    if (
+      existing.filter((r) => r.id === id).length > 1 ||
+      this.zone.entities.some((e) => e.prefabRef?.id === id)
+    )
+      throw Error('Choose an individual instance to update this exact reference');
+    const nextRefs = [...existing.filter((entry) => entry.id !== normalized.id), normalized];
     this.change('resourceRefs', nextRefs, 'editor.entities');
     await this.syncAuthoringResources({ force: true, resyncPrefabs: true });
     return descriptor;
@@ -1034,6 +1099,7 @@ export class Session extends EventTarget {
   async detachAuthoringResource(id: string): Promise<void> {
     const existing = this.zone.resourceRefs ?? [];
     if (!existing.some((entry) => entry.id === id)) return;
+    if (this.zone.entities.some((e) => e.prefab === id)) throw Error('Detach linked instances first');
     const next = existing.filter((entry) => entry.id !== id);
     this.change('resourceRefs', next, 'editor.entities');
     await this.syncAuthoringResources({ force: true });
@@ -1416,7 +1482,9 @@ export class Session extends EventTarget {
         const agentConfigs: Record<string, AiAgentConfig> = {};
         for (const [group, records] of Object.entries(catalog ?? {})) {
           if (group === 'player' || !records || typeof records !== 'object') continue;
-          for (const [id, definition] of Object.entries(records as Record<string, { ai?: AiAgentConfig }>)) {
+          for (const [id, definition] of Object.entries(
+            records as Record<string, { ai?: AiAgentConfig }>,
+          )) {
             if (definition?.ai) agentConfigs[`rpg.${group}.${id}`] = definition.ai;
           }
         }
@@ -1648,11 +1716,7 @@ export class Session extends EventTarget {
   private author(request: Operation) {
     const previous = this.zone.entities;
     let result = authorEntities(this.zone, { role: 'developer', access: this.access }, request);
-    if (
-      request.op === 'edit' &&
-      request.changes &&
-      !Object.hasOwn(request.changes, 'prefabOverrides')
-    ) {
+    if (request.op === 'edit' && request.changes && !Object.hasOwn(request.changes, 'prefabOverrides')) {
       const old = previous.find((e) => e.id === request.id);
       const updated = result.nodes.find((e) => e.id === request.id);
       if (old && updated && updated.prefab && updated.template) {
@@ -1772,16 +1836,13 @@ export class Session extends EventTarget {
   }
   prefabEditChanged() {
     if (!this.prefabEdit) return false;
-    return (
-      JSON.stringify(this.zone.entities) !==
-      JSON.stringify(this.prefabEdit.originalPrefab.nodes)
-    );
+    return JSON.stringify(this.zone.entities) !== JSON.stringify(this.prefabEdit.originalPrefab.nodes);
   }
-  openPrefabEdit(prefabId: string) {
+  openPrefabEdit(prefabId: string, pin?: Ref) {
     if (this.prefabEdit) throw Error('Finish or cancel the current prefab source edit first');
     this.access.edit('editor.entities');
     this.finish();
-    const source = prefabSourceFor(this.zone, prefabId);
+    const source = prefabSourceFor(this.zone, prefabId, pin);
     if (!source) throw Error('Unknown prefab source ' + prefabId);
     const libs = librariesFor(this.zone);
     const sandbox: Zone = {
@@ -1795,6 +1856,7 @@ export class Session extends EventTarget {
     const scene = new SceneData(sandbox.entities);
     this.prefabEdit = {
       prefabId,
+      pin,
       owner: source.owner,
       libraryId: source.libraryId,
       libraryIndex: source.libraryIndex,
@@ -1887,8 +1949,7 @@ export class Session extends EventTarget {
       } else {
         const libs = librariesFor(z) ?? prevLibsCopy ?? [];
         const index =
-          ctx.libraryIndex ??
-          libs.findIndex((lib) => lib.id === (ctx.libraryId ?? undefined));
+          ctx.libraryIndex ?? libs.findIndex((lib) => lib.id === (ctx.libraryId ?? undefined));
         if (index < 0 || !libs[index]) throw Error('Shared library unavailable for prefab source');
         const oldLib = libs[index];
         const nextLib: GameLibrary = {
@@ -1940,7 +2001,8 @@ export class Session extends EventTarget {
     const gateway = this.gatewayContent;
     if (!gateway || gateway.invalidated) throw Error('Connect Studio to a gateway first');
     if (!gateway.canAuthor()) throw Error('This account lacks content authoring permission');
-    if (publish && !gateway.canPublish()) throw Error('This account lacks content publishing permission');
+    if (publish && !gateway.canPublish())
+      throw Error('This account lacks content publishing permission');
     const nodes = structuredClone(this.zone.entities);
     const nextPrefab: Prefab = { ...structuredClone(ctx.originalPrefab), nodes };
     validatePrefab(nextPrefab);
@@ -1956,7 +2018,7 @@ export class Session extends EventTarget {
     const bytes = new TextEncoder().encode(serializePrefab(nextPrefab)) as Uint8Array<ArrayBuffer>;
     const required = payloadRequiredReferences('prefab', ctx.prefabId, bytes);
     const detail = await gateway.detail(ctx.prefabId);
-    const pinned = this.zone.resourceRefs?.find((entry) => entry.id === ctx.prefabId);
+    const pinned = ctx.pin ?? this.zone.resourceRefs?.find((entry) => entry.id === ctx.prefabId);
     const currentDescriptor = this.authoringDescriptors.get(
       `${ctx.prefabId}@${pinned?.revision ?? detail.publishedRevision}`,
     );
@@ -1991,8 +2053,7 @@ export class Session extends EventTarget {
       }
       const depDetail = await gateway.detail(requirement.id);
       const depRevision = depDetail.revisions.find(
-        (entry) =>
-          entry.revision === depDetail.publishedRevision && entry.kind === requirement.kind,
+        (entry) => entry.revision === depDetail.publishedRevision && entry.kind === requirement.kind,
       );
       if (!depRevision) {
         throw Error(
@@ -2049,7 +2110,7 @@ export class Session extends EventTarget {
 
   private resolveOverrideEntity(entity: Entity, overrides: Entity['prefabOverrides']): Entity {
     if (!entity.prefab || !entity.template) throw Error('Entity is not a prefab instance');
-    const source = prefabSourceFor(this.zone, entity.prefab);
+    const source = prefabSourceFor(this.zone, entity.prefab, entity.prefabRef);
     if (!source) throw Error('Unknown prefab source ' + entity.prefab);
     const base = source.prefab.nodes.find((n) => n.id === entity.template);
     if (!base) throw Error('Unknown prefab template ' + entity.template);
@@ -2092,7 +2153,8 @@ export class Session extends EventTarget {
       this.toast('Finish or cancel prefab source editing first.');
       return;
     }
-    if (this.placement.ref) this.author({ op: 'place', prefab: this.placement.ref, at: this.at(p) });
+    if (this.placement.ref)
+      this.author({ op: 'place', prefab: this.placement.ref, pin: this.placement.pin, at: this.at(p) });
     else this.add(instantiate(this.placement.prefab, this.at(p)));
   }
   paint(p: Point) {
@@ -2125,16 +2187,12 @@ export class Session extends EventTarget {
     const prior = this.zone.entities;
     const priorRefs = this.zone.resourceRefs;
     this.history.step(redo);
-    if (this.remoteAuthor && this.zone.entities !== prior) {
-      const before = new Map(prior.map((e) => [e.id, e]));
-      const upsert = this.zone.entities.filter((e) => before.get(e.id) !== e);
-      const remove = prior.filter((e) => !this.scene.nodes.has(e.id)).map((e) => e.id);
-      this.emitRemoteDelta({ kind: 'entities', upsert, remove });
-    }
+    const changedRefs =
+      this.zone.resourceRefs !== priorRefs ? (this.zone.resourceRefs ?? []) : undefined;
+    if (this.zone.entities !== prior) this.emitEntityDiff(prior, this.zone.entities, changedRefs);
+    else if (changedRefs) this.emitRemoteDelta({ kind: 'resourceRefs', refs: changedRefs });
     if (this.zone.rpg !== rpg)
       this.emitRemoteDelta({ kind: 'field', field: 'rpg', value: sourceFor(this.zone) });
-    if (this.zone.resourceRefs !== priorRefs)
-      this.emitRemoteDelta({ kind: 'resourceRefs', refs: this.zone.resourceRefs ?? [] });
     this.queueAuthoringSync();
     if (
       this.placement &&

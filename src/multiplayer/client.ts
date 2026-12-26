@@ -270,8 +270,8 @@ export class Multiplayer {
   playerAppearance: ModelRepresentation | null = null;
   private appearanceScopes = new Map<number, { release(): void }>();
   private appearanceSerials = new Map<number, number>();
-  private ownAppearanceScope?: { release(): void };
-  private ownAppearanceSerial = 0;
+  private nextAppearanceSerial = 0;
+  private localAppearanceVersion = 0;
   exits: string[] = [];
   notice?: {
     message: string;
@@ -425,29 +425,29 @@ export class Multiplayer {
     };
   }
   private releaseAllAppearances() {
-    this.ownAppearanceSerial++;
-    this.ownAppearanceScope?.release();
-    this.ownAppearanceScope = undefined;
     for (const scope of this.appearanceScopes.values()) scope.release();
     this.appearanceScopes.clear();
     this.appearanceSerials.clear();
   }
 
   private releasePeerAppearance(playerId: number) {
-    this.appearanceSerials.set(playerId, (this.appearanceSerials.get(playerId) ?? 0) + 1);
+    this.appearanceSerials.delete(playerId);
     this.appearanceScopes.get(playerId)?.release();
     this.appearanceScopes.delete(playerId);
   }
 
   private async updatePeerAppearance(playerId: number, appearance: string | null) {
-    const serial = (this.appearanceSerials.get(playerId) ?? 0) + 1;
-    this.appearanceSerials.set(playerId, serial);
-    if (!appearance) {
-      this.releasePeerAppearance(playerId);
-      this.appearances.set(playerId, null);
+    if (playerId === this.self) this.localAppearanceVersion++;
+    this.releasePeerAppearance(playerId);
+    const display = (value: ModelRepresentation | null) => {
+      if (playerId === this.self) this.session.playerAppearance = this.playerAppearance = value;
+      else this.appearances.set(playerId, value);
       this.session.notify();
-      return;
-    }
+    };
+    display(null);
+    if (!appearance) return;
+    const serial = ++this.nextAppearanceSerial;
+    this.appearanceSerials.set(playerId, serial);
     const generation = this.generation;
     try {
       const scope = await this.session.openGatewayAppearance(appearance);
@@ -455,17 +455,11 @@ export class Multiplayer {
         scope.release();
         return;
       }
-      const previous = this.appearanceScopes.get(playerId);
       this.appearanceScopes.set(playerId, scope);
-      previous?.release();
-      this.appearances.set(playerId, scope.representation);
-      this.session.notify();
+      display(scope.representation);
     } catch (error) {
       if (this.appearanceSerials.get(playerId) !== serial || generation !== this.generation) {
         return;
-      }
-      if (!this.appearanceScopes.has(playerId)) {
-        this.appearances.set(playerId, null);
       }
       this.session.log(`player appearance unavailable: ${(error as Error).message}`);
       this.session.notify();
@@ -513,22 +507,10 @@ export class Multiplayer {
     const generation = ++this.generation;
     this.playerAppearance = null;
     this.session.playerAppearance = null;
-    if (w.playerAppearance) {
-      const serial = ++this.ownAppearanceSerial;
-      const scope = await this.session.openGatewayAppearance(w.playerAppearance);
-      if (
-        ws !== this.ws ||
-        generation !== this.generation ||
-        serial !== this.ownAppearanceSerial
-      ) {
-        scope.release();
-        return;
-      }
-      this.ownAppearanceScope = scope;
-      this.playerAppearance = scope.representation;
-      this.session.playerAppearance = this.playerAppearance;
-      this.session.notify();
-    }
+    this.self = w.player;
+    const welcomeVersion = this.localAppearanceVersion + 1;
+    await this.updatePeerAppearance(w.player, w.playerAppearance);
+    if (ws !== this.ws || generation !== this.generation) return;
     let zone;
     if (w.environment) {
       const opened = await this.session.openGatewayEnvironment(w.environment);
@@ -550,14 +532,13 @@ export class Multiplayer {
       );
       if (ws !== this.ws || generation !== this.generation) return;
     }
-    if (!w.playerAppearance && !w.environment) {
+    if (!w.playerAppearance && !w.appearanceCleared && !w.environment && this.localAppearanceVersion === welcomeVersion) {
       const fallback = playerRepresentationForZone(zone);
       if (fallback) {
         this.playerAppearance = fallback;
         this.session.playerAppearance = fallback;
       }
     }
-    this.self = w.player;
     this.seq = this.elapsed = 0;
     this.pending = [];
     this.exits = w.exits;

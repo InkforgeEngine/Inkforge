@@ -635,10 +635,13 @@ const gateway = (gatewayRef = new ControlLink(
   gatewayUrl,
   gatewayKey,
   (lost) => void shutdown(lost),
-  ({ lease, access: nextAccess }) => {
+  (update) => {
+    const { lease } = update;
     const ws = leases.get(lease),
       p = ws?.data.player;
     if (!ws || !p || p.grant.lease !== lease) return;
+    if ('appearanceId' in update) return p.world.updateAppearance(p, update.appearanceId);
+    const nextAccess = update.access;
     if (!nextAccess) {
       void disconnect(ws);
       ws.close(1008, 'Access revoked');
@@ -925,16 +928,17 @@ async function admit(ws: PlayPeer, ticket: string, requestedContent?: unknown) {
       if (!d.closed) ws.close(1001, 'World is currently in maintenance');
       return;
     }
-    if (grant.appearanceId == null && world.content.appearanceDefault) {
+    if (grant.appearanceId == null && !grant.appearanceCleared && world.content.appearanceDefault) {
       try {
         const established = (await gateway.call({
           op: 'establishAppearance',
           lease: grant.lease,
           representation: world.content.appearanceDefault.representation,
           dependencies: world.content.appearanceDefault.dependencies,
-        })) as { appearanceId?: string };
-        if (!established?.appearanceId) throw Error('Gateway did not establish appearance');
+        })) as { appearanceId?: string | null };
+        if (established.appearanceId === undefined) throw Error('Gateway did not establish appearance');
         grant.appearanceId = established.appearanceId;
+        grant.appearanceCleared = established.appearanceId === null;
       } catch {
         await gateway.call({ op: 'release', lease: grant.lease, state: grant.state }).catch(() => {});
         if (!d.closed) ws.close(1008, 'Admission denied');
@@ -961,6 +965,7 @@ async function admit(ws: PlayPeer, ticket: string, requestedContent?: unknown) {
     ));
     d.since = Date.now();
     playerConnectedAt.set(grant.account, d.since);
+    p.reportInterest = targets => gateway.call({ op: 'appearanceInterest', lease: grant.lease, targets });
     leases.set(grant.lease, ws);
     d.access = token();
     access.set(d.access, world);
@@ -977,6 +982,7 @@ async function admit(ws: PlayPeer, ticket: string, requestedContent?: unknown) {
       ...(world.content.environment ? { environment: world.content.environment } : {}),
       engineContent: world.content.engineContent,
       playerAppearance: p.appearanceId,
+      ...(grant.appearanceCleared ? { appearanceCleared: true } : {}),
       exits: world.availableMenuExits(p),
       capabilities: p.capabilities,
     };

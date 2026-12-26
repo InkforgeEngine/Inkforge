@@ -364,6 +364,11 @@ export class WorldRepository {
       if (zone.resourceRefs?.some((ref) => ref.id === id)) continue;
       addRoot(resolveDeclared(id));
     }
+    for (const entity of zone.entities) {
+      const pin = entity.prefabRef;
+      if (pin && !zone.resourceRefs?.some(r => r.id === pin.id && r.revision === pin.revision))
+        throw badRequest('Unpinned prefab revision for ' + entity.id);
+    }
     const serverRoots = uniqueRefs(serverRefs);
     const clientRoots = uniqueRefs(clientRefs);
     const serverClosure = this.closure(serverRoots, 'server');

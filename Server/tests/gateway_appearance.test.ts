@@ -148,7 +148,7 @@ test('character appearance persistence, default establishment, restart and runti
   expect(() =>
     realm.assignCharacterAppearance('alice', 'bob', { id: representationDetail.id }),
   ).toThrow(/Access denied/);
-  const assigned = realm.assignCharacterAppearance('alice', 'alice', {
+  let assigned = realm.assignCharacterAppearance('alice', 'alice', {
     id: representationDetail.id,
     revision: representationRevision.revision,
   });
@@ -167,10 +167,18 @@ test('character appearance persistence, default establishment, restart and runti
     account: string;
   };
   expect(aliceGrant.appearanceId).toBe(assigned.appearanceId);
-  // Assignment cannot silently mutate an online character.
-  expect(() =>
-    realm.assignCharacterAppearance('alice', 'alice', { id: representationDetail.id }),
-  ).toThrow(/online/);
+  const invalid = await realm.contentCommit(alice.session, {
+    path: 'representations/bad.json', kind: 'representation', audience: 'client', visibility: 'private',
+    sha256: await put(JSON.stringify({ base: modelDetail.id, parts: [{ mesh: modelDetail.id }] })),
+    dependencies: [modelRef], publish: true,
+  });
+  expect(() => realm.assignCharacterAppearance('alice', 'alice', { id: invalid.id })).toThrow(/skeleton/i);
+  expect(realm.getAccountDetail('alice').appearance?.appearanceId).toBe(assigned.appearanceId);
+  const original = assigned.appearanceId;
+  assigned = realm.assignCharacterAppearance('alice', 'alice', { id: representationDetail.id });
+  expect(assigned.appearanceId).not.toBe(original);
+  realm.handle(nodeA, { op: 'save', lease: aliceGrant.lease, state: aliceGrant.state });
+  expect(realm.getAccountDetail('alice').appearance?.appearanceId).toBe(assigned.appearanceId);
 
   const bob = await realm.authenticate('bob', 'password-12345', false);
   const bobRoute = realm.enter(bob.session);
@@ -259,6 +267,12 @@ test('character appearance persistence, default establishment, restart and runti
   const baseUrl = `http://127.0.0.1:${http.port!}`;
   const runtime = async (token: string, path: string) =>
     fetch(new URL(path, baseUrl), { headers: { Authorization: 'Bearer ' + token } });
+  const path = '/content/runtime/appearances/' + assigned.appearanceId;
+  expect((await runtime(bob.session, path)).status).toBe(403);
+  const report = (targets: string[]) => realm.handle(nodeA, {
+    op: 'appearanceInterest', lease: bobGrant.lease, targets,
+  });
+  report([aliceGrant.lease]);
   const appearance = await runtime(
     bob.session,
     `/content/runtime/appearances/${assigned.appearanceId}`,
@@ -299,8 +313,9 @@ test('character appearance persistence, default establishment, restart and runti
   );
   expect(unrelated.status).toBe(403);
 
-  // Reconnect returns the same appearance; releasing one owner still allows the
-  // peer in the same zone to consume until the target leaves.
+  report([]);
+  expect((await runtime(bob.session, path)).status).toBe(403);
+  report([aliceGrant.lease]);
   realm.handle(nodeA, { op: 'release', lease: aliceGrant.lease, state: aliceGrant.state });
   const reconnectRoute = realm.enter(alice.session);
   const reconnectGrant = realm.handle(nodeA, { op: 'claim', ticket: reconnectRoute.ticket }) as {
@@ -309,6 +324,7 @@ test('character appearance persistence, default establishment, restart and runti
     state: { zone: string };
   };
   expect(reconnectGrant.appearanceId).toBe(assigned.appearanceId);
+  expect((await runtime(bob.session, path)).status).toBe(403);
   const transferRoute = realm.handle(nodeA, {
     op: 'transfer',
     lease: reconnectGrant.lease,
@@ -316,6 +332,9 @@ test('character appearance persistence, default establishment, restart and runti
     destination: { zone: 'zone_b' },
   }) as { ticket: string; zone: string };
   expect(transferRoute.zone).toBe('zone_b');
+  // The new owner must receive changes made between reservation and claim.
+  assigned = realm.assignCharacterAppearance('alice', 'alice', { id: representationDetail.id });
+  expect(() => realm.handle(nodeA, { op: 'save', lease: reconnectGrant.lease, state: reconnectGrant.state })).toThrow();
   const transferGrant = realm.handle(nodeA, { op: 'claim', ticket: transferRoute.ticket }) as {
     lease: string;
     appearanceId: string | null;
@@ -346,8 +365,15 @@ test('character appearance persistence, default establishment, restart and runti
   realm.handle(nodeRestart, { op: 'ready', version, zones: ['zone_a', 'zone_b'] });
   const restartRoute = realm.enter(aliceRestart.session);
   const restartGrant = realm.handle(nodeRestart, { op: 'claim', ticket: restartRoute.ticket }) as {
+    lease: string;
     appearanceId: string | null;
   };
   expect(restartGrant.appearanceId).toBe(assigned.appearanceId);
   expect(realm.getAccountDetail('alice').appearance?.appearanceId).toBe(assigned.appearanceId);
+  realm.clearCharacterAppearance('alice', 'alice');
+  expect(realm.handle(nodeRestart, {
+    op: 'establishAppearance', lease: restartGrant.lease,
+    representation: { base: modelDetail.id }, dependencies: [modelRef],
+  })).toEqual({ appearanceId: null });
+  expect(realm.getAccountDetail('alice').appearance).toBeUndefined();
 });

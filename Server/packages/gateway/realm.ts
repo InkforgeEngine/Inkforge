@@ -120,6 +120,7 @@ type AuthorTicket = {
   session?: string;
 };
 type Owner = {
+  visibleLeases?: Set<string>;
   account: string;
   node: NodeLink;
   zone: string;
@@ -365,6 +366,9 @@ export class Realm {
     this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
     CREATE TABLE IF NOT EXISTS accounts(name TEXT PRIMARY KEY, hash TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS characters(realm TEXT, account TEXT, state TEXT NOT NULL, PRIMARY KEY(realm, account));
+    CREATE TABLE IF NOT EXISTS cleared_appearances(
+      realm TEXT NOT NULL, account TEXT NOT NULL, PRIMARY KEY(realm, account)
+    );
     CREATE TABLE IF NOT EXISTS character_appearances(
       realm TEXT NOT NULL,
       account TEXT NOT NULL,
@@ -1394,13 +1398,18 @@ export class Realm {
     };
   }
 
+  private appearanceCleared(account: string) {
+    return Boolean(this.db.query('SELECT 1 FROM cleared_appearances WHERE realm=? AND account=?')
+      .get(this.config.realm, account));
+  }
+
   /** Establish an appearance from the admitting game server only if none exists yet. */
   establishAppearance(
     lease: string,
     node: NodeLink,
     representation: ModelRepresentation,
     dependencies: Ref[],
-  ): { appearanceId: string } {
+  ): { appearanceId: string | null } {
     const owner = this.owners.get(lease);
     check(
       owner &&
@@ -1411,6 +1420,8 @@ export class Realm {
     );
     const existing = this.appearanceRowByAccount(owner.account);
     if (existing) return { appearanceId: existing.appearance_id };
+    if (this.appearanceCleared(owner.account))
+      return { appearanceId: null };
     const snapshot = resolveInlineAppearance(this.content, representation, dependencies);
     const appearanceId = token();
     const now = Date.now();
@@ -1443,7 +1454,8 @@ export class Realm {
     if (!requesterOwner) return false;
     if (row.account === requester) return true;
     const targetOwner = this.activeOwnerFor(row.account);
-    return Boolean(targetOwner && targetOwner.zone === requesterOwner.zone);
+    return Boolean(targetOwner && targetOwner.node === requesterOwner.node &&
+      targetOwner.zone === requesterOwner.zone && requesterOwner.visibleLeases?.has(this.occupied.get(row.account)!));
   }
 
   runtimeAppearance(session: string, appearanceId: string): RuntimeAppearanceResponse {
@@ -1498,11 +1510,15 @@ export class Realm {
       throw forbidden('Access denied');
     }
     check(this.db.query('SELECT 1 FROM accounts WHERE name=?').get(name), 'Unknown account');
-    check(
-      !this.occupied.has(name),
-      'Character is online; disconnect before changing appearance',
-    );
+
     return name;
+  }
+
+  private publishAppearance(account: string, appearanceId: string | null) {
+    const owner = this.activeOwnerFor(account);
+    if (!owner) return; // Reservations read current state at claim.
+    const update: AccessUpdate = { lease: this.occupied.get(account)!, appearanceId };
+    if (owner.node.send(JSON.stringify({ update })) === 0) owner.node.terminate();
   }
 
   assignCharacterAppearance(
@@ -1548,6 +1564,8 @@ export class Realm {
         now,
       );
     const row = this.appearanceRowByAccount(name)!;
+    this.db.run('DELETE FROM cleared_appearances WHERE realm=? AND account=?', [this.config.realm, name]);
+    this.publishAppearance(name, appearanceId);
     this.audit(actor, 'appearance', 'assign', name, undefined, 'ok', {
       appearanceId,
       source: snapshot.source,
@@ -1557,10 +1575,11 @@ export class Realm {
 
   clearCharacterAppearance(actor: string, targetInput: string): { ok: true } {
     const name = this.requireAssignableAccount(actor, targetInput);
-    this.db.run('DELETE FROM character_appearances WHERE realm=? AND account=?', [
-      this.config.realm,
-      name,
-    ]);
+    this.db.transaction(() => {
+      this.db.run('INSERT OR IGNORE INTO cleared_appearances VALUES (?,?)', [this.config.realm, name]);
+      this.db.run('DELETE FROM character_appearances WHERE realm=? AND account=?', [this.config.realm, name]);
+    })();
+    this.publishAppearance(name, null);
     this.audit(actor, 'appearance', 'clear', name, undefined, 'ok');
     return { ok: true };
   }
@@ -1752,7 +1771,18 @@ export class Realm {
         access,
         playerData: this.loadPlayerData(account),
         appearanceId: this.appearanceRowByAccount(account)?.appearance_id ?? null,
+        ...(this.appearanceCleared(account) ? { appearanceCleared: true } : {}),
       };
+    }
+    if (c.op === 'appearanceInterest') {
+      const observer = this.owners.get(c.lease);
+      check(observer && observer.node === node && this.activeOwnerFor(observer.account) === observer);
+      observer.visibleLeases = new Set(c.targets.filter(lease => {
+        const target = this.owners.get(lease);
+        return target && target.node === node && target.zone === observer.zone &&
+          this.activeOwnerFor(target.account) === target;
+      }));
+      return true;
     }
     if (c.op === 'establishAppearance') {
       return this.establishAppearance(
@@ -2312,6 +2342,7 @@ export class Realm {
       this.db.run('DELETE FROM account_permissions WHERE realm=? AND account=?', [this.config.realm, name]);
       this.db.run('DELETE FROM characters WHERE realm=? AND account=?', [this.config.realm, name]);
       this.db.run('DELETE FROM character_appearances WHERE realm=? AND account=?', [this.config.realm, name]);
+      this.db.run('DELETE FROM cleared_appearances WHERE realm=? AND account=?', [this.config.realm, name]);
       this.db.run('DELETE FROM player_data WHERE realm=? AND actor_key=?', [this.config.realm, name]);
       this.db.run('DELETE FROM account_bans WHERE realm=? AND account=?', [this.config.realm, name]);
       this.db.run('DELETE FROM accounts WHERE name=?', [name]);

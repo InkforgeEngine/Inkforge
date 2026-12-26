@@ -37,6 +37,7 @@ test('runtime appearance validates, hydrates exact handles, mounts lazily and re
       },
     ],
   };
+  let granted = true;
   let blobRequests = 0;
   const server = Bun.serve({
     hostname: '127.0.0.1',
@@ -44,6 +45,7 @@ test('runtime appearance validates, hydrates exact handles, mounts lazily and re
     fetch(request) {
       const url = new URL(request.url);
       if (url.pathname === '/content/runtime/appearances/appearance-token') {
+        if (!granted) return Response.json({ error: 'Interest ended' }, { status: 403 });
         return Response.json(metadata);
       }
       if (
@@ -84,8 +86,13 @@ test('runtime appearance validates, hydrates exact handles, mounts lazily and re
   // A second reference shares the mounted exact closure.
   const shared = await session.openAppearance('appearance-token');
   expect(shared.representation.base).toBe(scope.representation.base);
+  shared.representation.parts![0].color = '#123456';
+  expect(scope.representation.parts?.[0].color).toBeUndefined();
+  shared.release();
   shared.release();
   expect(target.describe(scope.representation.base!).id).toBe(modelId);
+  granted = false;
+  await expect(session.openAppearance('appearance-token')).rejects.toThrow();
   scope.release();
   expect(() => target.describe(scope.representation.base!)).toThrow();
 });

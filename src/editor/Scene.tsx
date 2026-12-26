@@ -972,7 +972,7 @@ export function Inspector({
     }
   };
   const t = e.transform;
-  const prefabSource = e.prefab ? prefabSourceFor(s.zone, e.prefab) : undefined;
+  const prefabSource = e.prefab ? prefabSourceFor(s.zone, e.prefab, e.prefabRef) : undefined;
   const overrides = e.prefabOverrides ?? [];
   const update = (key: keyof typeof t, value: number) =>
     tryEdit(() => s.edit({ transform: { ...t, [key]: value } }));
@@ -1046,6 +1046,7 @@ export function Inspector({
           <AuthoringReferenceBadge
             s={s}
             id={e.prefab}
+            instance={e}
             kind="prefab"
             onOpenGateway={onOpenGateway}
           />
@@ -1054,11 +1055,10 @@ export function Inspector({
               type="button"
               className="wide"
               onClick={() => {
-                if (prefabSource.owner === 'resource') onOpenGateway?.();
-                else tryEdit(() => s.openPrefabEdit(e.prefab!));
+                tryEdit(() => s.openPrefabEdit(e.prefab!, e.prefabRef));
               }}
             >
-              {prefabSource.owner === 'resource' ? 'Edit source & sharing' : 'Edit source prefab'}
+              Edit source prefab
             </button>
           )}
           {overrides.length > 0 && (

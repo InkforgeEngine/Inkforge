@@ -140,7 +140,7 @@ export function AffordancesSection({
   const represented = new Set([...Object.keys(profileValues), ...Object.keys(directValues)]);
   const availableToAdd = channels.filter((channel) => !represented.has(channel.id));
 
-  const prefabSource = e.prefab ? prefabSourceFor(zone, e.prefab) : undefined;
+  const prefabSource = e.prefab ? prefabSourceFor(zone, e.prefab, e.prefabRef) : undefined;
   const sourceNode =
     prefabSource && e.template
       ? prefabSource.prefab.nodes.find((node) => node.id === e.template)

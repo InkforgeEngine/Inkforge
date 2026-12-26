@@ -9,7 +9,7 @@ import {
   type ServerSettings,
 } from '../Server/packages/shared/settings';
 import { Realm } from '../Server/packages/gateway/realm';
-import { decode, encode } from '../src/engine/world';
+import { decode, encode, makeDimension } from '../src/engine/world';
 import { entity, instantiate } from '../src/engine/scene';
 import { reference } from '../src/resources/catalog';
 
@@ -49,6 +49,13 @@ for (const name of await readdir(join(server, 'worlds')))
   await copyFile(join(server, 'worlds', name), join(worlds, name));
 const smokeWorld = await decode(Bun.file(join(worlds, 'amberwind.inkforge')));
 const start = smokeWorld.spawns.start;
+const gallery = makeDimension('Gallery', smokeWorld.library, 'interior');
+gallery.id = 'gallery';
+gallery.transitions.return = { zone: 'amberwind', menuTravel: true };
+smokeWorld.transitions.gallery = { zone: gallery.id, menuTravel: true };
+config.nodes[0].zones.push({ id: 'gallery', file: 'gallery.inkforge', publicExits: ['return'] });
+config.nodes[0].zones.find(z => z.id === 'amberwind')!.publicExits!.push('gallery');
+await Bun.write(join(worlds, 'gallery.inkforge'), encode(gallery));
 const npcX = start.x + 2;
 const npcZ = start.z - 11;
 const wanderer = entity('Wandering Scout', {
@@ -268,7 +275,7 @@ try {
     return { descriptor: imported.descriptor, prefab };
   };
   const statueV1 = await makePrefab('Gateway Statue V1', 'statue-v1', reference(modelV1.descriptor), 'public');
-  const statueV2 = await makePrefab('Gateway Statue V2', 'statue-v2', reference(modelV2.descriptor), 'public');
+  const statueV2 = await makePrefab('Gateway Statue V2', 'statue-v1', reference(modelV2.descriptor), 'public');
   const privateStatue = await makePrefab(
     'Gateway Private Statue',
     'private-statue',
@@ -293,7 +300,9 @@ try {
 
   const place = (prefab: typeof statueV1.prefab, prefabId: string, x: number, z: number) => {
     const y = smokeWorld.terrain.sample(x, z)?.y ?? start.y;
-    return instantiate(prefab, { x, y, z, yaw: 0 }, prefabId);
+    const pin = prefab === statueV1.prefab ? statueV1.descriptor :
+      prefab === statueV2.prefab ? statueV2.descriptor : privateStatue.descriptor;
+    return instantiate(prefab, { x, y, z, yaw: 0 }, prefabId, reference(pin));
   };
   smokeWorld.resourceRefs = [
     reference(statueV1.descriptor),
@@ -360,19 +369,49 @@ try {
   bootstrapRealm.close();
 }
 await Bun.write(settingsPath, stringifyServerSettings(settings));
+const independent = process.argv.includes('--m5-only');
+const remoteKey = crypto.randomUUID();
+const remoteDir = join(temp, 'independent-east');
+const east = config.nodes.find(node => node.id === 'east')!;
+if (independent) {
+  east.remoteKeyEnv = 'INK_M5_EAST_KEY';
+  await mkdir(remoteDir, { recursive: true });
+  const nodeSettings = structuredClone(DEFAULT_SERVER_SETTINGS);
+  nodeSettings.paths.runtime = settings.paths.runtime;
+  await Bun.write(join(remoteDir, 'server.yaml'), stringifyServerSettings(nodeSettings));
+  await Bun.write(join(remoteDir, 'node.json'), JSON.stringify(east));
+}
 await Bun.write(join(temp, 'realm.json'), JSON.stringify(config, null, 2));
 
-const gateway = Bun.spawn([join(server, 'gateway.exe'), '--settings', settingsPath], {
+const launchGateway = () => Bun.spawn([join(server, 'gateway.exe'), '--settings', settingsPath], {
   cwd: temp,
   stdin: 'pipe',
   stdout: 'inherit',
   stderr: 'inherit',
-  env: { ...process.env, INK_PARENT_PIPE: '1' },
+  env: { ...process.env, INK_PARENT_PIPE: '1', INK_M5_EAST_KEY: remoteKey },
 });
 
+let gateway = launchGateway();
+let remote: Bun.Subprocess | undefined;
+async function startIndependentServer() {
+  if (!independent) return;
+  if (remote) await remote.exited;
+  remote = Bun.spawn([join(server, 'server.exe')], {
+    cwd: remoteDir,
+    env: { ...process.env, INK_GATEWAY: 'http://127.0.0.1:7310', INK_KEY: remoteKey },
+    stdout: 'inherit', stderr: 'inherit',
+  });
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline && remote.exitCode === null) {
+    if (await fetch(east.endpoint + '/health').catch(() => undefined)) return;
+    await Bun.sleep(200);
+  }
+  throw Error('Independent server failed to start');
+}
 const verifyPassword = 'verify-' + crypto.randomUUID();
 const collabAccount = 'studio_collab';
 const appearanceAccount = 'appearance_player';
+const observer = 'appearance_observer';
 const accounts = {
   player: { authorized: 'player_check', ordinary: 'player_plain' },
   studio: { authorized: 'studio_check', ordinary: 'studio_plain' },
@@ -559,16 +598,17 @@ async function verifyM5() {
     Authorization: 'Bearer ' + auth.session,
     'Content-Type': 'application/json',
   };
-  let detail: {
-    id: string;
-    publishedRevision?: string;
-    revisions: Array<{ revision: string; sha256: string; state: string }>;
-  } | undefined;
+  let detail:
+    | {
+        id: string;
+        publishedRevision?: string;
+        revisions: Array<{ revision: string; sha256: string; state: string }>;
+      }
+    | undefined;
   for (const modelId of ['demo:models/hero.gltf']) {
-    const response = await fetch(
-      api + '/content/resources/' + encodeURIComponent(modelId),
-      { headers: authHeaders },
-    );
+    const response = await fetch(api + '/content/resources/' + encodeURIComponent(modelId), {
+      headers: authHeaders,
+    });
     if (response.ok) {
       detail = await response.json();
       break;
@@ -584,10 +624,9 @@ async function verifyM5() {
     };
     const candidate = data.resources.find((entry) => entry.publishedRevision);
     if (!candidate) throw Error('M5 has no published gateway model');
-    const response = await fetch(
-      api + '/content/resources/' + encodeURIComponent(candidate.id),
-      { headers: authHeaders },
-    );
+    const response = await fetch(api + '/content/resources/' + encodeURIComponent(candidate.id), {
+      headers: authHeaders,
+    });
     if (!response.ok) throw Error('M5 model detail failed');
     detail = await response.json();
   }
@@ -596,90 +635,181 @@ async function verifyM5() {
     (entry) => entry.revision === model.publishedRevision && entry.state === 'published',
   );
   if (!revision) throw Error('M5 model has no published revision');
-  const representationBytes = new TextEncoder().encode(
-    JSON.stringify({ base: model.id }),
-  );
-  const digest = Buffer.from(
-    await crypto.subtle.digest('SHA-256', representationBytes),
-  ).toString('hex');
-  const uploaded = await fetch(api + '/content/blobs', {
+  const modelDir = resolve(import.meta.dir, '../public/content/models/characters/SuperheroBase');
+  const hairDocument = await Bun.file(join(modelDir, 'Hair_Buzzed.gltf')).json();
+  hairDocument.buffers[0].uri =
+    'data:application/octet-stream;base64,' +
+    Buffer.from(await inputBytes(join(modelDir, 'Hair_Buzzed.bin'))).toString('base64');
+  // This private part has a separate tint per actor and no external image dependencies.
+  delete hairDocument.images;
+  delete hairDocument.textures;
+  hairDocument.materials = hairDocument.materials.map(() => ({
+    pbrMetallicRoughness: { metallicFactor: 0 },
+  }));
+  const hairBytes = new TextEncoder().encode(JSON.stringify(hairDocument));
+  const hairSha = Buffer.from(await crypto.subtle.digest('SHA-256', hairBytes)).toString('hex');
+  const uploadedHair = await fetch(api + '/content/blobs', {
     method: 'POST',
     headers: {
-      Authorization: 'Bearer ' + auth.session,
+      ...authHeaders,
       'Content-Type': 'application/octet-stream',
-      'X-Inkforge-Sha256': digest,
+      'X-Inkforge-Sha256': hairSha,
     },
-    body: representationBytes,
+    body: hairBytes,
   });
-  if (!uploaded.ok) {
-    throw Error('M5 representation upload failed: ' + (await uploaded.text()));
-  }
-  const committed = await fetch(api + '/content/resources', {
+  if (!uploadedHair.ok) throw Error(await uploadedHair.text());
+  const createdHair = await fetch(api + '/content/resources', {
     method: 'POST',
     headers: authHeaders,
     body: JSON.stringify({
-      path: 'appearances/hero.json',
-      kind: 'representation',
+      path: 'models/private-hair.gltf',
+      kind: 'model',
       audience: 'client',
-      visibility: 'public',
-      sha256: digest,
-      dependencies: [
-        { id: model.id, revision: revision.revision, sha256: revision.sha256 },
-      ],
+      visibility: 'private',
+      sha256: hairSha,
+      dependencies: [],
       publish: true,
     }),
   });
-  if (!committed.ok) {
-    throw Error('M5 representation commit failed: ' + (await committed.text()));
-  }
-  const representation = (await committed.json()) as {
-    id: string;
-    publishedRevision?: string;
+  if (!createdHair.ok) throw Error(await createdHair.text());
+  const hair = (await createdHair.json()) as typeof model;
+  const hairRevision = hair.revisions.find((r) => r.revision === hair.publishedRevision)!;
+  const assign = async (name: string, revision: typeof hairRevision, color: string) => {
+    const representationBytes = new TextEncoder().encode(
+      JSON.stringify({
+        base: model.id,
+        parts: [{ mesh: hair.id, color, roughness: name === observer ? 0.2 : 0.6 }],
+      }),
+    );
+    const digest = Buffer.from(await crypto.subtle.digest('SHA-256', representationBytes)).toString(
+      'hex',
+    );
+    const uploaded = await fetch(api + '/content/blobs', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + auth.session,
+        'Content-Type': 'application/octet-stream',
+        'X-Inkforge-Sha256': digest,
+      },
+      body: representationBytes,
+    });
+    if (!uploaded.ok) {
+      throw Error('M5 representation upload failed: ' + (await uploaded.text()));
+    }
+    const committed = await fetch(api + '/content/resources', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        path: name === observer ? 'appearances/observer.json' : 'appearances/hero.json',
+        kind: 'representation',
+        audience: 'client',
+        visibility: 'private',
+        sha256: digest,
+        dependencies: [
+          { id: model.id, revision: revision.revision, sha256: revision.sha256 },
+          { id: hair.id, revision: hairRevision.revision, sha256: hairRevision.sha256 },
+        ],
+        publish: true,
+      }),
+    });
+    if (!committed.ok) {
+      throw Error('M5 representation commit failed: ' + (await committed.text()));
+    }
+    const representation = (await committed.json()) as {
+      id: string;
+      publishedRevision?: string;
+    };
+    const assigned = await fetch(api + '/admin/accounts/' + name + '/appearance', {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        representationId: representation.id,
+        revision: representation.publishedRevision,
+      }),
+    });
+    if (!assigned.ok) {
+      throw Error('M5 appearance assignment failed: ' + (await assigned.text()));
+    }
   };
-  const assigned = await fetch(api + '/character/appearance', {
-    method: 'PUT',
-    headers: authHeaders,
-    body: JSON.stringify({
-      representationId: representation.id,
-      revision: representation.publishedRevision,
-    }),
-  });
-  if (!assigned.ok) {
-    throw Error('M5 appearance assignment failed: ' + (await assigned.text()));
-  }
-  const cwd = resolve(import.meta.dir, '../build', 'Windows x64');
-  const child = Bun.spawn([join(cwd, 'InkforgeEngine.exe')], {
-    cwd,
-    stdout: 'pipe',
-    stderr: 'inherit',
-    env: {
-      ...process.env,
-      INKFORGE_VERIFY: '1',
-      INKFORGE_VERIFY_DIR: join(temp, 'verify-m5-player'),
-      INKFORGE_TEST_REALM: config.realm,
-      INKFORGE_VERIFY_M5: '1',
-      INKFORGE_VERIFY_ACCOUNT: appearanceAccount,
-      INKFORGE_VERIFY_PASSWORD: verifyPassword,
+  const earlier = model.revisions.find(
+    (r) => r.state === 'published' && r.revision !== revision.revision,
+  );
+  if (!earlier) throw Error('Missing previous model revision');
+  await assign(appearanceAccount, revision, '#663322');
+  await assign(observer, earlier, '#228844');
+  // Coordinate observations across separately scheduled WebViews without assuming frame timing.
+  const reached = new Set<string>();
+  const barrier = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      const key = new URL(req.url).pathname;
+      if (req.method === 'POST') reached.add(key);
+      return new Response(reached.has(key) ? '1' : '0', {
+        headers: { 'Access-Control-Allow-Origin': '*' },
+      });
     },
   });
-  const output = await new Response(child.stdout).text();
-  const read = (tag: string) => {
-    const line = output.split('\n').find((entry) => entry.startsWith(tag + ' '));
-    return line && JSON.parse(line.slice(tag.length + 1));
+  const run = async (name: string, restart = false) => {
+    const cwd = resolve(import.meta.dir, '../build', 'Windows x64');
+    const child = Bun.spawn([join(cwd, 'InkforgeEngine.exe')], {
+      cwd,
+      stdout: 'pipe',
+      stderr: 'inherit',
+      env: {
+        ...process.env,
+        INKFORGE_VERIFY: '1',
+        INKFORGE_VERIFY_DIR: join(temp, 'verify-m5-' + name),
+        INKFORGE_TEST_REALM: config.realm,
+        INKFORGE_VERIFY_M5: '1',
+        INKFORGE_VERIFY_M5_PORT: String(barrier.port),
+        INKFORGE_VERIFY_ACCOUNT: name,
+        INKFORGE_VERIFY_PASSWORD: verifyPassword,
+      },
+    });
+    const output = await new Response(child.stdout).text();
+    const read = (tag: string) => {
+      const line = output.split('\n').find((entry) => entry.startsWith(tag + ' '));
+      return line && JSON.parse(line.slice(tag.length + 1));
+    };
+    const ready = read('INKFORGE_READY');
+    const result = read('INKFORGE_MULTIPLAYER');
+    console.log('M5 Player', name, JSON.stringify(result));
+    if (name === observer || restart) {
+      if ((await child.exited) || !(restart ? result?.restarted : result?.observed))
+        throw Error('M5 verification failed ' + JSON.stringify(result));
+      return result;
+    }
+    if (
+      (await child.exited) !== 0 ||
+      !ready ||
+      !result?.m5Join?.initial?.hydratedGatewayModel ||
+      !result?.m5Join?.initial?.rendered ||
+      !result?.m5Join?.mill?.sameRepresentation ||
+      !result?.m5Join?.mill?.rendered
+    ) {
+      throw Error('M5 Player failed: ' + (result?.error ?? JSON.stringify(result ?? null)));
+    }
+    return result;
   };
-  const ready = read('INKFORGE_READY');
-  const result = read('INKFORGE_MULTIPLAYER');
-  console.log('M5 Player', JSON.stringify(ready), JSON.stringify(result));
-  if (
-    (await child.exited) !== 0 ||
-    !ready ||
-    !result?.m5Join?.initial?.hydratedGatewayModel ||
-    !result?.m5Join?.initial?.rendered ||
-    !result?.m5Join?.mill?.sameRepresentation ||
-    !result?.m5Join?.mill?.rendered
-  ) {
-    throw Error('M5 Player failed: ' + (result?.error ?? JSON.stringify(result ?? null)));
+  const first = run(appearanceAccount);
+  await Bun.sleep(3500);
+  const results = await Promise.allSettled([first, run(observer)]);
+  barrier.stop(true);
+  for (const result of results) if (result.status === 'rejected') throw result.reason;
+  gateway.stdin.end();
+  await gateway.exited;
+  gateway = launchGateway();
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    const health = await fetch(api + '/health').catch(() => undefined);
+    if (health && (independent || health.ok) && (await health.json()).realm === config.realm) break;
+    await Bun.sleep(200);
   }
+  await startIndependentServer();
+  await Bun.sleep(2000);
+  const resumed = await run(appearanceAccount, true);
+  if (resumed.key !== (await first).m5Join.initial.key) throw Error('Restart changed model identity');
 }
 try {
   const deadline = Date.now() + 15000;
@@ -689,13 +819,14 @@ try {
     const response = await fetch('http://127.0.0.1:7310/health', {
       signal: AbortSignal.timeout(1000),
     }).catch(() => undefined);
-    if (response?.ok && (await response.json()).realm === config.realm) break;
+    if (response && (independent || response.ok) && (await response.json()).realm === config.realm) break;
     await Bun.sleep(100);
   }
+  await startIndependentServer();
   for (const account of [
     ...Object.values(accounts).flatMap((names) => [names.authorized, names.ordinary]),
     collabAccount,
-    appearanceAccount,
+    appearanceAccount, observer,
   ]) {
     const registered = await fetch('http://127.0.0.1:7310/register', {
       method: 'POST',
@@ -771,6 +902,9 @@ try {
         'content.edit': true,
         'content.publish': true,
         'character.appearance.assign': true,
+        'admin.accounts.edit': true,
+        'admin.accounts.read': true,
+        'gm.teleport': true,
       },
     }),
   );
@@ -784,17 +918,20 @@ try {
       throw Error(`Could not grant appearance permissions: ${cliOutput}`);
     }
   }
-  const playerResult = client(false);
-  // Let the server run the runtime spawner before Studio joins, exercising the
-  // late-join snapshot path for the runtime-spawned assembled NPC as well.
-  await Bun.sleep(2500);
-  const results = await Promise.allSettled([playerResult, client(true)]);
-  for (const result of results) if (result.status === 'rejected') throw result.reason;
-  await verifyM4Studio();
-  await verifyM4Join();
+  if (!process.argv.includes('--m5-only')) {
+    const playerResult = client(false);
+    // Let the server run the runtime spawner before Studio joins, exercising the
+    // late-join snapshot path for the runtime-spawned assembled NPC as well.
+    await Bun.sleep(2500);
+    const results = await Promise.allSettled([playerResult, client(true)]);
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+    await verifyM4Studio();
+    await verifyM4Join();
+  }
   await verifyM5();
 } finally {
   gateway.stdin.end();
   await gateway.exited;
+  if (remote) await remote.exited;
   if (resolve(temp).startsWith(prefix)) await rm(temp, { recursive: true, force: true, maxRetries: 3 });
 }

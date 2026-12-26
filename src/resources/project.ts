@@ -371,6 +371,7 @@ export function validatePrefab(prefab: Prefab) {
           ))) ||
       n.transfer ||
       n.build ||
+      n.prefabRef ||
       n.prefab ||
       n.template ||
       n.prefabOverrides !== undefined

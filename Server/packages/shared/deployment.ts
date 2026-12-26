@@ -57,6 +57,7 @@ export type Grant = {
   access: Access;
   playerData?: Record<string, unknown>;
   appearanceId?: string | null;
+  appearanceCleared?: boolean;
 };
 export type AuthorGrant = {
   account: string;
@@ -67,11 +68,12 @@ export type AuthorGrant = {
   /** Gateway-issued token authorizing this editor session to save authored revisions. */
   saveToken?: string;
 };
-export type AccessUpdate = { lease: string; access: Access | null };
+export type AccessUpdate = { lease: string; appearanceId: string | null } | { lease: string; access: Access | null };
 export type WorldStatEntry = { players: number; editors: number; dirty: boolean };
 export type Command =
   | { op: 'prepareTravel'; lease: string; zone: string }
   | { op: 'ready'; capacity?: number; version: number; zones: string[] }
+  | { op: 'appearanceInterest'; lease: string; targets: string[] }
   | { op: 'pulse' }
   | { op: 'claim'; ticket: string }
   | { op: 'claimAuthor'; ticket: string }
@@ -148,7 +150,7 @@ export type NodeActionResult = {
   error?: string;
   data?: unknown;
 };
-export type Result = Grant | AuthorGrant | Route | { appearanceId: string } | true;
+export type Result = Grant | AuthorGrant | Route | { appearanceId: string | null } | true;
 export const token = () => crypto.randomUUID() + crypto.randomUUID();
 export function makeHeaders(corsOrigin = '*'): Record<string, string> {
   const result: Record<string, string> = {

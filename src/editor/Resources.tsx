@@ -87,10 +87,10 @@ end
 
 return Module`;
 
-export function beginPlacement(s: Session, prefab: Prefab, ref?: string) {
+export function beginPlacement(s: Session, prefab: Prefab, ref?: string, pin?: import('../resources/catalog').Ref) {
   s.access.edit('editor.entities');
   s.shelf = 'Scene';
-  s.placement = { prefab, ref };
+  s.placement = { prefab, ref, pin };
   s.scale = prefab.nodes[0].transform.scale;
   s.rotation = prefab.nodes[0].transform.yaw;
   s.notify();

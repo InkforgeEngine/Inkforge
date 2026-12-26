@@ -14,6 +14,8 @@ import type {
 } from '../../../Server/packages/shared/admin';
 import type { LogLevel, ServerSettings } from '../../../Server/packages/shared/settings';
 import type { NodeConfig, PocketTemplate } from '../../../Server/packages/shared/deployment';
+import type { ContentListResponse, ContentResourceDetail } from '../../../Server/packages/shared/content';
+import type { Ref } from '../../resources/catalog';
 import type { RealmSession } from '../client';
 
 async function adminFetch<T>(
@@ -65,6 +67,25 @@ export class AdminClient {
       if (v !== undefined && v !== '') q.set(k, String(v));
     }
     return adminFetch<PaginatedResult<AdminAccountSummary>>(this.realm, `/admin/accounts?${q}`);
+  }
+
+  async representations() {
+    const resources: ContentListResponse['resources'] = [];
+    for (;;) {
+      const page = await adminFetch<ContentListResponse>(this.realm,
+        '/content?kind=representation&limit=100&offset=' + resources.length);
+      resources.push(...page.resources);
+      if (!page.resources.length || resources.length >= page.total) return resources;
+    }
+  }
+
+  representation(id: string) {
+    return adminFetch<ContentResourceDetail>(this.realm, '/content/resources/' + encodeURIComponent(id));
+  }
+
+  async setAppearance(name: string, ref?: Ref) {
+    await adminFetch(this.realm, '/admin/accounts/' + encodeURIComponent(name) + '/appearance',
+      ref ? { method: 'PUT', body: JSON.stringify(ref) } : { method: 'DELETE' });
   }
 
   accountDetail(name: string) {

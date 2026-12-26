@@ -19,7 +19,7 @@ export interface BuildSpace {
 export type Author =
   { role: 'developer'; access: Modes } | { role: 'player'; actor: string; space: BuildSpace };
 export type Operation =
-  | { op: 'place'; prefab: string; at: Partial<Transform> }
+  | { op: 'place'; prefab: string; pin?: Entity['prefabRef']; at: Partial<Transform> }
   | { op: 'add'; nodes: Entity[] }
   | { op: 'edit'; id: string; changes: Partial<Entity> }
   | { op: 'remove'; id: string };
@@ -97,7 +97,9 @@ export function authorEntities(zone: Zone, author: Author, request: Operation) {
           if (!player.space.prefabs.includes(request.prefab))
             throw Error('Prefab unavailable in this space');
         }
-        const source = prefabSourceFor(zone, request.prefab);
+        const candidates = zone.resourceRefs?.filter(r => r.id === request.prefab);
+        const pin = request.pin ?? (candidates?.length === 1 ? candidates[0] : undefined);
+        const source = prefabSourceFor(zone, request.prefab, pin);
         if (!source) throw Error('Unknown prefab');
         const prefab = source.prefab;
         if (
@@ -105,7 +107,7 @@ export function authorEntities(zone: Zone, author: Author, request: Operation) {
           Object.keys(request.at).some((k) => !Object.hasOwn(prefab.nodes[0].transform, k))
         )
           throw Error('Invalid placement transform');
-        added = instantiate(prefab, request.at, request.prefab);
+        added = instantiate(prefab, request.at, request.prefab, pin);
       } else {
         if (player) throw Error('Players must use approved prefabs');
         added = structuredClone(request.nodes);

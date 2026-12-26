@@ -1,7 +1,7 @@
 import { parse } from 'yaml';
 import { parseModel } from '../vendor/yam';
 import { hasAuthoritativeAiFields } from '../engine/ai/definitions';
-import { parseLibrary, rememberLibraries, type GameLibrary } from '../engine/gameplay/library';
+import { libraryRevisionGuard, parseLibrary, rememberLibraries, type GameLibrary } from '../engine/gameplay/library';
 import { readMaterials, type Region, type Surface } from '../engine/materials';
 import { syncAllPrefabInstances } from '../engine/prefab';
 import type { Prefab } from '../engine/scene';
@@ -97,6 +97,7 @@ export async function hydrateClientEnvironment(
     ...zone.library.surfaces.map((surface) => surface.id),
     ...Object.keys(zone.library.images),
   ]);
+  const checkLibrary = libraryRevisionGuard();
   const localPrefabIds = new Set(Object.keys(zone.prefabs));
   const hydratedScripts = new Set<string>();
   const hydratedMaterials = new Set<string>();
@@ -197,6 +198,8 @@ export async function hydrateClientEnvironment(
       for (const [id, prefab] of Object.entries(lib.prefabs ?? {})) {
         lib.prefabs![id] = rewritePrefabReferences(prefab, { dependencies: descriptor.dependencies }, rewriteReference);
       }
+      const source = manifest.clientProjections?.find(pair => runtimeRefKey(pair.target) === runtimeRefKey(ref))?.source;
+      checkLibrary(source?.id ?? descriptor.id, lib);
       libraries.push(lib);
     } else if (descriptor.kind === 'script') {
       if (descriptor.audience !== 'client') throw Error('Private script in client environment');
@@ -335,6 +338,17 @@ export async function hydrateClientEnvironment(
   }
 
   zone.entities = zone.entities.map((entity) => {
+    if (entity.prefabRef) {
+      const key = runtimeRefKey(entity.prefabRef);
+      const target = manifest.clientProjections?.find(pair => runtimeRefKey(pair.source) === key)?.target ?? entity.prefabRef;
+      const descriptor = bindings.descriptorsByRef.get(runtimeRefKey(target));
+      const handle = bindings.handlesByRef.get(runtimeRefKey(target));
+      if (!handle || descriptor?.kind !== 'prefab') throw Error('Missing exact prefab ' + key);
+      const next = rewriteNodeReferences(entity, descriptor, rewriteReference);
+      next.prefab = handle;
+      delete next.prefabRef;
+      return next;
+    }
     const dependencies = prefabDependenciesFor(entity.prefab);
     return rewriteNodeReferences(
       entity,

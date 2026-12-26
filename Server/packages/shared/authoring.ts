@@ -26,6 +26,7 @@ import {
   validatePrefabOverrides,
 } from '../../../src/engine/prefab';
 import { validatePrefab } from '../../../src/resources/project';
+import { validatePrefabPin } from '../../../src/engine/prefab';
 import { reference, sha256, type Ref } from '../../../src/resources/catalog';
 import { check, type WorldStatus } from './protocol';
 import type { WorldPermissionSet, WorldSpaceConfig } from './permissions';
@@ -74,6 +75,8 @@ export type TerrainCellPatch = {
 export type AuthorDelta =
   | {
       kind: 'entities';
+      /** Atomic revision changes include the roots required by the new instance set. */
+      refs?: Ref[];
       /** Entities added or updated (full Entity objects). */
       upsert?: Entity[];
       /** Entity IDs removed. */
@@ -315,6 +318,9 @@ export function deltasConflict(a: AuthorDelta, b: AuthorDelta): boolean {
       b.kind === 'terrainStroke'
     );
   }
+  const changesRefs = (d: AuthorDelta) => d.kind === 'resourceRefs' ||
+    (d.kind === 'entities' && d.refs !== undefined);
+  if (changesRefs(a) && changesRefs(b)) return true;
   if (a.kind !== b.kind) return false;
   switch (a.kind) {
     case 'terrainStroke': {
@@ -487,14 +493,20 @@ export async function applyAuthorDelta(
   switch (delta.kind) {
     case 'entities': {
       check(perms.edit, 'Missing world edit permission');
+      if (delta.refs !== undefined) {
+        // Apply the ordinary resource permission and validation path, including pocket policy.
+        const changed = await applyAuthorDelta(zone, scene, { kind: 'resourceRefs', refs: delta.refs }, options);
+        zone = changed.zone;
+      }
       const prevEntities = zone.entities;
       const removeSet = new Set(delta.remove ?? []);
       const upsertMap = new Map((delta.upsert ?? []).map((e) => [e.id, structuredClone(e)]));
       for (const e of upsertMap.values()) {
         validateAiEntityFields(e, `entities.${e.id}`);
+        validatePrefabPin(e, zone.resourceRefs);
         validatePrefabOverrides(e, `entities.${e.id}`);
         if (e.prefab !== undefined || e.template !== undefined) {
-          const source = e.prefab ? prefabSourceFor(zone, e.prefab) : undefined;
+          const source = e.prefab ? prefabSourceFor(zone, e.prefab, e.prefabRef) : undefined;
           const pinnedResourcePrefab = e.prefab
             ? zone.resourceRefs?.some((ref) => ref.id === e.prefab)
             : false;
@@ -562,6 +574,7 @@ export async function applyAuthorDelta(
         }
       }
       for (const added of upsertMap.values()) next.push(added);
+      if (delta.refs !== undefined) for (const entity of next) validatePrefabPin(entity, zone.resourceRefs);
 
       // Validate through developer author mode for structure + SceneData integrity.
       if (space?.pocket) check(next.length <= space.limits.entities, 'Pocket entity quota exceeded');
@@ -710,6 +723,7 @@ export async function applyAuthorDelta(
       const nextScene = new SceneData(working.entities);
       working.entities.forEach((e, index) => {
         validateAiEntityFields(e, `entities.${index}`);
+        validatePrefabPin(e, zone.resourceRefs);
         validatePrefabOverrides(e, `entities.${e.id}`);
       });
       validateAuthoringAiReferences(zone, { prefabs: working.prefabs, entities: working.entities });

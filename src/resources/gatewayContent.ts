@@ -146,7 +146,11 @@ export class GatewayContentSession {
     runtimeResourceReads: 0,
     runtimeResourceRequests: 0,
     runtimeResourceBytes: 0,
+    appearanceBytes: 0,
   };
+  get activeAppearanceCount() {
+    return this.runtimeAppearances.size;
+  }
   get activeEnvironmentCount() {
     return this.runtimeEnvironments.size;
   }
@@ -671,9 +675,14 @@ export class GatewayContentSession {
     appearanceId: string;
     hydrated: import('../engine/representation').ModelRepresentation;
   }) {
+    let released = false;
     return {
-      representation: entry.hydrated,
-      release: () => this.releaseAppearanceEntry(entry),
+      representation: structuredClone(entry.hydrated),
+      release: () => {
+        if (released) return;
+        released = true;
+        this.releaseAppearanceEntry(entry);
+      },
     };
   }
 
@@ -729,6 +738,7 @@ export class GatewayContentSession {
                 this.assertActive();
                 this.counters.runtimeResourceRequests++;
                 this.counters.runtimeResourceBytes += bytes.byteLength;
+                this.counters.appearanceBytes += bytes.byteLength;
                 return new Blob([bytes]);
               };
               if (this.cache && descriptor.sha256 && descriptor.size !== undefined) {
@@ -788,6 +798,7 @@ export class GatewayContentSession {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(appearanceId)) {
       throw Error('Invalid character appearance token');
     }
+    const epoch = this.appearanceEpoch;
     const metadata = validateRuntimeAppearance(
       await this.request<RuntimeAppearanceResponse>(
         `/content/runtime/appearances/${encodeURIComponent(appearanceId)}`,
@@ -796,6 +807,7 @@ export class GatewayContentSession {
       appearanceId,
     );
     this.assertActive();
+    if (epoch !== this.appearanceEpoch) throw Error('Appearance scope was closed');
     const existing = this.runtimeAppearances.get(appearanceId);
     if (existing && JSON.stringify(existing.metadata) === JSON.stringify(metadata)) {
       existing.refs++;
@@ -813,7 +825,6 @@ export class GatewayContentSession {
       return this.appearanceScope(entry);
     }
     if (existing) this.dropAppearance(appearanceId);
-    const epoch = this.appearanceEpoch;
     const load = this.mountAppearance(appearanceId, metadata, epoch);
     this.appearanceLoads.set(appearanceId, load);
     try {

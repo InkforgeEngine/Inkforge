@@ -315,6 +315,37 @@ function mergeRpg(current: string | undefined, incoming: string | undefined) {
   return catalogYaml(overlayCatalog(base, parsed));
 }
 
+// A bare export name can have only one meaning. Disjoint exports and identical
+// definitions can coexist across pinned versions of the same library.
+export function libraryRevisionGuard() {
+  const exports = new Map<string, string>();
+  return (id: string, lib: GameLibrary) => {
+    const record = (group: string, entries: object | undefined) => {
+      for (const [name, value] of Object.entries(entries ?? {})) {
+        const key = JSON.stringify([id, group, name]);
+        const serialized = JSON.stringify(value);
+        if (exports.has(key) && exports.get(key) !== serialized)
+          throw Error('Ambiguous ' + group + ' export ' + name + ' across revisions of ' + id);
+        exports.set(key, serialized);
+      }
+    };
+    for (const group of ['scripts', 'assets', 'prefabs', 'encounters', 'factions'] as const)
+      record(group, lib[group]);
+    record('dialogue', lib.dialogue?.conversations);
+    record('narrative', lib.narrative?.entries);
+    record('images', lib.materials?.images);
+    for (const item of lib.materials?.surfaces ?? []) record('surface', { [item.id]: item });
+    for (const item of lib.materials?.palette ?? []) record('palette', { [item.id]: item });
+    if (lib.rpg.trim()) {
+      const catalog = parseCatalog(lib.rpg);
+      for (const group of groups) record(group, catalog[group]);
+      record('player', catalog.player);
+    }
+    for (const [group, defs] of Object.entries(lib.ai ?? {}))
+      record('ai.' + group, { definitions: defs });
+  };
+}
+
 function copyRecord<T>(value: Record<string, T> | undefined): Record<string, T> {
   return value ? structuredClone(value) : {};
 }

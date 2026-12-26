@@ -1,10 +1,12 @@
 import { parse as parseYaml } from 'yaml';
+import { exactPrefabs } from '../engine/prefab';
 import type { Zone } from '../engine/world';
 import {
   applyLibraries,
   clearResourceLibraries,
   librariesFor,
   parseLibrary,
+  libraryRevisionGuard,
   rememberResourceLibraries,
   type GameLibrary,
 } from '../engine/gameplay/library';
@@ -116,7 +118,6 @@ export async function hydrateAuthoringResources(
   gateway: GatewayContentSession | undefined,
 ): Promise<HydratedAuthoringResources> {
   resources.clearPreferredExact();
-  clearResourceLibraries(zone);
   const refs = zone.resourceRefs ?? [];
   const empty = (): HydratedAuthoringResources => ({
     descriptors: new Map(),
@@ -126,7 +127,11 @@ export async function hydrateAuthoringResources(
     refsByHandle: new Map(),
     renderLibraries: [],
   });
-  if (!gateway || !refs.length) return empty();
+  if (!gateway || !refs.length) {
+    clearResourceLibraries(zone);
+    return empty();
+  }
+  // Inspector edits still need the previous exact sources while the refresh awaits I/O.
   const closure = await gateway.resolveAuthoringRefs(refs);
   const descriptors = new Map<string, Descriptor>();
   const descriptorsByLogical = new Map<string, Descriptor[]>();
@@ -161,13 +166,7 @@ export async function hydrateAuthoringResources(
   }
 
   const isUnique = (id: string) => (logicalCounts.get(id) ?? 0) === 1;
-  for (const [id, revisions] of descriptorsByLogical) {
-    if (revisions.length > 1 && revisions.some((entry) => entry.kind === 'library')) {
-      throw Error(
-        `Concurrent exact revisions of library ${id} cannot be hydrated into one Studio environment; reference distinct library resources or pin one revision`,
-      );
-    }
-  }
+  const checkLibrary = libraryRevisionGuard();
   const runtimeKey = (descriptor: Descriptor) =>
     isUnique(descriptor.id)
       ? descriptor.id
@@ -222,6 +221,7 @@ export async function hydrateAuthoringResources(
   };
 
   const authoredScripts: NonNullable<GameLibrary['scripts']> = {};
+  const pinnedPrefabs = new Map<string, Prefab>();
   const authoredPrefabs: NonNullable<GameLibrary['prefabs']> = {};
   const authoredAssets: NonNullable<GameLibrary['assets']> = {};
   const authoredSurfaces: NonNullable<NonNullable<GameLibrary['materials']>['surfaces']> = [];
@@ -261,6 +261,7 @@ export async function hydrateAuthoringResources(
       const parsed = parseYaml(raw, { maxAliasCount: 30 }) as unknown;
       validatePrefab(parsed as never);
       const prefab = parsed as Prefab;
+      pinnedPrefabs.set(refKey(descriptor), prefab);
       if (isUnique(descriptor.id)) authoredPrefabs[descriptor.id] = structuredClone(prefab);
       const rewritten = rewritePrefabReferences(
         structuredClone(prefab),
@@ -342,7 +343,7 @@ export async function hydrateAuthoringResources(
       const raw = await (await read(descriptor)).text();
       const library = parseLibrary(raw);
       const normalized = { ...library, id: library.id ?? descriptor.id };
-      if (isUnique(descriptor.id)) authoredLibraries.push(structuredClone(normalized));
+      authoredLibraries.push(structuredClone(normalized));
       const rewrittenLibrary = structuredClone(normalized);
       if (rewrittenLibrary.prefabs) {
         for (const [id, prefab] of Object.entries(rewrittenLibrary.prefabs)) {
@@ -353,6 +354,7 @@ export async function hydrateAuthoringResources(
           );
         }
       }
+      checkLibrary(descriptor.id, rewrittenLibrary);
       renderLibraries.push(rewrittenLibrary);
       continue;
     }
@@ -390,8 +392,10 @@ export async function hydrateAuthoringResources(
       ? { materials: { surfaces: authoredSurfaces, images: authoredImages } }
       : {}),
   };
-  const authoredCombined = [authoredAggregate, ...authoredLibraries].filter(nonEmptyLibrary);
-  if (authoredCombined.length) rememberResourceLibraries(zone, authoredCombined);
+  exactPrefabs.set(authoredAggregate, pinnedPrefabs);
+  const authoredCombined = [authoredAggregate, ...authoredLibraries].filter(lib =>
+    nonEmptyLibrary(lib) || (lib === authoredAggregate && pinnedPrefabs.size > 0));
+  rememberResourceLibraries(zone, authoredCombined);
 
   const renderAggregate: GameLibrary = {
     version: 1,
@@ -479,11 +483,13 @@ function rewriteOverrideValue(
 export function projectAuthoringZone(
   zone: Zone,
   hydrated: HydratedAuthoringResources | undefined,
+  editing?: Ref,
 ): Zone {
   const attached = librariesFor(zone) ?? [];
   const renderLibs = hydrated?.renderLibraries ?? [];
   const merged = applyLibraries(zone, [...attached, ...renderLibs]);
   if (!hydrated || !hydrated.descriptors.size) return merged;
+  const editingDeps = editing && hydrated.descriptors.get(refKey(editing))?.dependencies;
   const byLogical = hydrated.descriptorsByLogical;
   const runtimeKeyFor = (descriptor: Descriptor) =>
     (byLogical.get(descriptor.id)?.length ?? 0) === 1
@@ -513,9 +519,12 @@ export function projectAuthoringZone(
     };
   };
   const projectNode = (node: Zone['entities'][number], label: string) => {
-    let deps: readonly Ref[] | undefined;
+    let deps: readonly Ref[] | undefined = editingDeps;
     if (node.prefab) {
-      const candidates = byLogical.get(node.prefab);
+      const pin = node.prefabRef;
+      const candidates = byLogical.get(node.prefab)?.filter(d => !pin ||
+        (pin.id === d.id && d.revision === pin.revision && (!pin.sha256 || pin.sha256 === d.sha256)));
+      if (pin && !candidates?.length) throw Error(label + ' uses an unresolved exact prefab');
       if (!candidates?.length) {
         if (!Object.hasOwn(merged.prefabs, node.prefab)) {
           throw Error(`${label} uses unresolved prefab ${node.prefab}`);
@@ -533,7 +542,8 @@ export function projectAuthoringZone(
     const rewrite = rewriteFor(deps, label);
     const next = structuredClone(node);
     if (next.prefab && byLogical.has(next.prefab)) {
-      next.prefab = runtimeKeyFor(byLogical.get(next.prefab)![0]!);
+      next.prefab = runtimeKeyFor(next.prefabRef ? hydrated.descriptors.get(refKey(next.prefabRef))! : byLogical.get(next.prefab)![0]!);
+      delete next.prefabRef;
     }
     if (next.mesh) next.mesh = rewrite(next.mesh, 'mesh');
     if (next.solid?.material) {
@@ -564,7 +574,7 @@ export function projectAuthoringZone(
       prefabs[id] = prefab;
       continue;
     }
-    const rewrite = rewriteFor(undefined, `prefab ${id}`);
+    const rewrite = rewriteFor(editing?.id === id ? editingDeps : undefined, `prefab ${id}`);
     prefabs[id] = {
       ...prefab,
       nodes: prefab.nodes.map((node) =>

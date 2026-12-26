@@ -13,6 +13,7 @@ import {
 } from '../../../src/engine/representation';
 import type { AppearanceSnapshot } from '../shared/appearance';
 import type { ContentActor, ContentRepository } from './content';
+import { validateModularAppearance } from './appearanceSkeleton';
 import { badRequest, forbidden, notFound } from './errors';
 
 const APPEARANCE_KINDS = new Set<Kind>(['model', 'texture', 'material', 'binary', 'content']);
@@ -189,6 +190,7 @@ export function resolveRepresentationAssignment(
       }),
     );
   }
+  validateModularAppearance(content, representation, canonical);
   return {
     representation,
     dependencies: canonical,
@@ -251,6 +253,9 @@ export function resolveInlineAppearance(
       }),
     );
   }
+  // Bundled defaults are supplied by the trusted node. The gateway only holds
+  // the engine index, so it can inspect bytes for gateway models only.
+  if (canonical.length) validateModularAppearance(content, representation, canonical);
   return {
     representation,
     dependencies: canonical,

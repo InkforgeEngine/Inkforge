@@ -1023,3 +1023,51 @@ test('Visuals supports local simple representations, changing model keys and con
   cache.dispose();
   asset.dispose();
 });
+
+test('repeated shared modular instances release skeletons, material clones and leases', async () => {
+  const source = new FakeModelSource();
+  const base = 'engine:models/base.gltf';
+  const mesh = 'engine:models/hair.gltf';
+  source.add(base);
+  source.add(mesh);
+  const cache = makeCache(new Map([
+    [base, makeSkinnedAsset(base, { sharedSkeleton: true })],
+    [mesh, makeSkinnedAsset(mesh, { part: true })],
+  ]), source);
+  let skeletons = 0, disposedSkeletons = 0, materials = 0, disposedMaterials = 0;
+  const times: number[] = [];
+  for (let i = 0; i < 100; i++) {
+    const visual = new CharacterVisual(cache);
+    const start = performance.now();
+    await visual.setRepresentation({ base, parts: [{ mesh, color: i % 2 ? '#663322' : '#228844' }] });
+    for (let n = 0; n < 30 && !visual.partCount; n++) await Promise.resolve();
+    times.push(performance.now() - start);
+    expect(visual.partCount).toBe(1);
+    const owned = new Set<T.Skeleton>();
+    const clones = new Set<T.Material>();
+    visual.root.traverse(object => {
+      if (!(object instanceof T.SkinnedMesh)) return;
+      owned.add(object.skeleton);
+      for (const m of [object.material].flat()) clones.add(m);
+    });
+    for (const skeleton of owned) {
+      skeletons++;
+      const dispose = skeleton.dispose.bind(skeleton);
+      skeleton.dispose = () => { disposedSkeletons++; dispose(); };
+    }
+    for (const m of clones) {
+      materials++;
+      m.addEventListener('dispose', () => disposedMaterials++);
+    }
+    visual.dispose();
+    expect(cache.stats().activeLeases).toBe(0);
+    expect(disposedSkeletons).toBe(skeletons);
+    expect(disposedMaterials).toBe(materials);
+  }
+  expect(skeletons).toBeGreaterThanOrEqual(100);
+  expect(materials).toBeGreaterThanOrEqual(200);
+  expect(cache.stats().loads).toBe(2);
+  console.log('M5 repeated instances', JSON.stringify({ skeletons, disposedSkeletons, materials, disposedMaterials,
+    firstMs: times[0], warmMeanMs: times.slice(1).reduce((a,b) => a+b, 0) / 99, cache: cache.stats() }));
+  cache.dispose();
+});

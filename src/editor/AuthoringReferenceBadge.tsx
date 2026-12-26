@@ -10,18 +10,18 @@ export function AuthoringReferenceBadge({
   s,
   id,
   kind,
+  instance,
   onOpenGateway,
 }: {
   s: Session;
   id: string | undefined;
   kind: string;
+  instance?: import('../engine/scene').Entity;
   onOpenGateway?: () => void;
 }) {
   const [detail, setDetail] = useState<ContentResourceDetail>();
   const gateway = s.gatewayContent;
-  const pinned = id
-    ? s.zone.resourceRefs?.find((entry) => entry.id === id)
-    : undefined;
+  const pinned = instance?.prefabRef ?? s.zone.resourceRefs?.find(entry => entry.id === id);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!gateway || !id || !id.includes(':') || id.startsWith('engine:') || id.startsWith('project:')) {
@@ -56,7 +56,20 @@ export function AuthoringReferenceBadge({
         {latest && pinned && latest !== pinned.revision ? ` · latest r${latest}` : ''}
       </small>
       <div className="row">
-        {updatable && (
+        {instance && pinned && detail?.id === id && (
+          <select aria-label="Instance prefab revision" disabled={busy || !s.access.can('editor.entities')}
+            value={pinned.revision} onChange={event => {
+              const revision = detail.revisions.find(r => r.revision === event.target.value);
+              if (!revision) return;
+              setBusy(true);
+              void s.repinPrefab(instance, { id: revision.id, revision: revision.revision, sha256: revision.sha256 })
+                .catch(s.error).finally(() => setBusy(false));
+            }}>
+            {detail.revisions.filter(r => r.state === 'published').map(r =>
+              <option key={r.revision} value={r.revision}>{r.revision}</option>)}
+          </select>
+        )}
+        {!instance && updatable && (
           <button
             type="button"
             disabled={busy}
@@ -80,7 +93,7 @@ export function AuthoringReferenceBadge({
             Update to r{latest}
           </button>
         )}
-        {pinned && (
+        {!instance && pinned && (
           <button
             type="button"
             disabled={busy || !s.access.can('editor.entities')}

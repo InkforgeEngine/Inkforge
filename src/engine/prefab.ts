@@ -5,6 +5,7 @@ import {
   resourceLibrariesFor,
   type GameLibrary,
 } from './gameplay/library';
+import { reference, type Ref } from '../resources/catalog';
 import type { Zone } from './world';
 
 export type PrefabSource = {
@@ -19,6 +20,7 @@ export type PrefabSource = {
 const META_KEYS = new Set([
   'id',
   'prefab',
+  'prefabRef',
   'template',
   'prefabOverrides',
 ]);
@@ -44,7 +46,30 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-export function prefabSourceFor(zone: Zone, prefabId: string): PrefabSource | undefined {
+export const exactPrefabs = new WeakMap<GameLibrary, Map<string, Prefab>>();
+
+export function validatePrefabPin(entity: Entity, refs: readonly Ref[] = []) {
+  if (entity.prefabRef !== undefined) {
+    const ref = reference(entity.prefabRef);
+    if (entity.prefab !== ref.id || !entity.template ||
+        !refs.some(r => r.id === ref.id && r.revision === ref.revision &&
+          (!ref.sha256 || !r.sha256 || ref.sha256 === r.sha256)))
+      throw Error('Invalid exact prefab reference for ' + entity.id);
+    entity.prefabRef = ref;
+  } else if (entity.prefab && new Set(refs.filter(r => r.id === entity.prefab).map(r => r.revision)).size > 1) {
+    throw Error('Ambiguous prefab revision for ' + entity.prefab);
+  }
+}
+
+export function prefabSourceFor(zone: Zone, prefabId: string, pin?: Ref): PrefabSource | undefined {
+  if (pin) {
+    if (pin.id !== prefabId) return undefined;
+    for (const library of resourceLibrariesFor(zone) ?? []) {
+      const prefab = exactPrefabs.get(library)?.get(pin.id + '@' + pin.revision);
+      if (prefab) return { id: prefabId, prefab, owner: 'resource', library, libraryId: library.id };
+    }
+    return undefined;
+  }
   if (typeof prefabId !== 'string' || !prefabId) return undefined;
   if (Object.hasOwn(zone.prefabs, prefabId)) {
     const prefab = zone.prefabs[prefabId];
@@ -154,7 +179,7 @@ export function validatePrefabEntity(zone: Zone, entity: Entity, label = 'entity
   }
   if (typeof entity.prefab !== 'string' || !entity.prefab)
     throw Error('Invalid prefab source for ' + label);
-  const source = prefabSourceFor(zone, entity.prefab);
+  const source = prefabSourceFor(zone, entity.prefab, entity.prefabRef);
   if (!source) throw Error('Unknown prefab source ' + entity.prefab);
   if (typeof entity.template !== 'string' || !source.prefab.nodes.some((n) => n.id === entity.template))
     throw Error('Unknown prefab template ' + entity.template);
@@ -270,7 +295,8 @@ export function diffEntityOverrides(
  */
 export function recordEntityOverrides(zone: Zone, previous: Entity, next: Entity): Entity {
   if (!next.prefab || !next.template) return next;
-  const source = prefabSourceFor(zone, next.prefab);
+  const source = prefabSourceFor(zone, next.prefab, next.prefabRef);
+  if (!source && next.prefabRef) throw Error('Prefab source is unavailable. Retry after loading.');
   if (!source) return next;
   const root = isPrefabRoot(next, source.prefab);
   let overrides = cloneValue(next.prefabOverrides ?? previous.prefabOverrides ?? []);
@@ -308,7 +334,7 @@ export function mappedParentFor(zone: Zone, entity: Entity, prefab: Prefab): str
   const sourceNode = prefab.nodes.find((n) => n.id === entity.template);
   const parentTemplate = sourceNode?.parent;
   if (!parentTemplate) return undefined;
-  const samePrefab = zone.entities.filter((e) => e.prefab === entity.prefab);
+  const samePrefab = zone.entities.filter((e) => e.prefab === entity.prefab && e.prefabRef?.revision === entity.prefabRef?.revision);
   const rootOf = (node: Entity) => {
     let cur = node;
     const seen = new Set<string>();
@@ -347,7 +373,7 @@ export function entityPatch(
   const patch: Partial<Entity> = {};
   const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
   for (const key of keys) {
-    if (key === 'id' || key === 'prefab' || key === 'template') continue;
+    if (key === 'id' || key === 'prefab' || key === 'prefabRef' || key === 'template') continue;
     if (key === 'prefabOverrides' && !forceOverrides) continue;
     const before = (previous as unknown as Record<string, unknown>)[key];
     const after = (next as unknown as Record<string, unknown>)[key];
@@ -362,7 +388,7 @@ export function entityPatch(
 
 export function resolvePrefabNode(
   sourceNode: Entity,
-  instance: Pick<Entity, 'id' | 'prefab' | 'template' | 'prefabOverrides' | 'transform' | 'parent'>,
+  instance: Pick<Entity, 'id' | 'prefab' | 'prefabRef' | 'template' | 'prefabOverrides' | 'transform' | 'parent'>,
   prefab: Prefab,
   mappedParent: string | undefined,
 ): Entity {
@@ -381,14 +407,15 @@ export function resolvePrefabNode(
   }
   resolved.id = instance.id;
   resolved.prefab = instance.prefab;
+  if (instance.prefabRef) resolved.prefabRef = instance.prefabRef;
   resolved.template = instance.template;
   if (instance.prefabOverrides !== undefined)
     resolved.prefabOverrides = cloneValue(instance.prefabOverrides);
   return resolved;
 }
 
-function instanceGroups(zone: Zone, prefabId: string, rootTemplate: string | undefined) {
-  const members = zone.entities.filter((e) => e.prefab === prefabId && e.template);
+export function instanceGroups(zone: Zone, prefabId: string, rootTemplate: string | undefined, revision?: string) {
+  const members = zone.entities.filter((e) => e.prefab === prefabId && e.template && e.prefabRef?.revision === revision);
   if (!members.length) return [];
   const byId = new Map(members.map((e) => [e.id, e]));
   const assigned = new Map<string, Entity[]>();
@@ -467,9 +494,10 @@ export function syncPrefabInstances(
   zone: Zone,
   prefabId: string,
   prefab: Prefab,
+  revision?: string,
 ): PrefabSyncResult {
   const rootTemplate = prefab.nodes[0]?.id;
-  const groups = instanceGroups(zone, prefabId, rootTemplate);
+  const groups = instanceGroups(zone, prefabId, rootTemplate, revision);
   if (!groups.length) return { entities: zone.entities, changed: false, diagnostics: [] };
   const sourceByTemplate = new Map(prefab.nodes.map((n) => [n.id, n]));
   const original = zone.entities;
@@ -517,6 +545,7 @@ export function syncPrefabInstances(
       }
       resolved.id = ids.get(src.id)!;
       resolved.prefab = prefabId;
+      if (oldRoot.prefabRef) resolved.prefabRef = oldRoot.prefabRef;
       resolved.template = src.id;
       resolved.prefabOverrides = overrides;
       built.push(resolved);
@@ -580,6 +609,7 @@ export function syncPrefabInstances(
       }
       const detachedNode = cloneValue(old);
       delete detachedNode.prefab;
+      delete detachedNode.prefabRef;
       delete detachedNode.template;
       delete detachedNode.prefabOverrides;
       // Attach to the nearest surviving ancestor or the instance placement parent.
@@ -637,8 +667,8 @@ export function detachMissingPrefabInstances(zone: Zone): PrefabSyncResult {
   const diagnostics: PrefabSyncDiagnostic[] = [];
   const entities = zone.entities.map((entity) => {
     if (!entity.prefab) return entity;
-    const source = prefabSourceFor(zone, entity.prefab);
-    if (source) return entity;
+    const source = prefabSourceFor(zone, entity.prefab, entity.prefabRef);
+    if (source || entity.prefabRef) return entity;
     changed = true;
     diagnostics.push({
       kind: 'detached',
@@ -650,6 +680,7 @@ export function detachMissingPrefabInstances(zone: Zone): PrefabSyncResult {
     });
     const next = cloneValue(entity);
     delete next.prefab;
+    delete next.prefabRef;
     delete next.template;
     delete next.prefabOverrides;
     return next;
@@ -675,6 +706,7 @@ export function detachPrefabSource(zone: Zone, prefabId: string): PrefabSyncResu
     });
     const next = cloneValue(entity);
     delete next.prefab;
+    delete next.prefabRef;
     delete next.template;
     delete next.prefabOverrides;
     return next;
@@ -689,12 +721,14 @@ export function syncAllPrefabInstances(zone: Zone): PrefabSyncResult {
   let entities = zone.entities;
   let changed = false;
   const diagnostics: PrefabSyncDiagnostic[] = [];
-  const ids = [...new Set(entities.map((e) => e.prefab).filter((id): id is string => !!id))];
+  const sources = new Map<string, Entity>();
+  for (const e of entities) if (e.prefab) sources.set(JSON.stringify([e.prefab, e.prefabRef?.revision]), e);
   const working = { ...zone, entities };
-  for (const id of ids) {
-    const source = prefabSourceFor(working, id);
+  for (const entity of sources.values()) {
+    const id = entity.prefab!;
+    const source = prefabSourceFor(working, id, entity.prefabRef);
     if (!source) continue;
-    const result = syncPrefabInstances(working, id, source.prefab);
+    const result = syncPrefabInstances(working, id, source.prefab, entity.prefabRef?.revision);
     if (result.changed) {
       working.entities = result.entities;
       changed = true;

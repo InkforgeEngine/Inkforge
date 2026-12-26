@@ -92,6 +92,14 @@ export class Participant {
   triggers = new Set<string>();
   inputs: Input[] = [];
   seen = new Set<number>();
+  authorized = new Set<number>();
+  retryInterest = false;
+  reportInterest?: (targets: string[]) => Promise<unknown>;
+  sendAppearance(target: Participant) {
+    this.sendControl(JSON.stringify({
+      op: 'playerAppearance', playerId: target.avatar.id, appearance: target.appearanceId,
+    }));
+  }
   seq = 0;
   avatar: Avatar;
   appearanceId: string | null;
@@ -750,6 +758,13 @@ export class World {
       clearSight(this.sim.scene, p.avatar, q, 1)
     );
   }
+  updateAppearance(p: Participant, appearance: string | null) {
+    p.appearanceId = appearance;
+    p.sendAppearance(p);
+    for (const peer of this.peers.values()) {
+      if (peer.authorized.has(p.avatar.id)) peer.sendAppearance(p);
+    }
+  }
   attach(p: Participant) {
     check(!p.ready && !this.peers.has(p.grant.account));
     this.peers.set(p.grant.account, p);
@@ -765,26 +780,6 @@ export class World {
     p.ready = true;
     for (const packet of this.latest.values()) p.send(packet);
     this.net.snapshot(p.send);
-    for (const [id, other] of this.byId) {
-      if (id === p.avatar.id) continue;
-      p.sendControl(
-        JSON.stringify({
-          op: 'playerAppearance',
-          playerId: other.avatar.id,
-          appearance: other.appearanceId,
-        }),
-      );
-    }
-    for (const other of this.peers.values()) {
-      if (other === p || !other.ready) continue;
-      other.sendControl(
-        JSON.stringify({
-          op: 'playerAppearance',
-          playerId: p.avatar.id,
-          appearance: p.appearanceId,
-        }),
-      );
-    }
     this.dirty.add(p.avatar.id);
     this.sim.playerJoined(p.grant.account);
     p.send(new Writer(Op.Sync).finish());
@@ -970,24 +965,33 @@ export class World {
       for (const key of this.spatial.near(p.avatar.x, p.avatar.z, this.settings.visibilityRadius)) {
         const id = Number(key);
         visible.add(id);
-        if (!p.seen.has(id)) {
-          const target = this.byId.get(id);
-          if (target) {
-            p.sendControl(
-              JSON.stringify({
-                op: 'playerAppearance',
-                playerId: target.avatar.id,
-                appearance: target.appearanceId,
-              }),
-            );
-          }
-        }
         if (!this.dirty.has(id) && p.seen.has(id)) continue;
         if (!packets.has(id)) packets.set(id, player(this.byId.get(id)!.avatar));
         p.send(packets.get(id)!);
       }
       for (const id of p.seen) if (!visible.has(id)) p.send(new Writer(Op.Leave).u32(id).finish());
-      p.seen = visible;
+      const changed = p.retryInterest || visible.size !== p.seen.size || [...visible].some(id => !p.seen.has(id));
+      if (changed) {
+        p.retryInterest = false;
+        p.seen = visible;
+        for (const id of p.authorized) if (!visible.has(id)) p.authorized.delete(id);
+        const targets = [...visible].filter(id => id !== p.avatar.id).map(id => this.byId.get(id)!);
+        // Publish tokens only after the gateway has installed this visibility snapshot.
+        void p.reportInterest?.(targets.map(target => target.grant.lease)).then(() => {
+          if (p.seen !== visible || this.byId.get(p.avatar.id) !== p) return;
+          for (const target of targets) {
+            const id = target.avatar.id;
+            if (this.byId.get(id) !== target || p.authorized.has(id)) continue;
+            p.authorized.add(id);
+            p.sendAppearance(target);
+          }
+        }).catch(() => {
+          if (p.seen === visible && this.byId.get(p.avatar.id) === p) {
+            p.retryInterest = true;
+            this.dirty.add(p.avatar.id);
+          }
+        });
+      }
     }
     this.departed = false;
     this.dirty.clear();

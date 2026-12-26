@@ -13,6 +13,7 @@ export class PlayerAvatarView {
   readonly fallback: T.Group;
   private visual?: CharacterVisual;
   private key = '__unset__';
+  private generation = 0;
 
   constructor(
     private readonly cache: ModelAssetCache,
@@ -27,6 +28,7 @@ export class PlayerAvatarView {
     const key = representation ? JSON.stringify(representation) : '__fallback__';
     if (key === this.key) return;
     this.key = key;
+    const generation = ++this.generation;
     if (!representation) {
       this.visual?.dispose();
       this.visual = undefined;
@@ -42,9 +44,8 @@ export class PlayerAvatarView {
     // A pending valid model may hide the fallback, but failed, invalid or
     // empty representations restore it as soon as their state is known.
     this.fallback.visible = false;
-    const requestKey = key;
     void this.visual.setRepresentation(representation).then((result) => {
-      if (this.key !== requestKey) return;
+      if (generation !== this.generation) return;
       this.fallback.visible = result.state !== 'ready';
     });
   }
@@ -83,6 +84,7 @@ export class PlayerAvatarView {
   }
 
   dispose(): void {
+    this.generation++;
     this.visual?.dispose();
     this.visual = undefined;
     this.root.removeFromParent();
