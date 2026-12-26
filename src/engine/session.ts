@@ -48,7 +48,9 @@ import { content, importContent, validatePrefab } from '../resources/project';
 import { reference, type Descriptor, type Ref, type ResourceId } from '../resources/catalog';
 import {
   hydrateAuthoringResources,
+  projectAuthoringZone,
   referencedAuthoringResourceIds,
+  type HydratedAuthoringResources,
 } from '../resources/authoringHydration';
 import { payloadRequiredReferences, serializePrefab } from '../resources/authoringSchemas';
 import { History, Modes, type Mode, type Grant } from './access';
@@ -222,7 +224,9 @@ export class Session extends EventTarget {
     return this.sim?.zone ?? this.zone;
   }
   get graph() {
-    return this.sim?.scene ?? this.scene;
+    if (this.sim) return this.sim.scene;
+    if (this.mode === 'editor') return this.authoringRenderScene();
+    return this.scene;
   }
   get mode() {
     return this.access.mode;
@@ -609,7 +613,11 @@ export class Session extends EventTarget {
       store = this.localData;
       this.persistUnsub = this.localData.onChanged(() => this.scheduleLocalSave());
     }
-    this.sim = new Simulation(instance(zone), this.bridge, this.bootstrap, this.log, spawn, {
+    const runtimeZone =
+      zone === this.zone && this.authoringHydration
+        ? this.authoringRenderZone()
+        : zone;
+    this.sim = new Simulation(instance(runtimeZone), this.bridge, this.bootstrap, this.log, spawn, {
       side: 'standalone',
       playerData: store,
       localActorId: 'player:local',
@@ -655,17 +663,96 @@ export class Session extends EventTarget {
   environmentKey = '';
   /** Exact descriptors hydrated for the active authored environment. */
   authoringDescriptors = new Map<string, Descriptor>();
+  authoringHydration?: HydratedAuthoringResources;
   authoringError = '';
   private authoringHydratedKey = '';
   private authoringSyncQueued = false;
   private authoringChain: Promise<void> = Promise.resolve();
+  private projectionCache?: {
+    zone: Zone;
+    entities: unknown;
+    prefabs: unknown;
+    assets: unknown;
+    scripts: unknown;
+    library: unknown;
+    hydration?: HydratedAuthoringResources;
+    key: string;
+    projection: Zone;
+    scene: SceneData;
+  };
+  private projectionError?: { key: string; error: Error };
 
   private clearAuthoringState(zone = this.zone) {
     this.resources.clearPreferredExact();
     if (zone) clearResourceLibraries(zone);
     this.authoringDescriptors.clear();
+    this.authoringHydration = undefined;
     this.authoringHydratedKey = '';
     this.authoringError = '';
+    this.projectionCache = undefined;
+    this.projectionError = undefined;
+  }
+
+  private authoringProjectionKey() {
+    return `${this.version}:${this.zone.entities.length}:${Object.keys(this.zone.prefabs).length}:${Object.keys(this.zone.assets).length}:${Object.keys(this.zone.scripts).length}:${JSON.stringify(this.zone.resourceRefs ?? [])}`;
+  }
+
+  private authoringProjection(): Zone {
+    const zone = this.zone;
+    const key = this.authoringProjectionKey();
+    const cached = this.projectionCache;
+    if (
+      cached &&
+      cached.zone === zone &&
+      cached.entities === zone.entities &&
+      cached.prefabs === zone.prefabs &&
+      cached.assets === zone.assets &&
+      cached.scripts === zone.scripts &&
+      cached.library === zone.library &&
+      cached.hydration === this.authoringHydration &&
+      cached.key === key
+    ) {
+      return cached.projection;
+    }
+    try {
+      const projection = projectAuthoringZone(zone, this.authoringHydration);
+      const scene = new SceneData(projection.entities);
+      this.projectionCache = {
+        zone,
+        entities: zone.entities,
+        prefabs: zone.prefabs,
+        assets: zone.assets,
+        scripts: zone.scripts,
+        library: zone.library,
+        hydration: this.authoringHydration,
+        key,
+        projection,
+        scene,
+      };
+      this.projectionError = undefined;
+      if (this.authoringError) this.authoringError = '';
+      return projection;
+    } catch (error) {
+      const typed = error instanceof Error ? error : Error(String(error));
+      this.projectionError = { key, error: typed };
+      this.authoringError = typed.message;
+      const fallback =
+        cached?.zone === zone
+          ? cached.projection
+          : { ...zone, entities: zone.entities.slice() };
+      const scene = new SceneData(fallback.entities);
+      return fallback;
+    }
+  }
+
+  /** Runtime-facing projection for Studio rendering (handles are never in `zone`). */
+  authoringRenderZone(): Zone {
+    return this.authoringProjection();
+  }
+
+  authoringRenderScene(): SceneData {
+    this.authoringProjection();
+    return this.projectionCache!.scene;
   }
 
   private findAuthoringDescriptor(id: string, revision?: string): Descriptor | undefined {
@@ -735,7 +822,7 @@ export class Session extends EventTarget {
     });
     const existing = this.zone.resourceRefs ?? [];
     if (!existing.some((entry) => entry.id === normalized.id && entry.revision === normalized.revision)) {
-      const next = [...existing.filter((entry) => entry.id !== normalized.id), normalized];
+      const next = [...existing, normalized];
       this.change('resourceRefs', next, 'editor.entities');
     }
     await this.syncAuthoringResources({ force: true });
@@ -849,8 +936,11 @@ export class Session extends EventTarget {
       const hydrated = await hydrateAuthoringResources(this.zone, this.resources, connection);
       if (this.gatewayContent !== connection) return;
       this.authoringDescriptors = hydrated.descriptors;
+      this.authoringHydration = hydrated;
       this.authoringHydratedKey = hydratedKey;
       this.authoringError = '';
+      this.projectionCache = undefined;
+      this.projectionError = undefined;
       if (options.resyncPrefabs) {
         const previousEntities = this.zone.entities;
         const synced = syncAllPrefabInstances(this.zone);
@@ -867,7 +957,10 @@ export class Session extends EventTarget {
       this.resources.clearPreferredExact();
       clearResourceLibraries(this.zone);
       this.authoringDescriptors.clear();
+      this.authoringHydration = undefined;
       this.authoringHydratedKey = '';
+      this.projectionCache = undefined;
+      this.projectionError = undefined;
       this.authoringError = (error as Error).message;
       throw error;
     }
@@ -1051,6 +1144,14 @@ export class Session extends EventTarget {
       this.attachGatewayContent(this.realm);
     }
     return this.gatewayContent!.openEnvironment(environment.worldId, environment.revision);
+  }
+
+  async openGatewayAppearance(appearanceId: string) {
+    if (!this.gatewayContent) {
+      if (!this.realm) throw Error('Gateway authentication is required for this appearance');
+      this.attachGatewayContent(this.realm);
+    }
+    return this.gatewayContent!.openAppearance(appearanceId);
   }
 
   activateGatewayEnvironment(environment: { worldId: string; revision: string }) {
@@ -1250,6 +1351,7 @@ export class Session extends EventTarget {
       connection?.dispose();
     } else {
       connection?.closeAllEnvironments();
+      connection?.closeAllAppearances();
       this.environmentKey = '';
     }
     if (!this.remote) {
@@ -1270,6 +1372,7 @@ export class Session extends EventTarget {
     this.environmentKey = '';
     this.clearAuthoringState();
     connection?.closeAllEnvironments();
+    connection?.closeAllAppearances();
     connection?.dispose();
     this.realm = undefined;
     this.remote?.dispose();

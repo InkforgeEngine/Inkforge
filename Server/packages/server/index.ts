@@ -925,6 +925,27 @@ async function admit(ws: PlayPeer, ticket: string, requestedContent?: unknown) {
       if (!d.closed) ws.close(1001, 'World is currently in maintenance');
       return;
     }
+    if (grant.appearanceId == null && world.content.appearanceDefault) {
+      try {
+        const established = (await gateway.call({
+          op: 'establishAppearance',
+          lease: grant.lease,
+          representation: world.content.appearanceDefault.representation,
+          dependencies: world.content.appearanceDefault.dependencies,
+        })) as { appearanceId?: string };
+        if (!established?.appearanceId) throw Error('Gateway did not establish appearance');
+        grant.appearanceId = established.appearanceId;
+      } catch {
+        await gateway.call({ op: 'release', lease: grant.lease, state: grant.state }).catch(() => {});
+        if (!d.closed) ws.close(1008, 'Admission denied');
+        return;
+      }
+      if (d.closed || stopping || maintenanceZones.has(grant.state.zone)) {
+        await gateway.call({ op: 'release', lease: grant.lease, state: grant.state }).catch(() => {});
+        if (!d.closed) ws.close(1001, 'World is currently in maintenance');
+        return;
+      }
+    }
     const p = (d.player = new Participant(
       grant,
       world,
@@ -955,7 +976,7 @@ async function admit(ws: PlayPeer, ticket: string, requestedContent?: unknown) {
       catalogs: Array.from(catalogs.values(), reference),
       ...(world.content.environment ? { environment: world.content.environment } : {}),
       engineContent: world.content.engineContent,
-      playerAppearance: world.playerAppearance,
+      playerAppearance: p.appearanceId,
       exits: world.availableMenuExits(p),
       capabilities: p.capabilities,
     };

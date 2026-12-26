@@ -584,6 +584,28 @@ export async function handleAdminRequest(req: Request, url: URL, ctx: AdminConte
         };
         return ctx.reply(ctx.realm.moveOfflineCharacter(account, target, body));
       }
+      if (action === 'appearance' && req.method === 'PUT') {
+        const body = (await req.json()) as {
+          id?: string;
+          representationId?: string;
+          revision?: string;
+          sha256?: string;
+        };
+        const id = body?.representationId ?? body?.id;
+        if (typeof id !== 'string' || !id) {
+          return ctx.reply({ error: 'Missing representation resource id' }, 400);
+        }
+        return ctx.reply(
+          ctx.realm.assignCharacterAppearance(account, target, {
+            id,
+            ...(typeof body.revision === 'string' ? { revision: body.revision } : {}),
+            ...(typeof body.sha256 === 'string' ? { sha256: body.sha256 } : {}),
+          }),
+        );
+      }
+      if (action === 'appearance' && req.method === 'DELETE') {
+        return ctx.reply(ctx.realm.clearCharacterAppearance(account, target));
+      }
     }
 
     // --- Players ---

@@ -183,25 +183,33 @@ export async function ready(session: Session) {
       collabPassword?: string;
       m4Join?: boolean;
       m4Studio?: boolean;
+      m5Join?: boolean;
     };
   };
   if (verification?.testRealm) {
     try {
-      const result = verification.verifyAuth?.m4Join
-        ? await (await import('../desktop/verifyM4')).exerciseM4Join(
+      const result = verification.verifyAuth?.m5Join
+        ? await (await import('../desktop/verifyM5')).exerciseM5Join(
             session,
             verification.testRealm,
             downloads,
             verification.verifyAuth,
           )
-        : verification.verifyAuth?.m4Studio
-          ? await (await import('../desktop/verifyM4Studio')).exerciseM4Studio(
+        : verification.verifyAuth?.m4Join
+          ? await (await import('../desktop/verifyM4')).exerciseM4Join(
               session,
               verification.testRealm,
               downloads,
               verification.verifyAuth,
             )
-          : await (
+          : verification.verifyAuth?.m4Studio
+            ? await (await import('../desktop/verifyM4Studio')).exerciseM4Studio(
+                session,
+                verification.testRealm,
+                downloads,
+                verification.verifyAuth,
+              )
+            : await (
               await import('../desktop/verifyRealm')
             ).exerciseRealm(
               session,

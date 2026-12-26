@@ -25,6 +25,7 @@ import {
 } from '../../src/resources/authoringPublish';
 import {
   hydrateAuthoringResources,
+  projectAuthoringZone,
 } from '../../src/resources/authoringHydration';
 import { exportPortableResourcePack } from '../../src/resources/authoringExport';
 import { openPack } from '../../src/resources/zip';
@@ -519,6 +520,35 @@ test('M4 gateway authoring covers new kinds, dependencies, sharing, duplication,
   expect(updatedLibs.some((lib) => lib.prefabs?.[prefabDetail.id]?.name === 'Pin Prefab V2')).toBe(true);
   expect(updatedLibs.some((lib) => lib.assets?.[modelDetail.id]?.source?.includes('Pin V2'))).toBe(true);
   expect(target.describe(modelDetail.id).revision).toBe(modelV2Ref.revision);
+
+  // Exact concurrent revisions of one logical prefab/model/material coexist in
+  // one Studio environment without overwriting each other or writing handles to
+  // the authored document.
+  hydrationZone.resourceRefs = [prefabRefV1, prefabV2Ref];
+  const concurrent = await hydrateAuthoringResources(hydrationZone, target, aliceHydration);
+  expect(
+    concurrent.refsById.get(prefabDetail.id)?.map((entry) => entry.revision).sort(),
+  ).toEqual([prefabRefV1.revision, prefabV2Ref.revision].sort());
+  expect(
+    concurrent.refsById.get(modelDetail.id)?.map((entry) => entry.revision).sort(),
+  ).toEqual([modelV1Ref.revision, modelV2Ref.revision].sort());
+  const concurrentPrefabs = concurrent.renderLibraries.flatMap((lib) =>
+    Object.entries(lib.prefabs ?? {}),
+  );
+  expect(concurrentPrefabs.map(([, prefab]) => prefab.name).sort()).toEqual([
+    'Pin Prefab V1',
+    'Pin Prefab V2',
+  ]);
+  expect(new Set(concurrentPrefabs.map(([id]) => id)).size).toBe(2);
+  const concurrentModels = concurrent.renderLibraries.flatMap((lib) =>
+    Object.values(lib.assets ?? {}).filter((asset) => asset.kind === 'yam'),
+  );
+  expect(concurrentModels.some((asset) => asset.source.includes('Pin V1'))).toBe(true);
+  expect(concurrentModels.some((asset) => asset.source.includes('Pin V2'))).toBe(true);
+  const projected = projectAuthoringZone(hydrationZone, concurrent);
+  expect(projected.entities.length).toBe(hydrationZone.entities.length);
+  expect(JSON.stringify(hydrationZone)).not.toContain('runtime:');
+  projectAuthoringZone(hydrationZone, undefined);
 
   // Portable export includes the whole closure and rejects server-private bytes.
   const exported = await exportPortableResourcePack(alice, executed.root.id);

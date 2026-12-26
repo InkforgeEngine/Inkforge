@@ -5,7 +5,12 @@ import { parse as parseYaml } from 'yaml';
 import { MaintenanceValidationError, Realm, type NodeLink } from './realm';
 import { handleContentRequest } from './contentRoutes';
 import { handleNodeRequest } from './nodeRoutes';
-import { MIN_REQUEST_BODY_BYTES, REQUEST_ENVELOPE_BYTES, readJsonBody } from './errors';
+import {
+  GatewayError,
+  MIN_REQUEST_BODY_BYTES,
+  REQUEST_ENVELOPE_BYTES,
+  readJsonBody,
+} from './errors';
 import type { PocketRequest } from './pockets';
 import { check, version } from '@inkforge/shared/protocol';
 import { can, type Access } from '@inkforge/shared/permissions';
@@ -370,6 +375,40 @@ const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
         return reply(realm.profile(bearer(req) ?? ''));
       } catch {
         return reply({ error: 'Access denied' }, 403);
+      }
+    }
+    if (!stopping && path === '/character/appearance' && (req.method === 'PUT' || req.method === 'DELETE')) {
+      try {
+        const token = bearer(req) ?? '';
+        const profile = realm.authenticated(token);
+        if (req.method === 'DELETE') {
+          return reply(realm.clearCharacterAppearance(profile.account, profile.account));
+        }
+        const body = (await readJsonBody<{
+          id?: string;
+          representationId?: string;
+          revision?: string;
+          sha256?: string;
+        }>(req, 64 * 1024)) ?? {};
+        const id = body.representationId ?? body.id;
+        if (typeof id !== 'string' || !id) {
+          return reply({ error: 'Missing representation resource id' }, 400);
+        }
+        return reply(
+          realm.assignCharacterAppearance(profile.account, profile.account, {
+            id,
+            ...(typeof body.revision === 'string' ? { revision: body.revision } : {}),
+            ...(typeof body.sha256 === 'string' ? { sha256: body.sha256 } : {}),
+          }),
+        );
+      } catch (error) {
+        if (error instanceof GatewayError) {
+          return reply(
+            { error: error.message, code: error.code, ...(error.diagnostics ? { diagnostics: error.diagnostics } : {}) },
+            error.status,
+          );
+        }
+        return reply({ error: 'Appearance assignment failed', code: 'invalid_request' }, 400);
       }
     }
     if (!stopping && req.method === 'GET' && path === '/worlds') {

@@ -372,6 +372,7 @@ const gateway = Bun.spawn([join(server, 'gateway.exe'), '--settings', settingsPa
 
 const verifyPassword = 'verify-' + crypto.randomUUID();
 const collabAccount = 'studio_collab';
+const appearanceAccount = 'appearance_player';
 const accounts = {
   player: { authorized: 'player_check', ordinary: 'player_plain' },
   studio: { authorized: 'studio_check', ordinary: 'studio_plain' },
@@ -545,6 +546,141 @@ async function verifyM4Join() {
     throw Error('M4 Player failed: ' + (result?.error ?? JSON.stringify(result ?? null)));
   }
 }
+async function verifyM5() {
+  const api = 'http://127.0.0.1:7310';
+  const login = await fetch(api + '/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: appearanceAccount, password: verifyPassword }),
+  });
+  if (!login.ok) throw Error('M5 appearance account login failed');
+  const auth = (await login.json()) as { session: string };
+  const authHeaders = {
+    Authorization: 'Bearer ' + auth.session,
+    'Content-Type': 'application/json',
+  };
+  let detail: {
+    id: string;
+    publishedRevision?: string;
+    revisions: Array<{ revision: string; sha256: string; state: string }>;
+  } | undefined;
+  for (const modelId of ['demo:models/hero.gltf']) {
+    const response = await fetch(
+      api + '/content/resources/' + encodeURIComponent(modelId),
+      { headers: authHeaders },
+    );
+    if (response.ok) {
+      detail = await response.json();
+      break;
+    }
+  }
+  if (!detail) {
+    const listed = await fetch(api + '/content?kind=model&limit=100', {
+      headers: authHeaders,
+    });
+    if (!listed.ok) throw Error('M5 model discovery failed');
+    const data = (await listed.json()) as {
+      resources: Array<{ id: string; publishedRevision?: string }>;
+    };
+    const candidate = data.resources.find((entry) => entry.publishedRevision);
+    if (!candidate) throw Error('M5 has no published gateway model');
+    const response = await fetch(
+      api + '/content/resources/' + encodeURIComponent(candidate.id),
+      { headers: authHeaders },
+    );
+    if (!response.ok) throw Error('M5 model detail failed');
+    detail = await response.json();
+  }
+  const model = detail!;
+  const revision = model.revisions.find(
+    (entry) => entry.revision === model.publishedRevision && entry.state === 'published',
+  );
+  if (!revision) throw Error('M5 model has no published revision');
+  const representationBytes = new TextEncoder().encode(
+    JSON.stringify({ base: model.id }),
+  );
+  const digest = Buffer.from(
+    await crypto.subtle.digest('SHA-256', representationBytes),
+  ).toString('hex');
+  const uploaded = await fetch(api + '/content/blobs', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + auth.session,
+      'Content-Type': 'application/octet-stream',
+      'X-Inkforge-Sha256': digest,
+    },
+    body: representationBytes,
+  });
+  if (!uploaded.ok) {
+    throw Error('M5 representation upload failed: ' + (await uploaded.text()));
+  }
+  const committed = await fetch(api + '/content/resources', {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({
+      path: 'appearances/hero.json',
+      kind: 'representation',
+      audience: 'client',
+      visibility: 'public',
+      sha256: digest,
+      dependencies: [
+        { id: model.id, revision: revision.revision, sha256: revision.sha256 },
+      ],
+      publish: true,
+    }),
+  });
+  if (!committed.ok) {
+    throw Error('M5 representation commit failed: ' + (await committed.text()));
+  }
+  const representation = (await committed.json()) as {
+    id: string;
+    publishedRevision?: string;
+  };
+  const assigned = await fetch(api + '/character/appearance', {
+    method: 'PUT',
+    headers: authHeaders,
+    body: JSON.stringify({
+      representationId: representation.id,
+      revision: representation.publishedRevision,
+    }),
+  });
+  if (!assigned.ok) {
+    throw Error('M5 appearance assignment failed: ' + (await assigned.text()));
+  }
+  const cwd = resolve(import.meta.dir, '../build', 'Windows x64');
+  const child = Bun.spawn([join(cwd, 'InkforgeEngine.exe')], {
+    cwd,
+    stdout: 'pipe',
+    stderr: 'inherit',
+    env: {
+      ...process.env,
+      INKFORGE_VERIFY: '1',
+      INKFORGE_VERIFY_DIR: join(temp, 'verify-m5-player'),
+      INKFORGE_TEST_REALM: config.realm,
+      INKFORGE_VERIFY_M5: '1',
+      INKFORGE_VERIFY_ACCOUNT: appearanceAccount,
+      INKFORGE_VERIFY_PASSWORD: verifyPassword,
+    },
+  });
+  const output = await new Response(child.stdout).text();
+  const read = (tag: string) => {
+    const line = output.split('\n').find((entry) => entry.startsWith(tag + ' '));
+    return line && JSON.parse(line.slice(tag.length + 1));
+  };
+  const ready = read('INKFORGE_READY');
+  const result = read('INKFORGE_MULTIPLAYER');
+  console.log('M5 Player', JSON.stringify(ready), JSON.stringify(result));
+  if (
+    (await child.exited) !== 0 ||
+    !ready ||
+    !result?.m5Join?.initial?.hydratedGatewayModel ||
+    !result?.m5Join?.initial?.rendered ||
+    !result?.m5Join?.mill?.sameRepresentation ||
+    !result?.m5Join?.mill?.rendered
+  ) {
+    throw Error('M5 Player failed: ' + (result?.error ?? JSON.stringify(result ?? null)));
+  }
+}
 try {
   const deadline = Date.now() + 15000;
   for (;;) {
@@ -559,6 +695,7 @@ try {
   for (const account of [
     ...Object.values(accounts).flatMap((names) => [names.authorized, names.ordinary]),
     collabAccount,
+    appearanceAccount,
   ]) {
     const registered = await fetch('http://127.0.0.1:7310/register', {
       method: 'POST',
@@ -623,6 +760,30 @@ try {
       throw Error(`Could not grant collaborator permissions: ${cliOutput}`);
     }
   }
+  const appearanceGrant = join(temp, `grant-${appearanceAccount}.json`);
+  await Bun.write(
+    appearanceGrant,
+    JSON.stringify({
+      op: 'override',
+      account: appearanceAccount,
+      permissions: {
+        'content.create': true,
+        'content.edit': true,
+        'content.publish': true,
+        'character.appearance.assign': true,
+      },
+    }),
+  );
+  {
+    const cli = Bun.spawn(
+      [join(server, 'gateway.exe'), '--settings', settingsPath, 'access', 'apply', appearanceGrant],
+      { cwd: temp, stdout: 'pipe', stderr: 'inherit' },
+    );
+    const cliOutput = await new Response(cli.stdout).text();
+    if ((await cli.exited) !== 0) {
+      throw Error(`Could not grant appearance permissions: ${cliOutput}`);
+    }
+  }
   const playerResult = client(false);
   // Let the server run the runtime spawner before Studio joins, exercising the
   // late-join snapshot path for the runtime-spawned assembled NPC as well.
@@ -631,6 +792,7 @@ try {
   for (const result of results) if (result.status === 'rejected') throw result.reason;
   await verifyM4Studio();
   await verifyM4Join();
+  await verifyM5();
 } finally {
   gateway.stdin.end();
   await gateway.exited;

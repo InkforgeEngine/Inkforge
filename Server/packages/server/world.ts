@@ -9,8 +9,6 @@ import type { Destination } from '../../../src/engine/world';
 import { Sectors } from '../../../src/engine/scene';
 import { advance } from '../../../src/engine/movement';
 import { PlayerDataStore } from '../../../src/engine/gameplay/playerData';
-import { playerRepresentationForZone } from '../../../src/engine/gameplay/appearance';
-import type { ModelRepresentation } from '../../../src/engine/representation';
 import { GameKeyStore, type GameKeyState } from '../../../src/engine/gameplay/gameKeys';
 import type { SavedNpcState } from '../../../src/engine/ai/types';
 import { createClock } from '../../../src/scripting/clock';
@@ -96,6 +94,7 @@ export class Participant {
   seen = new Set<number>();
   seq = 0;
   avatar: Avatar;
+  appearanceId: string | null;
   constructor(
     readonly grant: Grant,
     readonly world: World,
@@ -105,6 +104,7 @@ export class Participant {
     readonly sendControl: (data: string) => void = () => {},
     readonly canSendDiagnostics: () => boolean = () => true,
   ) {
+    this.appearanceId = grant.appearanceId ?? null;
     const { state } = grant,
       z = world.content.zone;
     let p = state.point ?? z.spawns[state.spawn ?? 'start'];
@@ -183,11 +183,9 @@ export class World {
   private runtimeDir!: string;
   private config!: ZoneConfig;
   content: Content;
-  readonly playerAppearance: ModelRepresentation | null;
 
   private constructor(content: Content, options: WorldLoadOptions) {
     this.content = content;
-    this.playerAppearance = playerRepresentationForZone(content.zone);
     this.settings = options.settings ?? DEFAULT_SERVER_SETTINGS.server;
     this.log = options.logger ?? createLogger('info');
     this.maintenanceZones = options.maintenanceZones ?? new Set();
@@ -773,7 +771,7 @@ export class World {
         JSON.stringify({
           op: 'playerAppearance',
           playerId: other.avatar.id,
-          representation: other.world.playerAppearance,
+          appearance: other.appearanceId,
         }),
       );
     }
@@ -783,7 +781,7 @@ export class World {
         JSON.stringify({
           op: 'playerAppearance',
           playerId: p.avatar.id,
-          representation: this.playerAppearance,
+          appearance: p.appearanceId,
         }),
       );
     }
@@ -979,7 +977,7 @@ export class World {
               JSON.stringify({
                 op: 'playerAppearance',
                 playerId: target.avatar.id,
-                representation: target.world.playerAppearance,
+                appearance: target.appearanceId,
               }),
             );
           }

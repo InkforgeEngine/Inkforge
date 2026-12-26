@@ -1,4 +1,6 @@
 import type { Point } from '../../../src/engine/terrain';
+import type { ModelRepresentation } from '../../../src/engine/representation';
+import type { Ref } from '../../../src/resources/catalog';
 import type { Route } from './protocol';
 import type { Access, WorldPermissionSet, WorldSpaceConfig } from './permissions';
 import type { WorldStatus } from './protocol';
@@ -54,6 +56,7 @@ export type Grant = {
   state: State;
   access: Access;
   playerData?: Record<string, unknown>;
+  appearanceId?: string | null;
 };
 export type AuthorGrant = {
   account: string;
@@ -78,6 +81,12 @@ export type Command =
       state: State;
       destination?: State;
       playerData?: Record<string, unknown>;
+    }
+  | {
+      op: 'establishAppearance';
+      lease: string;
+      representation: ModelRepresentation;
+      dependencies: Ref[];
     }
   | { op: 'worldSaved'; zone: string; revision: number; authoredHash: string }
   | { op: 'worldStats'; stats: Record<string, WorldStatEntry> }
@@ -139,7 +148,7 @@ export type NodeActionResult = {
   error?: string;
   data?: unknown;
 };
-export type Result = Grant | AuthorGrant | Route | true;
+export type Result = Grant | AuthorGrant | Route | { appearanceId: string } | true;
 export const token = () => crypto.randomUUID() + crypto.randomUUID();
 export function makeHeaders(corsOrigin = '*'): Record<string, string> {
   const result: Record<string, string> = {

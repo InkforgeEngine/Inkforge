@@ -44,6 +44,7 @@ import type { Simulation } from '../engine/simulation';
 import { advance } from '../engine/movement';
 import type { Point } from '../engine/terrain';
 import { DEFAULT_CLIENT_SETTINGS } from '../settingManager';
+import { playerRepresentationForZone } from '../engine/gameplay/appearance';
 
 export type NetworkTimeouts = {
   connectTimeoutMs?: number;
@@ -267,6 +268,10 @@ export class Multiplayer {
   readonly others = new Map<number, Avatar>();
   readonly appearances = new Map<number, ModelRepresentation | null>();
   playerAppearance: ModelRepresentation | null = null;
+  private appearanceScopes = new Map<number, { release(): void }>();
+  private appearanceSerials = new Map<number, number>();
+  private ownAppearanceScope?: { release(): void };
+  private ownAppearanceSerial = 0;
   exits: string[] = [];
   notice?: {
     message: string;
@@ -390,8 +395,7 @@ export class Multiplayer {
           } else if (c.op === 'chat') {
             this.session.handleChatMessage(c.message);
           } else if (c.op === 'playerAppearance') {
-            this.appearances.set(c.playerId, c.representation);
-            this.session.notify();
+            void this.updatePeerAppearance(c.playerId, c.appearance);
           } else if (c.op === 'ai_diag') {
             for (const listener of this.diagListeners) listener(c);
           } else if (c.op === 'zone')
@@ -420,7 +424,56 @@ export class Multiplayer {
       }
     };
   }
+  private releaseAllAppearances() {
+    this.ownAppearanceSerial++;
+    this.ownAppearanceScope?.release();
+    this.ownAppearanceScope = undefined;
+    for (const scope of this.appearanceScopes.values()) scope.release();
+    this.appearanceScopes.clear();
+    this.appearanceSerials.clear();
+  }
+
+  private releasePeerAppearance(playerId: number) {
+    this.appearanceSerials.set(playerId, (this.appearanceSerials.get(playerId) ?? 0) + 1);
+    this.appearanceScopes.get(playerId)?.release();
+    this.appearanceScopes.delete(playerId);
+  }
+
+  private async updatePeerAppearance(playerId: number, appearance: string | null) {
+    const serial = (this.appearanceSerials.get(playerId) ?? 0) + 1;
+    this.appearanceSerials.set(playerId, serial);
+    if (!appearance) {
+      this.releasePeerAppearance(playerId);
+      this.appearances.set(playerId, null);
+      this.session.notify();
+      return;
+    }
+    const generation = this.generation;
+    try {
+      const scope = await this.session.openGatewayAppearance(appearance);
+      if (this.appearanceSerials.get(playerId) !== serial || generation !== this.generation) {
+        scope.release();
+        return;
+      }
+      const previous = this.appearanceScopes.get(playerId);
+      this.appearanceScopes.set(playerId, scope);
+      previous?.release();
+      this.appearances.set(playerId, scope.representation);
+      this.session.notify();
+    } catch (error) {
+      if (this.appearanceSerials.get(playerId) !== serial || generation !== this.generation) {
+        return;
+      }
+      if (!this.appearanceScopes.has(playerId)) {
+        this.appearances.set(playerId, null);
+      }
+      this.session.log(`player appearance unavailable: ${(error as Error).message}`);
+      this.session.notify();
+    }
+  }
+
   private wait() {
+    this.releaseAllAppearances();
     this.notice = undefined;
     this.sheet = undefined;
     this.ready = false;
@@ -457,9 +510,25 @@ export class Multiplayer {
     }
     if (prevZone && prevZone !== w.zone) this.emitDiagEvent('zone_changed');
     this.wait();
-    this.playerAppearance = w.playerAppearance ?? null;
-    this.session.playerAppearance = this.playerAppearance;
     const generation = ++this.generation;
+    this.playerAppearance = null;
+    this.session.playerAppearance = null;
+    if (w.playerAppearance) {
+      const serial = ++this.ownAppearanceSerial;
+      const scope = await this.session.openGatewayAppearance(w.playerAppearance);
+      if (
+        ws !== this.ws ||
+        generation !== this.generation ||
+        serial !== this.ownAppearanceSerial
+      ) {
+        scope.release();
+        return;
+      }
+      this.ownAppearanceScope = scope;
+      this.playerAppearance = scope.representation;
+      this.session.playerAppearance = this.playerAppearance;
+      this.session.notify();
+    }
     let zone;
     if (w.environment) {
       const opened = await this.session.openGatewayEnvironment(w.environment);
@@ -480,6 +549,13 @@ export class Multiplayer {
         this.timeouts.downloadTimeoutMs,
       );
       if (ws !== this.ws || generation !== this.generation) return;
+    }
+    if (!w.playerAppearance && !w.environment) {
+      const fallback = playerRepresentationForZone(zone);
+      if (fallback) {
+        this.playerAppearance = fallback;
+        this.session.playerAppearance = fallback;
+      }
     }
     this.self = w.player;
     this.seq = this.elapsed = 0;
@@ -564,6 +640,7 @@ export class Multiplayer {
         const id = r.u32();
         r.end();
         this.others.delete(id);
+        this.releasePeerAppearance(id);
         this.appearances.delete(id);
         break;
       }
@@ -619,6 +696,7 @@ export class Multiplayer {
   dispose() {
     clearTimeout(this.timeout);
     this.generation++;
+    this.releaseAllAppearances();
     this.ready = false;
     this.token = undefined;
     this.emitDiagEvent('disconnected');

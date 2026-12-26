@@ -65,8 +65,11 @@ export type AdminAccountSummary = {
   protected: boolean;
 };
 
+import type { AdminAppearanceSummary } from './appearance';
+
 export type AdminAccountDetail = AdminAccountSummary & {
   access: Access;
+  appearance?: AdminAppearanceSummary;
   character?: {
     zone: string;
     point?: { x: number; y: number; z: number };

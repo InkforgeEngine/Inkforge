@@ -6,6 +6,11 @@ import { syncAllPrefabInstances } from '../src/engine/prefab';
 import { clientEnvironmentDocument } from '../src/resources/project';
 import { rewriteNodeReferences } from '../src/resources/environmentHydration';
 import { payloadRequiredReferences } from '../src/resources/authoringSchemas';
+import {
+  projectAuthoringZone,
+  type HydratedAuthoringResources,
+} from '../src/resources/authoringHydration';
+import type { Descriptor } from '../src/resources/catalog';
 
 const starter = 'public/starter.inkforge';
 
@@ -153,6 +158,62 @@ test('payload dependency derivation deduplicates repeated references across pref
     'u:materials/paint.yaml:material',
     'u:scripts/client.lua:script',
   ]);
+});
+
+test('Studio projection rewrites distinct prefab dependencies to their exact model revision handles', async () => {
+  const zone = await decode(Bun.file(starter));
+  zone.entities = [
+    { ...entity('V1', { x: 1 }), prefab: 'test:prefabs/a', template: 'root', mesh: 'test:models/shared' },
+    { ...entity('V2', { x: 3 }), prefab: 'test:prefabs/b', template: 'root', mesh: 'test:models/shared' },
+  ];
+  zone.prefabs = {};
+  const model1 = { id: 'test:models/shared', revision: '1', sha256: '1'.repeat(64), kind: 'model', audience: 'client', size: 10, dependencies: [] } as unknown as Descriptor;
+  const model2 = { id: 'test:models/shared', revision: '2', sha256: '2'.repeat(64), kind: 'model', audience: 'client', size: 10, dependencies: [] } as unknown as Descriptor;
+  const prefab1 = { id: 'test:prefabs/a', revision: '1', sha256: '3'.repeat(64), kind: 'prefab', audience: 'client', size: 10, dependencies: [model1] } as unknown as Descriptor;
+  const prefab2 = { id: 'test:prefabs/b', revision: '1', sha256: '4'.repeat(64), kind: 'prefab', audience: 'client', size: 10, dependencies: [model2] } as unknown as Descriptor;
+  const handle1 = 'runtime:' + 'a'.repeat(64);
+  const handle2 = 'runtime:' + 'b'.repeat(64);
+  const hydrated: HydratedAuthoringResources = {
+    descriptors: new Map([
+      ['test:models/shared@1', model1],
+      ['test:models/shared@2', model2],
+      ['test:prefabs/a@1', prefab1],
+      ['test:prefabs/b@1', prefab2],
+    ]),
+    descriptorsByLogical: new Map([
+      ['test:models/shared', [model1, model2]],
+      ['test:prefabs/a', [prefab1]],
+      ['test:prefabs/b', [prefab2]],
+    ]),
+    refsById: new Map(),
+    handlesByRef: new Map([
+      ['test:models/shared@1', handle1],
+      ['test:models/shared@2', handle2],
+    ]),
+    refsByHandle: new Map(),
+    renderLibraries: [
+      {
+        version: 1,
+        id: 'gateway:render-resources',
+        rpg: '',
+        prefabs: {
+          'test:prefabs/a': {
+            name: 'A',
+            nodes: [{ ...entity('A'), id: 'root', mesh: handle1 }],
+          },
+          'test:prefabs/b': {
+            name: 'B',
+            nodes: [{ ...entity('B'), id: 'root', mesh: handle2 }],
+          },
+        },
+        assets: {},
+      },
+    ],
+  };
+  const projected = projectAuthoringZone(zone, hydrated);
+  expect(projected.entities[0]?.mesh).toBe(handle1);
+  expect(projected.entities[1]?.mesh).toBe(handle2);
+  expect(JSON.stringify(zone)).not.toContain('runtime:');
 });
 
 test('prefab sync resolves resource libraries through a spread working zone and preserves overrides', async () => {

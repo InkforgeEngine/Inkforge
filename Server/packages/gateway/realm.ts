@@ -1,7 +1,7 @@
 import { Pockets, type PocketRequest } from './pockets';
 import { ContentRepository } from './content';
 import { WorldRepository } from './worlds';
-import { GatewayError, forbidden } from './errors';
+import { GatewayError, forbidden, notFound } from './errors';
 import { pocketRights } from '@inkforge/shared/permissions';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -10,6 +10,7 @@ import { AccessStore, accountName } from './access';
 import {
   can,
   canAuthorContent,
+  canAssignAppearance,
   canWorld,
   worldPermissions,
   type Access,
@@ -30,7 +31,17 @@ import type {
   RuntimeEnvironmentResponse,
 } from '@inkforge/shared/content';
 import type { Descriptor, Ref, ResourceId } from '../../../src/resources/catalog';
-import { sha256 } from '../../../src/resources/catalog';
+import { reference, resourceId, sha256 } from '../../../src/resources/catalog';
+import type { ModelRepresentation } from '../../../src/engine/representation';
+import {
+  resolveInlineAppearance,
+  resolveRepresentationAssignment,
+} from './appearances';
+import type {
+  AdminAppearanceSummary,
+  AppearanceId,
+  RuntimeAppearanceResponse,
+} from '@inkforge/shared/appearance';
 import { decode } from '../../../src/engine/world';
 import { clientEnvironmentDocument } from '../../../src/resources/project';
 import {
@@ -88,6 +99,19 @@ export class MaintenanceValidationError extends Error {
 }
 
 type Reservation = { account: string; node: NodeLink; expires: number; state: State };
+type AppearanceRow = {
+  realm: string;
+  account: string;
+  appearance_id: string;
+  representation: string;
+  dependencies: string;
+  client: string;
+  source: string | null;
+  origin: 'zone-default' | 'assignment';
+  created_by: string;
+  created_at: number;
+  updated_at: number;
+};
 type AuthorTicket = {
   account: string;
   node: NodeLink;
@@ -341,6 +365,21 @@ export class Realm {
     this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
     CREATE TABLE IF NOT EXISTS accounts(name TEXT PRIMARY KEY, hash TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS characters(realm TEXT, account TEXT, state TEXT NOT NULL, PRIMARY KEY(realm, account));
+    CREATE TABLE IF NOT EXISTS character_appearances(
+      realm TEXT NOT NULL,
+      account TEXT NOT NULL,
+      appearance_id TEXT NOT NULL,
+      representation TEXT NOT NULL,
+      dependencies TEXT NOT NULL,
+      client TEXT NOT NULL,
+      source TEXT,
+      origin TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY(realm, account),
+      UNIQUE(realm, appearance_id)
+    );
     CREATE TABLE IF NOT EXISTS player_data(
       realm TEXT NOT NULL,
       actor_key TEXT NOT NULL,
@@ -1314,6 +1353,217 @@ export class Realm {
       .get(this.config.realm, account);
     return row ? JSON.parse(row.state) : { zone: this.config.start };
   }
+
+  private appearanceRowByAccount(account: string): AppearanceRow | undefined {
+    return this.db
+      .query<AppearanceRow, [string, string]>(
+        'SELECT * FROM character_appearances WHERE realm=? AND account=?',
+      )
+      .get(this.config.realm, account) ?? undefined;
+  }
+
+  private appearanceRowById(appearanceId: string): AppearanceRow | undefined {
+    return this.db
+      .query<AppearanceRow, [string, string]>(
+        'SELECT * FROM character_appearances WHERE realm=? AND appearance_id=?',
+      )
+      .get(this.config.realm, appearanceId) ?? undefined;
+  }
+
+  private activeOwnerFor(account: string): Owner | undefined {
+    const lease = this.occupied.get(account);
+    const owner = lease ? this.owners.get(lease) : undefined;
+    if (!owner || owner.revoked || this.occupied.get(owner.account) !== lease) return undefined;
+    return owner;
+  }
+
+  private appearanceSummary(row: AppearanceRow): AdminAppearanceSummary {
+    let source: Ref | undefined;
+    if (row.source) {
+      try {
+        source = reference(JSON.parse(row.source) as Ref);
+      } catch {
+        source = undefined;
+      }
+    }
+    return {
+      appearanceId: row.appearance_id,
+      origin: row.origin,
+      ...(source ? { source } : {}),
+      updatedAt: row.updated_at,
+    };
+  }
+
+  /** Establish an appearance from the admitting game server only if none exists yet. */
+  establishAppearance(
+    lease: string,
+    node: NodeLink,
+    representation: ModelRepresentation,
+    dependencies: Ref[],
+  ): { appearanceId: string } {
+    const owner = this.owners.get(lease);
+    check(
+      owner &&
+        owner.node === node &&
+        this.occupied.get(owner.account) === lease &&
+        !owner.revoked,
+      'Invalid or expired appearance lease',
+    );
+    const existing = this.appearanceRowByAccount(owner.account);
+    if (existing) return { appearanceId: existing.appearance_id };
+    const snapshot = resolveInlineAppearance(this.content, representation, dependencies);
+    const appearanceId = token();
+    const now = Date.now();
+    this.db
+      .query(
+        `INSERT INTO character_appearances
+           (realm, account, appearance_id, representation, dependencies, client, source, origin, created_by, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(realm, account) DO NOTHING`,
+      )
+      .run(
+        this.config.realm,
+        owner.account,
+        appearanceId,
+        JSON.stringify(snapshot.representation),
+        JSON.stringify(snapshot.dependencies),
+        JSON.stringify(snapshot.client),
+        null,
+        'zone-default',
+        `node:${node.data.config.id}`,
+        now,
+        now,
+      );
+    const stored = this.appearanceRowByAccount(owner.account);
+    return { appearanceId: stored?.appearance_id ?? appearanceId };
+  }
+
+  private canAccessRuntimeAppearance(requester: string, row: AppearanceRow): boolean {
+    const requesterOwner = this.activeOwnerFor(requester);
+    if (!requesterOwner) return false;
+    if (row.account === requester) return true;
+    const targetOwner = this.activeOwnerFor(row.account);
+    return Boolean(targetOwner && targetOwner.zone === requesterOwner.zone);
+  }
+
+  runtimeAppearance(session: string, appearanceId: string): RuntimeAppearanceResponse {
+    const requester = this.authenticated(session);
+    const row = this.appearanceRowById(appearanceId);
+    if (!row) throw notFound('Character appearance not found');
+    if (!this.canAccessRuntimeAppearance(requester.account, row)) {
+      throw forbidden('Appearance is not available in the current admission context');
+    }
+    return {
+      format: 1,
+      appearanceId: row.appearance_id,
+      representation: JSON.parse(row.representation) as ModelRepresentation,
+      dependencies: JSON.parse(row.dependencies) as Ref[],
+      client: JSON.parse(row.client) as Descriptor[],
+    };
+  }
+
+  runtimeAppearanceResourceBytes(
+    session: string,
+    appearanceId: string,
+    id: string,
+    revision: string,
+  ): { bytes: Uint8Array<ArrayBuffer>; descriptor: Descriptor } {
+    const requester = this.authenticated(session);
+    const row = this.appearanceRowById(appearanceId);
+    if (!row) throw notFound('Character appearance not found');
+    if (!this.canAccessRuntimeAppearance(requester.account, row)) {
+      throw forbidden('Appearance is not available in the current admission context');
+    }
+    const client = JSON.parse(row.client) as Descriptor[];
+    const descriptor = client.find(
+      (entry) => entry.id === id && entry.revision === revision,
+    );
+    if (!descriptor) throw forbidden('Resource is outside the authorized appearance closure');
+    if (descriptor.audience !== 'client' || !['model', 'texture', 'material', 'binary', 'content'].includes(descriptor.kind)) {
+      throw forbidden('Resource kind is not authorized for character appearance delivery');
+    }
+    const result = this.content.readRevisionSystem(resourceId(id), revision);
+    return { bytes: result.bytes, descriptor };
+  }
+
+  private requireAssignableAccount(actor: string, targetInput: string): string {
+    const name = accountName(targetInput);
+    const access = this.access.resolve(actor);
+    if (!canAssignAppearance(access)) throw forbidden('Access denied');
+    if (
+      name.toLowerCase() !== actor.toLowerCase() &&
+      !can(access, 'admin.accounts.edit') &&
+      !can(access, 'admin.*')
+    ) {
+      throw forbidden('Access denied');
+    }
+    check(this.db.query('SELECT 1 FROM accounts WHERE name=?').get(name), 'Unknown account');
+    check(
+      !this.occupied.has(name),
+      'Character is online; disconnect before changing appearance',
+    );
+    return name;
+  }
+
+  assignCharacterAppearance(
+    actor: string,
+    targetInput: string,
+    input: { id: string; revision?: string; sha256?: string },
+  ): AdminAppearanceSummary {
+    const name = this.requireAssignableAccount(actor, targetInput);
+    const actorAccess = this.access.resolve(actor);
+    const snapshot = resolveRepresentationAssignment(
+      this.content,
+      { account: actor, access: actorAccess },
+      input,
+    );
+    const appearanceId = token();
+    const now = Date.now();
+    this.db
+      .query(
+        `INSERT INTO character_appearances
+           (realm, account, appearance_id, representation, dependencies, client, source, origin, created_by, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(realm, account) DO UPDATE SET
+           appearance_id=excluded.appearance_id,
+           representation=excluded.representation,
+           dependencies=excluded.dependencies,
+           client=excluded.client,
+           source=excluded.source,
+           origin=excluded.origin,
+           created_by=excluded.created_by,
+           updated_at=excluded.updated_at`,
+      )
+      .run(
+        this.config.realm,
+        name,
+        appearanceId,
+        JSON.stringify(snapshot.representation),
+        JSON.stringify(snapshot.dependencies),
+        JSON.stringify(snapshot.client),
+        JSON.stringify(snapshot.source),
+        'assignment',
+        actor,
+        now,
+        now,
+      );
+    const row = this.appearanceRowByAccount(name)!;
+    this.audit(actor, 'appearance', 'assign', name, undefined, 'ok', {
+      appearanceId,
+      source: snapshot.source,
+    });
+    return this.appearanceSummary(row);
+  }
+
+  clearCharacterAppearance(actor: string, targetInput: string): { ok: true } {
+    const name = this.requireAssignableAccount(actor, targetInput);
+    this.db.run('DELETE FROM character_appearances WHERE realm=? AND account=?', [
+      this.config.realm,
+      name,
+    ]);
+    this.audit(actor, 'appearance', 'clear', name, undefined, 'ok');
+    return { ok: true };
+  }
   enter(session: string) {
     const { account, access } = this.authenticated(session);
     check(can(access, 'server.connect'), 'Access denied');
@@ -1495,7 +1745,22 @@ export class Realm {
         grants: JSON.stringify(access),
         ...(environmentRevision ? { environmentRevision } : {}),
       });
-      return { lease, account, state, access, playerData: this.loadPlayerData(account) };
+      return {
+        lease,
+        account,
+        state,
+        access,
+        playerData: this.loadPlayerData(account),
+        appearanceId: this.appearanceRowByAccount(account)?.appearance_id ?? null,
+      };
+    }
+    if (c.op === 'establishAppearance') {
+      return this.establishAppearance(
+        c.lease,
+        node,
+        c.representation,
+        c.dependencies,
+      );
     }
     if (c.op === 'nodeMetrics' || c.op === 'nodeLog') return true;
     const owner = this.owners.get(c.lease);
@@ -1907,6 +2172,7 @@ export class Realm {
     const charRow = this.db
       .query<{ state: string }, [string, string]>('SELECT state FROM characters WHERE realm=? AND account=?')
       .get(this.config.realm, name);
+    const appearanceRow = this.appearanceRowByAccount(name);
     let pocketCount = 0;
     for (const p of this.pockets.entries.values()) {
       if (p.space?.owner === name) pocketCount++;
@@ -1928,6 +2194,7 @@ export class Realm {
       protected: can(access, 'admin.protected'),
       access,
       ...(charRow ? { character: JSON.parse(charRow.state) } : {}),
+      ...(appearanceRow ? { appearance: this.appearanceSummary(appearanceRow) } : {}),
       sessions,
       bans,
       pocketCount,
@@ -2044,6 +2311,7 @@ export class Realm {
       this.db.run('DELETE FROM memberships WHERE realm=? AND account=?', [this.config.realm, name]);
       this.db.run('DELETE FROM account_permissions WHERE realm=? AND account=?', [this.config.realm, name]);
       this.db.run('DELETE FROM characters WHERE realm=? AND account=?', [this.config.realm, name]);
+      this.db.run('DELETE FROM character_appearances WHERE realm=? AND account=?', [this.config.realm, name]);
       this.db.run('DELETE FROM player_data WHERE realm=? AND actor_key=?', [this.config.realm, name]);
       this.db.run('DELETE FROM account_bans WHERE realm=? AND account=?', [this.config.realm, name]);
       this.db.run('DELETE FROM accounts WHERE name=?', [name]);

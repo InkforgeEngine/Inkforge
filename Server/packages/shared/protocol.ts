@@ -9,11 +9,10 @@ import type {
 } from '../../../src/engine/simulation';
 import type { Point } from '../../../src/engine/terrain';
 import type { Ref } from '../../../src/resources/catalog';
-import type { ModelRepresentation } from '../../../src/engine/representation';
 import type { AiDiagnosticServerMessage } from '../../../src/engine/ai/diagnosticsContract';
 import type { Access } from './permissions';
 export type Capabilities = Pick<Access, 'roles' | 'effective'>;
-export const version = 3;
+export const version = 4;
 export const step = 1 / 20;
 export const interactionRadius = 7;
 export const maxPacket = 16384;
@@ -31,8 +30,8 @@ export type Welcome = {
   environment?: { worldId: string; revision: string };
   /** Bundled engine content collection the server validates against. */
   engineContent: Ref;
-  /** Authoritative server-selected appearance for the joining player. */
-  playerAppearance: ModelRepresentation | null;
+  /** Opaque gateway appearance token for the joining player; null means procedural fallback. */
+  playerAppearance: string | null;
   exits: string[];
   capabilities: Capabilities;
 };
@@ -52,7 +51,7 @@ export type Control =
   | {
       op: 'playerAppearance';
       playerId: number;
-      representation: ModelRepresentation | null;
+      appearance: string | null;
     }
   | AiDiagnosticServerMessage
   | {

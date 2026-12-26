@@ -71,6 +71,36 @@ export async function handleContentRequest(
     if (req.method === 'POST' && path === '/content/session/logout') {
       return reply(realm.logout(token));
     }
+    const runtimeAppearanceMatch = path.match(
+      /^\/content\/runtime\/appearances\/([^/]+)$/,
+    );
+    if (req.method === 'GET' && runtimeAppearanceMatch) {
+      return reply(
+        realm.runtimeAppearance(token, decodeId(runtimeAppearanceMatch[1])),
+      );
+    }
+    const runtimeAppearanceResourceMatch = path.match(
+      /^\/content\/runtime\/appearances\/([^/]+)\/resources\/(.+)\/blob$/,
+    );
+    if (req.method === 'GET' && runtimeAppearanceResourceMatch) {
+      const revision = reqUrl.searchParams.get('revision') ?? '';
+      if (!revision) throw badRequest('Missing resource revision');
+      const result = realm.runtimeAppearanceResourceBytes(
+        token,
+        decodeId(runtimeAppearanceResourceMatch[1]),
+        decodeId(runtimeAppearanceResourceMatch[2]),
+        revision,
+      );
+      return new Response(result.bytes, {
+        headers: {
+          ...headers,
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(result.bytes.byteLength),
+          'X-Inkforge-Sha256': result.descriptor.sha256 ?? '',
+          'X-Inkforge-Revision': result.descriptor.revision,
+        },
+      });
+    }
     const runtimeEnvironmentMatch = path.match(
       /^\/content\/runtime\/environments\/([^/]+)\/([^/]+)$/,
     );

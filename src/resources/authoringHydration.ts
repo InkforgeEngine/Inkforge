@@ -1,11 +1,16 @@
 import { parse as parseYaml } from 'yaml';
 import type { Zone } from '../engine/world';
 import {
+  applyLibraries,
   clearResourceLibraries,
+  librariesFor,
   parseLibrary,
   rememberResourceLibraries,
   type GameLibrary,
 } from '../engine/gameplay/library';
+import type { Region, Surface } from '../engine/materials';
+import type { Prefab } from '../engine/scene';
+import type { ModelRepresentation } from '../engine/representation';
 import {
   parseModel,
 } from '../vendor/yam';
@@ -15,17 +20,30 @@ import {
   parseRpgPayload,
   rpgResourceReferences,
 } from './authoringSchemas';
+import {
+  rewriteNodeReferences,
+  rewritePrefabReferences,
+  rewriteRepresentation,
+} from './environmentHydration';
 import { validatePrefab } from './project';
+import { runtimeResourceHandle } from './runtimeRefs';
 import type { GatewayContentSession } from './gatewayContent';
 import type { Resources } from './resolver';
 import type { Descriptor, Ref } from './catalog';
-import type { Prefab } from '../engine/scene';
-import type { ModelRepresentation } from '../engine/representation';
 
 export type HydratedAuthoringResources = {
   descriptors: Map<string, Descriptor>;
+  descriptorsByLogical: Map<string, Descriptor[]>;
   refsById: Map<string, Ref[]>;
+  handlesByRef: Map<string, string>;
+  refsByHandle: Map<string, Ref>;
+  /** Runtime-facing libraries with conflicting revisions rewritten to exact handles. */
+  renderLibraries: GameLibrary[];
 };
+
+function refKey(ref: Pick<Ref, 'id' | 'revision'>) {
+  return `${ref.id}@${ref.revision}`;
+}
 
 async function blobDataUrl(blob: Blob): Promise<string> {
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -45,13 +63,52 @@ async function blobDataUrl(blob: Blob): Promise<string> {
   return `data:image/${type};base64,${btoa(binary)}`;
 }
 
-const refKey = (ref: Pick<Ref, 'id' | 'revision'>) => `${ref.id}@${ref.revision}`;
+function rewriteTextureToken(
+  value: string | undefined,
+  rewrite: (id: string) => string | undefined,
+): string | undefined {
+  if (!value) return value;
+  const hash = value.indexOf('#');
+  const base = hash >= 0 ? value.slice(0, hash) : value;
+  const suffix = hash >= 0 ? value.slice(hash) : '';
+  return (rewrite(base) ?? base) + suffix;
+}
+
+function rewriteSurfaceTextures(surface: Surface, rewrite: (id: string) => string | undefined) {
+  for (const region of [...Object.values(surface.faces), ...(surface.variants ?? [])] as (Region | undefined)[]) {
+    if (!region) continue;
+    region.texture = rewriteTextureToken(region.texture, rewrite) ?? region.texture;
+    region.normalTexture = rewriteTextureToken(region.normalTexture, rewrite);
+    region.emissiveTexture = rewriteTextureToken(region.emissiveTexture, rewrite);
+    region.heightTexture = rewriteTextureToken(region.heightTexture, rewrite);
+  }
+}
+
+function nonEmptyLibrary(library: GameLibrary) {
+  return Boolean(
+    library.rpg.trim() ||
+      library.ai ||
+      library.scripts ||
+      library.prefabs ||
+      library.assets ||
+      library.materials?.surfaces?.length ||
+      Object.keys(library.materials?.images ?? {}).length ||
+      library.dialogue ||
+      library.narrative ||
+      library.encounters ||
+      library.factions,
+  );
+}
 
 /**
- * Hydrate exact gateway resource references into a non-persistent GameLibrary
- * used by Studio viewport, pickers, playtest and simulation. Authored zone
- * fields keep logical IDs; pinned descriptors and runtime library data are
- * resolved from the authenticated gateway session only.
+ * Hydrate exact gateway resource references for Studio authoring.
+ *
+ * The authored environment keeps logical IDs; transient render/preview
+ * libraries carry runtime handles for exact revisions. Bare logical IDs stay
+ * available while a logical resource appears only once in the closure; when
+ * several revisions coexist, definitions that own exact dependencies (prefabs,
+ * materials, Yam models) are rewritten through those dependencies and any
+ * unresolved bare reference becomes an explicit ambiguity error.
  */
 export async function hydrateAuthoringResources(
   zone: Zone,
@@ -61,32 +118,65 @@ export async function hydrateAuthoringResources(
   resources.clearPreferredExact();
   clearResourceLibraries(zone);
   const refs = zone.resourceRefs ?? [];
-  if (!gateway || !refs.length) return { descriptors: new Map(), refsById: new Map() };
+  const empty = (): HydratedAuthoringResources => ({
+    descriptors: new Map(),
+    descriptorsByLogical: new Map(),
+    refsById: new Map(),
+    handlesByRef: new Map(),
+    refsByHandle: new Map(),
+    renderLibraries: [],
+  });
+  if (!gateway || !refs.length) return empty();
   const closure = await gateway.resolveAuthoringRefs(refs);
   const descriptors = new Map<string, Descriptor>();
+  const descriptorsByLogical = new Map<string, Descriptor[]>();
   const refsById = new Map<string, Ref[]>();
+  const handlesByRef = new Map<string, string>();
+  const refsByHandle = new Map<string, Ref>();
   const logicalCounts = new Map<string, number>();
+  const exactRef = (descriptor: Descriptor): Ref => ({
+    id: descriptor.id,
+    revision: descriptor.revision,
+    ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
+  });
+
   for (const descriptor of closure.descriptors) {
-    descriptors.set(refKey(descriptor), descriptor);
-    const list = refsById.get(descriptor.id) ?? [];
-    if (!list.some((entry) => entry.revision === descriptor.revision)) {
-      list.push({
-        id: descriptor.id,
-        revision: descriptor.revision,
-        ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
-      });
-    }
-    refsById.set(descriptor.id, list);
+    if (descriptor.id.startsWith('engine:')) continue;
+    const ref = exactRef(descriptor);
+    const key = refKey(descriptor);
+    descriptors.set(key, descriptor);
+    const list = descriptorsByLogical.get(descriptor.id) ?? [];
+    list.push(descriptor);
+    descriptorsByLogical.set(descriptor.id, list);
+    const exacts = refsById.get(descriptor.id) ?? [];
+    if (!exacts.some((entry) => entry.revision === descriptor.revision)) exacts.push(ref);
+    refsById.set(descriptor.id, exacts);
     logicalCounts.set(descriptor.id, (logicalCounts.get(descriptor.id) ?? 0) + 1);
+    const handle =
+      descriptor.audience === 'client'
+        ? await resources.bindRuntime(ref)
+        : await runtimeResourceHandle(ref);
+    handlesByRef.set(key, handle);
+    refsByHandle.set(handle, ref);
   }
-  const multipleRevisions = [...logicalCounts.entries()].filter(([, count]) => count > 1);
-  if (multipleRevisions.length) {
-    throw Error(
-      'Studio authoring hydration cannot represent multiple exact revisions of the same logical resource in one environment: ' +
-        multipleRevisions
-          .map(([id, count]) => `${id} (${refsById.get(id)?.map((ref) => ref.revision).join(', ')}; ${count} revisions)`)
-          .join('; '),
-    );
+
+  const isUnique = (id: string) => (logicalCounts.get(id) ?? 0) === 1;
+  for (const [id, revisions] of descriptorsByLogical) {
+    if (revisions.length > 1 && revisions.some((entry) => entry.kind === 'library')) {
+      throw Error(
+        `Concurrent exact revisions of library ${id} cannot be hydrated into one Studio environment; reference distinct library resources or pin one revision`,
+      );
+    }
+  }
+  const runtimeKey = (descriptor: Descriptor) =>
+    isUnique(descriptor.id)
+      ? descriptor.id
+      : (handlesByRef.get(refKey(descriptor)) ?? descriptor.id);
+
+  for (const descriptor of descriptors.values()) {
+    if (descriptor.audience === 'client' && isUnique(descriptor.id)) {
+      resources.setPreferredExact(exactRef(descriptor));
+    }
   }
 
   const blobs = new Map<string, Promise<Blob>>();
@@ -94,72 +184,127 @@ export async function hydrateAuthoringResources(
     const key = refKey(descriptor);
     let pending = blobs.get(key);
     if (!pending) {
-      pending = closure.read({
-        id: descriptor.id,
-        revision: descriptor.revision,
-        ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
-      });
+      pending = closure.read(exactRef(descriptor));
       blobs.set(key, pending);
     }
     return pending;
   };
 
+  const rewriteFor = (
+    owner: Descriptor,
+  ): ((id: string, field: string, dependencies?: readonly Ref[]) => string) => {
+    const deps = owner.dependencies;
+    return (id, field) => {
+      const exact = deps?.find((dep) => dep.id === id);
+      if (exact) {
+        const target = descriptors.get(refKey(exact));
+        if (target) return runtimeKey(target);
+      }
+      const candidates = descriptorsByLogical.get(id);
+      if (!candidates?.length) return id;
+      if (candidates.length === 1) return runtimeKey(candidates[0]!);
+      throw Error(
+        `Ambiguous ${field} reference ${id}: environment pins revisions ${candidates
+          .map((entry) => entry.revision)
+          .join(', ')}; declare an exact dependency in ${owner.id}@${owner.revision}`,
+      );
+    };
+  };
+
   const textures = new Map<string, string>();
   const textureFor = async (descriptor: Descriptor): Promise<string> => {
-    const existing = textures.get(descriptor.id);
+    const key = runtimeKey(descriptor);
+    const existing = textures.get(key);
     if (existing) return existing;
     const url = await blobDataUrl(await read(descriptor));
-    textures.set(descriptor.id, url);
+    textures.set(key, url);
     return url;
   };
 
-  const scripts: NonNullable<GameLibrary['scripts']> = {};
-  const prefabs: NonNullable<GameLibrary['prefabs']> = {};
-  const assets: NonNullable<GameLibrary['assets']> = {};
-  const surfaces: NonNullable<NonNullable<GameLibrary['materials']>['surfaces']> = [];
-  const images: Record<string, string> = {};
-  const libraries: GameLibrary[] = [];
+  const authoredScripts: NonNullable<GameLibrary['scripts']> = {};
+  const authoredPrefabs: NonNullable<GameLibrary['prefabs']> = {};
+  const authoredAssets: NonNullable<GameLibrary['assets']> = {};
+  const authoredSurfaces: NonNullable<NonNullable<GameLibrary['materials']>['surfaces']> = [];
+  const authoredImages: Record<string, string> = {};
+  const authoredLibraries: GameLibrary[] = [];
 
-  for (const descriptor of closure.descriptors) {
-    if (descriptor.id.startsWith('engine:')) continue;
-    if (descriptor.audience === 'client' && logicalCounts.get(descriptor.id) === 1) {
-      resources.setPreferredExact({
-        id: descriptor.id,
-        revision: descriptor.revision,
-        ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
-      });
-    }
+  const renderScripts: NonNullable<GameLibrary['scripts']> = {};
+  const renderPrefabs: NonNullable<GameLibrary['prefabs']> = {};
+  const renderAssets: NonNullable<GameLibrary['assets']> = {};
+  const renderSurfaces: NonNullable<NonNullable<GameLibrary['materials']>['surfaces']> = [];
+  const renderImages: Record<string, string> = {};
+  const renderLibraries: GameLibrary[] = [];
+
+  for (const descriptor of descriptors.values()) {
+    const key = runtimeKey(descriptor);
+    const rewrite = rewriteFor(descriptor);
     if (descriptor.kind === 'texture') {
-      images[descriptor.id] = await textureFor(descriptor);
+      const url = await textureFor(descriptor);
+      if (isUnique(descriptor.id)) authoredImages[descriptor.id] = url;
+      renderImages[key] = url;
       continue;
     }
     if (descriptor.kind === 'script') {
       const source = await (await read(descriptor)).text();
-      scripts[descriptor.id] = {
+      const script = {
         source,
         defaults: {},
-        profile: 'restricted',
+        profile: 'restricted' as const,
         audience: descriptor.audience,
       };
+      if (isUnique(descriptor.id)) authoredScripts[descriptor.id] = script;
+      renderScripts[key] = script;
       continue;
     }
     if (descriptor.kind === 'prefab') {
       const raw = await (await read(descriptor)).text();
       const parsed = parseYaml(raw, { maxAliasCount: 30 }) as unknown;
       validatePrefab(parsed as never);
-      prefabs[descriptor.id] = parsed as Prefab;
+      const prefab = parsed as Prefab;
+      if (isUnique(descriptor.id)) authoredPrefabs[descriptor.id] = structuredClone(prefab);
+      const rewritten = rewritePrefabReferences(
+        structuredClone(prefab),
+        { dependencies: descriptor.dependencies },
+        rewrite,
+      );
+      validatePrefab(rewritten);
+      renderPrefabs[key] = rewritten;
       continue;
     }
     if (descriptor.kind === 'model') {
-      if (
-        descriptor.capabilities?.format === 'gltf' ||
-        descriptor.capabilities?.format === 'glb'
-      ) {
+      if (descriptor.capabilities?.format === 'gltf' || descriptor.capabilities?.format === 'glb') {
         continue;
       }
       const source = await (await read(descriptor)).text();
       const runtime = parseModel(source);
-      assets[descriptor.id] = { kind: 'yam', source, runtime };
+      if (isUnique(descriptor.id)) {
+        authoredAssets[descriptor.id] = { kind: 'yam', source, runtime: parseModel(source) };
+      }
+      for (const [brushId, specification] of runtime.brushes) {
+        const rewritten: string[] = [];
+        for (const rawToken of specification.split('+')) {
+          const token = rawToken.trim();
+          if (!token) continue;
+          const hash = token.indexOf('#');
+          const base = hash >= 0 ? token.slice(0, hash) : token;
+          const suffix = hash >= 0 ? token.slice(hash) : '';
+          const pinned = descriptor.dependencies.find((dep) => dep.id === base);
+          let materialKey: string | undefined;
+          if (pinned) {
+            const dep = descriptors.get(refKey(pinned));
+            if (dep?.kind === 'material') materialKey = runtimeKey(dep);
+          } else if (isUnique(base)) {
+            materialKey = base;
+          } else if (descriptorsByLogical.has(base)) {
+            throw Error(
+              `Ambiguous material reference ${base} in model ${descriptor.id}@${descriptor.revision}`,
+            );
+          }
+          rewritten.push(materialKey ? materialKey + suffix : token);
+        }
+        runtime.brushes.set(brushId, rewritten.join('+'));
+      }
+      renderAssets[key] = { kind: 'yam', source, runtime };
       continue;
     }
     if (descriptor.kind === 'material') {
@@ -169,63 +314,267 @@ export async function hydrateAuthoringResources(
         if (dependency.id.startsWith('engine:')) continue;
         const dep = descriptors.get(refKey(dependency));
         if (!dep || dep.kind !== 'texture') continue;
-        images[dependency.id] = await textureFor(dep);
+        const url = await textureFor(dep);
+        if (isUnique(dep.id)) authoredImages[dep.id] = url;
+        renderImages[runtimeKey(dep)] = url;
       }
-      surfaces.push(surface);
+      if (isUnique(descriptor.id)) {
+        authoredSurfaces.push(structuredClone(surface));
+      }
+      const rewrittenSurface = structuredClone(surface) as Surface;
+      rewrittenSurface.id = key;
+      rewriteSurfaceTextures(rewrittenSurface, (id) => {
+        const exact = descriptor.dependencies.find((dep) => dep.id === id);
+        if (exact) {
+          const dep = descriptors.get(refKey(exact));
+          return dep ? runtimeKey(dep) : id;
+        }
+        if (!descriptorsByLogical.has(id)) return id;
+        if (isUnique(id)) return id;
+        throw Error(
+          `Ambiguous texture reference ${id} in material ${descriptor.id}@${descriptor.revision}`,
+        );
+      });
+      renderSurfaces.push(rewrittenSurface);
       continue;
     }
     if (descriptor.kind === 'library') {
       const raw = await (await read(descriptor)).text();
       const library = parseLibrary(raw);
-      libraries.push({ ...library, id: library.id ?? descriptor.id });
+      const normalized = { ...library, id: library.id ?? descriptor.id };
+      if (isUnique(descriptor.id)) authoredLibraries.push(structuredClone(normalized));
+      const rewrittenLibrary = structuredClone(normalized);
+      if (rewrittenLibrary.prefabs) {
+        for (const [id, prefab] of Object.entries(rewrittenLibrary.prefabs)) {
+          rewrittenLibrary.prefabs[id] = rewritePrefabReferences(
+            prefab,
+            { dependencies: descriptor.dependencies },
+            rewrite,
+          );
+        }
+      }
+      renderLibraries.push(rewrittenLibrary);
       continue;
     }
     if (descriptor.kind === 'rpg') {
       const raw = await (await read(descriptor)).text();
       parseRpgPayload(raw, descriptor.id);
-      libraries.push({ version: 1, id: descriptor.id, rpg: raw });
+      const entry = { version: 1 as const, id: key, rpg: raw };
+      if (isUnique(descriptor.id)) authoredLibraries.push({ ...entry, id: descriptor.id });
+      renderLibraries.push(entry);
       continue;
     }
     if (descriptor.kind === 'ai') {
       const raw = await (await read(descriptor)).text();
       const ai = parseAiPayload(raw, descriptor.id);
-      libraries.push({ version: 1, id: descriptor.id, rpg: '', ai });
+      const entry = { version: 1 as const, id: key, rpg: '', ai };
+      if (isUnique(descriptor.id)) authoredLibraries.push({ ...entry, id: descriptor.id });
+      renderLibraries.push(entry);
       continue;
     }
     if (descriptor.kind === 'representation') {
-      // Validate but keep representation payloads available for future hydration.
       const raw = await (await read(descriptor)).text();
       parseYaml(raw, { maxAliasCount: 30 });
     }
   }
 
-  const aggregate: GameLibrary = {
+  const authoredAggregate: GameLibrary = {
     version: 1,
     id: 'gateway:resources',
     name: 'Gateway resources',
     rpg: '',
-    ...(Object.keys(scripts).length ? { scripts } : {}),
-    ...(Object.keys(prefabs).length ? { prefabs } : {}),
-    ...(Object.keys(assets).length ? { assets } : {}),
-    ...(surfaces.length || Object.keys(images).length
-      ? { materials: { surfaces, images } }
+    ...(Object.keys(authoredScripts).length ? { scripts: authoredScripts } : {}),
+    ...(Object.keys(authoredPrefabs).length ? { prefabs: authoredPrefabs } : {}),
+    ...(Object.keys(authoredAssets).length ? { assets: authoredAssets } : {}),
+    ...(authoredSurfaces.length || Object.keys(authoredImages).length
+      ? { materials: { surfaces: authoredSurfaces, images: authoredImages } }
       : {}),
   };
-  const combined = [
-    aggregate,
-    ...libraries,
-  ].filter(
-    (lib) =>
-      lib.rpg.trim() ||
-      lib.ai ||
-      lib.scripts ||
-      lib.prefabs ||
-      lib.assets ||
-      lib.materials?.surfaces?.length ||
-      Object.keys(lib.materials?.images ?? {}).length,
+  const authoredCombined = [authoredAggregate, ...authoredLibraries].filter(nonEmptyLibrary);
+  if (authoredCombined.length) rememberResourceLibraries(zone, authoredCombined);
+
+  const renderAggregate: GameLibrary = {
+    version: 1,
+    id: 'gateway:render-resources',
+    name: 'Gateway render resources',
+    rpg: '',
+    ...(Object.keys(renderScripts).length ? { scripts: renderScripts } : {}),
+    ...(Object.keys(renderPrefabs).length ? { prefabs: renderPrefabs } : {}),
+    ...(Object.keys(renderAssets).length ? { assets: renderAssets } : {}),
+    ...(renderSurfaces.length || Object.keys(renderImages).length
+      ? { materials: { surfaces: renderSurfaces, images: renderImages } }
+      : {}),
+  };
+  const renderCombined = [renderAggregate, ...renderLibraries].filter(nonEmptyLibrary);
+
+  return {
+    descriptors,
+    descriptorsByLogical,
+    refsById,
+    handlesByRef,
+    refsByHandle,
+    renderLibraries: renderCombined,
+  };
+}
+
+function rewriteOverrideValue(
+  path: readonly string[],
+  raw: unknown,
+  rewrite: (id: string, field: string) => string,
+): unknown {
+  const value = structuredClone(raw);
+  if (!path.length) return value;
+  if (path.length === 1 && path[0] === 'mesh' && typeof value === 'string') {
+    return rewrite(value, 'mesh');
+  }
+  if (path[0] === 'solid' && value && typeof value === 'object' && !Array.isArray(value)) {
+    if (path.length === 1) {
+      const solid = value as Record<string, unknown>;
+      return typeof solid.material === 'string'
+        ? { ...solid, material: rewrite(solid.material, 'material') }
+        : value;
+    }
+    if (path.length === 2 && path[1] === 'material' && typeof value === 'string') {
+      return rewrite(value, 'material');
+    }
+  }
+  if (path.length === 1 && path[0] === 'scripts' && Array.isArray(value)) {
+    return value.map((entry) =>
+      entry && typeof entry === 'object' && !Array.isArray(entry)
+        ? {
+            ...(entry as Record<string, unknown>),
+            ...(typeof (entry as { script?: unknown }).script === 'string'
+              ? { script: rewrite((entry as { script: string }).script, 'script') }
+              : {}),
+          }
+        : entry,
+    );
+  }
+  if (path[0] === 'representation') {
+    if (path.length === 1 && value && typeof value === 'object' && !Array.isArray(value)) {
+      return rewriteRepresentation(value as ModelRepresentation, rewrite);
+    }
+    if (path.length === 2 && path[1] === 'base' && typeof value === 'string') {
+      return rewrite(value, 'base');
+    }
+    if (path[1] === 'parts') {
+      if (path.length === 3 && value && typeof value === 'object' && !Array.isArray(value)) {
+        const part = value as Record<string, unknown>;
+        return typeof part.mesh === 'string'
+          ? { ...part, mesh: rewrite(part.mesh, 'part') }
+          : value;
+      }
+      if (path.length === 4 && path[3] === 'mesh' && typeof value === 'string') {
+        return rewrite(value, 'part');
+      }
+    }
+  }
+  return value;
+}
+
+/**
+ * Build a transient runtime-facing zone for Studio rendering/playtest. Authored
+ * definitions remain untouched: only the returned copy carries runtime handles.
+ */
+export function projectAuthoringZone(
+  zone: Zone,
+  hydrated: HydratedAuthoringResources | undefined,
+): Zone {
+  const attached = librariesFor(zone) ?? [];
+  const renderLibs = hydrated?.renderLibraries ?? [];
+  const merged = applyLibraries(zone, [...attached, ...renderLibs]);
+  if (!hydrated || !hydrated.descriptors.size) return merged;
+  const byLogical = hydrated.descriptorsByLogical;
+  const runtimeKeyFor = (descriptor: Descriptor) =>
+    (byLogical.get(descriptor.id)?.length ?? 0) === 1
+      ? descriptor.id
+      : (hydrated.handlesByRef.get(refKey(descriptor)) ?? descriptor.id);
+  const rewriteFor = (
+    deps: readonly Ref[] | undefined,
+    context: string,
+  ): ((id: string, field: string) => string) => {
+    return (id, field) => {
+      if (!id || id.startsWith('engine:') || id.startsWith('runtime:')) return id;
+      if (Object.hasOwn(merged.assets, id) && !byLogical.has(id)) return id;
+      if (Object.hasOwn(merged.scripts, id) && !byLogical.has(id)) return id;
+      const exact = deps?.find((dep) => dep.id === id);
+      if (exact) {
+        const descriptor = hydrated.descriptors.get(refKey(exact));
+        if (descriptor) return runtimeKeyFor(descriptor);
+      }
+      const candidates = byLogical.get(id);
+      if (!candidates?.length) return id;
+      if (candidates.length === 1) return runtimeKeyFor(candidates[0]!);
+      throw Error(
+        `${context} ${field} reference ${id} is ambiguous across revisions ${candidates
+          .map((entry) => entry.revision)
+          .join(', ')}; pin an exact revision`,
+      );
+    };
+  };
+  const projectNode = (node: Zone['entities'][number], label: string) => {
+    let deps: readonly Ref[] | undefined;
+    if (node.prefab) {
+      const candidates = byLogical.get(node.prefab);
+      if (!candidates?.length) {
+        if (!Object.hasOwn(merged.prefabs, node.prefab)) {
+          throw Error(`${label} uses unresolved prefab ${node.prefab}`);
+        }
+      } else if (candidates.length > 1) {
+        throw Error(
+          `${label} prefab ${node.prefab} is ambiguous across revisions ${candidates
+            .map((entry) => entry.revision)
+            .join(', ')}; pin an exact prefab revision`,
+        );
+      } else {
+        deps = candidates[0]!.dependencies;
+      }
+    }
+    const rewrite = rewriteFor(deps, label);
+    const next = structuredClone(node);
+    if (next.prefab && byLogical.has(next.prefab)) {
+      next.prefab = runtimeKeyFor(byLogical.get(next.prefab)![0]!);
+    }
+    if (next.mesh) next.mesh = rewrite(next.mesh, 'mesh');
+    if (next.solid?.material) {
+      next.solid = { ...next.solid, material: rewrite(next.solid.material, 'material') };
+    }
+    if (next.representation) {
+      next.representation = rewriteRepresentation(next.representation, rewrite) ?? next.representation;
+    }
+    for (const attachment of next.scripts) {
+      attachment.script = rewrite(attachment.script, 'script');
+    }
+    if (next.prefabOverrides?.length) {
+      next.prefabOverrides = next.prefabOverrides.map((entry) =>
+        entry.remove || entry.value === undefined
+          ? { ...entry, path: [...entry.path] }
+          : { ...entry, path: [...entry.path], value: rewriteOverrideValue(entry.path, entry.value, rewrite) },
+      );
+    }
+    return next;
+  };
+  const entities = merged.entities.map((entity, index) => projectNode(entity, `entity[${index}]`));
+  const renderPrefabIds = new Set(
+    hydrated.renderLibraries.flatMap((library) => Object.keys(library.prefabs ?? {})),
   );
-  if (combined.length) rememberResourceLibraries(zone, combined);
-  return { descriptors, refsById };
+  const prefabs: Zone['prefabs'] = {};
+  for (const [id, prefab] of Object.entries(merged.prefabs)) {
+    if (renderPrefabIds.has(id) || hydrated.refsByHandle.has(id) || id.startsWith('runtime:')) {
+      prefabs[id] = prefab;
+      continue;
+    }
+    const rewrite = rewriteFor(undefined, `prefab ${id}`);
+    prefabs[id] = {
+      ...prefab,
+      nodes: prefab.nodes.map((node) =>
+        rewriteNodeReferences(node, undefined, (refId, field) =>
+          rewrite(refId, field),
+        ),
+      ),
+    };
+  }
+  return { ...merged, entities, prefabs };
 }
 
 /** Scan authored fields for logical resource IDs that require exact environment pins. */
@@ -236,7 +585,8 @@ export function referencedAuthoringResourceIds(zone: Zone): Set<string> {
       typeof value === 'string' &&
       /^[a-z][a-z0-9.-]*:/i.test(value) &&
       !value.startsWith('engine:') &&
-      !value.startsWith('project:')
+      !value.startsWith('project:') &&
+      !value.startsWith('runtime:')
     ) {
       out.add(value);
     }

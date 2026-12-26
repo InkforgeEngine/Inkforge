@@ -151,6 +151,7 @@ const standardKeys = [
   'content.publish',
   'content.manage',
   'content.execute',
+  'character.appearance.assign',
   'developer.debug',
   'developer.ai.inspect',
 ];
@@ -178,6 +179,14 @@ export function canPublishContent(access: Pick<Access, 'effective'>): boolean {
 }
 export function canManageContent(access: Pick<Access, 'effective'>): boolean {
   return can(access, 'content.manage');
+}
+/** Authorized operator/account administration authority for assigning a character appearance. */
+export function canAssignAppearance(access: Pick<Access, 'effective'>): boolean {
+  return (
+    can(access, 'character.appearance.assign') ||
+    can(access, 'admin.accounts.edit') ||
+    can(access, 'admin.*')
+  );
 }
 /**
  * Check whether an account may inspect hosted authoritative AI diagnostics.

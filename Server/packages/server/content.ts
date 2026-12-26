@@ -732,6 +732,10 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       diagnostics.push('RPG catalog: ' + (e as Error).message);
     }
   }
+  let appearanceDefault: {
+    representation: ModelRepresentation;
+    dependencies: Ref[];
+  } | null = null;
   if (rpgCatalog) {
     await validateRepresentationReferences(
       rpgCatalog.player.representation,
@@ -739,6 +743,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       resources,
       {},
       diagnostics,
+      undefined,
     );
     for (const [id, definition] of Object.entries(rpgCatalog.npcs)) {
       await validateRepresentationReferences(
@@ -748,6 +753,81 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
         {},
         diagnostics,
       );
+    }
+    const rawDefault =
+      rpgCatalog.player.representation ??
+      (rpgCatalog.player.model ? { base: rpgCatalog.player.model } : undefined);
+    if (rawDefault !== undefined) {
+      try {
+        const representation = validateModelRepresentation(
+          rawDefault,
+          'rpg.player representation',
+        );
+        if (representation) {
+          const locators = [
+            representation.base,
+            ...(representation.parts ?? []).map((part) => part.mesh),
+          ].filter((value): value is string => typeof value === 'string' && !!value);
+          const dependencies: Ref[] = [];
+          const seen = new Set<string>();
+          let validDefault = Boolean(gatewayManifest && manifestBindings);
+          for (const locator of locators) {
+            let resolved: string;
+            try {
+              resolved = resourceId(locator);
+            } catch {
+              continue;
+            }
+            if (resolved.startsWith('engine:')) continue;
+            if (!gatewayManifest || !manifestBindings) {
+              // Local/legacy worlds use their client/runtime-authored default.
+              validDefault = false;
+              dependencies.length = 0;
+              break;
+            }
+            const candidates = manifestBindings.refsById.get(resolved) ?? [];
+            if (candidates.length !== 1) {
+              diagnostics.push(
+                `rpg.player representation model "${locator}" is ambiguous or missing from the environment manifest`,
+              );
+              validDefault = false;
+              dependencies.length = 0;
+              break;
+            }
+            const pinned = reference(candidates[0]!);
+            const descriptor = manifestBindings.descriptorsByRef.get(
+              runtimeRefKey(pinned),
+            );
+            if (
+              !descriptor ||
+              descriptor.kind !== 'model' ||
+              descriptor.audience !== 'client'
+            ) {
+              diagnostics.push(
+                `rpg.player representation model "${locator}" must be a client-visible model resource`,
+              );
+              validDefault = false;
+              dependencies.length = 0;
+              break;
+            }
+            if (!seen.has(`${descriptor.id}@${descriptor.revision}`)) {
+              seen.add(`${descriptor.id}@${descriptor.revision}`);
+              dependencies.push(
+                reference({
+                  id: descriptor.id,
+                  revision: descriptor.revision,
+                  ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
+                }),
+              );
+            }
+          }
+          if (validDefault && diagnostics.length === 0) {
+            appearanceDefault = { representation, dependencies };
+          }
+        }
+      } catch (error) {
+        diagnostics.push(`rpg.player representation: ${(error as Error).message}`);
+      }
     }
   }
   try {
@@ -818,6 +898,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     downloads,
     root,
     engineContent: engineContent.ref,
+    appearanceDefault,
   };
 }
 export type Content = Awaited<ReturnType<typeof prepare>>;

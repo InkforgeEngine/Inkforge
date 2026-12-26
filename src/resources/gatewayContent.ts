@@ -14,8 +14,17 @@ import {
 import { decode } from '../engine/world';
 import type { Zone } from '../engine/world';
 import { hydrateClientEnvironment } from './environmentClient';
+import {
+  bindRuntimeDescriptors,
+  runtimeRefKey,
+} from './environmentHydration';
+import {
+  rewriteAppearanceRepresentation,
+  validateRuntimeAppearance,
+} from './appearanceClient';
 import type { DownloadCache } from './cache';
 import type { RuntimeEnvironmentResponse } from '../../Server/packages/shared/content';
+import type { RuntimeAppearanceResponse } from '../../Server/packages/shared/appearance';
 import { inspectEngineContent } from './engineContent';
 import { foundation } from './foundation';
 import { loadBundledEngineContent } from './engineContent';
@@ -106,6 +115,25 @@ export class GatewayContentSession {
       controller: AbortController;
     }
   >();
+  private readonly runtimeAppearances = new Map<
+    string,
+    {
+      appearanceId: string;
+      collectionId?: ResourceId;
+      metadata: RuntimeAppearanceResponse;
+      hydrated: import('../engine/representation').ModelRepresentation;
+      refs: number;
+    }
+  >();
+  private readonly appearanceLoads = new Map<
+    string,
+    Promise<{
+      metadata: RuntimeAppearanceResponse;
+      collectionId?: ResourceId;
+      hydrated: import('../engine/representation').ModelRepresentation;
+    }>
+  >();
+  private appearanceEpoch = 0;
   readonly counters = {
     runtimeEnvironmentsOpened: 0,
     runtimeEnvironmentsReused: 0,
@@ -181,6 +209,7 @@ export class GatewayContentSession {
       }
       this.runtimeEnvironments.delete(key);
     }
+    this.closeAllAppearances();
     if (this.target) {
       try {
         this.target.unmount('gateway:content');
@@ -629,6 +658,210 @@ export class GatewayContentSession {
     }
   }
 
+  private runtimeAppearanceCollectionId(appearanceId: string) {
+    const safe = appearanceId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 120) || 'appearance';
+    return resourceId(`gateway:appearance/${safe}`);
+  }
+
+  /**
+   * Open the authorized client visual closure for a character appearance and
+   * bind exact gateway resources to deterministic runtime handles.
+   */
+  private appearanceScope(entry: {
+    appearanceId: string;
+    hydrated: import('../engine/representation').ModelRepresentation;
+  }) {
+    return {
+      representation: entry.hydrated,
+      release: () => this.releaseAppearanceEntry(entry),
+    };
+  }
+
+  private async mountAppearance(
+    appearanceId: string,
+    metadata: RuntimeAppearanceResponse,
+    epoch: number,
+  ) {
+    if (!this.target) throw Error('Gateway content session has no client resource resolver');
+    const descriptors = new Map(
+      metadata.client.map((descriptor) => [
+        `${descriptor.id}@${descriptor.revision}`,
+        descriptor,
+      ]),
+    );
+    const collectionId = this.runtimeAppearanceCollectionId(appearanceId);
+    try {
+      if (metadata.client.length) {
+        if (this.target.catalog(collectionId)) {
+          try {
+            this.target.unmount(collectionId);
+          } catch {
+            // Replace the transient appearance collection below.
+          }
+        }
+        const requires: Ref[] = [];
+        for (const id of ['engine:foundation', 'engine:content']) {
+          const installed = this.target.catalog(id);
+          if (installed) requires.push(reference({ id: installed.id, revision: installed.revision }));
+        }
+        const catalog = validateCatalog({
+          format: 1,
+          id: collectionId,
+          revision: metadata.appearanceId,
+          requires,
+          resources: metadata.client,
+        });
+        this.target.mount(
+          {
+            catalog,
+            retention: 'transient',
+            read: async (ref) => {
+              this.assertActive();
+              const descriptor = descriptors.get(`${ref.id}@${ref.revision}`);
+              if (!descriptor) {
+                throw Error(`Appearance resource unavailable ${ref.id}@${ref.revision}`);
+              }
+              const read = async () => {
+                this.assertActive();
+                this.counters.runtimeResourceReads++;
+                const path = `/content/runtime/appearances/${encodeURIComponent(appearanceId)}/resources/${encodeURIComponent(descriptor.id)}/blob?revision=${encodeURIComponent(descriptor.revision)}`;
+                const bytes = await this.requestBytes(path);
+                this.assertActive();
+                this.counters.runtimeResourceRequests++;
+                this.counters.runtimeResourceBytes += bytes.byteLength;
+                return new Blob([bytes]);
+              };
+              if (this.cache && descriptor.sha256 && descriptor.size !== undefined) {
+                const data = await this.cache.fetch(descriptor, read);
+                this.assertActive();
+                return data;
+              }
+              return read();
+            },
+          },
+          { hidden: true },
+        );
+      }
+      const bindings = await bindRuntimeDescriptors(this.target, metadata.client, []);
+      this.assertActive();
+      if (this.appearanceEpoch !== epoch) throw Error('Appearance scope was closed');
+      const handlesById = new Map<string, string>();
+      for (const dependency of metadata.dependencies) {
+        const handle = bindings.handlesByRef.get(runtimeRefKey(dependency));
+        if (!handle) {
+          throw Error(
+            `Appearance dependency ${dependency.id}@${dependency.revision} is not mounted`,
+          );
+        }
+        handlesById.set(dependency.id, handle);
+      }
+      const hydrated = rewriteAppearanceRepresentation(metadata, handlesById);
+      this.assertActive();
+      if (this.appearanceEpoch !== epoch) throw Error('Appearance scope was closed');
+      const entry = {
+        appearanceId,
+        ...(metadata.client.length ? { collectionId } : {}),
+        metadata,
+        hydrated,
+        refs: 0,
+      };
+      this.runtimeAppearances.set(appearanceId, entry);
+      return { metadata, collectionId, hydrated };
+    } catch (error) {
+      if (metadata.client.length) {
+        try {
+          this.target.unmount(collectionId);
+        } catch {
+          // Best-effort cleanup after hydration failure.
+        }
+      }
+      throw this.handleFailure(error);
+    }
+  }
+
+  async openAppearance(appearanceId: string): Promise<{
+    representation: import('../engine/representation').ModelRepresentation;
+    release(): void;
+  }> {
+    this.assertActive();
+    if (!this.target) throw Error('Gateway content session has no client resource resolver');
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(appearanceId)) {
+      throw Error('Invalid character appearance token');
+    }
+    const metadata = validateRuntimeAppearance(
+      await this.request<RuntimeAppearanceResponse>(
+        `/content/runtime/appearances/${encodeURIComponent(appearanceId)}`,
+        { method: 'GET' },
+      ),
+      appearanceId,
+    );
+    this.assertActive();
+    const existing = this.runtimeAppearances.get(appearanceId);
+    if (existing && JSON.stringify(existing.metadata) === JSON.stringify(metadata)) {
+      existing.refs++;
+      return this.appearanceScope(existing);
+    }
+    const pending = this.appearanceLoads.get(appearanceId);
+    if (pending) {
+      await pending;
+      this.assertActive();
+      const entry = this.runtimeAppearances.get(appearanceId);
+      if (!entry || JSON.stringify(entry.metadata) !== JSON.stringify(metadata)) {
+        throw Error('Appearance metadata changed while opening');
+      }
+      entry.refs++;
+      return this.appearanceScope(entry);
+    }
+    if (existing) this.dropAppearance(appearanceId);
+    const epoch = this.appearanceEpoch;
+    const load = this.mountAppearance(appearanceId, metadata, epoch);
+    this.appearanceLoads.set(appearanceId, load);
+    try {
+      await load;
+      this.assertActive();
+      const entry = this.runtimeAppearances.get(appearanceId);
+      if (!entry || JSON.stringify(entry.metadata) !== JSON.stringify(metadata)) {
+        throw Error('Appearance metadata changed while opening');
+      }
+      entry.refs++;
+      return this.appearanceScope(entry);
+    } finally {
+      if (this.appearanceLoads.get(appearanceId) === load) {
+        this.appearanceLoads.delete(appearanceId);
+      }
+    }
+  }
+
+  private releaseAppearanceEntry(entry: {
+    appearanceId: string;
+    hydrated: import('../engine/representation').ModelRepresentation;
+  }) {
+    const current = this.runtimeAppearances.get(entry.appearanceId);
+    if (!current || current !== entry) return;
+    current.refs--;
+    if (current.refs <= 0) this.dropAppearance(entry.appearanceId);
+  }
+
+  private dropAppearance(appearanceId: string) {
+    const entry = this.runtimeAppearances.get(appearanceId);
+    if (!entry) return;
+    this.runtimeAppearances.delete(appearanceId);
+    if (entry.collectionId && this.target) {
+      try {
+        this.target.unmount(entry.collectionId);
+      } catch {
+        // Authorization is cleared even if the collection was already removed.
+      }
+    }
+  }
+
+  /** Release all runtime appearance authorizations and mounted aliases. */
+  closeAllAppearances() {
+    this.appearanceEpoch++;
+    for (const id of [...this.runtimeAppearances.keys()]) this.dropAppearance(id);
+    this.appearanceLoads.clear();
+  }
+
   /** Release runtime authorization for selected environments; verified caches remain intact. */
   closeEnvironment(worldId: string, revision: string) {
     const key = `${worldId}@${revision}`;
@@ -791,7 +1024,7 @@ export class GatewayContentSession {
     const rootRevision =
       (revision ? detail.revisions.find((rev) => rev.revision === revision) : undefined) ??
       revisionOf(detail, detail.publishedRevision ? 'published' : 'draft');
-    const descriptors = new Map<ResourceId, Descriptor>();
+    const descriptors = new Map<string, Descriptor>();
     let needsEngine = false;
 
     const visit = async (ref: Ref, known?: ContentResourceDetail): Promise<void> => {
@@ -803,16 +1036,9 @@ export class GatewayContentSession {
       const rev = depDetail.revisions.find((entry) => entry.revision === ref.revision);
       if (!rev) throw Error(`Unknown revision ${ref.id}@${ref.revision}`);
       if (rev.audience !== 'client') throw Error(`Resource ${ref.id} is not client-visible`);
-      const existing = descriptors.get(ref.id);
-      if (existing) {
-        if (existing.revision !== rev.revision || existing.sha256 !== rev.sha256) {
-          throw Error(
-            `Preview requires multiple revisions of ${ref.id}; resolve each revision separately`,
-          );
-        }
-        return;
-      }
-      descriptors.set(ref.id, {
+      const key = `${ref.id}@${ref.revision}`;
+      if (descriptors.has(key)) return;
+      descriptors.set(key, {
         id: rev.id,
         revision: rev.revision,
         sha256: rev.sha256,
