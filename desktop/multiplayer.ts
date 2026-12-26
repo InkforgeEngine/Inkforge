@@ -93,6 +93,10 @@ wanderer.representation = {
   parts: [
     { id: 'hair', mesh: 'engine://models/characters/SuperheroBase/Hair_SimpleParted.gltf' },
     { id: 'brows', mesh: 'engine://models/characters/SuperheroBase/Eyebrows_Regular.gltf' },
+    {
+      id: 'clothing',
+      mesh: 'engine://models/characters/Clothing/Modular_Parts/Male_Peasant_Body.gltf',
+    },
   ],
 };
 const runtimeNpcX = start.x - 4;

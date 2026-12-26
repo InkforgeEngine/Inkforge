@@ -313,6 +313,24 @@ rpg: |
           mesh: engine://models/characters/SuperheroBase/Hair_Long.gltf
         - id: brows
           mesh: engine://models/characters/SuperheroBase/Eyebrows_Female.gltf
+        - id: body
+          mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Body.gltf
+        - id: belts
+          mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Body_Belts.gltf
+        - id: ranger-arms
+          mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Arms.gltf
+        - id: bracer
+          mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Arms_Bracer.gltf
+        - id: ranger-legs
+          mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Legs.gltf
+        - id: boots
+          mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Feet_Boots.gltf
+        - id: kneepads
+          mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Feet_Kneepads.gltf
+        - id: pauldrons
+          mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Acc_Pauldrons.gltf
+        - id: hood
+          mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Head_Hood.gltf
     items:
       duskblade: 1
       helm: 1
@@ -362,6 +380,24 @@ rpg: |
             mesh: engine://models/characters/SuperheroBase/Hair_Long.gltf
           - id: brows
             mesh: engine://models/characters/SuperheroBase/Eyebrows_Female.gltf
+          - id: body
+            mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Body.gltf
+          - id: belts
+            mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Body_Belts.gltf
+          - id: ranger-arms
+            mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Arms.gltf
+          - id: bracer
+            mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Arms_Bracer.gltf
+          - id: ranger-legs
+            mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Legs.gltf
+          - id: boots
+            mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Feet_Boots.gltf
+          - id: kneepads
+            mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Feet_Kneepads.gltf
+          - id: pauldrons
+            mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Acc_Pauldrons.gltf
+          - id: hood
+            mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Head_Hood.gltf
       stats: { Insight: 5, Guard: 3 }
       tags: [vale, questgiver]
       ai:
@@ -386,6 +422,14 @@ rpg: |
             mesh: engine://models/characters/SuperheroBase/Hair_SimpleParted.gltf
           - id: brows
             mesh: engine://models/characters/SuperheroBase/Eyebrows_Regular.gltf
+          - id: body
+            mesh: engine://models/characters/Clothing/Modular_Parts/Male_Peasant_Body.gltf
+          - id: peasant-arms
+            mesh: engine://models/characters/Clothing/Modular_Parts/Male_Peasant_Arms.gltf
+          - id: peasant-legs
+            mesh: engine://models/characters/Clothing/Modular_Parts/Male_Peasant_Legs.gltf
+          - id: feet
+            mesh: engine://models/characters/Clothing/Modular_Parts/Male_Peasant_Feet.gltf
       stats: { Insight: 4 }
       tags: [vale, villager]
       ai:

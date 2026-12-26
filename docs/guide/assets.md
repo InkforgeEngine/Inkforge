@@ -13,7 +13,7 @@ Inkforge ships a general-purpose engine content mount from `public/content/`. Fi
 
 `engine://...` is the creator-facing virtual path; catalogs always store the internal `engine:...` ID. `resolveResourceId()` and `Resources` accept either representation. Engine content is mounted globally alongside `engine:foundation`, is read-only, and is never copied into zones, prefabs, or shared libraries when referenced.
 
-The bundled reference assets under `public/content/` include LunarRay CC0 character models and `UAL1_Standard.glb` / `UAL2_Standard.glb` animation banks (see `THIRD-PARTY-NOTICES.md`). Models, their external `.bin` buffers and textures are indexed lazily. `.bin` buffers are `binary` resources, not independently selectable models.
+The bundled reference assets under `public/content/` include LunarRay CC0 character models, modular clothing and outfits, and `UAL1_Standard.glb` / `UAL2_Standard.glb` animation banks (see `THIRD-PARTY-NOTICES.md`). Models, their external `.bin` buffers and textures are indexed lazily. `.bin` buffers are `binary` resources, not independently selectable models.
 
 ### Indexing and dependencies
 

@@ -149,7 +149,9 @@ export function assemblePart(
   config: ModelPart,
   lease?: ModelLease,
 ): CharacterPartAttachment {
-  const compatibility = checkModelSkeletonCompatibility(baseAsset, partAsset);
+  const compatibility = checkModelSkeletonCompatibility(baseAsset, partAsset, {
+    allowBindPoseDifference: true,
+  });
   if (!compatibility.compatible) {
     throw Error(`Incompatible modular part ${config.mesh}: ${compatibility.reason}`);
   }

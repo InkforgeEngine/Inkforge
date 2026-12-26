@@ -99,6 +99,7 @@ export type ModelLoader = (
 export function checkModelSkeletonCompatibility(
   base: LoadedModelAsset,
   part: LoadedModelAsset,
+  options: { allowBindPoseDifference?: boolean } = {},
 ): SkeletonCompatibility {
   if (!base.skinned || base.skeletons.length === 0) {
     return { compatible: false, reason: 'base model has no skinned skeleton' };
@@ -115,7 +116,7 @@ export function checkModelSkeletonCompatibility(
   const partSignature = part.skeletons[0]!;
   if (base.skeletons.length === 1) {
     return {
-      ...checkSkeletonCompatibility(base.skeletons[0]!, partSignature),
+      ...checkSkeletonCompatibility(base.skeletons[0]!, partSignature, 1e-4, options),
       baseSkeletonIndex: 0,
       partSkeletonIndex: 0,
     };
@@ -123,7 +124,7 @@ export function checkModelSkeletonCompatibility(
   const matches: { index: number; result: SkeletonCompatibility }[] = [];
   let firstFailure: SkeletonCompatibility | undefined;
   for (const [index, signature] of base.skeletons.entries()) {
-    const result = checkSkeletonCompatibility(signature, partSignature);
+    const result = checkSkeletonCompatibility(signature, partSignature, 1e-4, options);
     if (result.compatible) matches.push({ index, result });
     else firstFailure ??= result;
   }

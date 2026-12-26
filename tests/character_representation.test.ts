@@ -611,7 +611,16 @@ test('sample player/NPC representations parse and resolve through zone and share
   expect(lib.npcs.warden_mira?.representation?.parts?.map((p) => p.mesh)).toContain(
     'engine://models/characters/SuperheroBase/Hair_Long.gltf',
   );
+  expect(lib.player.representation?.parts?.map((p) => p.mesh)).toContain(
+    'engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Body.gltf',
+  );
+  expect(lib.npcs.warden_mira?.representation?.parts?.map((p) => p.mesh)).toContain(
+    'engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Head_Hood.gltf',
+  );
   expect(lib.npcs.old_miller?.representation?.base).toContain('Superhero_Male_FullBody');
+  expect(lib.npcs.old_miller?.representation?.parts?.map((p) => p.mesh)).toContain(
+    'engine://models/characters/Clothing/Modular_Parts/Male_Peasant_Body.gltf',
+  );
   zone.rpg = rpg;
   expect(playerRepresentationForZone(zone)?.base).toContain('Superhero_Female_FullBody');
   expect(sourceFor(zone).length).toBeGreaterThan(100);

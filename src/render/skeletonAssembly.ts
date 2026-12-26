@@ -218,6 +218,7 @@ export function checkSkeletonCompatibility(
   base: SkeletonSignature,
   part: SkeletonSignature,
   tolerance = 1e-4,
+  options: { allowBindPoseDifference?: boolean } = {},
 ): SkeletonCompatibility {
   if (base.jointNames.length !== part.jointNames.length) {
     return {
@@ -254,6 +255,13 @@ export function checkSkeletonCompatibility(
     if (!part.jointNames.includes(name)) {
       return { compatible: false, reason: `weighted joint "${name}" is not present in part skeleton` };
     }
+  }
+  if (options.allowBindPoseDifference) {
+    return {
+      compatible: true,
+      remap,
+      orderMatches: remap.every((value, index) => value === index),
+    };
   }
   for (let partIndex = 0; partIndex < part.jointNames.length; partIndex++) {
     const name = part.jointNames[partIndex]!;
