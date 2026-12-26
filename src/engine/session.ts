@@ -687,7 +687,8 @@ export class Session extends EventTarget {
   }
 
   private authoringProjectionKey() {
-    return `${this.version}:${this.zone.entities.length}:${Object.keys(this.zone.prefabs).length}:${Object.keys(this.zone.assets).length}:${Object.keys(this.zone.scripts).length}:${JSON.stringify(this.zone.resourceRefs ?? [])}`;
+    const editing = this.prefabEdit?.pin;
+    return `${this.zone.entities.length}:${Object.keys(this.zone.prefabs).length}:${Object.keys(this.zone.assets).length}:${Object.keys(this.zone.scripts).length}:${JSON.stringify(this.zone.resourceRefs ?? [])}:${editing ? JSON.stringify(editing) : ''}`;
   }
 
   private authoringProjection(): Zone {
