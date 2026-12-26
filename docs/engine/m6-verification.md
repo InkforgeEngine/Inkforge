@@ -23,7 +23,7 @@ The Windows loopback harness runs packaged Studio and Player, a gateway with man
 
 ## Representative measurements
 
-The full packaged multiplayer run on the development machine, with regression tests running concurrently for part of the run. Times include UI polling. The first pocket visit starts after Amberwind has warmed shared model dependencies. Transfer columns measure response bodies for runtime resources and projected documents, excluding protocol overhead, manifests and separate appearance traffic.
+The full packaged multiplayer run on the development machine, with no regression tests running concurrently. Times include UI polling. The first pocket visit starts after Amberwind has warmed shared model dependencies. Transfer columns measure response bodies for runtime resources and projected documents, excluding protocol overhead, manifests and separate appearance traffic.
 
 | Visit | Click to ready | Resource bytes | Document bytes | Active model leases in space / after return |
 | --- | ---: | ---: | ---: | ---: |
