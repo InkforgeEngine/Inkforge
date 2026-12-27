@@ -4,18 +4,24 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join, resolve } from 'node:path';
 import {
   namespaceOf,
+  parseResourceRestrictions,
   reference,
   resolveResourceId,
   resourceId,
   resourceKinds,
   validateCatalog,
   validateResourceCapabilities,
+  validateRestrictionProvenance,
   type Catalog,
   type Descriptor,
+  type ExportPolicy,
   type Kind,
   type Ref,
   type ResourceCapabilities,
   type ResourceId,
+  type ResourceRestriction,
+  type ResourceRestrictionAuthority,
+  type ResourceRestrictionProvenance,
 } from '../../../src/resources/catalog';
 import { capabilitiesForBlob } from '../../../src/resources/capabilities';
 import { inspectEngineContent } from '../../../src/resources/engineContent';
@@ -37,6 +43,13 @@ import { validatePrefab } from '../../../src/resources/project';
 import type { Prefab } from '../../../src/engine/scene';
 import { validatePassiveNode } from '../shared/pocket';
 import { GatewayError, badRequest, conflict, forbidden, notFound, tooLarge } from './errors';
+import {
+  descriptorRef,
+  evaluateExportPolicySync,
+  formatExportBlocker,
+  formatExportRejection,
+  normalizeDeclaredPolicy,
+} from '../../../src/resources/restrictions';
 import {
   can,
   canAuthorContent,
@@ -196,12 +209,27 @@ type RevisionRow = {
   size: number;
   dependencies: string;
   capabilities: string | null;
+  restrictions: string;
+  restriction_provenance: string;
   title: string | null;
   description: string | null;
   state: 'draft' | 'published';
   created_by: string;
   created_at: number;
   published_at: number | null;
+};
+
+type OperatorRestrictionRow = {
+  realm: string;
+  id: string;
+  restrictions: string;
+  updated_by: string;
+  updated_at: number;
+};
+
+type StoredPolicy = {
+  restrictions: ResourceRestriction[];
+  restrictionProvenance: ResourceRestrictionProvenance[];
 };
 
 type GrantRow = {
@@ -327,11 +355,39 @@ function canSeeServerResource(
   );
 }
 
-function revisionRowToSummary(row: RevisionRow): ContentRevisionSummary {
+function parseStoredPolicy(row: RevisionRow): StoredPolicy {
+  let restrictions: ResourceRestriction[] = [];
+  let provenance: ResourceRestrictionProvenance[] = [];
+  try {
+    restrictions = [
+      ...(parseResourceRestrictions(
+        JSON.parse(row.restrictions || '[]'),
+        `stored restrictions for ${row.id}@${row.revision}`,
+      ) ?? []),
+    ];
+    provenance = [
+      ...(validateRestrictionProvenance(
+        JSON.parse(row.restriction_provenance || '[]'),
+        restrictions,
+        `stored restriction provenance for ${row.id}@${row.revision}`,
+      ) ?? []),
+    ];
+  } catch (error) {
+    throw new GatewayError(
+      500,
+      'corrupt_policy',
+      `Stored export policy is invalid for ${row.id}@${row.revision}: ${(error as Error).message}`,
+    );
+  }
+  return { restrictions, restrictionProvenance: provenance };
+}
+
+function revisionRowToSummary(row: RevisionRow, policy: ExportPolicy): ContentRevisionSummary {
   const capabilities = row.capabilities
     ? validateResourceCapabilities(JSON.parse(row.capabilities), `capabilities for ${row.id}`)
     : undefined;
   const dependencies = JSON.parse(row.dependencies) as Ref[];
+  const stored = parseStoredPolicy(row);
   return {
     id: row.id as ResourceId,
     revision: row.revision,
@@ -341,6 +397,12 @@ function revisionRowToSummary(row: RevisionRow): ContentRevisionSummary {
     audience: row.audience,
     dependencies,
     ...(capabilities ? { capabilities } : {}),
+    restrictions: stored.restrictions,
+    ...(stored.restrictionProvenance.length
+      ? { restrictionProvenance: stored.restrictionProvenance }
+      : {}),
+    effectiveRestrictions: [...policy.restrictions],
+    restrictionBlockers: [...policy.blockers],
     ...(row.title ? { title: row.title } : {}),
     ...(row.description ? { description: row.description } : {}),
     state: row.state,
@@ -436,6 +498,8 @@ export class ContentRepository {
         size INTEGER NOT NULL,
         dependencies TEXT NOT NULL,
         capabilities TEXT,
+        restrictions TEXT NOT NULL DEFAULT '[]',
+        restriction_provenance TEXT NOT NULL DEFAULT '[]',
         title TEXT,
         description TEXT,
         state TEXT NOT NULL,
@@ -475,6 +539,14 @@ export class ContentRepository {
         kind TEXT NOT NULL,
         PRIMARY KEY(realm, source_id, source_revision)
       );
+      CREATE TABLE IF NOT EXISTS content_operator_restrictions(
+        realm TEXT NOT NULL,
+        id TEXT NOT NULL,
+        restrictions TEXT NOT NULL,
+        updated_by TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY(realm, id)
+      );
       CREATE TABLE IF NOT EXISTS content_legacy_sources(
         realm TEXT NOT NULL,
         source_key TEXT NOT NULL,
@@ -487,6 +559,22 @@ export class ContentRepository {
         PRIMARY KEY(realm, source_key)
       );
     `);
+    const revisionColumns = new Set(
+      this.db
+        .query<{ name: string }, []>('PRAGMA table_info(content_revisions)')
+        .all()
+        .map((column) => column.name),
+    );
+    if (!revisionColumns.has('restrictions')) {
+      this.db.exec(
+        "ALTER TABLE content_revisions ADD COLUMN restrictions TEXT NOT NULL DEFAULT '[]'",
+      );
+    }
+    if (!revisionColumns.has('restriction_provenance')) {
+      this.db.exec(
+        "ALTER TABLE content_revisions ADD COLUMN restriction_provenance TEXT NOT NULL DEFAULT '[]'",
+      );
+    }
     // Expired pending uploads no longer reserve quota. Blob files are retained:
     // destructive collection requires complete reference tracking across worlds,
     // drafts and active uploads, which is documented as a follow-up requirement.
@@ -655,9 +743,51 @@ export class ContentRepository {
       .get(this.realm, row.id)?.revision;
   }
 
-  private descriptorForRevision(row: ResourceRow, rev: RevisionRow): Descriptor {
-    const summary = revisionRowToSummary(rev);
-    return {
+  private operatorRestrictionRow(id: string) {
+    return this.db
+      .query<OperatorRestrictionRow, [string, string]>(
+        'SELECT * FROM content_operator_restrictions WHERE realm=? AND id=?',
+      )
+      .get(this.realm, id);
+  }
+
+  private operatorRestrictionsFor(id: string): ResourceRestriction[] {
+    const row = this.operatorRestrictionRow(id);
+    if (!row) return [];
+    try {
+      return [
+        ...(parseResourceRestrictions(
+          JSON.parse(row.restrictions),
+          `operator restrictions for ${id}`,
+        ) ?? []),
+      ];
+    } catch (error) {
+      throw new GatewayError(
+        500,
+        'corrupt_policy',
+        `Stored operator restrictions are invalid for ${id}: ${(error as Error).message}`,
+      );
+    }
+  }
+
+  private operatorDeclarationsFor(id: string): ResourceRestrictionProvenance[] {
+    const row = this.operatorRestrictionRow(id);
+    if (!row) return [];
+    const restrictions = this.operatorRestrictionsFor(id);
+    return restrictions.map((restriction) => ({
+      restriction,
+      authority: 'operator' as const,
+      source: 'operator:' + row.updated_by,
+    }));
+  }
+
+  private descriptorFromRevision(rev: RevisionRow): Descriptor {
+    const summary = revisionRowToSummary(rev, {
+      allowed: true,
+      restrictions: [],
+      blockers: [],
+    });
+    return Object.freeze({
       id: summary.id,
       revision: summary.revision,
       sha256: summary.sha256,
@@ -666,12 +796,154 @@ export class ContentRepository {
       size: summary.size,
       dependencies: summary.dependencies,
       ...(summary.capabilities ? { capabilities: summary.capabilities } : {}),
-    };
+      ...(summary.restrictions.length ? { restrictions: summary.restrictions } : {}),
+      ...(summary.restrictionProvenance?.length
+        ? { restrictionProvenance: summary.restrictionProvenance }
+        : {}),
+    });
+  }
+
+  private descriptorForRevision(_row: ResourceRow, rev: RevisionRow): Descriptor {
+    return this.descriptorFromRevision(rev);
+  }
+
+  private effectivePolicyForDescriptor(descriptor: Descriptor): ExportPolicy {
+    return evaluateExportPolicySync(
+      descriptor,
+      (ref) => {
+        if (ref.id.startsWith('engine:')) {
+          if (!this.engineResources.length) return undefined;
+          const engine = this.engineResources.find(
+            (entry) =>
+              entry.id === ref.id &&
+              entry.revision === ref.revision &&
+              (!ref.sha256 || entry.sha256 === ref.sha256),
+          );
+          if (!engine) {
+            throw Error(`Unknown or incompatible bundled engine dependency ${ref.id}@${ref.revision}`);
+          }
+          return engine;
+        }
+        const rev = this.revisionRow(ref.id, ref.revision);
+        return rev ? this.descriptorFromRevision(rev) : undefined;
+      },
+      {
+        externalPrefixes: ['engine:'],
+        extraDeclarations: (target) => this.operatorDeclarationsFor(target.id),
+      },
+    );
+  }
+
+  private policyForRevision(rev: RevisionRow): ExportPolicy {
+    return this.effectivePolicyForDescriptor(this.descriptorFromRevision(rev));
+  }
+
+  private revisionSummary(rev: RevisionRow): ContentRevisionSummary {
+    return revisionRowToSummary(rev, this.policyForRevision(rev));
+  }
+
+  /** Declared policy copied to derived resources; inherited/operator restrictions become source-locked. */
+  private revisionPolicyForCommit(
+    actor: ContentActor,
+    existing: ResourceRow | null | undefined,
+    ownerKind: ContentOwner['kind'],
+    ownerId: string,
+    inputRestrictions: readonly ResourceRestriction[] | undefined,
+    copiedPolicy?: StoredPolicy,
+  ): StoredPolicy {
+    if (copiedPolicy) return copiedPolicy;
+    if (!existing) {
+      if (inputRestrictions === undefined) return { restrictions: [], restrictionProvenance: [] };
+      const restrictions = [
+        ...(parseResourceRestrictions(inputRestrictions, 'restrictions') ?? []),
+      ];
+      const provenance = restrictions.map((restriction) => ({
+        restriction,
+        authority: 'creator' as const,
+        source: actor.account.toLowerCase(),
+      }));
+      return normalizeDeclaredPolicy(restrictions, provenance, 'restrictions');
+    }
+    const previous = this.revisionRows(existing.id).at(-1);
+    const previousStored = previous ? parseStoredPolicy(previous) : { restrictions: [], restrictionProvenance: [] };
+    const previousPolicy = normalizeDeclaredPolicy(
+      previousStored.restrictions,
+      previousStored.restrictionProvenance,
+      'stored restrictions',
+    );
+    const owner = ownerMatches({ kind: ownerKind, id: ownerId }, actor);
+    const manager = canManageContent(actor.access);
+    if (inputRestrictions !== undefined && !owner && !manager) {
+      throw forbidden('Only the resource owner or operator can change export restrictions');
+    }
+    if (inputRestrictions === undefined) {
+      return normalizeDeclaredPolicy(
+        previousPolicy.restrictions,
+        previousPolicy.restrictionProvenance,
+        'restrictions',
+      );
+    }
+    const requested = [
+      ...(parseResourceRestrictions(inputRestrictions, 'restrictions') ?? []),
+    ];
+    const locked = previousPolicy.restrictionProvenance.filter(
+      (entry) => entry.authority !== 'creator',
+    );
+    const authority: ResourceRestrictionAuthority = !owner && manager ? 'operator' : 'creator';
+    const source = authority === 'operator'
+      ? 'operator:' + actor.account.toLowerCase()
+      : actor.account.toLowerCase();
+    const declarations = [
+      ...locked,
+      ...requested.map((restriction) => ({ restriction, authority, source })),
+    ];
+    return normalizeDeclaredPolicy(
+      declarations.map((entry) => entry.restriction),
+      declarations,
+      'restrictions',
+    );
+  }
+
+  private derivedPolicy(sourceId: string, sourceRevision: string, sourceRev: RevisionRow): StoredPolicy {
+    const declared = parseStoredPolicy(sourceRev);
+    const policy = this.policyForRevision(sourceRev);
+    const provenance: ResourceRestrictionProvenance[] = [...declared.restrictionProvenance];
+    const source = `${sourceId}@${sourceRevision}`;
+    for (const restriction of policy.restrictions) {
+      const hasEntry = provenance.some((entry) => entry.restriction === restriction);
+      const declaredEntry = declared.restrictionProvenance.some(
+        (entry) => entry.restriction === restriction,
+      );
+      if (!declaredEntry || !hasEntry) {
+        provenance.push({ restriction, authority: 'source', source });
+      }
+    }
+    if (declared.restrictions.length && !provenance.length) {
+      for (const restriction of declared.restrictions) {
+        provenance.push({ restriction, authority: 'source', source });
+      }
+    }
+    return normalizeDeclaredPolicy(provenance.map((entry) => entry.restriction), provenance);
   }
 
   isPublicResource(id: string): boolean {
     const row = this.resourceRow(id);
     return row?.visibility === 'public' && !!row.published_revision;
+  }
+
+  /** Resolver used by world/document policy checks; verifies exact pins and bundled engine refs. */
+  policyDescriptor(ref: Ref): Descriptor | undefined {
+    if (ref.id.startsWith('engine:')) {
+      return this.engineResources.find(
+        (entry) =>
+          entry.id === ref.id &&
+          entry.revision === ref.revision &&
+          (!ref.sha256 || entry.sha256 === ref.sha256),
+      );
+    }
+    const rev = this.revisionRow(ref.id, ref.revision);
+    if (!rev || (ref.sha256 && rev.sha256 !== ref.sha256)) return undefined;
+    return this.descriptorFromRevision(rev);
   }
 
   /** Repository-internal exact revision descriptor (used by environment manifests). */
@@ -715,7 +987,7 @@ export class ContentRepository {
     if (!row || !rev || rev.state !== 'published') {
       throw notFound(`Published resource revision not found: ${id}@${revision}`);
     }
-    return { bytes: this.readStoredBlob(rev.sha256), revision: revisionRowToSummary(rev) };
+    return { bytes: this.readStoredBlob(rev.sha256), revision: this.revisionSummary(rev) };
   }
 
   clientProjectionOf(id: string, revision: string): { id: ResourceId; revision: string } {
@@ -915,6 +1187,8 @@ export class ContentRepository {
     kind: Kind;
     bytes: Uint8Array<ArrayBuffer>;
     dependencies: Ref[];
+    restrictions?: ResourceRestriction[];
+    restrictionProvenance?: ResourceRestrictionProvenance[];
     title?: string;
     description?: string;
   }): Promise<
@@ -923,6 +1197,8 @@ export class ContentRepository {
         kind: Kind;
         bytes: Uint8Array<ArrayBuffer>;
         dependencies: Ref[];
+        restrictions: ResourceRestriction[];
+        restrictionProvenance: ResourceRestrictionProvenance[];
         title?: string;
         description?: string;
         capabilities?: ResourceCapabilities;
@@ -978,6 +1254,8 @@ export class ContentRepository {
       kind: input.kind,
       bytes: projectedBytes,
       dependencies,
+      restrictions: input.restrictions ?? [],
+      restrictionProvenance: input.restrictionProvenance ?? [],
       ...(input.title ? { title: `${input.title} (client)` } : {}),
       ...(input.description ? { description: input.description } : {}),
       ...(capabilities ? { capabilities } : {}),
@@ -992,6 +1270,8 @@ export class ContentRepository {
       kind: Kind;
       bytes: Uint8Array<ArrayBuffer>;
       dependencies: Ref[];
+      restrictions: ResourceRestriction[];
+      restrictionProvenance: ResourceRestrictionProvenance[];
       title?: string;
       description?: string;
       capabilities?: ResourceCapabilities;
@@ -999,6 +1279,8 @@ export class ContentRepository {
   ) {
     const sha = sha256Hex(projection.bytes);
     const dependenciesJson = JSON.stringify(projection.dependencies);
+    const restrictionsJson = JSON.stringify(projection.restrictions);
+    const provenanceJson = JSON.stringify(projection.restrictionProvenance);
     const now = Date.now();
     const namespace = namespaceOf(projection.id);
     this.db
@@ -1008,13 +1290,21 @@ export class ContentRepository {
           throw conflict(`Derived client projection ${projection.id} has an incompatible kind or audience`);
         }
         const same = this.db
-          .query<RevisionRow, [string, string, string, string, string]>(
+          .query<RevisionRow, [string, string, string, string, string, string, string]>(
             `SELECT * FROM content_revisions
              WHERE realm=? AND id=? AND sha256=? AND kind=? AND audience='client'
-               AND dependencies=? AND state='published'
+               AND dependencies=? AND restrictions=? AND restriction_provenance=? AND state='published'
              ORDER BY CAST(revision AS INTEGER) DESC LIMIT 1`,
           )
-          .get(this.realm, projection.id, sha, projection.kind, dependenciesJson);
+          .get(
+            this.realm,
+            projection.id,
+            sha,
+            projection.kind,
+            dependenciesJson,
+            restrictionsJson,
+            provenanceJson,
+          );
         let targetRevision: string;
         if (same) {
           targetRevision = same.revision;
@@ -1076,8 +1366,9 @@ export class ContentRepository {
           this.db.run(
             `INSERT INTO content_revisions
                (realm, id, revision, kind, audience, sha256, size, dependencies, capabilities,
+                restrictions, restriction_provenance,
                 title, description, state, created_by, created_at, published_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
             [
               this.realm,
               projection.id,
@@ -1088,6 +1379,8 @@ export class ContentRepository {
               projection.bytes.byteLength,
               dependenciesJson,
               projection.capabilities ? JSON.stringify(projection.capabilities) : null,
+              restrictionsJson,
+              provenanceJson,
               title,
               description,
               'published',
@@ -1122,6 +1415,8 @@ export class ContentRepository {
     audience: 'client' | 'server';
     bytes: Uint8Array<ArrayBuffer>;
     dependencies: Ref[];
+    restrictions?: readonly ResourceRestriction[];
+    restrictionProvenance?: readonly ResourceRestrictionProvenance[];
     title?: string;
     visibility?: ContentVisibility;
   }): Promise<{ descriptor: Descriptor; projection?: Descriptor }> {
@@ -1132,6 +1427,7 @@ export class ContentRepository {
     const namespace = namespaceOf(id);
     if (RESERVED_NAMESPACES.has(namespace)) return { descriptor: this.importEnvironmentRoot(input) };
     const dependencies = [...input.dependencies];
+    const policy = this.normalizeLegacyPolicy(input);
     if (input.kind === 'model-regions') {
       const regions = parseModelRegionsPayload(this.requirePayloadText(input.bytes, id), id);
       const baseId = resolveResourceId(regions.base);
@@ -1155,6 +1451,8 @@ export class ContentRepository {
         dependencies: [...dependencies]
           .map((dep) => `${dep.id}@${dep.revision}@${dep.sha256 ?? ''}`)
           .sort(),
+        restrictions: policy.restrictions,
+        restrictionProvenance: policy.restrictionProvenance,
       }),
     );
     const prior = this.db
@@ -1251,6 +1549,8 @@ export class ContentRepository {
       audience: rawAudience,
       bytes: raw,
       dependencies: rawDependencies,
+      restrictions: policy.restrictions,
+      restrictionProvenance: policy.restrictionProvenance,
       title: input.title,
       visibility: input.visibility ?? 'public',
       sourceActor: 'legacy-import',
@@ -1265,12 +1565,18 @@ export class ContentRepository {
           return false;
         }
       });
+      const rawRev = this.revisionRow(id, rawDescriptor.revision);
+      const projectionPolicy = rawRev
+        ? this.derivedPolicy(id, rawDescriptor.revision, rawRev)
+        : policy;
       projectedDescriptor = await this.upsertLegacyRevision({
         id: projection.id,
         kind: projection.kind,
         audience: 'client',
         bytes: projection.bytes,
         dependencies: projectedDependencies,
+        restrictions: projectionPolicy.restrictions,
+        restrictionProvenance: projectionPolicy.restrictionProvenance,
         title: input.title ? `${input.title} (client)` : undefined,
         visibility: input.visibility ?? 'public',
         sourceActor: 'legacy-import',
@@ -1307,6 +1613,8 @@ export class ContentRepository {
     this.audit?.(input.sourceKey, 'legacy_import', id, {
       revision: rawDescriptor.revision,
       projection: projectedDescriptor ? `${projectedDescriptor.id}@${projectedDescriptor.revision}` : null,
+      restrictions: policy.restrictions,
+      restrictionProvenance: policy.restrictionProvenance,
     });
     return {
       descriptor: rawDescriptor,
@@ -1322,17 +1630,50 @@ export class ContentRepository {
     );
   }
 
+  private normalizeLegacyPolicy(input: {
+    sourceKey: string;
+    restrictions?: readonly ResourceRestriction[];
+    restrictionProvenance?: readonly ResourceRestrictionProvenance[];
+  }): StoredPolicy {
+    const restrictions = [
+      ...(parseResourceRestrictions(input.restrictions ?? [], 'legacy resource restrictions') ?? []),
+    ];
+    if (!restrictions.length) return { restrictions: [], restrictionProvenance: [] };
+    const provenance = [
+      ...(validateRestrictionProvenance(
+        input.restrictionProvenance,
+        restrictions,
+        'legacy restriction provenance',
+      ) ?? []),
+    ];
+    for (const restriction of restrictions) {
+      if (!provenance.some((entry) => entry.restriction === restriction)) {
+        provenance.push({ restriction, authority: 'pack', source: input.sourceKey });
+      }
+    }
+    return normalizeDeclaredPolicy(restrictions, provenance);
+  }
+
   private async upsertLegacyRevision(input: {
     id: ResourceId;
     kind: Kind;
     audience: 'client' | 'server';
     bytes: Uint8Array<ArrayBuffer>;
     dependencies: Ref[];
+    restrictions?: readonly ResourceRestriction[];
+    restrictionProvenance?: readonly ResourceRestrictionProvenance[];
     title?: string;
     visibility: ContentVisibility;
     sourceActor: string;
   }): Promise<Descriptor> {
     const { id, kind, audience, bytes, dependencies } = input;
+    const policy = normalizeDeclaredPolicy(
+      input.restrictions ?? [],
+      input.restrictionProvenance ?? [],
+      `legacy restrictions for ${id}`,
+    );
+    const restrictionsJson = JSON.stringify(policy.restrictions);
+    const provenanceJson = JSON.stringify(policy.restrictionProvenance);
     // Inspect before reading mutable repository state. Concurrent identical snapshots
     // then hit the same synchronous lookup + insert section after the final await.
     const capabilities = await this.inspectPayload(id, kind, audience, bytes);
@@ -1376,7 +1717,13 @@ export class ContentRepository {
          ORDER BY CAST(revision AS INTEGER) DESC LIMIT 1`,
       )
       .get(this.realm, id, sha, kind);
-    if (same && same.audience === audience && same.dependencies === JSON.stringify(dependencies)) {
+    if (
+      same &&
+      same.audience === audience &&
+      same.dependencies === JSON.stringify(dependencies) &&
+      same.restrictions === restrictionsJson &&
+      same.restriction_provenance === provenanceJson
+    ) {
       return this.descriptorForRevision(this.resourceRow(id) ?? ({
         realm: this.realm,
         id,
@@ -1447,8 +1794,9 @@ export class ContentRepository {
       }
       this.db.run(
         `INSERT INTO content_revisions
-           (realm, id, revision, kind, audience, sha256, size, dependencies, capabilities, title, description, state, created_by, created_at, published_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+           (realm, id, revision, kind, audience, sha256, size, dependencies, capabilities,
+            restrictions, restriction_provenance, title, description, state, created_by, created_at, published_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           this.realm,
           id,
@@ -1459,6 +1807,8 @@ export class ContentRepository {
           bytes.byteLength,
           JSON.stringify(dependencies),
           capabilities ? JSON.stringify(capabilities) : null,
+          restrictionsJson,
+          provenanceJson,
           title,
           null,
           'published',
@@ -1725,7 +2075,12 @@ export class ContentRepository {
     return this.commitRevision(actor, input, false);
   }
 
-  private async commitRevision(actor: ContentActor, input: ContentCommitRequest, duplicate: boolean) {
+  private async commitRevision(
+    actor: ContentActor,
+    input: ContentCommitRequest,
+    duplicate: boolean,
+    copiedPolicy?: StoredPolicy,
+  ) {
     if (!canAuthorContent(actor.access)) throw forbidden();
     if (!input || typeof input !== 'object') throw badRequest('Invalid content commit');
     if (!resourceKinds.includes(input.kind)) throw badRequest('Invalid resource kind');
@@ -1846,6 +2201,20 @@ export class ContentRepository {
     }
 
     const visibility = input.visibility ?? existing?.visibility ?? 'public';
+    let policy: StoredPolicy;
+    try {
+      policy = this.revisionPolicyForCommit(
+        actor,
+        existing,
+        ownerKind,
+        ownerId,
+        input.restrictions,
+        copiedPolicy,
+      );
+    } catch (error) {
+      if (error instanceof GatewayError) throw error;
+      throw badRequest((error as Error).message);
+    }
     this.assertDependencyIntegrity(actor, {
       id,
       kind: input.kind,
@@ -1935,8 +2304,8 @@ export class ContentRepository {
       this.db.run(
         `INSERT INTO content_revisions
            (realm, id, revision, kind, audience, sha256, size, dependencies, capabilities,
-            title, description, state, created_by, created_at, published_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            restrictions, restriction_provenance, title, description, state, created_by, created_at, published_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           this.realm,
           id,
@@ -1947,6 +2316,8 @@ export class ContentRepository {
           bytes.byteLength,
           JSON.stringify(dependencies),
           capabilities ? JSON.stringify(capabilities) : null,
+          JSON.stringify(policy.restrictions),
+          JSON.stringify(policy.restrictionProvenance),
           revisionTitle,
           revisionDescription,
           state,
@@ -1963,12 +2334,16 @@ export class ContentRepository {
       (input.kind === 'library' || input.kind === 'prefab')
     ) {
       const sourceRow = this.resourceRow(id);
-      if (sourceRow) {
+      const sourceRev = this.revisionRow(id, result.revision);
+      if (sourceRow && sourceRev) {
+        const projectionPolicy = this.derivedPolicy(id, result.revision, sourceRev);
         const projection = await this.computeClientProjection({
           id,
           kind: input.kind,
           bytes,
           dependencies,
+          restrictions: projectionPolicy.restrictions,
+          restrictionProvenance: projectionPolicy.restrictionProvenance,
           ...(projectionTitle ? { title: projectionTitle } : {}),
           ...(projectionDescription ? { description: projectionDescription } : {}),
         });
@@ -1983,6 +2358,8 @@ export class ContentRepository {
       visibility,
       size: bytes.byteLength,
       dependencies: dependencies.map((dep) => `${dep.id}@${dep.revision}`),
+      restrictions: policy.restrictions,
+      restrictionProvenance: policy.restrictionProvenance,
     });
     return this.detail(actor, id);
   }
@@ -2082,11 +2459,18 @@ export class ContentRepository {
       const sourceRow = this.resourceRow(target.resource.id);
       const sourceRevision = this.revisionRow(target.resource.id, target.revision.revision);
       if (!sourceRow || !sourceRevision) continue;
+      const projectionPolicy = this.derivedPolicy(
+        target.resource.id,
+        sourceRevision.revision,
+        sourceRevision,
+      );
       const projection = await this.computeClientProjection({
         id: resourceId(sourceRow.id),
         kind: target.revision.kind as Kind,
         bytes: this.readStoredBlob(sourceRevision.sha256),
         dependencies: JSON.parse(sourceRevision.dependencies) as Ref[],
+        restrictions: projectionPolicy.restrictions,
+        restrictionProvenance: projectionPolicy.restrictionProvenance,
         ...(sourceRevision.title ? { title: sourceRevision.title } : {}),
         ...(sourceRevision.description ? { description: sourceRevision.description } : {}),
       });
@@ -2136,6 +2520,47 @@ export class ContentRepository {
     if (input.title !== undefined && (typeof input.title !== 'string' || input.title.length > 512)) {
       throw badRequest('Invalid title');
     }
+    const sourcePolicy = this.policyForRevision(rev);
+    const rawDuplicateKinds: readonly Kind[] = ['model', 'texture', 'binary', 'content', 'script'];
+    if (rawDuplicateKinds.includes(rev.kind) && sourcePolicy.restrictions.includes('export')) {
+      const sourceDescriptor = this.descriptorFromRevision(rev);
+      throw new GatewayError(
+        403,
+        'export_restricted',
+        formatExportRejection(descriptorRef(sourceDescriptor), sourcePolicy),
+        sourcePolicy.blockers.map(formatExportBlocker),
+      );
+    }
+    const storedSource = parseStoredPolicy(rev);
+    const normalizedSource = normalizeDeclaredPolicy(
+      storedSource.restrictions,
+      storedSource.restrictionProvenance,
+      `restrictions for ${sourceId}@${rev.revision}`,
+    );
+    const copiedDeclarations: ResourceRestrictionProvenance[] =
+      normalizedSource.restrictionProvenance.map((entry) =>
+        entry.authority === 'creator'
+          ? {
+              ...entry,
+              authority: 'source' as const,
+              source: `${sourceId}@${rev.revision}`,
+            }
+          : entry,
+      );
+    for (const restriction of sourcePolicy.restrictions) {
+      if (!copiedDeclarations.some((entry) => entry.restriction === restriction)) {
+        copiedDeclarations.push({
+          restriction,
+          authority: 'source',
+          source: `${sourceId}@${rev.revision}`,
+        });
+      }
+    }
+    const copiedPolicy: StoredPolicy = normalizeDeclaredPolicy(
+      copiedDeclarations.map((entry) => entry.restriction),
+      copiedDeclarations,
+      `duplicated restrictions for ${sourceId}@${rev.revision}`,
+    );
     const namespace = input.namespace !== undefined ? safeNamespace(input.namespace) : this.personalNamespace(actor);
     this.ensureNamespace(actor, namespace);
     const sourcePath = sourceId.slice(namespaceOf(sourceId).length + 1);
@@ -2164,10 +2589,12 @@ export class ContentRepository {
         publish: input.publish === true,
       },
       true,
+      copiedPolicy,
     );
     this.audit?.(actor.account, 'duplicate', targetId, {
       source: `${sourceId}@${rev.revision}`,
       bytes: bytes.byteLength,
+      restrictions: copiedPolicy.restrictions,
     });
     return this.detail(actor, targetId);
   }
@@ -2246,7 +2673,8 @@ export class ContentRepository {
     }
     const revisions = this.revisionRows(id)
       .filter((rev) => canEdit || rev.state === 'published')
-      .map(revisionRowToSummary);
+      .map((rev) => this.revisionSummary(rev));
+    const operatorRestrictions = this.operatorRestrictionsFor(id);
     const summary = resourceRowToSummary(row, draftRev);
     const publicGrants = grants.map((grant) => ({
       subjectKind: grant.subject_kind,
@@ -2260,6 +2688,7 @@ export class ContentRepository {
       ...(ownerMatches({ kind: row.owner_kind, id: row.owner_id }, actor) || canManageContent(actor.access)
         ? { usageBytes: revisions.reduce((sum, rev) => sum + rev.size, 0) }
         : {}),
+      ...(operatorRestrictions.length ? { operatorRestrictions } : {}),
     };
   }
 
@@ -2289,8 +2718,82 @@ export class ContentRepository {
     const bytes = this.readStoredBlob(rev.sha256);
     return {
       bytes,
-      revision: revisionRowToSummary(rev),
+      revision: this.revisionSummary(rev),
     };
+  }
+
+  /** Evaluate current declared, inherited and operator export restrictions for one revision. */
+  exportPolicy(actor: ContentActor, rawId: string, revision?: string): ExportPolicy {
+    let id: ResourceId;
+    try {
+      id = resourceId(rawId);
+    } catch {
+      throw badRequest('Invalid resource ID');
+    }
+    const row = this.resourceRow(id);
+    if (!row) throw notFound('Resource not found');
+    const grants = this.grantRows(id);
+    const canEdit = canEditResource(row, actor, grants);
+    const chosen =
+      revision ??
+      row.published_revision ??
+      (canEdit ? this.draftRevisionFor(row) : undefined);
+    if (!chosen) throw conflict('Resource has no revision to evaluate', 'not_published');
+    const rev = this.revisionRow(id, chosen);
+    if (!rev) throw notFound('Unknown revision');
+    if (rev.state === 'draft') {
+      if (!canEdit) throw forbidden();
+    } else if (!canReadPublished(row, actor, grants)) {
+      throw forbidden();
+    }
+    if (row.audience === 'server' && !canSeeServerResource(row, actor, grants)) {
+      throw forbidden();
+    }
+    return this.policyForRevision(rev);
+  }
+
+  /** Operator-imposed export restrictions apply to every revision of an existing resource. */
+  setOperatorRestrictions(
+    actor: ContentActor,
+    rawId: string,
+    restrictionsInput: unknown,
+  ): ContentResourceDetail {
+    if (!canManageContent(actor.access)) throw forbidden();
+    let id: ResourceId;
+    try {
+      id = resourceId(rawId);
+    } catch {
+      throw badRequest('Invalid resource ID');
+    }
+    if (!this.resourceRow(id)) throw notFound('Resource not found');
+    let restrictions: ResourceRestriction[];
+    try {
+      restrictions = [
+        ...(parseResourceRestrictions(
+          restrictionsInput ?? [],
+          `operator restrictions for ${id}`,
+        ) ?? []),
+      ];
+    } catch (error) {
+      throw badRequest((error as Error).message);
+    }
+    const now = Date.now();
+    if (restrictions.length) {
+      this.db.run(
+        `INSERT INTO content_operator_restrictions(realm, id, restrictions, updated_by, updated_at)
+         VALUES (?,?,?,?,?)
+         ON CONFLICT(realm, id) DO UPDATE SET
+           restrictions=excluded.restrictions, updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
+        [this.realm, id, JSON.stringify(restrictions), actor.account.toLowerCase(), now],
+      );
+    } else {
+      this.db.run('DELETE FROM content_operator_restrictions WHERE realm=? AND id=?', [
+        this.realm,
+        id,
+      ]);
+    }
+    this.audit?.(actor.account, 'operator_restrictions', id, { restrictions });
+    return this.detail(actor, id);
   }
 
   async catalog(

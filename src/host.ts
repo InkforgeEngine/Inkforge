@@ -15,7 +15,18 @@ import {
   loadBundledEngineContent,
   type EngineContentRuntime,
 } from './resources/engineContent';
-import { checkExternalNamespaces, discover, type Ref, type Transport } from './resources/catalog';
+import {
+  checkExternalNamespaces,
+  discover,
+  reference,
+  resourceId,
+  type Ref,
+  type Transport,
+} from './resources/catalog';
+import {
+  evaluateZoneExportPolicy,
+  ResourceExportBlockedError,
+} from './resources/restrictions';
 import { browserCache, DownloadCache, type CacheStats } from './resources/cache';
 import { Modes, grants } from './engine/access';
 import { soundEngine } from './engine/audio';
@@ -360,8 +371,24 @@ export const storage = {
     await hydrateZoneLibraries(zone, resources);
     return zone;
   },
-  export(z: Zone, client = true) {
+  export(z: Zone, client = true, exportResources: Resources = resources) {
     access.edit('editor.save');
+    if ((z.modelRegionResources?.length ?? 0) + (z.representationResources?.length ?? 0) + Object.keys(z.imports ?? {}).length) {
+      const policy = evaluateZoneExportPolicy(z, (ref) => {
+        try {
+          return exportResources.describe(ref);
+        } catch {
+          return undefined;
+        }
+      });
+      if (!policy.allowed) {
+        throw new ResourceExportBlockedError(
+          policy.blockers[0]?.path[0] ??
+            reference({ id: resourceId('project:zones/export'), revision: 'export' }),
+          policy,
+        );
+      }
+    }
     const link = document.createElement('a');
     link.href = URL.createObjectURL(client ? clientZone(z) : encode(z));
     link.download = z.name + (client ? '' : '.author') + '.inkforge';

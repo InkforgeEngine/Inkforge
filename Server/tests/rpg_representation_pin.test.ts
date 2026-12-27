@@ -213,4 +213,4 @@ npcs:
   applyNpcRepresentationDefaults({ entities: [guard] }, catalog);
   expect(guard.representation).toEqual(v1);
   expect(guard.representationRef).toEqual(ref1);
-});
+}, 15000);

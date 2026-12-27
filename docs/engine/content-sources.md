@@ -66,6 +66,8 @@ Structured reusable definitions live in immutable resources, not inherently insi
 
 Audience remains explicit: client-runnable definitions and server-authoritative definitions are separated; server-only resources are excluded from client closures. Existing kinds cover prefabs (`prefab`), materials (`material`), scripts (`script`), textures (`texture`), models (`model`), reusable modular representations (`representation`), named model triangle selections (`model-regions`), binary dependencies (`binary`), opaque structured/text data (`content`), zones (`zone`), RPG/AI definitions (`rpg`, `ai`) and gameplay compositions (`library`). `GameLibrary` remains an optional gameplay composition, not a prerequisite for consuming a model, prefab or representation.
 
+Descriptors may declare `restrictions: ['export']` with optional `restrictionProvenance` entries (`authority`: `operator`, `pack`, `source`, or `creator`; optional `source`). Pack YAML also accepts `no-export: true` at pack or resource level, which imports as pack provenance. Effective restrictions propagate over exact dependency refs and are revalidated at export boundaries; see [content architecture](content-architecture.md#export-restrictions).
+
 ## Internal provider and scope adapters
 
 A `ContentSource` is a thin provider over a collection: `discover()` (refs only), `catalog()` (metadata only) and `read()`. Product online sources are engine-bundled content and gateway-managed content; local/portable packs remain authoring/import/export sources. The provider/scope layer in `sources.ts` and `contentScope.ts` remains generic internal infrastructure for those adapters and tests.

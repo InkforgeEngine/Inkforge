@@ -319,6 +319,10 @@ export async function createAndAttachLibrary(
       kind: 'library',
       audience: revision.audience,
       dependencies: revision.dependencies,
+      ...(revision.restrictions?.length ? { restrictions: revision.restrictions } : {}),
+      ...(revision.restrictionProvenance?.length
+        ? { restrictionProvenance: revision.restrictionProvenance }
+        : {}),
     };
     await s.ensureAuthoringResource(descriptor);
     const refs = s.zone.libraryRefs ?? [];

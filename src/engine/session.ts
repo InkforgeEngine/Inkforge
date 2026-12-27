@@ -58,7 +58,18 @@ import {
   mountLocalRepresentations,
   removeLocalRepresentation,
 } from '../resources/project';
-import { reference, resourceId, sha256, type Descriptor, type Ref, type ResourceId } from '../resources/catalog';
+import {
+  parseResourceRestrictions,
+  reference,
+  resourceId,
+  sha256,
+  validateRestrictionProvenance,
+  type Descriptor,
+  type Ref,
+  type ResourceId,
+  type ResourceRestriction,
+  type ResourceRestrictionProvenance,
+} from '../resources/catalog';
 import {
   hydrateAuthoringResources,
   projectAuthoringZone,
@@ -79,6 +90,7 @@ import {
   type Destination,
   type LocalModelRegions,
   type LocalRepresentation,
+  localAppearanceDigest,
 } from './world';
 import { SceneData, instantiate, uid, type Entity, type Prefab } from './scene';
 import { authorEntities, type Operation } from './authoring';
@@ -1653,8 +1665,79 @@ export class Session extends EventTarget {
       this.notify();
     }
   }
+  private localDeclaredPolicy(
+    previous:
+      | {
+          restrictions?: readonly ResourceRestriction[];
+          restrictionProvenance?: readonly ResourceRestrictionProvenance[];
+        }
+      | undefined,
+    requested: readonly ResourceRestriction[] | undefined,
+  ): {
+    restrictions?: readonly ResourceRestriction[];
+    restrictionProvenance?: readonly ResourceRestrictionProvenance[];
+  } {
+    if (requested === undefined) {
+      return previous?.restrictions?.length
+        ? {
+            restrictions: previous.restrictions,
+            ...(previous.restrictionProvenance?.length
+              ? { restrictionProvenance: previous.restrictionProvenance }
+              : {}),
+          }
+        : {};
+    }
+    const restrictions = [
+      ...(parseResourceRestrictions(requested, 'local resource restrictions') ?? []),
+    ];
+    const locked = (previous?.restrictionProvenance ?? []).filter(
+      (entry) => entry.authority !== 'creator',
+    );
+    const declarations: ResourceRestrictionProvenance[] = [
+      ...locked,
+      ...restrictions.map((restriction) => ({
+        restriction,
+        authority: 'creator' as const,
+        source: 'local',
+      })),
+    ];
+    const deduped = declarations.filter(
+      (entry, index, list) =>
+        list.findIndex(
+          (other) =>
+            other.restriction === entry.restriction &&
+            other.authority === entry.authority &&
+            other.source === entry.source,
+        ) === index,
+    );
+    const declared = [
+      ...(parseResourceRestrictions(
+        [...new Set(deduped.map((entry) => entry.restriction))],
+        'local resource restrictions',
+      ) ?? []),
+    ];
+    if (!declared.length) return {};
+    return {
+      restrictions: declared,
+      ...(deduped.length
+        ? {
+            restrictionProvenance: validateRestrictionProvenance(
+              deduped,
+              declared,
+              'local restriction provenance',
+            )!,
+          }
+        : {}),
+    };
+  }
+
   /** Persist a reusable local region set and return its mounted resource ID. */
-  async upsertModelRegions(base: string, regions: ModelRegion[], existingId?: string): Promise<string> {
+  async upsertModelRegions(
+    base: string,
+    regions: ModelRegion[],
+    existingId?: string,
+    options: { restrictions?: readonly ResourceRestriction[] } = {},
+  ): Promise<string> {
     this.access.edit('editor.entities');
     this.access.edit('editor.save');
     if (this.remoteAuthor) throw Error('Local model regions cannot be saved in a remote authoring session');
@@ -1667,15 +1750,20 @@ export class Session extends EventTarget {
     if (existingId && !this.localRegionRecords.has(id)) {
       throw Error('Unknown local model regions resource ' + id);
     }
-    const blob = new Blob([JSON.stringify(value)], { type: 'application/json' });
-    const digest = await sha256(blob);
+    const previous = this.localRegionRecords.get(id);
+    const policy = this.localDeclaredPolicy(previous, options.restrictions);
+    const digest = await localAppearanceDigest(
+      value,
+      policy.restrictions,
+      policy.restrictionProvenance,
+    );
     const record: LocalModelRegions = {
       id, revision: digest, sha256: digest,
       baseRef: reference(model),
       value,
+      ...policy,
     };
     if (this.zone !== zone) throw Error('Zone changed while saving model regions');
-    const previous = this.localRegionRecords.get(id);
     try {
       mountLocalModelRegions(this.resources, [record], true);
       await this.store.saveModelRegions?.(record);
@@ -1695,6 +1783,7 @@ export class Session extends EventTarget {
     input: ModelRepresentation,
     title = 'Custom representation',
     existingId?: string,
+    options: { restrictions?: readonly ResourceRestriction[] } = {},
   ): Promise<string> {
     this.access.edit('editor.entities');
     this.access.edit('editor.save');
@@ -1741,8 +1830,13 @@ export class Session extends EventTarget {
     if (existingId && !this.localRepresentationRecords.has(id)) {
       throw Error('Unknown local representation resource ' + id);
     }
-    const blob = new Blob([JSON.stringify(value)], { type: 'application/json' });
-    const digest = await sha256(blob);
+    const previous = this.localRepresentationRecords.get(id);
+    const policy = this.localDeclaredPolicy(previous, options.restrictions);
+    const digest = await localAppearanceDigest(
+      value,
+      policy.restrictions,
+      policy.restrictionProvenance,
+    );
     const record: LocalRepresentation = {
       id,
       revision: digest,
@@ -1752,9 +1846,9 @@ export class Session extends EventTarget {
         a.id === b.id ? a.revision.localeCompare(b.revision) : a.id.localeCompare(b.id),
       ),
       value,
+      ...policy,
     };
     if (this.zone !== zone) throw Error('Zone changed while saving representation');
-    const previous = this.localRepresentationRecords.get(id);
     try {
       mountLocalRepresentations(this.resources, [record], true);
     } catch (error) {
@@ -1833,6 +1927,7 @@ export class Session extends EventTarget {
         audience: 'client',
         visibility,
         title: `Regions for ${record.baseRef.id}`,
+        ...(record.restrictions?.length ? { restrictions: [...record.restrictions] } : {}),
         sha256: uploaded.sha256,
         dependencies: [dependency],
         publish: true,
@@ -1873,6 +1968,7 @@ export class Session extends EventTarget {
         audience: 'client',
         visibility,
         title: record.title,
+        ...(record.restrictions?.length ? { restrictions: [...record.restrictions] } : {}),
         sha256: uploaded.sha256,
         dependencies: [...dependencies.values()],
         publish: true,

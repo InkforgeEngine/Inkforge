@@ -5,6 +5,8 @@ import { parse } from 'yaml';
 import {
   checkExternalNamespaces,
   collection,
+  mergeResourceRestrictions,
+  normalizeResourceRestrictions,
   reference,
   sha256,
   validateCatalog,
@@ -15,6 +17,7 @@ import {
   type Draft,
   type Ref,
   type ResourceId,
+  type ResourceRestrictionProvenance,
 } from './catalog';
 import { verifyDescriptorCapabilities } from './capabilities';
 import { parseLibrary, resolvePackLibrary } from '../engine/gameplay/library';
@@ -24,13 +27,21 @@ const MAX_MEMBER_BYTES = 32 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_RESOURCES = 4096;
 
-type PackYamlSource = Omit<Draft, 'data' | 'audience'> & { file: string; audience?: Audience };
+type PackYamlSource = Omit<Draft, 'data' | 'audience'> & {
+  file: string;
+  audience?: Audience;
+  noExport?: unknown;
+  'no-export'?: unknown;
+};
 type PackYamlDoc = Ref & {
   requires?: Ref[];
   publisher?: string;
   title?: string;
   description?: string;
   access?: CollectionAccess;
+  restrictions?: unknown;
+  noExport?: unknown;
+  'no-export'?: unknown;
   resources: PackYamlSource[];
 };
 
@@ -88,11 +99,41 @@ export async function openDirectoryPack(
     if (!doc || !Array.isArray(doc.resources) || doc.resources.length > MAX_RESOURCES) {
       throw Error('Invalid pack.yaml structure');
     }
+    const packRestrictions =
+      normalizeResourceRestrictions(
+        doc.restrictions,
+        doc.noExport ?? doc['no-export'],
+        `pack ${doc.id} restrictions`,
+      ) ?? [];
     const members = new Map<ResourceId, string>();
     const preloaded = new Map<ResourceId, Blob>();
     const descriptors: Descriptor[] = [];
     for (const entry of doc.resources) {
       const { file, ...item } = entry;
+      const memberNoExport = item.noExport ?? item['no-export'];
+      if (
+        memberNoExport === false &&
+        packRestrictions.includes('export')
+      ) {
+        throw Error(
+          `Pack resource ${item.id} cannot override mandatory pack restriction export`,
+        );
+      }
+      const restrictions = mergeResourceRestrictions(
+        packRestrictions,
+        normalizeResourceRestrictions(
+          item.restrictions,
+          memberNoExport,
+          `restrictions for ${item.id}`,
+        ),
+      );
+      const restrictionProvenance: ResourceRestrictionProvenance[] | undefined = restrictions?.map(
+        (restriction) => ({
+          restriction,
+          authority: 'pack' as const,
+          source: doc.id,
+        }),
+      );
       const audience: Audience = item.audience ?? 'client';
       if (item.kind === 'zone') throw Error('Zones are not permitted in asset packs');
       if (audience === 'server' && !options.allowServer) {
@@ -127,6 +168,8 @@ export async function openDirectoryPack(
         audience,
         dependencies: item.dependencies ?? [],
         ...(capabilities ? { capabilities } : {}),
+        ...(restrictions?.length ? { restrictions } : {}),
+        ...(restrictionProvenance?.length ? { restrictionProvenance } : {}),
         size: data.size,
         sha256: digest,
       });

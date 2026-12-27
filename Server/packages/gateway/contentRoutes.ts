@@ -3,6 +3,7 @@ import type {
   ContentCommitRequest,
   ContentDuplicateRequest,
   ContentListQuery,
+  ContentOperatorRestrictionsRequest,
 } from '../shared/content';
 import type { Logger } from '../shared/settings';
 import type { Realm } from './realm';
@@ -192,6 +193,25 @@ export async function handleContentRequest(
       realm.contentAuth(token);
       const body = await readJsonBody<ContentAccessRequest>(req, 256 * 1024);
       return reply(await realm.contentUpdateAccess(token, decodeId(accessMatch[1]), body));
+    }
+    const exportPolicyMatch = path.match(/^\/content\/resources\/(.+)\/export-policy$/);
+    if (req.method === 'GET' && exportPolicyMatch) {
+      const revision = reqUrl.searchParams.get('revision') || undefined;
+      return reply(
+        realm.contentExportPolicy(token, decodeId(exportPolicyMatch[1]), revision),
+      );
+    }
+    const restrictionsMatch = path.match(/^\/content\/resources\/(.+)\/restrictions$/);
+    if (req.method === 'POST' && restrictionsMatch) {
+      realm.contentAuth(token);
+      const body = await readJsonBody<ContentOperatorRestrictionsRequest>(req, 64 * 1024);
+      return reply(
+        realm.contentSetOperatorRestrictions(
+          token,
+          decodeId(restrictionsMatch[1]),
+          body,
+        ),
+      );
     }
     const blobMatch = path.match(/^\/content\/resources\/(.+)\/blob$/);
     if (req.method === 'GET' && blobMatch) {

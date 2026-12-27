@@ -14,7 +14,16 @@ import { parseAiDefinitions, validateAiEntityFields, type AiDefinitions } from '
 import type { ConversationDef, EncounterDef, NarrativeDef } from './gameplay/library';
 import { validatePrefabPin, diffEntityOverrides, validatePrefabOverrides } from './prefab';
 import { validateModelRepresentation, validateModelRegionSet, type ModelRepresentation, type ModelRegionSet } from './representation';
-import { reference, sha256, type Ref, type ResourceId } from '../resources/catalog';
+import {
+  parseResourceRestrictions,
+  reference,
+  sha256,
+  validateRestrictionProvenance,
+  type Ref,
+  type ResourceId,
+  type ResourceRestriction,
+  type ResourceRestrictionProvenance,
+} from '../resources/catalog';
 export type Asset = {
   kind: string;
   source: string;
@@ -104,6 +113,8 @@ export interface LocalModelRegions {
   /** Legacy metadata; mounting no longer requires a pinned catalog revision. */
   baseCatalog?: Ref;
   value: ModelRegionSet;
+  restrictions?: readonly ResourceRestriction[];
+  restrictionProvenance?: readonly ResourceRestrictionProvenance[];
 }
 
 export interface LocalRepresentation {
@@ -113,6 +124,27 @@ export interface LocalRepresentation {
   title: string;
   dependencies: Ref[];
   value: ModelRepresentation;
+  restrictions?: readonly ResourceRestriction[];
+  restrictionProvenance?: readonly ResourceRestrictionProvenance[];
+}
+
+/**
+ * Revision digest for an embedded local resource. Unrestricted records keep
+ * the historical value-only digest so existing saved zones reopen unchanged.
+ */
+export async function localAppearanceDigest(
+  value: unknown,
+  restrictions?: readonly ResourceRestriction[],
+  restrictionProvenance?: readonly ResourceRestrictionProvenance[],
+): Promise<string> {
+  const payload = restrictions?.length
+    ? {
+        value,
+        restrictions,
+        ...(restrictionProvenance?.length ? { restrictionProvenance } : {}),
+      }
+    : value;
+  return sha256(new Blob([JSON.stringify(payload)]));
 }
 
 async function validateLocalResources(data: Zone) {
@@ -143,7 +175,20 @@ async function validateLocalResources(data: Zone) {
         if (record.dependencies.some((dep: Ref) => !dep.sha256)) throw Error('Missing local dependency digest');
         record.value = value;
       } else throw Error('Invalid local resource kind');
-      if (await sha256(new Blob([JSON.stringify(record.value)])) !== ref.sha256)
+      const restrictions = parseResourceRestrictions(
+        record.restrictions,
+        `restrictions for ${ref.id}`,
+      );
+      if (restrictions?.length) record.restrictions = restrictions;
+      else delete record.restrictions;
+      const provenance = validateRestrictionProvenance(
+        record.restrictionProvenance,
+        restrictions,
+        `restriction provenance for ${ref.id}`,
+      );
+      if (provenance?.length) record.restrictionProvenance = provenance;
+      else delete record.restrictionProvenance;
+      if (await localAppearanceDigest(record.value, restrictions, provenance) !== ref.sha256)
         throw Error('Hash mismatch ' + ref.id);
     }
   }

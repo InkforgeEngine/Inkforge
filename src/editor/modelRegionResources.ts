@@ -17,6 +17,7 @@ import {
   type Descriptor,
   type Ref,
   type ResourceId,
+  type ResourceRestriction,
 } from '../resources/catalog';
 import type { ContentVisibility } from '../../Server/packages/shared/content';
 
@@ -24,6 +25,7 @@ export type ResourceSaveOptions = {
   title?: string;
   description?: string;
   visibility?: ContentVisibility;
+  restrictions?: ResourceRestriction[];
   publish?: boolean;
   /** Optional exact gateway path. A new resource is created when omitted. */
   path?: string;
@@ -54,7 +56,14 @@ export async function saveModelRegions(
   const baseDescriptor = s.resources.describe(base);
   const set = validateModelRegionSet({ base: baseDescriptor.id, regions });
   const gateway = s.gatewayContent;
-  if (!gateway) return s.upsertModelRegions(base, set.regions);
+  if (!gateway) {
+    return s.upsertModelRegions(
+      base,
+      set.regions,
+      undefined,
+      options.restrictions !== undefined ? { restrictions: options.restrictions } : undefined,
+    );
+  }
   const visibility = options.visibility ?? 'private';
   const publish = options.publish === true;
   if (!gateway.canAuthor() || (publish && !gateway.canPublish())) {
@@ -76,6 +85,7 @@ export async function saveModelRegions(
     visibility,
     title: options.title ?? `Regions for ${base}`,
     ...(options.description ? { description: options.description } : {}),
+    ...(options.restrictions !== undefined ? { restrictions: options.restrictions } : {}),
     sha256: uploaded.sha256,
     dependencies: [reference(baseDescriptor)],
     publish,
@@ -93,6 +103,10 @@ export async function saveModelRegions(
       kind: 'model-regions',
       audience: revision.audience,
       dependencies: revision.dependencies,
+      restrictions: revision.restrictions,
+      ...(revision.restrictionProvenance
+        ? { restrictionProvenance: revision.restrictionProvenance }
+        : {}),
     });
     await gateway.refreshCatalog().catch(() => undefined);
   }
@@ -132,7 +146,14 @@ export async function saveRepresentation(
   if (!normalized?.base) throw Error('Representation base model is required.');
   const gateway = s.gatewayContent;
   if (!gateway) {
-    const id = resourceId(await s.upsertRepresentation(normalized, options.title));
+    const id = resourceId(
+      await s.upsertRepresentation(
+        normalized,
+        options.title,
+        undefined,
+        options.restrictions !== undefined ? { restrictions: options.restrictions } : undefined,
+      ),
+    );
     const descriptor = s.resources.describe(id);
     return {
       id,
@@ -166,6 +187,7 @@ export async function saveRepresentation(
       ...(options.title ? { title: options.title } : {}),
       ...(options.description ? { description: options.description } : {}),
       visibility,
+      ...(options.restrictions !== undefined ? { restrictions: options.restrictions } : {}),
       publish,
       path,
     },
@@ -185,6 +207,10 @@ export async function saveRepresentation(
     audience: revision.audience,
     dependencies: revision.dependencies,
     ...(revision.capabilities ? { capabilities: revision.capabilities } : {}),
+    ...(revision.restrictions?.length ? { restrictions: revision.restrictions } : {}),
+    ...(revision.restrictionProvenance?.length
+      ? { restrictionProvenance: revision.restrictionProvenance }
+      : {}),
   };
   if (publish) {
     await s.ensureAuthoringResource(descriptor);

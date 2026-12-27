@@ -35,6 +35,11 @@ import type {
   NodeWorldSummary,
 } from '../shared/content';
 import { GatewayError, badRequest, forbidden, notFound } from './errors';
+import {
+  evaluateZoneExportPolicy,
+  formatExportBlocker,
+  formatExportRejection,
+} from '../../../src/resources/restrictions';
 
 function pocketRootRefs(zone: Zone): Ref[] {
   const referenced = referencedAuthoringResourceIds(zone);
@@ -670,6 +675,21 @@ export class WorldRepository {
       throw new GatewayError(400, 'invalid_world_document', (error as Error).message);
     }
     if (zone.id !== worldId) throw badRequest(`World ID mismatch: expected ${worldId}, got ${zone.id}`);
+    const embeddedPolicy = evaluateZoneExportPolicy(zone, (ref) =>
+      this.content.policyDescriptor(ref),
+    );
+    if (!embeddedPolicy.allowed) {
+      const root = embeddedPolicy.blockers[0]?.path[0] ?? {
+        id: resourceId(worldId),
+        revision: 'world',
+      };
+      throw new GatewayError(
+        400,
+        'export_restricted',
+        formatExportRejection(root, embeddedPolicy),
+        embeddedPolicy.blockers.map(formatExportBlocker),
+      );
+    }
     if (options.legacyRefs) this.setLegacyRefs(worldId, options.legacyRefs);
     const manifest = this.buildManifest(worldId, zone, config, {
       actor: options.actor,
@@ -1060,6 +1080,10 @@ export class WorldRepository {
         audience: descriptor.audience,
         bytes: new Uint8Array(bytes) as Uint8Array<ArrayBuffer>,
         dependencies,
+        ...(descriptor.restrictions?.length ? { restrictions: descriptor.restrictions } : {}),
+        ...(descriptor.restrictionProvenance?.length
+          ? { restrictionProvenance: descriptor.restrictionProvenance }
+          : {}),
         visibility: 'public',
       });
       byOriginal.set(descriptor.id, {

@@ -206,8 +206,18 @@ function RepresentationForm({
   const [editing, setEditing] = useState<ModelRegion | null>();
   const [visibility, setVisibility] = useState<ContentVisibility>('private');
   const [publish, setPublish] = useState(false);
+  const [allowExport, setAllowExport] = useState(true);
   const [draft, setDraft] = useState('');
   const regionSet = value?.regionSet;
+  const regionExportLocked = (() => {
+    if (!regionSet) return false;
+    try {
+      return session.resources.exportPolicy(regionSet).restrictions.includes('export');
+    } catch {
+      return false;
+    }
+  })();
+  const effectiveAllowExport = allowExport && !regionExportLocked;
   useEffect(() => {
     let alive = true;
     setRegions([]);
@@ -622,8 +632,21 @@ function RepresentationForm({
           usage={parts.filter((part) => editing && part.replaces?.includes(editing.id)).length}
           saveOptions={
             <>
-              <ResourceVisibility session={session} visibility={visibility} publish={publish}
-                onVisibility={setVisibility} onPublish={setPublish} />
+              <ResourceVisibility
+                session={session}
+                visibility={visibility}
+                publish={publish}
+                onVisibility={setVisibility}
+                onPublish={setPublish}
+                allowExport={effectiveAllowExport}
+                onAllowExport={setAllowExport}
+                exportDisabled={regionExportLocked}
+                exportReason={
+                  regionExportLocked
+                    ? 'Editing a restricted region set keeps portable export disabled for the new set.'
+                    : undefined
+                }
+              />
               {session.gatewayContent && !publish && (
                 <p>Drafts are not assigned until published and selected.</p>
               )}
@@ -651,6 +674,7 @@ function RepresentationForm({
                   title: `Regions for ${labelFromId(base)}`,
                   visibility,
                   publish,
+                  restrictions: effectiveAllowExport ? [] : ['export'],
                 });
                 if (gateway && !publish) {
                   setDraft(id);

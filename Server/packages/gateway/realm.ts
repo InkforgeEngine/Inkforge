@@ -26,10 +26,12 @@ import type {
   ContentListQuery,
   ContentListResponse,
   ContentCatalogResponse,
+  ContentOperatorRestrictionsRequest,
   ContentResourceDetail,
   NodeWorldSummary,
   RuntimeEnvironmentResponse,
 } from '@inkforge/shared/content';
+import type { ExportPolicy } from '../../../src/resources/catalog';
 import type { Descriptor, Ref, ResourceId } from '../../../src/resources/catalog';
 import { reference, resolveResourceId, resourceId, sha256 } from '../../../src/resources/catalog';
 import type { ModelRepresentation } from '../../../src/engine/representation';
@@ -975,6 +977,20 @@ export class Realm {
   contentCatalog(session: string, engineRevision?: string): Promise<ContentCatalogResponse> {
     const actor = this.authenticated(session);
     return this.content.catalog(actor, engineRevision);
+  }
+
+  contentExportPolicy(session: string, id: string, revision?: string): ExportPolicy {
+    const actor = this.authenticated(session);
+    return this.content.exportPolicy(actor, id, revision);
+  }
+
+  contentSetOperatorRestrictions(
+    session: string,
+    id: string,
+    body: ContentOperatorRestrictionsRequest,
+  ): ContentResourceDetail {
+    const actor = this.authenticated(session);
+    return this.content.setOperatorRestrictions(actor, id, body?.restrictions ?? []);
   }
 
   async contentUpdateAccess(

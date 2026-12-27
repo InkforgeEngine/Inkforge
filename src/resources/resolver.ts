@@ -16,6 +16,8 @@ import {
 } from './catalog';
 import { capabilitiesForBlob, capabilitiesEqual } from './capabilities';
 import { runtimeResourceHandle } from './runtimeRefs';
+import { evaluateExportPolicySync } from './restrictions';
+import type { ExportPolicy } from './catalog';
 
 type EntrySource = { source: Collection; hidden: boolean };
 type Entry = { descriptor: Descriptor; sources: Map<string, EntrySource> };
@@ -32,7 +34,10 @@ function sameDescriptor(a: Descriptor, b: Descriptor) {
     a.kind === b.kind &&
     a.audience === b.audience &&
     a.size === b.size &&
-    JSON.stringify(a.dependencies) === JSON.stringify(b.dependencies)
+    JSON.stringify(a.dependencies) === JSON.stringify(b.dependencies) &&
+    JSON.stringify(a.restrictions ?? []) === JSON.stringify(b.restrictions ?? []) &&
+    JSON.stringify(a.restrictionProvenance ?? []) ===
+      JSON.stringify(b.restrictionProvenance ?? [])
   );
 }
 
@@ -373,6 +378,38 @@ export class Resources {
       }
     }
     return this.removeCatalogSource(id);
+  }
+  /**
+   * Evaluate declared/inherited export restrictions over the exact mounted
+   * closure. Engine references that are not mounted in this resolver are
+   * treated as external references; a mounted restricted engine descriptor
+   * still blocks.
+   */
+  exportPolicy(
+    root: Ref | ResourceId | string | Descriptor,
+    options: {
+      externalPrefixes?: readonly string[];
+      maxBlockers?: number;
+    } = {},
+  ): ExportPolicy {
+    const descriptor =
+      typeof root === 'string' || !('kind' in root && 'dependencies' in root)
+        ? this.describe(root as Ref | ResourceId | string)
+        : root;
+    return evaluateExportPolicySync(
+      descriptor,
+      (ref) => {
+        try {
+          return this.describe(ref);
+        } catch {
+          return undefined;
+        }
+      },
+      {
+        externalPrefixes: options.externalPrefixes ?? ['engine:'],
+        ...(options.maxBlockers !== undefined ? { maxBlockers: options.maxBlockers } : {}),
+      },
+    );
   }
   /** Dependency-first discovery without fetching payloads. */
   plan(root: Ref | ResourceId | string) {

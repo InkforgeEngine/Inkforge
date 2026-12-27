@@ -10,6 +10,7 @@ import {
 } from './catalog';
 import type { GatewayContentSession } from './gatewayContent';
 import { writePack } from './zip';
+import { ResourceExportBlockedError } from './restrictions';
 
 export type PortableExportResult = {
   blob: Blob;
@@ -30,6 +31,23 @@ export async function exportPortableResourcePack(
   revision?: string,
 ): Promise<PortableExportResult> {
   if (!gateway.catalog) await gateway.refreshCatalog();
+  let rootRevision = revision;
+  if (!rootRevision) {
+    const current = gateway.catalog?.resources.find((entry) => entry.id === rootId);
+    if (current) rootRevision = current.revision;
+    else {
+      const detail = await gateway.detail(rootId);
+      rootRevision = detail.publishedRevision;
+      if (!rootRevision) throw Error(`Resource ${rootId} has no published revision`);
+    }
+  }
+  const policy = await gateway.exportPolicy(rootId, rootRevision);
+  if (!policy.allowed) {
+    throw new ResourceExportBlockedError(
+      reference({ id: resourceId(rootId), revision: rootRevision }),
+      policy,
+    );
+  }
   const descriptors = new Map<string, Descriptor>();
   const engine = new Map<string, Ref>();
   const visiting = new Set<string>();
@@ -61,6 +79,10 @@ export async function exportPortableResourcePack(
           size: rev.size,
           dependencies: rev.dependencies,
           ...(rev.capabilities ? { capabilities: rev.capabilities } : {}),
+          ...(rev.restrictions?.length ? { restrictions: rev.restrictions } : {}),
+          ...(rev.restrictionProvenance?.length
+            ? { restrictionProvenance: rev.restrictionProvenance }
+            : {}),
         };
       }
     }

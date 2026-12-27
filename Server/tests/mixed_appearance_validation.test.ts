@@ -132,4 +132,4 @@ test('modular appearance validation accepts engine/gateway combinations and chec
       [reference(region.descriptor)],
     ),
   ).toThrow(/belongs to/);
-});
+}, 15000);

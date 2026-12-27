@@ -23,6 +23,8 @@ import { readEngineContentIndexFile } from '../../src/resources/engineContentNod
 import { engineContentCollection } from '../../src/resources/engineContent';
 import { reference, resourceId } from '../../src/resources/catalog';
 import { RealmSession } from '../../src/multiplayer/client';
+import { exportPortableResourcePack } from '../../src/resources/authoringExport';
+import { ResourceExportBlockedError } from '../../src/resources/restrictions';
 import { getClockTime, scheduleTimer, cancelTimer } from '../../src/scripting/clock';
 
 const root = resolve(import.meta.dir, '../..');
@@ -144,8 +146,11 @@ test('local reusable representations are portable across save/export/reopen and 
     { id: 'panel', mesh: 'mesh:0:12b41f0d', triangles: '0-4,8' },
     { id: 'trim', mesh: 'mesh:0:12b41f0d', triangles: '5' },
   ];
-  const regionId = await session.upsertModelRegions(BASE, regions);
+  const regionId = await session.upsertModelRegions(BASE, regions, undefined, {
+    restrictions: ['export'],
+  });
   expect(regionId).toStartWith('project:model-regions/');
+  expect(localResources.exportPolicy(regionId).allowed).toBe(false);
   const localRepresentation = {
     base: BASE,
     regionSet: regionId,
@@ -156,6 +161,15 @@ test('local reusable representations are portable across save/export/reopen and 
   expect(representationId).toStartWith('project:representations/');
   const representationDescriptor = localResources.describe(representationId);
   expect(representationDescriptor.kind).toBe('representation');
+  expect(representationDescriptor.restrictions).toBeUndefined();
+  const localRepresentationPolicy = localResources.exportPolicy(representationId);
+  expect(localRepresentationPolicy.allowed).toBe(false);
+  expect(localRepresentationPolicy.blockers[0]).toMatchObject({
+    inherited: true,
+    authority: 'creator',
+    resource: { id: regionId },
+    path: [{ id: representationId }, { id: regionId }],
+  });
   const hero = entity('Hero', zone.spawns.start);
   hero.representationRef = reference(representationDescriptor);
   session.add([hero]);
@@ -165,6 +179,10 @@ test('local reusable representations are portable across save/export/reopen and 
   const exported = await decode(saved!);
   expect(exported.modelRegionResources).toHaveLength(1);
   expect(exported.representationResources).toHaveLength(1);
+  expect(exported.modelRegionResources![0]!.restrictions).toEqual(['export']);
+  expect(exported.modelRegionResources![0]!.restrictionProvenance).toEqual([
+    { restriction: 'export', authority: 'creator', source: 'local' },
+  ]);
   expect(exported.representationResources![0]!.value).toEqual(localRepresentation);
   expect(exported.entities.find((node) => node.id === hero.id)?.representationRef).toEqual(
     reference(representationDescriptor),
@@ -185,6 +203,9 @@ test('local reusable representations are portable across save/export/reopen and 
     reopened.modeTo('editor');
     expect(reopenedResources.describe(regionId).kind).toBe('model-regions');
     expect(reopenedResources.describe(representationId).kind).toBe('representation');
+    expect(reopenedResources.describe(regionId).restrictions).toEqual(['export']);
+    expect(reopenedResources.exportPolicy(regionId).allowed).toBe(false);
+    expect(reopenedResources.exportPolicy(representationId).allowed).toBe(false);
     expect(JSON.parse(await (await reopenedResources.read(representationId)).text())).toEqual(
       localRepresentation,
     );
@@ -213,6 +234,15 @@ test('local reusable representations are portable across save/export/reopen and 
   const regionDetail = await gateway.detail(migratedRegion!.id);
   expect(regionDetail.visibility).toBe('private');
   expect(regionDetail.publishedRevision).toBe(migratedRegion!.revision);
+  const migratedRegionRevision = regionDetail.revisions.find(
+    (entry) => entry.revision === migratedRegion!.revision,
+  )!;
+  expect(migratedRegionRevision.restrictions).toEqual(['export']);
+  expect(migratedRegionRevision.restrictionProvenance).toEqual([
+    { restriction: 'export', authority: 'creator', source: 'alice' },
+  ]);
+  expect(migratedRegionRevision.effectiveRestrictions).toEqual(['export']);
+  expect((await gateway.exportPolicy(migratedRegion!.id)).allowed).toBe(false);
   const regionPayload = JSON.parse(
     await (await gateway.fetchBlob(migratedRegion!.id, migratedRegion!.revision)).text(),
   ) as { base: string; regions: unknown[] };
@@ -223,6 +253,23 @@ test('local reusable representations are portable across save/export/reopen and 
   const representationDetail = await gateway.detail(migratedRepresentation!.id);
   expect(representationDetail.visibility).toBe('private');
   expect(representationDetail.publishedRevision).toBe(migratedRepresentation!.revision);
+  const migratedRepresentationRevision = representationDetail.revisions.find(
+    (entry) => entry.revision === migratedRepresentation!.revision,
+  )!;
+  expect(migratedRepresentationRevision.restrictions).toEqual([]);
+  expect(migratedRepresentationRevision.effectiveRestrictions).toEqual(['export']);
+  expect(migratedRepresentationRevision.restrictionBlockers[0]).toMatchObject({
+    inherited: true,
+    resource: { id: migratedRegion!.id },
+  });
+  expect((await gateway.exportPolicy(migratedRepresentation!.id)).allowed).toBe(false);
+  await expect(
+    exportPortableResourcePack(
+      gateway,
+      migratedRepresentation!.id,
+      migratedRepresentation!.revision,
+    ),
+  ).rejects.toBeInstanceOf(ResourceExportBlockedError);
   const representationPayload = JSON.parse(
     await (
       await gateway.fetchBlob(migratedRepresentation!.id, migratedRepresentation!.revision)
@@ -241,4 +288,4 @@ test('local reusable representations are portable across save/export/reopen and 
   );
   expect(migratedSave.modelRegionResources).toBeUndefined();
   expect(migratedSave.representationResources).toBeUndefined();
-});
+}, 15000);

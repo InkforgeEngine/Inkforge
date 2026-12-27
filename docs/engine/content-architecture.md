@@ -171,6 +171,16 @@ Authored content belongs to the resource infrastructure. Gameplay replication ca
 - A runtime appearance or equipment change is a new visual key. It registers a new snapshot/token and sends only the changed entity reference; clients release unused scopes through reference-counted leases and caches.
 - Explicit clearing sends the no-visual state; removing an authored override sends the reset state so the client falls back to its simple mesh. Authored documents are never rewritten by runtime changes.
 
+### Export restrictions
+
+Content policy has three independent dimensions: `audience` (client/server delivery), `visibility` plus grants (discovery and access), and `restrictions` (permitted distribution operations). The initial restriction is `export`; canonical descriptors use `restrictions: ['export']`. Pack manifests may also use the author-facing `no-export: true` shorthand at pack or member level. Member declarations are additive and cannot weaken a pack-level restriction.
+
+A descriptor's declared restrictions are immutable per revision and carry provenance (`operator`, `pack`, `source`, or `creator`). Effective restrictions are the union of declared restrictions, restrictions inherited over the exact pinned dependency graph, and current operator policy. Operator policy is enforced at policy evaluation time and can tighten previously published revisions without mutating their declared policy. Creator-declared restrictions on original content may be added or removed on a new revision; inherited, pack/source, and operator restrictions cannot be cleared by a creator.
+
+Restrictions apply to content export, not to in-platform use. Preview, placement, reference-based authoring, Lua use, world save/publication, authorised streaming/caching, and reference-only world documents remain available. Portable packs, raw content copies, and any packaging operation whose closure contains restricted content fail with structured blockers identifying the path and provenance. `writePack` rejects restricted material before reading payload bytes; gateway portable export revalidates the current policy before packaging. Missing or unresolved non-engine dependency information fails closed. Raw restricted resources cannot be duplicated into independent redistributable resources, while dependent prefabs/representations may be authored or duplicated and retain the effective restriction.
+
+Local/offline studio records the same declared policy in zone snapshots and mounted resources. Local enforcement is cooperative (users controlling their filesystem can copy files), and the feature is deliberately not DRM. Authorised clients still receive bytes needed for rendering.
+
 ### Representation limits
 
 Validation bounds are resource-safety and complexity bounds, not transport bounds: 32 parts per representation, 128 replacement targets per part, 128 named regions per region set, 64-character part IDs, 512-character resource locators, bounded transforms and validated triangle intervals. Selections can exceed 8 KiB; no representation size limit is derived from the 16 KiB packet ceiling. Gameplay node packets stay bounded independently of authored complexity (representative spawn/update packets are under 512 bytes for a >8 KiB representation in the replication tests).

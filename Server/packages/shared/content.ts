@@ -2,10 +2,13 @@ import type {
   Audience,
   Catalog,
   Descriptor,
+  ExportPolicyBlocker,
   Kind,
   Ref,
   ResourceCapabilities,
   ResourceId,
+  ResourceRestriction,
+  ResourceRestrictionProvenance,
 } from '../../../src/resources/catalog';
 
 export type ContentVisibility = 'public' | 'restricted' | 'private';
@@ -29,6 +32,12 @@ export type ContentRevisionSummary = {
   audience: Audience;
   dependencies: Ref[];
   capabilities?: ResourceCapabilities;
+  /** Declared restrictions stored on this immutable revision. */
+  restrictions: ResourceRestriction[];
+  restrictionProvenance?: ResourceRestrictionProvenance[];
+  /** Declared + inherited dependency + current operator policy restrictions. */
+  effectiveRestrictions: ResourceRestriction[];
+  restrictionBlockers: ExportPolicyBlocker[];
   title?: string;
   description?: string;
   state: ContentRevisionState;
@@ -56,6 +65,8 @@ export type ContentResourceDetail = ContentResourceSummary & {
   revisions: ContentRevisionSummary[];
   grants?: ContentGrant[];
   usageBytes?: number;
+  /** Current operator-mandated restrictions applied to all revisions of this ID. */
+  operatorRestrictions?: ResourceRestriction[];
 };
 
 export type ContentCommitRequest = {
@@ -70,12 +81,16 @@ export type ContentCommitRequest = {
   description?: string;
   sha256: string;
   dependencies?: Ref[];
+  /** Creator-declared restrictions for this revision. Omit to preserve existing declarations. */
+  restrictions?: ResourceRestriction[];
   /** Publish immediately when true; otherwise create/update a draft revision. */
   publish?: boolean;
 };
 
 export type ContentPublishRequest = { revision?: string };
 export type ContentAccessRequest = { visibility?: ContentVisibility; grants?: ContentGrant[] };
+export type ContentOperatorRestrictionsRequest = { restrictions?: ResourceRestriction[] };
+export type ContentExportPolicyRequest = { revision?: string };
 
 export type ContentDuplicateRequest = {
   /** Source revision; defaults to published, or draft when explicitly requested by an editor. */

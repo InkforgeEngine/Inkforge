@@ -49,7 +49,9 @@ Use `requires` for other collections and `dependencies` for each resource's dire
 | `script` | Lua source. The importer assigns the restricted profile. |
  | `prefab` | YAML with a name and one rooted node tree. Put the root first. Use local template IDs for parents and wires. See [beacon.yaml](../examples/beacons/beacon.yaml). |
  | `representation` | Reusable JSON modular visual definition (base model, optional region set, overlay/replacement parts and local transforms). |
- | `model-regions` | Reusable JSON named triangle selections fingerprinted to one base model mesh. |
+| `model-regions` | Reusable JSON named triangle selections fingerprinted to one base model mesh. |
+
+A resource or pack can prevent portable/raw redistribution with `restrictions: [export]` (or pack YAML `no-export: true`). Sharing visibility and grants remain independent: restricted-export resources can still be public, shared, placed, referenced and played inside Inkforge. Certain resources may only be used in-platform and cannot be exported; see [content architecture](engine/content-architecture.md#export-restrictions).
 
 The builder hashes the bytes, writes a version 1 `manifest.json`, reopens the ZIP, checks the graph and stages the payloads. The ZIP adapter owns member names. Runtime consumers use IDs exclusively. Mounting reads the directory and manifest, then payloads load on demand with length, CRC and SHA-256 checks. ZIPs accept client assets only. The adapter rejects traversal, duplicates, unindexed files, encrypted entries and symlinks. Limits are 128 MiB compressed, 256 MiB expanded, 32 MiB per entry, 1 MiB of manifest and 4,096 resources.
 

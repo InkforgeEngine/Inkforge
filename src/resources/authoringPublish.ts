@@ -25,6 +25,7 @@ import {
   type Kind,
   type Ref,
   type ResourceId,
+  type ResourceRestriction,
 } from './catalog';
 import type { ContentResourceDetail, ContentVisibility } from '../../Server/packages/shared/content';
 import type { GatewayContentSession } from './gatewayContent';
@@ -41,6 +42,7 @@ export type PublicationStep = {
   visibility: ContentVisibility;
   bytes: Uint8Array<ArrayBuffer>;
   dependencies: PublicationDependency[];
+  restrictions?: ResourceRestriction[];
   title?: string;
   description?: string;
   source: string;
@@ -60,6 +62,8 @@ export type PublicationRequest = {
   title?: string;
   description?: string;
   visibility?: ContentVisibility;
+  /** Creator-declared restrictions for all newly created steps in this plan. */
+  restrictions?: ResourceRestriction[];
   publish?: boolean;
 };
 
@@ -69,6 +73,7 @@ type PlannerContext = {
   effective: Zone;
   namespace: string;
   visibility: ContentVisibility;
+  restrictions?: ResourceRestriction[];
   catalogById: Map<string, Descriptor>;
   usedIds: Set<string>;
   steps: Map<string, PublicationStep>;
@@ -129,6 +134,10 @@ async function lookupExisting(
         size: revision.size,
         dependencies: revision.dependencies,
         ...(revision.capabilities ? { capabilities: revision.capabilities } : {}),
+        ...(revision.restrictions?.length ? { restrictions: revision.restrictions } : {}),
+        ...(revision.restrictionProvenance?.length
+          ? { restrictionProvenance: revision.restrictionProvenance }
+          : {}),
       };
     }
   } catch {
@@ -230,6 +239,7 @@ function registerStep(
     key,
     id,
     visibility: ctx.visibility,
+    ...(ctx.restrictions !== undefined ? { restrictions: ctx.restrictions } : {}),
     ...step,
   });
   return id;
@@ -630,6 +640,7 @@ async function createContext(
   gateway: GatewayContentSession,
   zone: Zone,
   visibility: ContentVisibility,
+  restrictions?: ResourceRestriction[],
 ): Promise<PlannerContext> {
   if (!gateway.namespace) await gateway.list({ limit: 1 });
   const catalogById = new Map<string, Descriptor>();
@@ -643,6 +654,7 @@ async function createContext(
     effective: attached?.length ? applyLibraries(zone, attached) : zone,
     namespace: gateway.namespace,
     visibility,
+    ...(restrictions !== undefined ? { restrictions } : {}),
     catalogById,
     usedIds: new Set(),
     steps: new Map(),
@@ -671,7 +683,7 @@ export async function planProjectPrefabPublication(
   prefabId: string,
   request: PublicationRequest = {},
 ): Promise<PublicationPlan> {
-  const ctx = await createContext(gateway, zone, request.visibility ?? 'public');
+  const ctx = await createContext(gateway, zone, request.visibility ?? 'public', request.restrictions);
   const rootId = await planLocalPrefab(ctx, prefabId, request);
   const rootKey = localKey('prefab', prefabId);
   const step = ctx.steps.get(rootKey);
@@ -686,7 +698,7 @@ export async function planProjectMaterialPublication(
   surfaceId: string,
   request: PublicationRequest = {},
 ): Promise<PublicationPlan> {
-  const ctx = await createContext(gateway, zone, request.visibility ?? 'public');
+  const ctx = await createContext(gateway, zone, request.visibility ?? 'public', request.restrictions);
   const rootId = await planLocalMaterial(ctx, surfaceId, request);
   const rootKey = localKey('material', surfaceId);
   const step = ctx.steps.get(rootKey);
@@ -701,7 +713,7 @@ export async function planProjectModelPublication(
   assetId: string,
   request: PublicationRequest = {},
 ): Promise<PublicationPlan> {
-  const ctx = await createContext(gateway, zone, request.visibility ?? 'public');
+  const ctx = await createContext(gateway, zone, request.visibility ?? 'public', request.restrictions);
   await planLocalModel(ctx, assetId, request);
   const rootKey = localKey('model', assetId);
   return finishPlan(ctx, rootKey, request.publish === true);
@@ -713,7 +725,7 @@ export async function planProjectScriptPublication(
   scriptId: string,
   request: PublicationRequest = {},
 ): Promise<PublicationPlan> {
-  const ctx = await createContext(gateway, zone, request.visibility ?? 'public');
+  const ctx = await createContext(gateway, zone, request.visibility ?? 'public', request.restrictions);
   await planLocalScript(ctx, scriptId, request);
   const rootKey = localKey('script', scriptId);
   return finishPlan(ctx, rootKey, request.publish === true);
@@ -726,7 +738,7 @@ export async function planProjectGameplayPublication(
   request: PublicationRequest = {},
 ): Promise<PublicationPlan> {
   const visibility = request.visibility ?? 'public';
-  const ctx = await createContext(gateway, zone, visibility);
+  const ctx = await createContext(gateway, zone, visibility, request.restrictions);
   const effective = ctx.effective;
   let source =
     kind === 'rpg'
@@ -805,7 +817,12 @@ export async function planMaterialFromTextures(
     };
   },
 ): Promise<PublicationPlan> {
-  const oriented = await createContext(gateway, gatewayAudienceZone(), request.visibility ?? 'public');
+  const oriented = await createContext(
+    gateway,
+    gatewayAudienceZone(),
+    request.visibility ?? 'public',
+    request.restrictions,
+  );
   const dependencies: PublicationDependency[] = [];
   const refs: Ref[] = [];
   const getTexture = async (id: string) => {
@@ -884,7 +901,12 @@ export async function planGatewayPrefabPublication(
     material?: string;
   },
 ): Promise<PublicationPlan> {
-  const ctx = await createContext(gateway, gatewayAudienceZone(), request.visibility ?? 'public');
+  const ctx = await createContext(
+    gateway,
+    gatewayAudienceZone(),
+    request.visibility ?? 'public',
+    request.restrictions,
+  );
   const model = await lookupExisting(ctx, request.model);
   if (!model || model.kind !== 'model') {
     throw Error(`Model resource "${request.model}" is unavailable or not a model`);
@@ -955,7 +977,12 @@ export async function planRepresentationPublication(
   request: PublicationRequest & ModelRepresentation & { base: string },
   zone: Zone = gatewayAudienceZone(),
 ): Promise<PublicationPlan> {
-  const ctx = await createContext(gateway, zone, request.visibility ?? 'public');
+  const ctx = await createContext(
+    gateway,
+    zone,
+    request.visibility ?? 'public',
+    request.restrictions,
+  );
   const dependencies: PublicationDependency[] = [];
   const base = await resolveModelReference(ctx, request.base, dependencies);
   const parts: NonNullable<ModelRepresentation['parts']> = [];
@@ -1055,6 +1082,7 @@ export async function executePublicationPlan(
         visibility: step.visibility,
         ...(step.title ? { title: step.title } : {}),
         ...(step.description ? { description: step.description } : {}),
+        ...(step.restrictions !== undefined ? { restrictions: step.restrictions } : {}),
         sha256: uploaded.sha256,
         dependencies,
         publish: false,

@@ -7,9 +7,11 @@ import {
   type Catalog,
   type Collection,
   type Descriptor,
+  type ExportPolicy,
   type Kind,
   type Ref,
   type ResourceId,
+  type ResourceRestriction,
 } from './catalog';
 import { decode } from '../engine/world';
 import type { Zone } from '../engine/world';
@@ -437,6 +439,44 @@ export class GatewayContentSession {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+      },
+    );
+    await this.refreshCatalog().catch(() => undefined);
+    return data;
+  }
+
+  /** Authoritative current export policy for an exact revision (defaults to published). */
+  async exportPolicy(id: string, revision?: string): Promise<ExportPolicy> {
+    const url = new URL(
+      `/content/resources/${encodeURIComponent(id)}/export-policy`,
+      this.gateway.url,
+    );
+    if (revision) url.searchParams.set('revision', revision);
+    try {
+      const res = await fetch(url, {
+        headers: { Authorization: 'Bearer ' + this.token },
+        redirect: 'error',
+        signal: this.requestSignal(),
+      });
+      const data = await responseJson<ExportPolicy>(res);
+      this.assertActive();
+      return data;
+    } catch (error) {
+      throw this.handleFailure(error);
+    }
+  }
+
+  /** Operator-only dynamic restriction applied to all revisions of a resource. */
+  async setOperatorRestrictions(
+    id: string,
+    restrictions: readonly ResourceRestriction[],
+  ): Promise<ContentResourceDetail> {
+    const data = await this.request<ContentResourceDetail>(
+      `/content/resources/${encodeURIComponent(id)}/restrictions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restrictions }),
       },
     );
     await this.refreshCatalog().catch(() => undefined);
@@ -999,6 +1039,10 @@ export class GatewayContentSession {
         size: revision.size,
         dependencies: revision.dependencies,
         ...(revision.capabilities ? { capabilities: revision.capabilities } : {}),
+        ...(revision.restrictions?.length ? { restrictions: revision.restrictions } : {}),
+        ...(revision.restrictionProvenance?.length
+          ? { restrictionProvenance: revision.restrictionProvenance }
+          : {}),
       };
       for (const dependency of revision.dependencies) await visit(dependency);
       descriptors.set(key, descriptor);
@@ -1088,6 +1132,10 @@ export class GatewayContentSession {
         size: rev.size,
         dependencies: rev.dependencies,
         ...(rev.capabilities ? { capabilities: rev.capabilities } : {}),
+        ...(rev.restrictions?.length ? { restrictions: rev.restrictions } : {}),
+        ...(rev.restrictionProvenance?.length
+          ? { restrictionProvenance: rev.restrictionProvenance }
+          : {}),
       });
       for (const dependency of rev.dependencies) await visit(dependency);
     };
@@ -1133,6 +1181,7 @@ export class GatewayContentSession {
       title?: string;
       description?: string;
       visibility?: 'public' | 'restricted' | 'private';
+      restrictions?: ResourceRestriction[];
       publish?: boolean;
       path?: string;
     } = {},
@@ -1187,6 +1236,7 @@ export class GatewayContentSession {
         kind,
         audience: 'client',
         visibility,
+        ...(options.restrictions !== undefined ? { restrictions: options.restrictions } : {}),
         sha256: uploaded.sha256,
         dependencies: [],
         publish,
@@ -1214,6 +1264,7 @@ export class GatewayContentSession {
       visibility,
       ...(options.title ? { title: options.title } : {}),
       ...(options.description ? { description: options.description } : {}),
+      ...(options.restrictions !== undefined ? { restrictions: options.restrictions } : {}),
       sha256: uploadedRoot.sha256,
       dependencies: dependencyRefs,
       publish,

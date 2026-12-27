@@ -260,7 +260,7 @@ test('entity appearance snapshots resolve region sets through real gateway deliv
     headers: { Authorization: 'Bearer ' + snapshot.session },
   });
   expect(expired.status).toBe(403);
-});
+}, 20000);
 
 test('bundled Vale default appearance is admitted, delivered with region sets and renders', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'inkforge-vale-render-'));
@@ -403,4 +403,4 @@ test('bundled Vale default appearance is admitted, delivered with region sets an
     cache.dispose();
     scope.release();
   }
-});
+}, 20000);

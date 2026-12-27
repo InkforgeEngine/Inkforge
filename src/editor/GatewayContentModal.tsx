@@ -40,6 +40,11 @@ import {
 import { exportPortableResourcePack } from '../resources/authoringExport';
 import { prefabSourceFor } from '../engine/prefab';
 import { reference, type Ref } from '../resources/catalog';
+import { formatExportBlocker } from '../resources/restrictions';
+
+function exportPolicyRestrictions(allowExport: boolean): Array<'export'> {
+  return allowExport ? [] : ['export'];
+}
 
 function latestRevision(
   detail: ContentResourceDetail,
@@ -100,6 +105,8 @@ export function GatewayContentModal({
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [visibility, setVisibility] = useState<ContentVisibility>('public');
+  const [allowExport, setAllowExport] = useState(true);
+  const [policyBusy, setPolicyBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -159,6 +166,32 @@ export function GatewayContentModal({
     session.canAuthor() &&
     (Boolean(selected.publishedRevision) || canEditDetail(session, selected));
   const canShare = !!session && canShareDetail(session, selected);
+  const selectedPolicyRevision = selected
+    ? latestRevision(selected, selected.draftRevision ? 'draft' : 'published') ??
+      selected.revisions[selected.revisions.length - 1]
+    : undefined;
+  const publishedPolicy = selected ? latestRevision(selected, 'published') : undefined;
+  const selectedPolicyBlockers = selectedPolicyRevision?.restrictionBlockers ?? [];
+  const publishedPolicyBlockers = publishedPolicy?.restrictionBlockers ?? [];
+  const selectedPolicyBlocked =
+    selectedPolicyRevision?.effectiveRestrictions?.includes('export') ?? false;
+  const publishedPolicyBlocked =
+    publishedPolicy?.effectiveRestrictions?.includes('export') ?? false;
+  const selectedPolicyLocked = selectedPolicyBlockers.some(
+    (blocker) => blocker.inherited || blocker.authority !== 'creator',
+  );
+  const canChangeExportPolicy =
+    !!session &&
+    !!selected &&
+    !!selectedPolicyRevision &&
+    ((selected.owner.kind === 'account' &&
+      selected.owner.id === session.account.toLowerCase()) ||
+      session.can('content.manage')) &&
+    (selected.draftRevision ? session.canAuthor() : session.canPublish());
+  const rawDuplicateBlocked =
+    selectedPolicyBlocked &&
+    !!selected &&
+    ['model', 'texture', 'binary', 'content', 'script'].includes(selected.kind);
 
   const loadOptions = async (active: GatewayContentSession) => {
     const [textures, models] = await Promise.all([
@@ -399,6 +432,7 @@ export function GatewayContentModal({
         title: title.trim() || undefined,
         description: description.trim() || undefined,
         visibility,
+        restrictions: exportPolicyRestrictions(allowExport),
       });
       await refreshSelected(session, detail.id);
       setPreview(detail.kind === 'model' ? { id: detail.id } : undefined);
@@ -450,6 +484,7 @@ export function GatewayContentModal({
         ...(projectTitle.trim() ? { title: projectTitle.trim() } : {}),
         ...(description.trim() ? { description: description.trim() } : {}),
         visibility,
+        restrictions: exportPolicyRestrictions(allowExport),
         publish: false,
       };
       const nextPlan =
@@ -482,6 +517,7 @@ export function GatewayContentModal({
         ...(projectTitle.trim() ? { title: projectTitle.trim() } : {}),
         ...(description.trim() ? { description: description.trim() } : {}),
         visibility,
+        restrictions: exportPolicyRestrictions(allowExport),
         publish: false,
         textures: {
           color: materialColor,
@@ -527,6 +563,7 @@ export function GatewayContentModal({
         ...(projectTitle.trim() ? { title: projectTitle.trim() } : {}),
         ...(description.trim() ? { description: description.trim() } : {}),
         visibility,
+        restrictions: exportPolicyRestrictions(allowExport),
         publish: false,
         base: representationBase,
         parts: representationParts.map((mesh) => ({ mesh })),
@@ -551,6 +588,7 @@ export function GatewayContentModal({
         ...(projectTitle.trim() ? { title: projectTitle.trim() } : {}),
         ...(description.trim() ? { description: description.trim() } : {}),
         visibility,
+        restrictions: exportPolicyRestrictions(allowExport),
         publish: false,
         model: prefabModel,
         ...(prefabMaterial ? { material: prefabMaterial } : {}),
@@ -797,6 +835,68 @@ export function GatewayContentModal({
     }
   };
 
+  const changeSelectedExport = async (allow: boolean) => {
+    if (!session || !selected || !selectedPolicyRevision || policyBusy || selectedPolicyLocked) return;
+    setPolicyBusy(true);
+    setError('');
+    try {
+      const blob = await session.fetchBlob(selected.id, selectedPolicyRevision.revision);
+      const uploaded = await session.uploadBlob(blob);
+      const publish = !selected.draftRevision && !!selected.publishedRevision;
+      await session.commit(
+        {
+          id: selected.id,
+          kind: selected.kind,
+          audience: selected.audience,
+          visibility: selected.visibility,
+          ...(selected.title ? { title: selected.title } : {}),
+          ...(selected.description ? { description: selected.description } : {}),
+          sha256: uploaded.sha256,
+          dependencies: selectedPolicyRevision.dependencies,
+          restrictions: allow ? [] : ['export'],
+          publish,
+        },
+        false,
+      );
+      await session.refreshCatalog().catch(() => undefined);
+      await refreshSelected(session, selected.id);
+      const refreshed = await session.detail(selected.id);
+      setSelected(refreshed);
+      s.toast(
+        allow
+          ? `Allowed portable export for ${selected.id}`
+          : `Restricted portable export for ${selected.id}`,
+      );
+      s.notify();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setPolicyBusy(false);
+    }
+  };
+
+  const changeOperatorExport = async (restricted: boolean) => {
+    if (!session || !selected || policyBusy) return;
+    setPolicyBusy(true);
+    setError('');
+    try {
+      await session.setOperatorRestrictions(selected.id, restricted ? ['export'] : []);
+      await refreshSelected(session, selected.id);
+      const refreshed = await session.detail(selected.id);
+      setSelected(refreshed);
+      s.toast(
+        restricted
+          ? `Operator export restriction applied to ${selected.id}`
+          : `Operator export restriction cleared for ${selected.id}`,
+      );
+      s.notify();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setPolicyBusy(false);
+    }
+  };
+
   const exportPack = async () => {
     if (!session || !selected?.publishedRevision) return;
     setBusy(true);
@@ -976,6 +1076,15 @@ export function GatewayContentModal({
                       <option value="private">Private</option>
                     </select>
                   </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={allowExport}
+                      disabled={planBusy}
+                      onChange={(e) => setAllowExport(e.target.checked)}
+                    />{' '}
+                    Allow portable content export
+                  </label>
                   <button
                     type="button"
                     disabled={planBusy || busy || !session.canAuthor()}
@@ -1086,6 +1195,15 @@ export function GatewayContentModal({
                       onChange={(e) => setProjectTitle(e.target.value)}
                     />
                   </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={allowExport}
+                      disabled={planBusy}
+                      onChange={(e) => setAllowExport(e.target.checked)}
+                    />{' '}
+                    Allow portable content export
+                  </label>
                   <button
                     type="button"
                     disabled={planBusy || busy || !session.canAuthor() || !materialColor}
@@ -1153,6 +1271,15 @@ export function GatewayContentModal({
                       onChange={(e) => setProjectTitle(e.target.value)}
                     />
                   </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={allowExport}
+                      disabled={planBusy}
+                      onChange={(e) => setAllowExport(e.target.checked)}
+                    />{' '}
+                    Allow portable content export
+                  </label>
                   <button
                     type="button"
                     disabled={planBusy || busy || !session.canAuthor() || !prefabModel}
@@ -1210,6 +1337,15 @@ export function GatewayContentModal({
                       disabled={planBusy}
                       onChange={(e) => setProjectPath(e.target.value)}
                     />
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={allowExport}
+                      disabled={planBusy}
+                      onChange={(e) => setAllowExport(e.target.checked)}
+                    />{' '}
+                    Allow portable content export
                   </label>
                   <button
                     type="button"
@@ -1290,6 +1426,15 @@ export function GatewayContentModal({
                       <option value="restricted">Restricted</option>
                       <option value="private">Private</option>
                     </select>
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={allowExport}
+                      disabled={busy}
+                      onChange={(e) => setAllowExport(e.target.checked)}
+                    />{' '}
+                    Allow portable content export
                   </label>
                 </div>
                 <div className="row gateway-import-row">
@@ -1528,12 +1673,22 @@ export function GatewayContentModal({
                             Use by reference
                           </button>
                         )}
-                        {selected.publishedRevision && (
+                        {selected.publishedRevision && !publishedPolicyBlocked && (
                           <button type="button" disabled={busy} onClick={() => void exportPack()}>
                             <Download size={13} /> Export portable pack
                           </button>
                         )}
                       </div>
+                      {publishedPolicyBlocked && (
+                        <div className="remote-error gateway-export-blocked" role="status">
+                          <strong>Portable export unavailable for this content.</strong>
+                          <ul>
+                            {publishedPolicyBlockers.map((blocker, index) => (
+                              <li key={index}>{formatExportBlocker(blocker)}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
                       {preview && (
                         <GatewayModelPreview
                           session={session}
@@ -1555,16 +1710,69 @@ export function GatewayContentModal({
                             />
                             <button
                               type="button"
-                              disabled={busy || !session.canAuthor()}
+                              disabled={busy || policyBusy || !session.canAuthor() || rawDuplicateBlocked}
                               onClick={() => void duplicateSelected()}
                             >
                               <Copy size={13} /> Duplicate resource
                             </button>
                           </div>
                           <small>
-                            Creates a new independently editable draft; shared dependencies are
-                            referenced rather than duplicated.
+                            {rawDuplicateBlocked
+                              ? 'Raw export-restricted content cannot be duplicated into another independent resource.'
+                              : 'Creates a new independently editable draft; shared dependencies are referenced rather than duplicated.'}
                           </small>
+                        </div>
+                      )}
+
+                      {selected && (
+                        <div className="gateway-sharing gateway-export-policy">
+                          <h5>Content export policy</h5>
+                          <label>
+                            <input
+                              type="checkbox"
+                              aria-label="Allow portable content export"
+                              checked={!selectedPolicyBlocked}
+                              disabled={
+                                policyBusy ||
+                                !selectedPolicyRevision ||
+                                !canChangeExportPolicy ||
+                                selectedPolicyLocked
+                              }
+                              onChange={(event) =>
+                                void changeSelectedExport(event.target.checked)
+                              }
+                            />{' '}
+                            Allow portable content export
+                          </label>
+                          <small>
+                            {selectedPolicyLocked
+                              ? 'An inherited, pack/source, or operator restriction keeps portable export disabled.'
+                              : selectedPolicyBlocked
+                                ? 'Portable and raw content exports are blocked for authorized users.'
+                                : 'Authorized users may use and export this resource and its dependency closure.'}
+                          </small>
+                          {selectedPolicyBlockers.length > 0 && (
+                            <ul className="gateway-policy-blockers">
+                              {selectedPolicyBlockers.map((blocker, index) => (
+                                <li key={index}>{formatExportBlocker(blocker)}</li>
+                              ))}
+                            </ul>
+                          )}
+                          {session.can('content.manage') && (
+                            <div className="row">
+                              <button
+                                type="button"
+                                disabled={busy || policyBusy}
+                                onClick={() =>
+                                  void changeOperatorExport(
+                                    !(selected.operatorRestrictions ?? []).includes('export'),
+                                  )
+                                }
+                              >
+                                {`${(selected.operatorRestrictions ?? []).includes('export') ? 'Clear' : 'Apply'} operator export restriction`}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
 

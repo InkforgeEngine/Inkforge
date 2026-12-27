@@ -28,6 +28,8 @@ import {
 } from '../engine/gameplay/library';
 import {
   collection,
+  mergeResourceRestrictions,
+  normalizeResourceRestrictions,
   resourceId,
   reference,
   sha256,
@@ -38,6 +40,7 @@ import {
   type ResourceId,
   type Descriptor,
   type Kind,
+  type ResourceRestrictionProvenance,
 } from './catalog';
 import { verifyDescriptorCapabilities } from './capabilities';
 import { Resources, type Resolved } from './resolver';
@@ -67,6 +70,10 @@ export function mountLocalModelRegions(
     const descriptor: Descriptor = {
       id, revision: raw.revision, sha256: raw.sha256, size: blob.size,
       kind: 'model-regions', audience: 'client', dependencies: [baseRef],
+      ...(raw.restrictions?.length ? { restrictions: raw.restrictions } : {}),
+      ...(raw.restrictionProvenance?.length
+        ? { restrictionProvenance: raw.restrictionProvenance }
+        : {}),
     };
     const catalogId = resourceId('project:region-sets/' + id.slice('project:model-regions/'.length));
     const owner = resources.catalogFor(baseRef);
@@ -81,6 +88,10 @@ export function mountLocalModelRegions(
     known.set(id, {
       id, revision: raw.revision, sha256: raw.sha256, baseRef, value,
       ...(raw.baseCatalog ? { baseCatalog: reference(raw.baseCatalog) } : {}),
+      ...(raw.restrictions?.length ? { restrictions: raw.restrictions } : {}),
+      ...(raw.restrictionProvenance?.length
+        ? { restrictionProvenance: raw.restrictionProvenance }
+        : {}),
     });
   }
 }
@@ -121,6 +132,10 @@ export function mountLocalRepresentations(
       kind: 'representation',
       audience: 'client',
       dependencies,
+      ...(raw.restrictions?.length ? { restrictions: raw.restrictions } : {}),
+      ...(raw.restrictionProvenance?.length
+        ? { restrictionProvenance: raw.restrictionProvenance }
+        : {}),
     };
     const catalogId = resourceId('project:representation-sets/' + id.slice('project:representations/'.length));
     const requires = new Map<string, Ref>();
@@ -145,6 +160,10 @@ export function mountLocalRepresentations(
       title: raw.title,
       dependencies,
       value,
+      ...(raw.restrictions?.length ? { restrictions: raw.restrictions } : {}),
+      ...(raw.restrictionProvenance?.length
+        ? { restrictionProvenance: raw.restrictionProvenance }
+        : {}),
     });
   }
 }
@@ -226,17 +245,43 @@ export async function projectPack(manifestUrl: string) {
     title?: string;
     description?: string;
     access?: CollectionAccess;
+    restrictions?: unknown;
+    noExport?: unknown;
+    'no-export'?: unknown;
     resources: (Omit<Descriptor, 'size' | 'sha256' | 'dependencies' | 'audience'> & {
       file: string;
       audience?: Audience;
       dependencies?: Ref[];
+      noExport?: unknown;
+      'no-export'?: unknown;
     })[];
   };
   if (!doc || !Array.isArray(doc.resources)) throw Error('Invalid pack.yaml: ' + manifestUrl);
+  const packRestrictions =
+    normalizeResourceRestrictions(
+      doc.restrictions,
+      doc.noExport ?? doc['no-export'],
+      `pack ${doc.id} restrictions`,
+    ) ?? [];
   const preloaded = new Map<ResourceId, Blob>();
   const descriptors: Descriptor[] = [];
   for (const entry of doc.resources) {
     const { file, ...item } = entry;
+    const memberNoExport = item.noExport ?? item['no-export'];
+    if (memberNoExport === false && packRestrictions.includes('export')) {
+      throw Error(`Pack resource ${item.id} cannot override mandatory pack restriction export`);
+    }
+    const restrictions = mergeResourceRestrictions(
+      packRestrictions,
+      normalizeResourceRestrictions(
+        item.restrictions,
+        memberNoExport,
+        `restrictions for ${item.id}`,
+      ),
+    );
+    const restrictionProvenance: ResourceRestrictionProvenance[] | undefined = restrictions?.map(
+      (restriction) => ({ restriction, authority: 'pack' as const, source: doc.id }),
+    );
     const ref = reference(item);
     let data: Blob;
     if (item.kind === 'library') {
@@ -261,6 +306,8 @@ export async function projectPack(manifestUrl: string) {
       audience: item.audience ?? 'client',
       dependencies: item.dependencies ?? [],
       ...(capabilities ? { capabilities } : {}),
+      ...(restrictions?.length ? { restrictions } : {}),
+      ...(restrictionProvenance?.length ? { restrictionProvenance } : {}),
       size: data.size,
       sha256: await sha256(data),
     });

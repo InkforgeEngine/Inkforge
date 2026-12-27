@@ -7,6 +7,10 @@ import {
   type Collection,
 } from './catalog';
 import { verifyDescriptorCapabilities } from './capabilities';
+import {
+  evaluateExportPolicySync,
+  ResourceExportBlockedError,
+} from './restrictions';
 const manifest = 'manifest.json';
 const MiB = 1024 * 1024;
 const options = { useWebWorkers: false };
@@ -84,8 +88,22 @@ export async function openPack(blob: Blob): Promise<Collection> {
 export async function writePack(source: Collection) {
   const catalog = validateCatalog(source.catalog);
   checkExternalNamespaces(catalog);
-  const writer = new ZipWriter(new BlobWriter('application/zip'), options);
   const resources = catalog.resources.map((d, i) => ({ ...d, file: 'resources/' + i }));
+  const byRevision = new Map(catalog.resources.map((d) => [`${d.id}@${d.revision}`, d]));
+  const externalPrefixes = [
+    'engine:',
+    ...catalog.requires.flatMap((required) => [required.id, required.id + '/']),
+  ];
+  // Reject restricted content before reading any payload bytes.
+  for (const d of catalog.resources) {
+    const policy = evaluateExportPolicySync(
+      d,
+      (ref) => byRevision.get(`${ref.id}@${ref.revision}`),
+      { externalPrefixes },
+    );
+    if (!policy.allowed) throw new ResourceExportBlockedError(d, policy);
+  }
+  const writer = new ZipWriter(new BlobWriter('application/zip'), options);
   for (const d of resources) {
     if (d.kind === 'zone' || d.audience !== 'client') throw Error('Cannot export zone or server bytes');
     const data = await source.read(d);

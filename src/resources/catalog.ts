@@ -23,6 +23,40 @@ export type PublisherId = string;
 export type CollectionVisibility = 'public' | 'restricted' | 'private';
 export type ResourceFormat = 'gltf' | 'glb' | 'yam' | 'image' | 'binary' | 'text' | 'unknown';
 
+/** Named distribution restrictions. Currently only portable/raw export is restricted. */
+export const resourceRestrictions = ['export'] as const;
+export type ResourceRestriction = (typeof resourceRestrictions)[number];
+export type ResourceRestrictionAuthority = 'operator' | 'pack' | 'source' | 'creator';
+export interface ResourceRestrictionProvenance {
+  readonly restriction: ResourceRestriction;
+  readonly authority: ResourceRestrictionAuthority;
+  readonly source?: string;
+}
+export type ExportPolicyBlockerReason =
+  | 'restriction'
+  | 'missing-dependency'
+  | 'invalid-dependency'
+  | 'cyclic-dependency';
+export interface ExportPolicyBlocker {
+  readonly restriction: ResourceRestriction;
+  /** Where the restriction originated. Unknown only for fail-closed dependency errors. */
+  readonly authority: ResourceRestrictionAuthority | 'unknown';
+  /** True when the restriction comes from a dependency rather than the root itself. */
+  readonly inherited: boolean;
+  /** Resource where the restriction is declared, or the unresolved dependency. */
+  readonly resource: Ref;
+  /** Exact dependency path from the requested root to the blocking resource. */
+  readonly path: readonly Ref[];
+  readonly reason: ExportPolicyBlockerReason;
+  readonly source?: string;
+  readonly message?: string;
+}
+export interface ExportPolicy {
+  readonly allowed: boolean;
+  readonly restrictions: readonly ResourceRestriction[];
+  readonly blockers: readonly ExportPolicyBlocker[];
+}
+
 export interface CollectionAccess {
   readonly visibility: CollectionVisibility;
   readonly accounts?: readonly string[];
@@ -98,6 +132,14 @@ export type Descriptor = Ref &
     size?: number;
     dependencies: readonly Ref[];
     capabilities?: ResourceCapabilities;
+    /**
+     * Declared distribution restrictions for this revision. Effective policy
+     * additionally inherits restrictions from the exact dependency closure and
+     * applicable current platform restrictions.
+     */
+    restrictions?: readonly ResourceRestriction[];
+    /** Authority/source of each declared restriction. Absence means source-locked. */
+    restrictionProvenance?: readonly ResourceRestrictionProvenance[];
   }>;
 
 export interface Catalog {
@@ -146,6 +188,112 @@ export const resourceFormats: readonly ResourceFormat[] = [
   'unknown',
 ];
 const visibilityValues: readonly CollectionVisibility[] = ['public', 'restricted', 'private'];
+const restrictionAuthorityValues: readonly ResourceRestrictionAuthority[] = [
+  'operator',
+  'pack',
+  'source',
+  'creator',
+];
+
+/** Validate a canonical restriction list. */
+export function parseResourceRestrictions(
+  raw: unknown,
+  label = 'resource restrictions',
+): readonly ResourceRestriction[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > 8) throw Error(`Invalid ${label}`);
+  const out: ResourceRestriction[] = [];
+  for (const item of raw) {
+    if (
+      typeof item !== 'string' ||
+      !resourceRestrictions.includes(item as ResourceRestriction) ||
+      out.includes(item as ResourceRestriction)
+    ) {
+      throw Error(`Invalid ${label}`);
+    }
+    out.push(item as ResourceRestriction);
+  }
+  return Object.freeze(out);
+}
+
+/**
+ * Normalize author-facing restriction declarations. `no-export`/`noExport`
+ * true is shorthand for `restrictions: ['export']`.
+ */
+/** Combine additive restriction lists; ordering is canonical. */
+export function mergeResourceRestrictions(
+  ...lists: readonly (readonly ResourceRestriction[] | undefined)[]
+): readonly ResourceRestriction[] | undefined {
+  const set = new Set<ResourceRestriction>();
+  for (const list of lists) for (const item of list ?? []) set.add(item);
+  if (!set.size) return undefined;
+  return Object.freeze(
+    resourceRestrictions.filter((restriction) => set.has(restriction)),
+  );
+}
+
+export function normalizeResourceRestrictions(
+  raw: unknown,
+  noExport: unknown,
+  label = 'resource restrictions',
+): readonly ResourceRestriction[] | undefined {
+  if (noExport !== undefined && typeof noExport !== 'boolean') {
+    throw Error(`Invalid ${label} no-export flag`);
+  }
+  const explicit = parseResourceRestrictions(raw, label);
+  if (noExport === false && explicit === undefined) return undefined;
+  const merged = new Set<ResourceRestriction>(explicit ?? []);
+  if (noExport === true) merged.add('export');
+  if (!merged.size) return explicit === undefined ? undefined : Object.freeze([]);
+  return Object.freeze([...merged]);
+}
+
+export function validateRestrictionProvenance(
+  raw: unknown,
+  restrictions: readonly ResourceRestriction[] | undefined,
+  label = 'restriction provenance',
+): readonly ResourceRestrictionProvenance[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > 16) throw Error(`Invalid ${label}`);
+  if (!raw.length) return Object.freeze([]);
+  if (!restrictions?.length) throw Error(`Invalid ${label} without restrictions`);
+  const seen = new Set<string>();
+  const out: ResourceRestrictionProvenance[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw Error(`Invalid ${label}`);
+    }
+    const value = entry as Record<string, unknown>;
+    const restriction = value.restriction as ResourceRestriction;
+    const authority = value.authority as ResourceRestrictionAuthority;
+    if (
+      typeof restriction !== 'string' ||
+      !restrictions.includes(restriction) ||
+      typeof authority !== 'string' ||
+      !restrictionAuthorityValues.includes(authority)
+    ) {
+      throw Error(`Invalid ${label}`);
+    }
+    if (
+      value.source !== undefined &&
+      (typeof value.source !== 'string' || !value.source || value.source.length > 256)
+    ) {
+      throw Error(`Invalid ${label} source`);
+    }
+    const source = value.source as string | undefined;
+    const key = `${restriction}\u0000${authority}\u0000${source ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(
+      Object.freeze({
+        restriction,
+        authority,
+        ...(source ? { source } : {}),
+      }),
+    );
+  }
+  return Object.freeze(out);
+}
 
 /** Host policy for collections mounted alongside bundled and editable project IDs. */
 export function checkExternalNamespaces(catalog: Catalog) {
@@ -517,6 +665,17 @@ export function validateCatalog(input: Catalog, editable = false): Catalog {
         throw Error(`Capabilities are not supported for ${d.kind} resource ${ref.id}`);
       }
     }
+    const input = d as Descriptor & { noExport?: unknown; 'no-export'?: unknown };
+    const restrictions = normalizeResourceRestrictions(
+      input.restrictions,
+      input.noExport ?? input['no-export'],
+      `restrictions for ${ref.id}`,
+    );
+    const restrictionProvenance = validateRestrictionProvenance(
+      input.restrictionProvenance,
+      restrictions,
+      `restriction provenance for ${ref.id}`,
+    );
     return Object.freeze({
       ...ref,
       kind: d.kind,
@@ -524,6 +683,8 @@ export function validateCatalog(input: Catalog, editable = false): Catalog {
       size: d.size,
       dependencies: references(d.dependencies),
       ...(capabilities ? { capabilities } : {}),
+      ...(restrictions?.length ? { restrictions } : {}),
+      ...(restrictionProvenance?.length ? { restrictionProvenance } : {}),
     });
   });
   if (new Set(resources.map((d) => `${d.id}@${d.revision}`)).size !== resources.length)

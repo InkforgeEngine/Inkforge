@@ -936,7 +936,11 @@ export function ZonePanel({
             <button
               disabled={!s.access.can('editor.save')}
               onClick={() => {
-                if (s.applyDrafts()) storage.export(z);
+                try {
+                  if (s.applyDrafts()) storage.export(z, true, s.resources);
+                } catch (error) {
+                  s.error(error);
+                }
               }}
             >
               Export client file
@@ -945,7 +949,11 @@ export function ZonePanel({
           <button
             disabled={!s.access.can('editor.save')}
             onClick={() => {
-              if (s.applyDrafts()) storage.export(z, false);
+              try {
+                if (s.applyDrafts()) storage.export(z, false, s.resources);
+              } catch (error) {
+                s.error(error);
+              }
             }}
           >
             Back up author file

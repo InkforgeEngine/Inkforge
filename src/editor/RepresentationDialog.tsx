@@ -20,6 +20,7 @@ export function RepresentationDialog({
   const [title, setTitle] = useState('Custom character representation');
   const [visibility, setVisibility] = useState<ContentVisibility>('private');
   const [publish, setPublish] = useState(false);
+  const [allowExport, setAllowExport] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
@@ -38,7 +39,12 @@ export function RepresentationDialog({
     setError('');
     setStatus('');
     try {
-      const saved = await saveRepresentation(session, value, { title, visibility, publish });
+      const saved = await saveRepresentation(session, value, {
+        title,
+        visibility,
+        publish,
+        restrictions: allowExport ? [] : ['export'],
+      });
       if (session.gatewayContent && !saved.published) {
         setStatus(
           `Draft saved as ${saved.id}@${saved.revision}. Publish it in Gateway Content before selecting it on an entity or archetype.`,
@@ -95,6 +101,8 @@ export function RepresentationDialog({
         publish={publish}
         onVisibility={setVisibility}
         onPublish={setPublish}
+        allowExport={allowExport}
+        onAllowExport={setAllowExport}
       />
       {session.gatewayContent && !publish && (
         <p className="ai-help">Drafts stay private and cannot be selected until published.</p>
