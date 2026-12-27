@@ -3,14 +3,16 @@ import {
   applyLibraries,
   effectiveZone,
   libraryResourceText,
+  materializePaletteMaterial,
+  materializeSurface,
   parseLibrary,
   rememberLibraries,
   type GameLibrary,
 } from '../src/engine/gameplay/library';
 import { parseCompositeSpec, type Library, type Surface } from '../src/engine/materials';
-import { defaults } from '../src/engine/terrain';
+import { defaults, Stroke } from '../src/engine/terrain';
 import { entity } from '../src/engine/scene';
-import { makeZone } from '../src/engine/world';
+import { decode, encode, makeZone } from '../src/engine/world';
 import { Yam } from '../src/render/mesh';
 
 function baseLibrary(): Library {
@@ -169,5 +171,155 @@ describe('Shared GameLibrary (materials, models, prefabs, scripts)', () => {
     rememberLibraries(zoneB, [{ ...sharedLib, name: 'Updated' }]);
     const eff3 = effectiveZone(zoneB);
     expect(eff3).not.toBe(eff1);
+  });
+
+  test('materializing a shared terrain material appends only the selected surfaces and keeps terrain indices stable', async () => {
+    const zone = makeZone('Zone C', baseLibrary(), { ...defaults, width: 16, depth: 16, chunk: 16 });
+    const sharedLib: GameLibrary = {
+      version: 1,
+      id: 'game:shared/terrain',
+      name: 'Shared Terrain',
+      rpg: '{}',
+      materials: {
+        surfaces: [
+          {
+            id: 'moss_base',
+            name: 'Moss Base',
+            role: 'base',
+            canHostCover: true,
+            faces: { all: { texture: 'moss.png' } },
+          },
+          {
+            id: 'flower_cover',
+            name: 'Flowers',
+            role: 'cover',
+            faces: { top: { texture: 'flowers.png' } },
+          },
+          {
+            id: 'unused_base',
+            name: 'Unused Base',
+            role: 'base',
+            faces: { all: { texture: 'unused.png' } },
+          },
+        ],
+        palette: [
+          {
+            id: 'mossy',
+            name: 'Mossy',
+            kind: 'composite',
+            base: 'moss_base',
+            cover: 'flower_cover',
+          },
+          { id: 'unused', name: 'Unused', kind: 'plain', base: 'unused_base' },
+        ],
+        images: {
+          'moss.png': 'data:moss',
+          'flowers.png': 'data:flowers',
+          'unused.png': 'data:unused',
+        },
+      },
+    };
+    zone.libraryRefs = [sharedLib.id!];
+    rememberLibraries(zone, [sharedLib]);
+    expect(effectiveZone(zone).library.surfaces.map((s) => s.id)).toEqual([
+      'grass',
+      'stone',
+      'moss_base',
+      'flower_cover',
+      'unused_base',
+    ]);
+    expect(zone.library.surfaces.map((s) => s.id)).toEqual(['grass', 'stone']);
+
+    const next = materializePaletteMaterial(zone, 'mossy');
+    expect(next.surfaces.map((s) => s.id)).toEqual([
+      'grass',
+      'stone',
+      'moss_base',
+      'flower_cover',
+    ]);
+    expect(next.palette?.map((m) => m.id)).toContain('mossy');
+    expect(next.images['moss.png']).toBe('data:moss');
+    expect(next.images['flowers.png']).toBe('data:flowers');
+    expect(next.images['unused.png']).toBeUndefined();
+    zone.library = next;
+
+    // Effective and local indices agree for the materialized surfaces.
+    expect(effectiveZone(zone).library.surfaces.map((s) => s.id)).toEqual([
+      'grass',
+      'stone',
+      'moss_base',
+      'flower_cover',
+      'unused_base',
+    ]);
+    expect(materializePaletteMaterial(zone, 'mossy')).toBe(zone.library);
+
+    const stroke = new Stroke(
+      zone.terrain,
+      {
+        tool: 'Paint',
+        radius: 1,
+        strength: 1,
+        falloff: 1,
+        target: 0,
+        material: 0,
+        layer: 'base',
+        paletteId: 'mossy',
+      },
+      zone.library.surfaces,
+      zone.library.palette,
+    );
+    stroke.move({ x: 8, y: 0, z: 8 });
+    stroke.apply();
+    const cell = zone.terrain.cell(8, 8);
+    expect(zone.terrain.getLayer('base', cell)).toBe(2);
+    expect(zone.terrain.getLayer('cover', cell)).toBe(3);
+
+    const reopened = await decode(await encode(zone));
+    expect(reopened.library.surfaces.map((s) => s.id)).toEqual([
+      'grass',
+      'stone',
+      'moss_base',
+      'flower_cover',
+    ]);
+    expect(reopened.library.images['moss.png']).toBe('data:moss');
+    expect(reopened.terrain.getLayer('base', cell)).toBe(2);
+    expect(reopened.terrain.getLayer('cover', cell)).toBe(3);
+
+    // Updating the attached shared library does not shift materialized local indices or override them.
+    rememberLibraries(zone, [
+      {
+        ...sharedLib,
+        materials: {
+          ...sharedLib.materials,
+          surfaces: [
+            {
+              ...sharedLib.materials!.surfaces![0]!,
+              name: 'Updated Moss',
+              faces: { all: { texture: 'moss2.png' } },
+            },
+            ...sharedLib.materials!.surfaces!.slice(1),
+          ],
+        },
+      },
+    ]);
+    const effective = effectiveZone(zone).library;
+    expect(effective.surfaces.map((s) => s.id)).toEqual([
+      'grass',
+      'stone',
+      'moss_base',
+      'flower_cover',
+      'unused_base',
+    ]);
+    expect(effective.surfaces[2]?.name).toBe('Moss Base');
+    expect(effective.surfaces[2]?.faces.all?.texture).toBe('moss.png');
+
+    // Direct surface materialization uses only that surface and preserves existing indices.
+    const other = makeZone('Zone D', baseLibrary(), { ...defaults, width: 16, depth: 16, chunk: 16 });
+    other.libraryRefs = [sharedLib.id!];
+    rememberLibraries(other, [sharedLib]);
+    const materialized = materializeSurface(other, 'unused_base');
+    expect(materialized.surfaces.map((s) => s.id)).toEqual(['grass', 'stone', 'unused_base']);
+    expect(materialized.images['unused.png']).toBe('data:unused');
+    expect(materialized.images['moss.png']).toBeUndefined();
   });
 });

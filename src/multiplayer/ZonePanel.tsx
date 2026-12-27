@@ -12,8 +12,9 @@ export function formatCountdown(endsAt?: number, now = Date.now()) {
 }
 
 export async function editZone(s: Session, realm: RealmSession, w: WorldSummary) {
-  if (!s.access.can('editor.access') || w.state !== 'maintenance' || !w.permissions.read)
-    throw Error('Studio requires a zone in maintenance.');
+  if (!s.access.can('editor.access')) throw Error('Studio editor access is required.');
+  if (w.state !== 'maintenance') throw Error('Studio requires a zone in maintenance.');
+  if (!w.permissions.read) throw Error('This account lacks read access to this zone.');
   if (s.remoteAuthor || s.loading || s.dirty)
     throw Error('Finish the current edit or loading operation first.');
   const route = await requestAuthorRoute(realm.gateway.url, realm.token, w.id, realm.timeout);
@@ -182,6 +183,21 @@ export function ZonePanel({
                     ? 'Save all pending changes before bringing the zone online.'
                     : w.reason || 'Offline for maintenance.'}
                 </p>
+                {!w.permissions.read && <p>This account lacks read access to this zone.</p>}
+                {w.permissions.read &&
+                  !w.permissions.edit &&
+                  !w.permissions.resources &&
+                  !w.permissions.scripts && (
+                    <p>Read-only access: this account can view the zone in Studio but cannot edit it.</p>
+                  )}
+                {w.permissions.read &&
+                  (w.permissions.edit || w.permissions.resources || w.permissions.scripts) &&
+                  !w.permissions.save && (
+                    <p>Editing is available, but saving changes requires world.save permission.</p>
+                  )}
+                {w.permissions.read && !w.permissions.publish && (
+                  <p>Bringing this zone online requires world publish permission.</p>
+                )}
                 {w.permissions.read && s.access.can('editor.access') && !author && (
                   <button
                     className="confirm"

@@ -26,6 +26,8 @@ import {
   clearResourceLibraries,
   effectiveZone,
   librariesFor,
+  materializePaletteMaterial,
+  materializeSurface,
   rememberLibraries,
   type DialogueView,
   type GameLibrary,
@@ -2760,9 +2762,26 @@ export class Session extends EventTarget {
       this.author({ op: 'place', prefab: this.placement.ref, pin: this.placement.pin, at: this.at(p) });
     else this.add(instantiate(this.placement.prefab, this.at(p)));
   }
+  materializeTerrainPalette(paletteId: string) {
+    const next = materializePaletteMaterial(this.zone, paletteId);
+    if (next !== this.zone.library) this.change('library', next, 'editor.entities');
+  }
+
+  materializeTerrainSurface(surfaceId: string): number {
+    const next = materializeSurface(this.zone, surfaceId);
+    if (next !== this.zone.library) this.change('library', next, 'editor.entities');
+    return this.zone.library.surfaces.findIndex((surface) => surface.id === surfaceId);
+  }
+
   paint(p: Point) {
     if (this.zone.terrain.grid.empty || this.remoteAuthor?.space?.allowTerrain === false) return;
     this.access.edit('editor.terrain');
+    if (this.brush.paletteId) {
+      this.materializeTerrainPalette(this.brush.paletteId);
+    } else if (this.brush.material >= this.zone.library.surfaces.length) {
+      const shared = effectiveZone(this.zone).library.surfaces[this.brush.material];
+      if (shared) this.brush.material = this.materializeTerrainSurface(shared.id);
+    }
     this.stroke ??= new Stroke(
       this.zone.terrain,
       { ...this.brush },

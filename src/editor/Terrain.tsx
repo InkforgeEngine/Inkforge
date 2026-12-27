@@ -14,7 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import { brushes, defaults, terrainLayers, type Grid } from '../engine/terrain';
-import { surfaceRole, type PaletteMaterial } from '../engine/materials';
+import { effectiveZone } from '../engine/gameplay/library';
+import { surfaceRole, type Library, type PaletteMaterial } from '../engine/materials';
 import { usePaletteSwatch } from './MaterialSelect';
 import { buildTerrain } from './generate';
 import { settings, type Settings } from '../engine/generator';
@@ -172,15 +173,17 @@ function SharedLibrariesSection({ s, onOpenSharedLibs }: { s: Props['s']; onOpen
 function PalettePaintButton({
   s,
   mat,
+  library,
   selected,
   onSelect,
 }: {
   s: Props['s'];
   mat: PaletteMaterial;
+  library: Library;
   selected: boolean;
   onSelect: () => void;
 }) {
-  const url = usePaletteSwatch(s.zone.library, mat, false, 'top', 24);
+  const url = usePaletteSwatch(library, mat, false, 'top', 24);
   return (
     <button type="button" className={'item ' + (selected ? 'chosen' : '')} onClick={onSelect}>
       {url ? (
@@ -198,7 +201,8 @@ const icons = [ArrowUp, ArrowDown, AlignVerticalJustifyEnd, Blend, Layers, Paint
 export function Sculpt({ s }: Props) {
   const b = s.brush;
   const isPaletteMode = !!b.paletteId;
-  const paletteList = s.zone.library.palette ?? [];
+  const library = effectiveZone(s.zone).library;
+  const paletteList = library.palette ?? [];
   return (
     <fieldset disabled={!s.access.can('editor.terrain')}>
       <h2>Terrain</h2>
@@ -285,13 +289,12 @@ export function Sculpt({ s }: Props) {
                   onClick={() => {
                     b.paletteId = undefined;
                     b.layer = layer;
-                    if (layer === 'base') {
-                      const first = s.zone.library.surfaces.findIndex((m) => surfaceRole(m) === 'base');
-                      b.material = first >= 0 ? first : 0;
-                    } else {
-                      const first = s.zone.library.surfaces.findIndex((m) => surfaceRole(m) === layer);
-                      b.material = first;
-                    }
+                    const first = library.surfaces.find((m) => surfaceRole(m) === layer);
+                    b.material = first
+                      ? s.materializeTerrainSurface(first.id)
+                      : layer === 'base'
+                        ? 0
+                        : -1;
                     s.notify();
                   }}
                 >
@@ -304,16 +307,18 @@ export function Sculpt({ s }: Props) {
             <>
               <h3>Registered Palette</h3>
               {paletteList.map((mat) => (
-                <PalettePaintButton
-                  key={mat.id}
-                  s={s}
-                  mat={mat}
-                  selected={b.paletteId === mat.id}
-                  onSelect={() => {
-                    b.paletteId = mat.id;
-                    s.notify();
-                  }}
-                />
+                  <PalettePaintButton
+                    key={mat.id}
+                    s={s}
+                    mat={mat}
+                    library={library}
+                    selected={b.paletteId === mat.id}
+                    onSelect={() => {
+                      s.materializeTerrainPalette(mat.id);
+                      b.paletteId = mat.id;
+                      s.notify();
+                    }}
+                  />
               ))}
               {!paletteList.length && <p>No palette materials registered yet.</p>}
               <button
@@ -345,14 +350,15 @@ export function Sculpt({ s }: Props) {
                   Clear {b.layer}
                 </button>
               )}
-              {s.zone.library.surfaces.map((m, i) => {
+              {library.surfaces.map((m) => {
                 if (surfaceRole(m) !== (b.layer ?? 'base')) return null;
+                const selected = s.zone.library.surfaces[b.material]?.id === m.id;
                 return (
                   <button
                     key={m.id}
-                    className={'item ' + (i === b.material ? 'chosen' : '')}
+                    className={'item ' + (selected ? 'chosen' : '')}
                     onClick={() => {
-                      b.material = i;
+                      b.material = s.materializeTerrainSurface(m.id);
                       s.notify();
                     }}
                   >
@@ -362,7 +368,7 @@ export function Sculpt({ s }: Props) {
                   </button>
                 );
               })}
-              {!s.zone.library.surfaces.some((m) => surfaceRole(m) === (b.layer ?? 'base')) && (
+              {!library.surfaces.some((m) => surfaceRole(m) === (b.layer ?? 'base')) && (
                 <p>No {b.layer} definitions imported in this zone.</p>
               )}
               <button
@@ -548,8 +554,31 @@ export function ZonePanel({
           </small>
           {ra.state !== 'maintenance' && (
             <p className="field-hint">
-              World is currently {ra.state}. Enter maintenance to enable remote editing.
+              World is currently {ra.state}.
+              {ra.permissions.maintenance
+                ? ' Enter maintenance to enable remote editing.'
+                : ' You need maintenance permission to take it offline for editing.'}
             </p>
+          )}
+          {ra.state === 'maintenance' && (
+            <>
+              {!ra.permissions.edit && !ra.permissions.resources && !ra.permissions.scripts && (
+                <p className="field-hint">
+                  Read-only remote session: this account cannot edit this world.
+                </p>
+              )}
+              {(ra.permissions.edit || ra.permissions.resources || ra.permissions.scripts) &&
+                !ra.permissions.save && (
+                  <p className="field-hint">
+                    Editing is available, but saving to the server requires world.save permission.
+                  </p>
+                )}
+              {!ra.permissions.publish && (
+                <p className="field-hint">
+                  Bringing this world online requires world publish permission.
+                </p>
+              )}
+            </>
           )}
           {ra.permissions.maintenance && (
             <>
@@ -609,14 +638,16 @@ export function ZonePanel({
               )}
             </div>
           )}
-          {ra.diagnostics.length > 0 && (
-            <div className="remote-error">
+          {(ra.diagnostics.length > 0 || (ra.syncStatus === 'error' && ra.lastError)) && (
+            <div className="remote-error" role="alert">
               <strong>{ra.lastError || 'Validation failed'}</strong>
-              <ul>
-                {ra.diagnostics.map((d, i) => (
-                  <li key={i}>{d}</li>
-                ))}
-              </ul>
+              {ra.diagnostics.length > 0 && (
+                <ul>
+                  {ra.diagnostics.map((d, i) => (
+                    <li key={i}>{d}</li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
           <div className="row">
