@@ -238,7 +238,13 @@ export function validateModularAppearance(
       const part = resolveLocator(mesh);
       if (!base.engine && !part.engine) {
         if (part.signatures.length !== 1) throw Error('expected one skeleton on ' + mesh);
-        const checks = base.signatures.map((s) => checkSkeletonCompatibility(s, part.signatures[0]));
+        // Match Studio preflight and CharacterVisual assembly: joint names and hierarchy must
+        // match, while rest bind poses may differ (engine metadata cannot supply bind pose at all).
+        const checks = base.signatures.map((s) =>
+          checkSkeletonCompatibility(s, part.signatures[0], 1e-4, {
+            allowBindPoseDifference: true,
+          }),
+        );
         if (checks.filter((c) => c.compatible).length !== 1) {
           throw Error('incompatible part ' + mesh + ': ' + (checks[0]?.reason ?? 'ambiguous base'));
         }

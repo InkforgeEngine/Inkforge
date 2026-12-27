@@ -122,8 +122,20 @@ test('node lifecycle packets carry only opaque appearance changes, independent o
   expect(new TextDecoder().decode(spawn)).not.toContain('engine://');
   const replacement = 'b'.repeat(72);
   expect(readNode(new Reader(nodePacket(3, e, false, replacement))).appearanceId).toBe(replacement);
-  expect(readNode(new Reader(nodePacket(3, e, false, null))).appearanceId).toBeNull();
-  expect(readNode(new Reader(nodePacket(3, e, false))).appearanceId).toBeUndefined();
+  expect(readNode(new Reader(nodePacket(3, e, false, null)))).toMatchObject({
+    appearanceId: null,
+    appearanceReset: false,
+  });
+  // No appearance id without reset retains the hydrated visual.
+  expect(readNode(new Reader(nodePacket(3, e, false)))).toMatchObject({
+    appearanceId: undefined,
+    appearanceReset: false,
+  });
+  // Reset clears an earlier appearance and falls back to the entity's simple mesh.
+  expect(readNode(new Reader(nodePacket(3, e, false, token, true)))).toMatchObject({
+    appearanceId: undefined,
+    appearanceReset: true,
+  });
   for (const invalid of ['', 'engine://models/ship.gltf', 'x'.repeat(129)]) {
     expect(() => nodePacket(3, e, true, invalid)).toThrow();
   }

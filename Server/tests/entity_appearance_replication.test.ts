@@ -57,6 +57,7 @@ const reply = makeReply('*');
 const logger = createLogger('error', { silent: true });
 const BASE = 'engine://models/characters/SuperheroBase/Superhero_Female_FullBody.gltf';
 const HAIR = 'engine://models/characters/SuperheroBase/Hair_Long.gltf';
+const MALE = 'engine://models/characters/SuperheroBase/Superhero_Male_FullBody.gltf';
 
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -170,7 +171,7 @@ test('large entity representations replicate as reusable appearance tokens throu
   zone.id = 'zone_a';
   zone.name = 'Zone A';
   zone.libraryRefs = [];
-  zone.rpg = undefined;
+  zone.rpg = `npcs:\n  warden:\n    name: Warden\n    representation:\n      base: ${MALE}\n`;
   zone.ai = undefined;
   zone.scripts = {};
   zone.prefabs = {};
@@ -186,7 +187,9 @@ test('large entity representations replicate as reusable appearance tokens throu
   const heroB = entity('HeroB', { x: start.x - 2, z: start.z });
   heroA.representation = structuredClone(largeRepresentation);
   heroB.representation = structuredClone(largeRepresentation);
-  zone.entities = [heroA, heroB];
+  const warden = entity('Warden', { x: start.x, z: start.z + 2 });
+  warden.npc = 'warden';
+  zone.entities = [heroA, heroB, warden];
   const prefabRoot = entity('SpawnedRoot', { x: start.x + 1, z: start.z + 1 });
   prefabRoot.representation = structuredClone(largeRepresentation);
   const prefabChild = entity('SpawnedChild', { x: 0, y: 1, z: 0 });
@@ -285,7 +288,15 @@ test('large entity representations replicate as reusable appearance tokens throu
   const space = await realm.connect(visitor.session);
   const visitorGrant = realm.handle(node, { op: 'claim', ticket: space.ticket }) as Grant;
   const packets: Uint8Array[] = [];
-  const first = new Participant(visitorGrant, world, 1, (data) => packets.push(data.slice()), () => {});
+  const firstControls: Record<string, unknown>[] = [];
+  const first = new Participant(
+    visitorGrant,
+    world,
+    1,
+    (data) => packets.push(data.slice()),
+    () => {},
+    (msg) => firstControls.push(JSON.parse(msg)),
+  );
   world.attach(first);
 
   const sceneA = world.sim.scene.nodes.get(heroA.id)!;
@@ -308,23 +319,33 @@ test('large entity representations replicate as reusable appearance tokens throu
   await flush();
   world.tick();
   await flush();
-  expect(registrarCalls).toHaveLength(2);
+  expect(registrarCalls).toHaveLength(3);
   expect(Math.max(...registrarCalls.map((call) => call.size))).toBeGreaterThan(8192);
   const largeCall = registrarCalls.find((call) => call.size > 8192)!;
   expect(largeCall.dependencies.map((ref) => ref.id)).toContain(importedRegion.descriptor.id);
   const initialNodes = nodesIn(beforeInitial);
-  expect(initialNodes.filter((entry) => entry.id === undefined)).toHaveLength(2);
+  expect(initialNodes.filter((entry) => entry.id === undefined)).toHaveLength(3);
   const createdNodes = initialNodes.filter((entry) => entry.id !== undefined);
   expect(createdNodes).toHaveLength(2);
+  // NPC archetype default representations are converted to gateway tokens like authored ones.
+  const npcNode = initialNodes.find(
+    (entry) => entry.id === undefined && entry.patch.npc === 'warden',
+  );
+  expect(npcNode?.appearanceId).toBeTruthy();
+  expect(npcNode?.appearanceId).not.toBe(
+    initialNodes.find((entry) => entry.id === undefined)!.appearanceId,
+  );
   const spawnedRoot = createdNodes.find((entry) => !entry.patch.parent);
   const spawnedChild = createdNodes.find((entry) => !!entry.patch.parent);
   expect(spawnedRoot).toBeDefined();
   expect(spawnedChild).toBeDefined();
   expect(spawnedChild!.patch.parent).toBe(spawnedRoot!.id);
-  const sharedToken = initialNodes.find((entry) => entry.id === undefined)!.appearanceId!;
+  const sharedToken = initialNodes.find(
+    (entry) => entry.id === undefined && entry.patch.npc !== 'warden',
+  )!.appearanceId!;
   expect(
     initialNodes
-      .filter((entry) => entry.id === undefined)
+      .filter((entry) => entry.id === undefined && entry.patch.npc !== 'warden')
       .every((entry) => entry.appearanceId === sharedToken),
   ).toBe(true);
   expect(spawnedRoot!.appearanceId).toBe(sharedToken);
@@ -347,7 +368,7 @@ test('large entity representations replicate as reusable appearance tokens throu
   expect(updated).toHaveLength(1);
   expect(updated[0]!.appearanceId).toBe(sharedToken);
   expect(updated[0]!.patch).not.toHaveProperty('representation');
-  expect(registrarCalls).toHaveLength(2);
+  expect(registrarCalls).toHaveLength(3);
   expect(packets[packets.length - 1]!.byteLength).toBeLessThan(512);
   const initialPacketMax = Math.max(...packets.slice(beforeInitial).map((packet) => packet.byteLength));
   console.log(
@@ -362,7 +383,15 @@ test('large entity representations replicate as reusable appearance tokens throu
   const bobSpace = await realm.connect(bob.session);
   const bobGrant = realm.handle(node, { op: 'claim', ticket: bobSpace.ticket }) as Grant;
   const latePackets: Uint8Array[] = [];
-  const late = new Participant(bobGrant, world, 2, (data) => latePackets.push(data.slice()), () => {});
+  const lateControls: Record<string, unknown>[] = [];
+  const late = new Participant(
+    bobGrant,
+    world,
+    2,
+    (data) => latePackets.push(data.slice()),
+    () => {},
+    (msg) => lateControls.push(JSON.parse(msg)),
+  );
   world.attach(late);
   const lateNodes: ReturnType<typeof readNode>[] = [];
   for (const packet of latePackets) {
@@ -373,8 +402,28 @@ test('large entity representations replicate as reusable appearance tokens throu
   expect(lateNodes.find((entry) => entry.id === spawnedChild!.id)?.appearanceId).toBe(
     spawnedChild!.appearanceId,
   );
-  expect(lateNodes.filter((entry) => entry.id === undefined).every((entry) => entry.appearanceId === sharedToken)).toBe(true);
-  expect(registrarCalls).toHaveLength(2);
+  expect(
+    lateNodes
+      .filter((entry) => entry.id === undefined && entry.patch.npc !== 'warden')
+      .every((entry) => entry.appearanceId === sharedToken),
+  ).toBe(true);
+  expect(registrarCalls).toHaveLength(3);
+  // Live character appearance updates propagate to the player and authorized peers.
+  first.authorized.add(late.avatar.id);
+  world.updateAppearance(late, 'equipment-style-token');
+  expect(
+    lateControls.some(
+      (message) => message.op === 'playerAppearance' && message.appearance === 'equipment-style-token',
+    ),
+  ).toBe(true);
+  expect(
+    firstControls.some(
+      (message) =>
+        message.op === 'playerAppearance' &&
+        message.playerId === late.avatar.id &&
+        message.appearance === 'equipment-style-token',
+    ),
+  ).toBe(true);
 
   // Runtime appearance replacement registers a new token; clearing sends an
   // explicit no-visual update without re-registering.
@@ -388,7 +437,7 @@ test('large entity representations replicate as reusable appearance tokens throu
   const changed = nodesIn(beforeChange).filter((entry) => entry.id === undefined);
   expect(changed.some((entry) => entry.appearanceId && entry.appearanceId !== sharedToken)).toBe(true);
   const replacementToken = changed.find((entry) => entry.appearanceId && entry.appearanceId !== sharedToken)!.appearanceId!;
-  expect(registrarCalls).toHaveLength(3);
+  expect(registrarCalls).toHaveLength(4);
   expect(packets[packets.length - 1]!.byteLength).toBeLessThan(512);
 
   const beforeClear = packets.length;
@@ -397,7 +446,21 @@ test('large entity representations replicate as reusable appearance tokens throu
   world.tick();
   const cleared = nodesIn(beforeClear);
   expect(cleared.some((entry) => entry.appearanceId === null)).toBe(true);
-  expect(registrarCalls).toHaveLength(3);
+  expect(registrarCalls).toHaveLength(4);
+
+  // Removing an earlier appearance resets the entity to its simple mesh without registering.
+  const beforeReset = packets.length;
+  sceneA.representation = undefined;
+  sceneA.mesh = 'marker';
+  world.sim.scene.refresh(sceneA.id);
+  world.tick();
+  const resetNodes = nodesIn(beforeReset);
+  expect(
+    resetNodes.some(
+      (entry) => entry.appearanceReset && entry.appearanceId === undefined,
+    ),
+  ).toBe(true);
+  expect(registrarCalls).toHaveLength(4);
 
   // Cold client cache with no environment mounted resolves the token through
   // the admitted gateway appearance route and renders the real large set.

@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { Realm } from '../packages/gateway/realm';
+import { Realm, type NodeLink } from '../packages/gateway/realm';
 import { handleContentRequest } from '../packages/gateway/contentRoutes';
 import {
   bearer,
@@ -12,6 +12,7 @@ import {
   type NodeConfig,
 } from '../packages/shared/deployment';
 import { DEFAULT_SERVER_SETTINGS, createLogger } from '../packages/shared/settings';
+import { version } from '../packages/shared/protocol';
 import { reference, type Ref } from '../../src/resources/catalog';
 import { ResourceExportBlockedError } from '../../src/resources/restrictions';
 import {
@@ -36,6 +37,14 @@ type TestGateway = {
   realm: Realm;
   url: string;
 };
+
+function fakeNode(config: NodeConfig): NodeLink {
+  return {
+    data: { config, key: 'node-key', ready: false, last: Date.now() },
+    send: () => 1,
+    terminate: () => {},
+  } as unknown as NodeLink;
+}
 
 async function startGateway(dir: string, assetsDir?: string): Promise<TestGateway> {
   const settings = structuredClone(DEFAULT_SERVER_SETTINGS);
@@ -468,6 +477,66 @@ test('creator restrictions propagate through dependencies, preserve pinned revis
   expect(manifestDescriptor?.restrictionProvenance).toEqual([
     { restriction: 'export', authority: 'creator', source: 'alice' },
   ]);
+
+  // Export restrictions do not hide the resource from authoring or runtime delivery.
+  const authoringList = await alice.list({ kind: 'model', q: 'restricted' });
+  expect(authoringList.resources.some((entry) => entry.id === restrictedModel.id)).toBe(true);
+  expect((await alice.detail(restrictedModel.id)).publishedRevision).toBe(
+    restrictedRevision.revision,
+  );
+  expect(await (await alice.fetchBlob(restrictedModel.id, restrictedRevision.revision)).text()).toBe(
+    selfContainedGltf('restricted'),
+  );
+
+  const node = fakeNode(nodeConfig);
+  gateway.realm.nodes.set(nodeConfig.id, node);
+  expect(
+    gateway.realm.handle(node, { op: 'ready', version, zones: ['policy_world'] }),
+  ).toBe(true);
+  const visitor = await gateway.realm.authenticate('visitor', 'password-12345', true);
+  gateway.realm.zoneConfigs.set('policy_world', { nodeId: nodeConfig.id, zone: nodeConfig.zones[0]! });
+  gateway.realm.moveOfflineCharacter('@operator', 'visitor', { zone: 'policy_world' });
+  const visitRoute = await gateway.realm.connect(visitor.session);
+  const visitGrant = gateway.realm.handle(node, { op: 'claim', ticket: visitRoute.ticket }) as {
+    lease: string;
+    state: { zone: string };
+  };
+  const environment = await gateway.realm.runtimeEnvironment(
+    visitor.session,
+    'policy_world',
+    saved.revision,
+  );
+  expect(
+    environment.manifest.client.some(
+      (entry) => entry.id === restrictedModel.id && entry.restrictions?.includes('export'),
+    ),
+  ).toBe(true);
+  const runtimeBytes = gateway.realm.runtimeResourceBytes(
+    visitor.session,
+    'policy_world',
+    saved.revision,
+    restrictedModel.id,
+    restrictedRevision.revision,
+  );
+  expect(new TextDecoder().decode(runtimeBytes.bytes)).toBe(selfContainedGltf('restricted'));
+  const registered = gateway.realm.handle(node, {
+    op: 'registerEntityAppearance',
+    worldId: 'policy_world',
+    worldRevision: saved.revision,
+    representation: { base: restrictedModel.id },
+    dependencies: [restrictedRef],
+  }) as { appearanceId: string };
+  expect(
+    gateway.realm.runtimeAppearance(visitor.session, registered.appearanceId).representation.base,
+  ).toBe(restrictedModel.id);
+  const appearanceBytes = gateway.realm.runtimeAppearanceResourceBytes(
+    visitor.session,
+    registered.appearanceId,
+    restrictedModel.id,
+    restrictedRevision.revision,
+  );
+  expect(new TextDecoder().decode(appearanceBytes.bytes)).toBe(selfContainedGltf('restricted'));
+  gateway.realm.handle(node, { op: 'release', lease: visitGrant.lease, state: visitGrant.state });
 });
 
 test('operator restrictions apply to previously published content and creators cannot clear them', async () => {

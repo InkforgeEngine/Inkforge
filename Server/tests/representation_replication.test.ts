@@ -404,3 +404,166 @@ test('bundled Vale default appearance is admitted, delivered with region sets an
     scope.release();
   }
 }, 20000);
+
+test('entity appearance pins exact resource revisions through a cold client cache', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inkforge-entity-exact-revision-'));
+  cleanup.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const settings = structuredClone(DEFAULT_SERVER_SETTINGS);
+  settings.content.maxUploadBytes = 4 * 1024 * 1024;
+  const nodeConfig: NodeConfig = {
+    id: 'node',
+    host: '127.0.0.1',
+    port: 0,
+    endpoint: 'http://127.0.0.1:1',
+    zones: [{ id: 'zone_a', file: 'zone_a.inkforge' }],
+  };
+  const config: Deployment = {
+    realm: 'entity-exact-revision',
+    host: '127.0.0.1',
+    port: 0,
+    database: 'accounts.sqlite',
+    start: 'zone_a',
+    registration: true,
+    nodes: [nodeConfig],
+  };
+  const index = await readEngineContentIndexFile(join(root, 'public/content.index.json'));
+  const realm = new Realm(config, {
+    dataDir: dir,
+    worldsDir: join(dir, 'worlds'),
+    contentDir: join(dir, 'content'),
+    settings: settings.gateway,
+    content: settings.content,
+    engineResources: index.catalog.resources,
+    nodeKey: () => nodeConfig,
+    logger: createLogger('error', { silent: true }),
+  });
+  cleanup.push(() => realm.close());
+
+  const modelId = 'test:models/pinned.gltf';
+  const v1Text = JSON.stringify({ asset: { version: '2.0', generator: 'pinned-v1' } });
+  const v2Text = JSON.stringify({ asset: { version: '2.0', generator: 'pinned-v2' } });
+  const v1 = await realm.content.importLegacyResource({
+    sourceKey: 'pinned-v1',
+    id: modelId,
+    kind: 'model',
+    audience: 'client',
+    bytes: bytes(v1Text),
+    dependencies: [],
+    visibility: 'public',
+  });
+  const v2 = await realm.content.importLegacyResource({
+    sourceKey: 'pinned-v2',
+    id: modelId,
+    kind: 'model',
+    audience: 'client',
+    bytes: bytes(v2Text),
+    dependencies: [],
+    visibility: 'public',
+  });
+  expect(v2.descriptor.revision).not.toBe(v1.descriptor.revision);
+  const pin = reference(v1.descriptor);
+
+  const zone = await decode(Bun.file(join(root, 'public/starter.inkforge')));
+  zone.id = 'zone_a';
+  zone.name = 'Zone A';
+  zone.libraryRefs = [];
+  zone.rpg = undefined;
+  zone.ai = undefined;
+  zone.scripts = {};
+  zone.prefabs = {};
+  zone.assets = {};
+  zone.entities = [];
+  zone.transitions = {};
+  zone.resourceRefs = [pin];
+  const saved = await realm.worlds.saveRevision({
+    worldId: 'zone_a',
+    bytes: bytes(new Uint8Array(await encode(zone).arrayBuffer())),
+    config: nodeConfig.zones[0]!,
+    createdBy: 'author',
+    authorizeDeclared: true,
+  });
+  expect(
+    saved.manifest.client.some(
+      (entry) => entry.id === modelId && entry.revision === pin.revision,
+    ),
+  ).toBe(true);
+  expect(
+    saved.manifest.client.some(
+      (entry) => entry.id === modelId && entry.revision === v2.descriptor.revision,
+    ),
+  ).toBe(false);
+
+  const node = fakeNode(nodeConfig, 'node-key');
+  realm.nodes.set(nodeConfig.id, node);
+  expect(realm.handle(node, { op: 'ready', version, zones: ['zone_a'] })).toBe(true);
+  const registered = realm.handle(node, {
+    op: 'registerEntityAppearance',
+    worldId: 'zone_a',
+    worldRevision: saved.revision,
+    representation: { base: modelId },
+    dependencies: [pin],
+  }) as { appearanceId: string };
+
+  const visitor = await realm.authenticate('visitor', 'password-12345', true);
+  const route = await realm.connect(visitor.session);
+  const grant = realm.handle(node, { op: 'claim', ticket: route.ticket }) as {
+    lease: string;
+    state: { zone: string };
+  };
+
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      try {
+        if (url.pathname.startsWith('/content')) {
+          return await handleContentRequest(
+            req,
+            url,
+            realm,
+            bearer(req) ?? '',
+            settings.content.maxUploadBytes,
+            reply,
+            headers,
+            createLogger('error', { silent: true }),
+          );
+        }
+        return reply({ error: 'Not found' }, 404);
+      } catch (error) {
+        return reply({ error: (error as Error).message }, 400);
+      }
+    },
+  });
+  cleanup.push(() => server.stop(true));
+  const url = `http://127.0.0.1:${server.port}`;
+  const target = new Resources('client');
+  target.mount(await foundation());
+  target.mount(metadataOnlyEngineContent(index).collection);
+  const session = new GatewayContentSession(
+    { name: 'exact revision client', url },
+    {
+      session: visitor.session,
+      account: visitor.account,
+      expiresAt: visitor.expiresAt,
+      roles: visitor.roles,
+      effective: visitor.effective,
+    },
+    5000,
+    target,
+    () => target.catalog('engine:content')?.revision,
+  );
+  cleanup.push(() => session.dispose());
+  const scope = await session.openAppearance(registered.appearanceId);
+  expect(scope.representation.base).toMatch(/^runtime:[0-9a-f]{64}$/);
+  expect(target.describe(scope.representation.base!).revision).toBe(pin.revision);
+  expect(
+    new TextDecoder().decode(await (await target.read(scope.representation.base!)).arrayBuffer()),
+  ).toBe(v1Text);
+  scope.release();
+  realm.handle(node, { op: 'release', lease: grant.lease, state: grant.state });
+  const expired = await fetch(url + '/content/runtime/appearances/' + registered.appearanceId, {
+    headers: { Authorization: 'Bearer ' + visitor.session },
+  });
+  expect(expired.status).toBe(403);
+}, 20000);
