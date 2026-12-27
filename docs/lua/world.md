@@ -98,18 +98,20 @@ Navigation intents are owned by either `'lua'` (requests from scripts) or `'ai'`
 
 | Field                | Description                                                                               |
 | -------------------- | ----------------------------------------------------------------------------------------- |
+| `entityId`          | Entity id the navigation state belongs to                                                  |
 | `status`             | `'idle'`, `'pending'`, `'moving'`, `'arrived'`, `'failed'` or `'cancelled'`               |
-| `owner`              | Intent owner: `'lua'` for script requests or `'ai'` for AI movement                       |
+| `intentKind`        | Intent kind (`'point'` or `'entity'`)                                                     |
 | `destination`        | Current resolved destination `{ x, y, z }`                                                |
 | `targetEntityId`     | Live target entity id for entity intents (`nil` for point intents)                        |
 | `profile`            | Movement profile name used for the intent (e.g. `'human'`)                                |
 | `remainingWaypoints` | Number of waypoints left in the current path                                              |
 | `waypoint`           | Active waypoint index                                                                     |
+| `stopDistance`       | Stop distance configured for the intent                                                    |
 | `failureReason`      | `'unreachable'`, `'obstructed'`, `'displaced'`, `'no-data'` or `'budget'` after a failure |
 | `replans`            | Replans performed for this intent                                                         |
 | `requests`           | Path requests issued for this intent                                                      |
 
-`World.FindReachableNear(x, z, radius)` returns a point within `radius` of `(x, z)` that is **proven reachable** from the NPC's current position by the navigation scheduler's path verification. It returns `nil` while the navigation data is still pending generation or the sample is inconclusive — never a merely standable guess. To verify a specific target can actually be reached, call `NavigateTo` and watch for `navigation.arrived` / `navigation.failed`: navigation requests prove reachability when a path is requested.
+`World.FindReachableNear(x, z, radius)` returns a point within `radius` of `(x, z)` that is **proven reachable** from `(x, z)` by the navigation query's path verification. It returns `nil` while the navigation data is still pending generation or the sample is inconclusive — never a merely standable guess. To verify a specific target can actually be reached by an entity, call `NavigateTo` and watch for `navigation.arrived` / `navigation.failed`: navigation requests prove reachability when a path is requested.
 
 ### Navigation signals
 

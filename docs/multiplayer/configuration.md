@@ -80,13 +80,14 @@ server:
   visibilityRadius: 120
   luaTimeoutMs: 100
   backpressureLimitBytes: 2097152
-  autoloadAssets: true
 content:
   maxUploadBytes: 33554432
   accountQuotaBytes: 268435456
 logging:
   level: info
 ```
+
+Legacy `server.autoloadAssets` values are accepted but ignored; the gateway imports packs under `paths.assets` at startup.
 
 `content.maxUploadBytes` also determines the gateway's startup HTTP request limit (`max(16 MiB, maxUploadBytes + 1 MiB)`). Lowering it at runtime takes effect immediately; raising it above the active listener limit requires restarting the gateway (the admin API rejects the change with restart-required feedback, and admin info reports both the HTTP and effective upload limits). Content blobs and gateway-authored world documents share `paths.content`; include that directory in backups.
 

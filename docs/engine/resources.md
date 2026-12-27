@@ -1,12 +1,12 @@
 # Resource system & caching
 
-Both client and server share the same unified resource resolver (`src/resources/catalog.ts`, `resolver.ts`, `zip.ts`, `directory.ts`, `project.ts`). Catalog metadata, publisher authority, independent HTTP/portable sources, revision-aware scopes and generalized capability metadata are documented in [Independent content sources](/engine/content-sources). R1 keeps the legacy ambient `assets/` and per-zone library projection paths until R2 replaces them.
+Both client and server share the same unified resource resolver (`src/resources/catalog.ts`, `resolver.ts`, `zip.ts`, `directory.ts`, `project.ts`). Catalog metadata, publisher authority, independent HTTP/portable sources, revision-aware scopes and generalized capability metadata are documented in [Independent content sources](/engine/content-sources). Gateway-managed content is authoritative for hosted play: authored zones, prefabs and shared libraries resolve through exact environment manifests and runtime resource scopes, while local/offline authoring and playtesting continue to use portable packs and `libraryRefs`.
 
 ## Resolver & ZIP adapter contract
 
 - Resource IDs use `<namespace>:<logical-path>` (lowercase namespace, case-sensitive path). `engine:` and `project:` are reserved.
 - One resolver instance can hold multiple exact revisions of a logical ID when they are reachable through distinct references. `describe`/`read` with an exact ref resolve that revision; gateway runtime handles (`runtime:...`) are deterministic internal aliases for exact refs and must not be persisted in authored data. Bare logical IDs are preferred only for discovery; ambiguous bare references in hydrated definitions are rejected rather than resolved by mount order. Conflicts, missing dependencies and cycles still fail atomically before mutating the index.
-- Resource kinds are `model`, `texture`, `material`, `script`, `prefab`, `zone`, `library`, `binary` and generic `content`. `binary` is used for `.bin` glTF buffers and is never a model selection.
+- Resource kinds are `model`, `texture`, `material`, `script`, `prefab`, `zone`, `library`, `binary`, `content`, `representation`, `model-regions`, `ai` and `rpg`. `binary` is used for `.bin` glTF buffers and is never a model selection.
 - Engine content has canonical virtual paths: `engine://models/example.gltf` and internal `engine:models/example.gltf` resolve to the same descriptor. Use `resolveResourceId()`, `contentPath()` and `relativeContentPath()` from `src/resources/catalog.ts`; catalog documents store internal IDs.
 - ZIP packs are capped at **128 MiB** compressed, **256 MiB** expanded, **32 MiB** per entry, **1 MiB** manifest and **4,096** resources. Traversal, duplicates, unindexed files, encrypted entries and symlinks are rejected.
 

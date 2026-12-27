@@ -38,6 +38,8 @@ Each world manages its operational state independently (other zones on the same 
 
 Default `admin` includes `world.*`. Editing shared RPG definitions requires `edit`, `scripts` and `scripts.server` on the world.
 
+The Remote Worlds dialog and the in-editor Zone panel explain when the signed-in account is read-only or is missing save, publish or maintenance permission. Lost authoring connections and revocations remain visible in the header (`sync error`) and the Zone panel instead of disappearing with the transient toast.
+
 ## Editing shared libraries on a live realm
 
 Authorized Studio users (`world.scripts.server`) can create, inspect and update shared **`GameLibrary`** packs across zones using the **Shared** button in Studio's header (or the scope bar inside **Materials**, **Lua**, and **RPG**):

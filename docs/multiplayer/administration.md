@@ -1,6 +1,6 @@
 # Administration & RCON
 
-Accounts with any `admin.*` or `gm.*` permission can open the maximised **Realm Administration** modal from **Esc → Realm Administration** or **Online → Admin** — both while playing and from the menu.
+Accounts with permission for at least one administration section (for example `admin.gateway.read`, `admin.accounts.read`, `gm.inspect`, `world.list`, `admin.console.read` or `admin.audit.read`) can open the maximised **Realm Administration** modal from **Esc → Realm Administration** or **Online → Admin** — both while playing and from the menu. Only tabs permitted for the account are shown.
 
 ## Console tabs
 
@@ -41,15 +41,19 @@ broadcast <message>
 kick <account> [reason]
 ban <account> [seconds] [reason]
 unban <account>
-tp <account> <zone> [x] [y] [z]
-registration <on|off>
-loglevel <debug|info|warn|error>
-node <nodeId> <command...>
-audit [limit]
-stop
+ tp <account> <zone> [x] [y] [z]
+ summon <account>
+ registration <on|off>
+ maintenance <zone> <enter|online|cancel> [reason]
+ loglevel <debug|info|warn|error>
+ node <nodeId> <command...>
+ audit [limit]
+ stop
 ```
 
 Commands executed via stdio run with full `@console` operator authority, push permission changes live to connected servers and clients immediately, and are recorded in the audit log (passwords for `create-account` and `passwd` are automatically redacted as `***`). EOF on stdin does **not** stop the gateway unless `INK_PARENT_PIPE=1` is set, so daemonized/systemd deployments are unaffected.
+
+The **Console & Logs** tab and `POST /admin/console` require `admin.console.exec` and each command's own permission. Gateway console examples: `status` (`admin.gateway.read`), `worlds` (`world.list`, `admin.pockets.read` or `admin.servers.read`), `players` (`gm.inspect`), `maintenance` (world maintenance for `enter`/`cancel`, publish for `online`). Node built-in commands require `admin.servers.read` (`status`), `gm.inspect` (`players`), `world.list` (`worlds`), `admin.servers.announce` (`say`), `gm.kick` (`kick`), `gm.kill` (`kill`), `gm.teleport` (`tp`) and `admin.servers.manage` (`loglevel`). Lua `Admin.RegisterCommand` permissions are evaluated against the caller's live gateway permissions, including for operators who are not connected to the target zone.
 
 ## Offline CLI access commands
 
@@ -101,4 +105,3 @@ Fine-grained keys include:
  - `admin.audit.read`
 
 Hosted AI diagnostics are opt-in and server-authoritative. Default subscription limits are 1 observer subscription, 16 per zone, 32 per server, 8 observers per monitored agent, a 48 KiB snapshot cap at 5 Hz per subscription, and a 49,664-byte serialized message cap including UTF-8 and envelope overhead. The theoretical full-subscription aggregate ceiling is about 7.58 MiB/s (63.6 Mbit/s); ordinary clients and disconnected/unpermitted sessions receive no snapshots. The `ink:ai_diag` channel is reserved and cannot be handled by authored Lua.
-*** End Patch

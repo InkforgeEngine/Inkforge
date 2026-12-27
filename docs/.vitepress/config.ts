@@ -160,6 +160,10 @@ export default defineConfig({
             { text: 'Architecture & measurements', link: '/engine/implementation' },
             { text: 'Resource system & caching', link: '/engine/resources' },
             { text: 'Independent content sources', link: '/engine/content-sources' },
+            { text: 'Content architecture', link: '/engine/content-architecture' },
+            { text: 'Gateway worlds', link: '/engine/gateway-worlds' },
+            { text: 'M5 verification', link: '/engine/m5-verification' },
+            { text: 'M6 verification', link: '/engine/m6-verification' },
             { text: 'CI & rolling releases', link: '/engine/ci' }
           ]
         }

@@ -1,6 +1,6 @@
 # M6 verification of player spaces
 
-M6 starts at `85a6ebd` on `develop`. The existing pocket registry still owns the stable travel ID, template, personal or collective owner, invitations and lifecycle. Creation publishes the template-derived document in the environment repository. Saved work has immutable revisions and exact manifests. Activation selects the revision used by a host. See [migration and backup](../dimensions.md#hosting-and-recovery).
+M6 starts at `85a6ebd` on `develop`. The existing pocket registry still owns the stable travel ID, template, personal or collective owner, invitations and lifecycle. Creation publishes the template-derived document in the environment repository. Saved work has immutable revisions and exact manifests. Activation selects the revision used by a host. See [hosting and recovery](/guide/dimensions#hosting-and-recovery).
 
 ## Evidence
 

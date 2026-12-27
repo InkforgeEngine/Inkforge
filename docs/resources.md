@@ -57,7 +57,7 @@ The builder hashes the bytes, writes a version 1 `manifest.json`, reopens the ZI
 
 ## Resolve resources
 
-An ID has a lowercase namespace and a case-sensitive logical name, for example `workshop:models/Beacon`. The host reserves `engine:` and `project:` for built-ins and local project content. IDs convey neither ownership nor script permission. A resolver selects one revision per ID. Mount a new resolver for a different snapshot. Conflicts, missing dependencies and cycles fail before the index changes.
+An ID has a lowercase namespace and a case-sensitive logical name, for example `workshop:models/Beacon`. The host reserves `engine:` and `project:` for built-ins and local project content. IDs convey neither ownership nor script permission. A resolver can hold multiple exact revisions of one ID at the same time; exact refs and runtime handles resolve their pinned revision, while ambiguous bare references fail rather than resolving by mount order. Conflicts, missing dependencies and cycles fail before the index changes.
 
 ```ts
 import { Resources } from '../src/resources/resolver'

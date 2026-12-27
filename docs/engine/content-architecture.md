@@ -145,7 +145,7 @@ See [M5 verification](m5-verification.md) for coverage, measurements and validat
 
 ## M6 player spaces
 
-The registry owns allocation, template policy and access. The environment repository owns authored revisions and exact manifests. The assigned node checks out mutable state separately. Scoped Studio uses passive gateway discovery and placement. See [M6 verification](m6-verification.md) and [hosting and recovery](../dimensions.md#hosting-and-recovery).
+The registry owns allocation, template policy and access. The environment repository owns authored revisions and exact manifests. The assigned node checks out mutable state separately. Scoped Studio uses passive gateway discovery and placement. See [M6 verification](m6-verification.md) and [hosting and recovery](/guide/dimensions#hosting-and-recovery).
 
 ## Content and replication boundary
 

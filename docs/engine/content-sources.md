@@ -133,7 +133,7 @@ Each resolution builds a fresh `Resources` resolver over that collection's exact
 
 1. M1 added the gateway content repository and Studio model import/publish/browse/preview workflow; M2 extended the gateway to reusable definition kinds and exact server-side manifests.
 2. M2 added gateway-authored world documents, legacy migration, node-scoped delivery and exact manifest hydration. M3 moved client delivery to the gateway, M4 integrated Studio and M6 moved pocket hosts to the same path. Local/offline preparation remains available.
-3. Client long-lived gateway sessions, client multi-revision rendering and closure-keyed decoded/model caches, character appearance persistence and player-space references follow in M3/M5/M6.
+3. Client long-lived gateway sessions, client multi-revision rendering and closure-keyed decoded/model caches, character appearance persistence and player-space references were delivered in M3/M5/M6; local/offline authoring remains supported.
 
 ## C4 integration requirement
 

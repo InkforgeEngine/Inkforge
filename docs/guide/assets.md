@@ -77,6 +77,10 @@ resources:
 | `script` | Lua source file (optional `kind` and `audience` metadata) |
 | `prefab` | Rooted entity tree with local template IDs and internal wires |
 | `library` | Shared `GameLibrary` YAML/JSON for RPG catalogs, scripts, dialogue and encounters |
+| `representation` | Reusable modular visual definition (base model, optional region set, overlay/replacement parts and local transforms) |
+| `model-regions` | Named triangle selections fingerprinted to one base model mesh |
+| `ai` | Reusable AI definitions (channels, profiles, behaviours, actions, personalities, situations) |
+| `rpg` | RPG catalog payload (items, powers, effects, rarities, classes, NPC archetypes, dialogue, narrative, encounters) |
 
 Package the folder with:
 
@@ -107,7 +111,7 @@ Scene Inspector **Mesh** lists both local Yam assets and placeable bundled glTF/
 
 Resource-backed loading uses the normal `Resources` resolver and catalog dependency closure for buffers and textures, verifies sizes/digests, and maps relative glTF URIs to declared resources only. Models are cached by resource identity plus content digest; concurrent requests share one in-flight decode, failed loads are not cached permanently, and resource revisions use distinct cache entries. Each entity receives an independent skeleton/mixer and cloned materials while geometry, textures and immutable clips remain shared. Missing or loading models show a small wireframe placeholder and failed loads report a diagnostic without retrying every frame.
 
-The current milestone provides model loading and static rendering only. Gameplay animation ownership, modular character assembly, locomotion playback and authoritative animation state belong to later milestones.
+Modular character assembly, skeleton compatibility checks, shared immutable geometry/textures/clips, independent per-entity skeletons/mixers/materials, model regions and authorized appearance replication are implemented. Skeletal animation playback for glTF/character representations (C4) is still deferred: the model cache exposes `ModelInstance.playClip`, but the runtime does not yet bind animation banks or clips to characters automatically. Yam models use the Inspector **Clip** field.
 
 ## Gateway-managed content
 
@@ -123,7 +127,7 @@ A gateway is the normal authority and repository for shared online content. Engi
 
 Gateway uploads are stored in the gateway's local content directory (`paths.content`, default `data/content`) with content-addressed blobs and SQLite metadata. `content.maxUploadBytes` bounds a single upload and `content.accountQuotaBytes` bounds logical storage per account (deduplicated blobs still count per committed revision). Local zones, drafts and ZIP packs continue to work offline; the Gateway button is not required for local authoring.
 
-Public published resources are discoverable by any authenticated account of that gateway. Restricted/private resources are discoverable only by their owner, explicit grants and accounts with content operator permissions. Server-audience resources are excluded from client catalogs and rejected for client discovery/reads unless the caller owns them or has operator authority. Definition kinds beyond models and their binary/texture dependencies are migrated in later milestones.
+Public published resources are discoverable by any authenticated account of that gateway. Restricted/private resources are discoverable only by their owner, explicit grants and accounts with content operator permissions. Server-audience resources are excluded from client catalogs and rejected for client discovery/reads unless the caller owns them or has operator authority. Gateway-managed content supports every resource kind listed under [Creating an asset pack](#creating-an-asset-pack) above, including `representation`, `model-regions`, `rpg` and `ai`.
 
 ## Sharing content across zones
 
@@ -151,11 +155,11 @@ resources:
 4. To promote existing local content, right-click any local model (such as `Tree.yaml`), prefab or script in the **Project** dock and choose **Copy to Shared** — or click **Copy to Shared** on any local material in **Materials → Palette** (copies referenced surfaces and textures automatically).
 5. Open any other zone, click **Shared**, and click **Attach**. Shared models, prefabs, scripts and palette materials appear immediately in the Project browser (tagged `shared`) and render live in the viewport.
 
-Multiple regions share one source of truth without duplicating catalogs — local zone definitions override shared entries by ID, and local terrain surface indices (`0..N-1`) stay intact while shared surfaces append after them.
+Multiple regions share one source of truth without duplicating catalogs — local zone definitions override shared entries by ID, and local terrain surface indices (`0..N-1`) stay intact while shared surfaces append after them. When you paint terrain with a shared-library material, Studio materializes only that material's referenced surfaces and images into the zone's local library (appended after existing local surfaces) so terrain indices, saves and portable exports stay stable; the shared library remains the source for new paints and other content.
 
 ## Using packs on a server
 
-Drop any mix of `.zip` archives, loose `pack.yaml` source folders or extracted `manifest.json` folders into `Server/build/assets/`. With `server.autoloadAssets: true` (the default in `server.yaml`), servers discover and validate packs automatically at boot and serve each zone **only** the packs listed in its `packs` array or referenced by its `dependencies`.
+Drop any mix of `.zip` archives, loose `pack.yaml` source folders or extracted `manifest.json` folders into `Server/build/assets/`. The gateway imports and validates packs from `paths.assets` at startup (idempotent, source files are never modified) and serves each zone only the exact resources recorded in its environment manifest, including dependencies referenced by its `dependencies` graph. Unused packs in `assets/` are not served to clients joining a zone that does not depend on them. Legacy `server.autoloadAssets` values are accepted but ignored.
 
 ## Source-control workflow for zones
 
