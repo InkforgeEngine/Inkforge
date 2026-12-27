@@ -414,9 +414,15 @@ test('independent gateway and game servers consume migrated authored environment
         })
       ).status,
     ).toBe(403);
-    const visitorCatalog = await fetch(url + '/content/catalog', {
-      headers: { Authorization: 'Bearer ' + visitor.session },
-    });
+    const builtIndex = JSON.parse(await readFile(join(build, 'content/index.json'), 'utf8')) as {
+      catalog?: { revision?: unknown };
+    };
+    const engineRevision = typeof builtIndex.catalog?.revision === 'string' ? builtIndex.catalog.revision : '';
+    expect(engineRevision).not.toBe('');
+    const visitorCatalog = await fetch(
+      url + '/content/catalog?engineRevision=' + encodeURIComponent(engineRevision),
+      { headers: { Authorization: 'Bearer ' + visitor.session } },
+    );
     expect(visitorCatalog.status).toBe(200);
     expect(JSON.stringify(await visitorCatalog.json())).not.toContain(privateResource.id);
     expect(

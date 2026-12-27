@@ -1,6 +1,6 @@
 import { Bone, Matrix4, Skeleton } from 'three';
 import { checkSkeletonCompatibility, skeletonSignature } from '../../../src/render/skeletonAssembly';
-import { resolveResourceId, type Ref } from '../../../src/resources/catalog';
+import { resolveResourceId, type Descriptor, type Ref } from '../../../src/resources/catalog';
 import type { ModelRepresentation } from '../../../src/engine/representation';
 import type { ContentRepository } from './content';
 import { badRequest } from './errors';
@@ -154,25 +154,114 @@ function signatures(content: ContentRepository, ref: Ref) {
   });
 }
 
+type MetadataSkeleton = {
+  readonly names: readonly string[];
+  readonly parents: readonly (string | null)[];
+};
+
+function metadataSkeletons(descriptor: Descriptor | undefined, id: string): MetadataSkeleton[] {
+  if (!descriptor || descriptor.kind !== 'model' || descriptor.capabilities?.format == null) {
+    throw Error(`missing bundled engine model metadata for ${id}`);
+  }
+  const gltf = descriptor.capabilities.gltf;
+  if (!gltf?.skeletons.length) throw Error(`engine model ${id} has no skinned skeleton`);
+  return gltf.skeletons.map((names, index) => {
+    const parents = gltf.skeletonParents?.[index] ?? names.map(() => null);
+    return { names, parents };
+  });
+}
+
+function structuralMatch(
+  base: MetadataSkeleton | { jointNames: readonly string[]; parentNames: readonly (string | null)[] },
+  part: MetadataSkeleton | { jointNames: readonly string[]; parentNames: readonly (string | null)[] },
+): boolean {
+  const baseNames = 'jointNames' in base ? base.jointNames : base.names;
+  const baseParents = 'jointNames' in base ? base.parentNames : base.parents;
+  const partNames = 'jointNames' in part ? part.jointNames : part.names;
+  const partParents = 'jointNames' in part ? part.parentNames : part.parents;
+  if (baseNames.length !== partNames.length) return false;
+  // Only joint-to-joint parenting affects retargeting. A skeleton root attached
+  // to a non-joint scene node (for example an Armature) is a root on both sides.
+  const baseJoints = new Set(baseNames);
+  const partJoints = new Set(partNames);
+  const jointParent = (name: string | null | undefined, joints: ReadonlySet<string>) =>
+    name && joints.has(name) ? name : null;
+  const parentByName = new Map<string, string | null>();
+  for (let index = 0; index < baseNames.length; index++) {
+    const name = baseNames[index]!;
+    if (parentByName.has(name)) return false;
+    parentByName.set(name, jointParent(baseParents[index], baseJoints));
+  }
+  for (let index = 0; index < partNames.length; index++) {
+    const name = partNames[index]!;
+    if (
+      !parentByName.has(name) ||
+      parentByName.get(name) !== jointParent(partParents[index], partJoints)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function metaForSignature(signature: {
+  jointNames: readonly string[];
+  parentNames: readonly (string | null)[];
+}): MetadataSkeleton {
+  return {
+    names: signature.jointNames,
+    parents: signature.parentNames.map((name) => name ?? null),
+  };
+}
+
 export function validateModularAppearance(
   content: ContentRepository,
   representation: ModelRepresentation,
   refs: Ref[],
+  engineResources: readonly Descriptor[] = content.engineResources ?? [],
 ) {
   if (!representation.parts?.length) return;
-  const read = (locator?: string) => {
-    const ref = locator && refs.find((item) => item.id === resolveResourceId(locator));
+  const resolveLocator = (locator?: string) => {
+    if (!locator) throw Error('missing model locator');
+    const id = resolveResourceId(locator);
+    if (id.startsWith('engine:')) {
+      const descriptor = engineResources.find((entry) => entry.id === id && entry.kind === 'model');
+      return { engine: true as const, id, skeletons: metadataSkeletons(descriptor, id) };
+    }
+    const ref = refs.find((item) => item.id === id);
     if (!ref) throw Error('missing exact model for ' + locator);
-    return signatures(content, ref);
+    return { engine: false as const, id, signatures: signatures(content, ref), ref };
   };
   try {
-    const base = read(representation.base);
+    const base = resolveLocator(representation.base);
     for (const mesh of new Set(representation.parts.map((p) => p.mesh))) {
-      const parts = read(mesh);
-      if (parts.length !== 1) throw Error('expected one skeleton on ' + mesh);
-      const checks = base.map((s) => checkSkeletonCompatibility(s, parts[0]));
-      if (checks.filter((c) => c.compatible).length !== 1)
-        throw Error('incompatible part ' + mesh + ': ' + (checks[0]?.reason ?? 'ambiguous base'));
+      const part = resolveLocator(mesh);
+      if (!base.engine && !part.engine) {
+        if (part.signatures.length !== 1) throw Error('expected one skeleton on ' + mesh);
+        const checks = base.signatures.map((s) => checkSkeletonCompatibility(s, part.signatures[0]));
+        if (checks.filter((c) => c.compatible).length !== 1) {
+          throw Error('incompatible part ' + mesh + ': ' + (checks[0]?.reason ?? 'ambiguous base'));
+        }
+        continue;
+      }
+      if (base.engine) {
+        if (part.engine) {
+          if (!part.skeletons.some((partSkeleton) =>
+            base.skeletons.some((baseSkeleton) => structuralMatch(baseSkeleton, partSkeleton)))) {
+            throw Error('incompatible bundled part skeleton ' + mesh);
+          }
+        } else if (!part.signatures.some((partSignature) =>
+          base.skeletons.some((baseSkeleton) =>
+            structuralMatch(baseSkeleton, metaForSignature(partSignature))))) {
+          throw Error('incompatible part ' + mesh + ' against bundled base skeleton');
+        }
+      } else if (part.engine) {
+        if (!part.skeletons.some((partSkeleton) =>
+          base.signatures.some((baseSignature) =>
+            structuralMatch(metaForSignature(baseSignature), partSkeleton)))) {
+          throw Error('incompatible bundled part ' + mesh + ' against gateway base skeleton');
+        }
+      }
     }
   } catch (error) {
     throw badRequest('Invalid appearance skeleton: ' + (error as Error).message);

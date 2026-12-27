@@ -32,7 +32,7 @@ import {
 import type { Zone, Destination } from './world';
 import type { Point } from './terrain';
 import { PlayerDataStore, type PlayerDataScope } from './gameplay/playerData';
-import { applyNpcRepresentationDefaults } from './gameplay/appearance';
+import { applyNpcRepresentationDefault, applyNpcRepresentationDefaults } from './gameplay/appearance';
 import { GameKeyStore } from './gameplay/gameKeys';
 import {
   AiSimulationManager,
@@ -681,6 +681,7 @@ export class Simulation {
         }
         if (Number.isFinite(opts.yaw)) cloned.transform.yaw = opts.yaw!;
       }
+      if (this.rpgCatalog) applyNpcRepresentationDefault(cloned, this.rpgCatalog);
       if (cloned.npc && this.rpgCatalog?.npcs[cloned.npc]?.tags?.length) {
         const merged = [...(cloned.tags ?? [])];
         for (const t of this.rpgCatalog.npcs[cloned.npc].tags!) {

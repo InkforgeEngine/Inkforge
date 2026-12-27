@@ -2,12 +2,16 @@ import { test, expect } from 'bun:test';
 import { createLuaBridge } from '../node_modules/webluabridge/mod.ts';
 import type { EngineBridge } from '../src/scripting/runtime';
 import { Modes, grants } from '../src/engine/access';
-import { decode, encode, makeZone } from '../src/engine/world';
+import { decode, encode, makeZone, type Zone } from '../src/engine/world';
 import { Session } from '../src/engine/session';
 import { entity } from '../src/engine/scene';
 import { defaults } from '../src/engine/terrain';
 import { settings } from '../src/engine/generator';
 import { getClockTime, scheduleTimer, cancelTimer } from '../src/scripting/clock';
+import { Resources } from '../src/resources/resolver';
+import { reference, resourceId } from '../src/resources/catalog';
+import { loadModelRegions } from '../src/editor/modelRegionResources';
+import { publish } from '../src/resources/publication';
 const bootstrap = await Bun.file('src/scripting/lua/engine/scene.lua').text();
 const blank = () =>
   makeZone(
@@ -99,6 +103,90 @@ test('editing, history, save, isolation and asynchronous zone transfer', async (
     bridge.close();
   }
 });
+test('local model regions survive save, export and reopen and can be reused and resaved', async () => {
+  const bridge = await host();
+  const modelId = resourceId('test:models/base.gltf');
+  const models = await publish(
+    { id: resourceId('test:models'), revision: '1' },
+    [{
+      id: modelId,
+      revision: '1',
+      kind: 'model',
+      audience: 'client',
+      data: new Blob([JSON.stringify({ asset: { version: '2.0' }, scenes: [{ nodes: [] }], scene: 0 })]),
+      dependencies: [],
+    }],
+  );
+  const resources = new Resources();
+  resources.mount(models);
+  let saved: Blob | undefined;
+  const stored: unknown[] = [];
+  const store = {
+    async save(zone: Zone) { saved = encode(zone); },
+    async load() { return decode(saved!); },
+    async saveModelRegions(record: unknown) { stored.push(structuredClone(record)); },
+  };
+  const session = new Session(blank(), new Modes(grants), bridge, bootstrap, store, () => {}, resources);
+  let reopened: Session | undefined;
+  try {
+    session.modeTo('editor');
+    const regions = [{
+      id: 'panel',
+      mesh: 'mesh:0:abcd1234',
+      triangles: Array.from({ length: 4000 }, (_, i) => String(i * 2)).join(','),
+    }];
+    expect(new TextEncoder().encode(JSON.stringify(regions)).byteLength).toBeGreaterThan(8192);
+    const baseHandle = await resources.bindRuntime(reference(resources.describe(modelId)));
+    const regionSet = await session.upsertModelRegions(baseHandle, regions);
+    expect(await loadModelRegions(session, regionSet, baseHandle)).toEqual(regions);
+    expect(regionSet).toStartWith('project:model-regions/');
+    expect(resources.describe(regionSet).kind).toBe('model-regions');
+    expect(JSON.parse(await (await resources.read(regionSet)).text())).toEqual({ base: modelId, regions });
+
+    const one = entity('One');
+    const two = entity('Two');
+    one.representation = {
+      base: modelId,
+      regionSet,
+      parts: [{ mesh: modelId, mode: 'replace', replaces: ['panel'] }],
+    };
+    two.representation = { base: modelId, regionSet };
+    session.add([one, two]);
+    await session.save();
+    expect(stored).toHaveLength(1);
+    const exported = await decode(saved!);
+    expect(exported.entities.find((node) => node.id === one.id)?.representation).toEqual(one.representation);
+    expect(exported.entities.find((node) => node.id === two.id)?.representation).toEqual(two.representation);
+    session.dispose();
+
+    const reopenedResources = new Resources();
+    reopenedResources.mount(models);
+    reopened = new Session(exported, new Modes(grants), bridge, bootstrap, store, () => {}, reopenedResources);
+    reopened.modeTo('editor');
+    expect(reopenedResources.describe(regionSet).kind).toBe('model-regions');
+    expect(JSON.parse(await (await reopenedResources.read(regionSet)).text())).toEqual({ base: modelId, regions });
+    const revised = [{ ...regions[0]!, triangles: '1-4,8' }];
+    expect(await reopened.upsertModelRegions(modelId, revised, regionSet)).toBe(regionSet);
+    await reopened.save();
+    expect(stored).toHaveLength(2);
+    const resaved = await decode(saved!);
+    expect(resaved.entities.find((node) => node.id === one.id)?.representation?.regionSet).toBe(regionSet);
+    expect(resaved.entities.find((node) => node.id === two.id)?.representation?.regionSet).toBe(regionSet);
+    const resavedResources = new Resources();
+    resavedResources.mount(models);
+    const again = new Session(resaved, new Modes(grants), bridge, bootstrap, store, () => {}, resavedResources);
+    try {
+      expect(JSON.parse(await (await resavedResources.read(regionSet)).text())).toEqual({ base: modelId, regions: revised });
+    } finally {
+      again.dispose();
+    }
+  } finally {
+    if (reopened) reopened.dispose();
+    else session.dispose();
+    bridge.close();
+  }
+});
+
 test('timers, script failure reporting, trigger edges, colliders and water', async () => {
   const bridge = await host(),
     z = blank();

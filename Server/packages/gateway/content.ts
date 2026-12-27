@@ -25,12 +25,12 @@ import { parseModel } from '../../../src/vendor/yam';
 import { parseLibrary, clientLibrary, type GameLibrary } from '../../../src/engine/gameplay/library';
 import {
   parseAiPayload,
-  parseMaterialPayload,
+  type RequiredResource,
   parsePrefabPayload as parseSharedPrefabPayload,
   parseRepresentationPayload,
+  parseModelRegionsPayload,
   parseRpgPayload,
   payloadRequiredReferences,
-  uniqueRequiredResources,
 } from '../../../src/resources/authoringSchemas';
 import { hasAuthoritativeAiFields, stripAuthoritativeAiFields } from '../../../src/engine/ai/definitions';
 import { validatePrefab } from '../../../src/resources/project';
@@ -76,6 +76,7 @@ const CONTENT_KINDS: readonly Kind[] = [
   'script',
   'library',
   'representation',
+  'model-regions',
   'ai',
   'rpg',
 ];
@@ -133,21 +134,8 @@ function namespaceRefs(value: unknown): string[] {
   }
 }
 
-function prefabResourceReferences(prefab: Prefab): {
-  mesh: string[];
-  script: string[];
-  material: string[];
-} {
-  const mesh: string[] = [];
-  const script: string[] = [];
-  const material: string[] = [];
+function validatePrefabScripts(prefab: Prefab) {
   for (const node of prefab.nodes) {
-    for (const ref of namespaceRefs(node.mesh)) mesh.push(ref);
-    for (const ref of namespaceRefs(node.representation?.base)) mesh.push(ref);
-    for (const part of node.representation?.parts ?? []) {
-      for (const ref of namespaceRefs(part.mesh)) mesh.push(ref);
-    }
-    for (const ref of namespaceRefs(node.solid?.material)) material.push(ref);
     for (const attachment of node.scripts) {
       if (typeof attachment.script !== 'string' || !/^[a-z][a-z0-9.-]*:/i.test(attachment.script)) {
         throw new GatewayError(
@@ -156,14 +144,8 @@ function prefabResourceReferences(prefab: Prefab): {
           `Prefab script attachment "${attachment.script}" must reference a script resource ID`,
         );
       }
-      for (const ref of namespaceRefs(attachment.script)) script.push(ref);
     }
   }
-  return {
-    mesh: [...new Set(mesh)],
-    script: [...new Set(script)],
-    material: [...new Set(material)],
-  };
 }
 
 function materialTextureReferences(text: string, id: string): string[] {
@@ -407,6 +389,7 @@ export class ContentRepository {
     contentDir: string,
     private readonly settings: ServerSettings['content'],
     private readonly audit?: ContentAudit,
+    readonly engineResources: readonly Descriptor[] = [],
   ) {
     this.contentDir = resolve(contentDir);
     this.blobsDir = join(this.contentDir, 'blobs');
@@ -686,6 +669,11 @@ export class ContentRepository {
     };
   }
 
+  isPublicResource(id: string): boolean {
+    const row = this.resourceRow(id);
+    return row?.visibility === 'public' && !!row.published_revision;
+  }
+
   /** Repository-internal exact revision descriptor (used by environment manifests). */
   exactDescriptorSystem(id: string, revision: string): Descriptor {
     const row = this.resourceRow(id);
@@ -763,8 +751,7 @@ export class ContentRepository {
         `Client prefab ${id} contains server-authoritative AI fields; publish it as a server resource and derive its client projection`,
       );
     }
-    const refs = prefabResourceReferences(prefab);
-    return { prefab, refs };
+    validatePrefabScripts(prefab);
   }
 
   private inspectLibrary(id: string, audience: 'client' | 'server', text: string): GameLibrary {
@@ -855,6 +842,13 @@ export class ContentRepository {
         throw new GatewayError(400, 'invalid_representation', (error as Error).message);
       }
     }
+    if (kind === 'model-regions') {
+      try {
+        parseModelRegionsPayload(this.requirePayloadText(bytes, id), id);
+      } catch (error) {
+        throw new GatewayError(400, 'invalid_model_regions', (error as Error).message);
+      }
+    }
     if (kind === 'ai') {
       try {
         parseAiPayload(this.requirePayloadText(bytes, id), id);
@@ -875,57 +869,15 @@ export class ContentRepository {
   private requiredResourceReferences(
     id: string,
     kind: Kind,
-    audience: 'client' | 'server',
     bytes: Uint8Array<ArrayBuffer>,
-  ): { id: string; kind: Kind }[] {
-    if (kind === 'prefab') {
-      const { refs } = this.inspectPrefab(id, audience, this.requirePayloadText(bytes, id));
-      return [
-        ...refs.mesh.map((ref) => ({ id: ref, kind: 'model' as Kind })),
-        ...refs.script.map((ref) => ({ id: ref, kind: 'script' as Kind })),
-        ...refs.material.map((ref) => ({ id: ref, kind: 'material' as Kind })),
-      ];
+    capabilities?: ResourceCapabilities,
+  ): RequiredResource[] {
+    if (kind === 'model' && (capabilities?.format === 'glb' || capabilities?.format === 'gltf')) return [];
+    try {
+      return payloadRequiredReferences(kind, id, bytes);
+    } catch (error) {
+      throw new GatewayError(400, `invalid_${kind}`, (error as Error).message);
     }
-    if (kind === 'material') {
-      return materialTextureReferences(this.requirePayloadText(bytes, id), id).map((ref) => ({
-        id: ref,
-        kind: 'texture' as Kind,
-      }));
-    }
-    if (kind === 'model') {
-      const text = this.requirePayloadText(bytes, id);
-      let asset;
-      try {
-        asset = parseModel(text);
-      } catch {
-        return [];
-      }
-      const refs = new Set<string>();
-      for (const spec of asset.brushes.values()) {
-        for (const token of String(spec).split('+')) {
-          const base = token.trim().split('#')[0]!.trim();
-          if (!base || !/^[a-z][a-z0-9.-]*:/i.test(base)) continue;
-          if (base.startsWith('engine:')) continue;
-          try {
-            refs.add(resolveResourceId(base));
-          } catch {
-            throw new GatewayError(400, 'invalid_reference', `Invalid material reference ${base}`);
-          }
-        }
-      }
-      return [...refs].map((ref) => ({ id: ref, kind: 'material' as Kind }));
-    }
-    if (kind === 'representation' || kind === 'ai' || kind === 'rpg') {
-      try {
-        return uniqueRequiredResources(payloadRequiredReferences(kind, id, bytes)).map(
-          (ref) => ({ id: ref.id, kind: ref.kind }),
-        );
-      } catch (error) {
-        if (error instanceof GatewayError) throw error;
-        throw new GatewayError(400, `invalid_${kind}`, (error as Error).message);
-      }
-    }
-    return [];
   }
 
   private recordDerivation(
@@ -1012,6 +964,7 @@ export class ContentRepository {
       ) as Uint8Array<ArrayBuffer>;
     }
     const dependencies = input.dependencies.filter((dependency) => {
+      if (dependency.id.startsWith('engine:')) return true;
       try {
         return this.exactDescriptorSystem(dependency.id, dependency.revision).audience === 'client';
       } catch {
@@ -1178,10 +1131,28 @@ export class ContentRepository {
     const id = resourceId(input.id);
     const namespace = namespaceOf(id);
     if (RESERVED_NAMESPACES.has(namespace)) return { descriptor: this.importEnvironmentRoot(input) };
+    const dependencies = [...input.dependencies];
+    if (input.kind === 'model-regions') {
+      const regions = parseModelRegionsPayload(this.requirePayloadText(input.bytes, id), id);
+      const baseId = resolveResourceId(regions.base);
+      if (baseId.startsWith('engine:')) {
+        const base = this.engineResources.find(
+          (entry) => entry.id === baseId && entry.kind === 'model' && entry.audience === 'client',
+        );
+        if (base && !dependencies.some((entry) => entry.id === baseId)) {
+          dependencies.push(reference({
+            id: base.id,
+            revision: base.revision,
+            ...(base.sha256 ? { sha256: base.sha256 } : {}),
+          }));
+        }
+      }
+    }
     const sourceHash = sha256Hex(
       JSON.stringify({
+        id, kind: input.kind, audience: input.audience, visibility: input.visibility ?? 'public',
         bytes: sha256Hex(input.bytes),
-        dependencies: [...input.dependencies]
+        dependencies: [...dependencies]
           .map((dep) => `${dep.id}@${dep.revision}@${dep.sha256 ?? ''}`)
           .sort(),
       }),
@@ -1244,7 +1215,7 @@ export class ContentRepository {
       const prefab = parsePrefabPayload(text, id);
       const clientScripts = new Set<string>();
       let hasNonClientDependency = false;
-      for (const dependency of input.dependencies) {
+      for (const dependency of dependencies) {
         try {
           const target = this.exactDescriptorSystem(dependency.id, dependency.revision);
           if (target.audience === 'client') {
@@ -1273,7 +1244,7 @@ export class ContentRepository {
         };
       }
     }
-    const rawDependencies = input.dependencies;
+    const rawDependencies = dependencies;
     const rawDescriptor = await this.upsertLegacyRevision({
       id,
       kind: input.kind,
@@ -1287,6 +1258,7 @@ export class ContentRepository {
     let projectedDescriptor: Descriptor | undefined;
     if (projection) {
       const projectedDependencies = rawDependencies.filter((dep) => {
+        if (dep.id.startsWith('engine:')) return true;
         try {
           return this.exactDescriptorSystem(dep.id, dep.revision).audience === 'client';
         } catch {
@@ -1361,6 +1333,9 @@ export class ContentRepository {
     sourceActor: string;
   }): Promise<Descriptor> {
     const { id, kind, audience, bytes, dependencies } = input;
+    // Inspect before reading mutable repository state. Concurrent identical snapshots
+    // then hit the same synchronous lookup + insert section after the final await.
+    const capabilities = await this.inspectPayload(id, kind, audience, bytes);
     const sha = sha256Hex(bytes);
     const namespace = namespaceOf(id);
     const existing = this.resourceRow(id);
@@ -1380,6 +1355,18 @@ export class ContentRepository {
         `Legacy import cannot claim namespace ${namespace} owned by ${namespaceRow.owner_kind}:${namespaceRow.owner_id}`,
         'legacy_collision',
       );
+    }
+    if (input.sourceActor === 'legacy-import') {
+      const inspection = kind === 'model' && (capabilities?.format === 'glb' || capabilities?.format === 'gltf')
+        ? inspectEngineContent(id.slice(namespace.length + 1), bytes)
+        : undefined;
+      this.assertDependencyIntegrity(undefined, {
+        id, kind, audience, dependencies, publish: true,
+        visibility: existing?.visibility ?? input.visibility,
+        ownerKind: 'operator', ownerId: this.realm,
+        inspectionDependencies: inspection?.dependencies,
+        requiredDependencies: this.requiredResourceReferences(id, kind, bytes, capabilities),
+      });
     }
     // Reuse an existing identical published revision when present.
     const same = this.db
@@ -1407,7 +1394,6 @@ export class ContentRepository {
       } as ResourceRow), same);
     }
     const now = Date.now();
-    const capabilities = await this.inspectPayload(id, kind, audience, bytes);
     if (existing) {
       if (existing.kind !== kind) throw conflict(`Legacy resource ${id} kind changed`);
       if (existing.audience !== audience) {
@@ -1528,7 +1514,7 @@ export class ContentRepository {
   }
 
   private assertDependencyIntegrity(
-    actor: ContentActor,
+    actor: ContentActor | undefined,
     options: {
       id: string;
       kind: Kind;
@@ -1539,7 +1525,7 @@ export class ContentRepository {
       dependencies: Ref[];
       publish: boolean;
       inspectionDependencies?: readonly string[];
-      requiredDependencies?: readonly { id: string; kind: Kind }[];
+      requiredDependencies?: readonly RequiredResource[];
     },
   ) {
     const { id, kind, audience, visibility, dependencies, publish } = options;
@@ -1562,8 +1548,17 @@ export class ContentRepository {
       }
     }
     for (const required of options.requiredDependencies ?? []) {
-      if (required.id.startsWith('engine:')) continue;
       const dep = dependencies.find((entry) => entry.id === required.id);
+      if (required.id.startsWith('engine:')) {
+        const bundled = this.engineResources.find(entry => entry.id === required.id);
+        if ((kind === 'model-regions' && !dep) ||
+            (required.pin && (!dep || dep.revision !== required.pin.revision ||
+                (required.pin.sha256 && required.pin.sha256 !== bundled?.sha256))) ||
+            (this.engineResources.length && (!bundled || bundled.kind !== required.kind ||
+                (audience === 'client' && bundled.audience !== 'client'))))
+          throw badRequest(`Missing or invalid engine dependency ${required.id}`);
+        continue;
+      }
       const depRevision = dep ? this.revisionRow(dep.id, dep.revision) : undefined;
       if (!dep || !depRevision) {
         throw new GatewayError(
@@ -1571,6 +1566,10 @@ export class ContentRepository {
           'missing_dependency',
           `Resource ${id} references ${required.kind} ${required.id} but does not declare it in dependencies`,
         );
+      }
+      if (required.pin && (dep.revision !== required.pin.revision ||
+          (required.pin.sha256 && required.pin.sha256 !== depRevision.sha256))) {
+        throw badRequest(`Exact representation dependency mismatch for ${required.id}`);
       }
       if (depRevision.kind !== required.kind) {
         throw new GatewayError(
@@ -1581,7 +1580,13 @@ export class ContentRepository {
       }
     }
     for (const dep of dependencies) {
-      if (dep.id.startsWith('engine:')) continue;
+      if (dep.id.startsWith('engine:')) {
+        if (this.engineResources.length && !this.engineResources.some(d =>
+          d.id === dep.id && d.revision === dep.revision && (!dep.sha256 || d.sha256 === dep.sha256) &&
+          (audience === 'server' || d.audience === 'client')))
+          throw badRequest(`Invalid bundled dependency ${dep.id}@${dep.revision}`);
+        continue;
+      }
       const depResource = this.resourceRow(dep.id);
       const depRevision = this.revisionRow(dep.id, dep.revision);
       if (!depResource || !depRevision) {
@@ -1646,7 +1651,7 @@ export class ContentRepository {
         }
       } else if (
         depRevision.state === 'draft' &&
-        !canEditResource(depResource, actor, this.grantRows(dep.id))
+        (!actor || !canEditResource(depResource, actor, this.grantRows(dep.id)))
       ) {
         throw new GatewayError(
           403,
@@ -1655,12 +1660,30 @@ export class ContentRepository {
         );
       }
     }
+    for (const required of options.requiredDependencies ?? []) {
+      if (!required.regionBase || required.id.startsWith('engine:')) continue;
+      const dep = dependencies.find(entry => entry.id === required.id)!;
+      const revision = this.revisionRow(dep.id, dep.revision)!;
+      const regions = parseModelRegionsPayload(this.requirePayloadText(this.readStoredBlob(revision.sha256), dep.id), dep.id);
+      const actual = dependencies.find(entry => entry.id === required.regionBase) ??
+        this.engineResources.find(entry => entry.id === required.regionBase);
+      const expected = (JSON.parse(revision.dependencies) as Ref[]).find(entry => entry.id === required.regionBase);
+      if (resolveResourceId(regions.base) !== required.regionBase || !expected ||
+          (!actual && !required.regionBase.startsWith('engine:')) ||
+          (actual && (expected.revision !== actual.revision ||
+            (expected.sha256 && actual.sha256 && expected.sha256 !== actual.sha256))))
+        throw badRequest(`Region set ${dep.id} does not match the exact base model revision`);
+      for (const target of required.targets ?? []) {
+        if (!regions.regions.some(region => region.id === target))
+          throw badRequest(`Unknown model region ${target} in ${dep.id}`);
+      }
+    }
   }
 
   private passive(kind: Kind, audience: string, deps: readonly Ref[], seen = new Set<string>()) {
     if (
       audience !== 'client' ||
-      !['binary', 'texture', 'model', 'prefab', 'representation', 'material', 'content'].includes(kind)
+      !['binary', 'texture', 'model', 'prefab', 'representation', 'model-regions', 'material', 'content'].includes(kind)
     )
       throw forbidden('Only passive client assets are permitted');
     for (const dep of deps) {
@@ -1833,7 +1856,7 @@ export class ContentRepository {
       dependencies,
       publish,
       inspectionDependencies: inspection?.dependencies,
-      requiredDependencies: this.requiredResourceReferences(id, input.kind, input.audience, bytes),
+      requiredDependencies: this.requiredResourceReferences(id, input.kind, bytes, capabilities),
     });
     if (!canAuthorAllKinds(actor.access) || (publish && !canPublishAllKinds(actor.access))) {
       this.passive(input.kind, input.audience, dependencies);
@@ -2033,6 +2056,10 @@ export class ContentRepository {
           ownerKind: target.resource.owner_kind,
           ownerId: target.resource.owner_id,
           dependencies: JSON.parse(target.revision.dependencies) as Ref[],
+          requiredDependencies: this.requiredResourceReferences(
+            target.resource.id, target.revision.kind, this.readStoredBlob(target.revision.sha256),
+            target.revision.capabilities ? JSON.parse(target.revision.capabilities) : undefined,
+          ),
           publish: true,
         });
         this.db.run(

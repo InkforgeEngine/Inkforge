@@ -22,6 +22,7 @@ import {
   describePublicationPlan,
   executePublicationPlan,
   planProjectPrefabPublication,
+  planRepresentationPublication,
 } from '../../src/resources/authoringPublish';
 import {
   hydrateAuthoringResources,
@@ -175,6 +176,7 @@ test('M4 gateway authoring covers new kinds, dependencies, sharing, duplication,
         | 'prefab'
         | 'script'
         | 'representation'
+        | 'model-regions'
         | 'ai'
         | 'rpg';
       audience?: 'client' | 'server';
@@ -258,13 +260,64 @@ test('M4 gateway authoring covers new kinds, dependencies, sharing, duplication,
     kind: 'script',
     bytes: bytes('local B = {}\nfunction B:OnReady() end\nreturn B\n'),
   });
-  const representationDetail = await publishResource(alice, {
-    path: 'representations/hero.json',
-    kind: 'representation',
-    bytes: bytes(JSON.stringify({ base: modelDetail.id })),
+  const regionIds = Array.from({ length: 127 }, (_, i) => `panel-${i}`);
+  const regionPayload = {
+    base: modelDetail.id,
+    regions: regionIds.map((id, i) => ({
+      id,
+      mesh: 'mesh:0:abcd1234',
+      triangles: i === 0 ? Array.from({ length: 4000 }, (_, j) => String(j * 2)).join(',') : '0',
+    })),
+  };
+  expect(bytes(JSON.stringify(regionPayload)).byteLength).toBeGreaterThan(8192);
+  const regionDetail = await publishResource(alice, {
+    path: 'regions/panel.json',
+    kind: 'model-regions',
+    bytes: bytes(JSON.stringify(regionPayload)),
     dependencies: [modelV1Ref],
   });
-  expect(published(representationDetail).revision).toBeTruthy();
+  const regionRef = published(regionDetail);
+  const representation = {
+    base: modelDetail.id,
+    regionSet: regionDetail.id,
+    parts: Array.from({ length: 16 }, (_, i) => ({
+      id: `inlay-${i}`,
+      mesh: modelDetail.id,
+      mode: 'replace' as const,
+      replaces: [...regionIds, 'mesh:1:fa120000'],
+      offset: { x: 0.25 },
+      color: '#abcdef',
+    })),
+    rotation: { y: 90 },
+  };
+  expect(bytes(JSON.stringify(representation)).byteLength).toBeGreaterThan(8192);
+  const representationPlan = await planRepresentationPublication(alice, {
+    path: 'representations/hero.json',
+    ...representation,
+  });
+  expect(representationPlan.steps[0]!.dependencies).toEqual(
+    expect.arrayContaining([{ ref: modelV1Ref }, { ref: regionRef }]),
+  );
+  const { root: representationDetail } = await executePublicationPlan(alice, representationPlan, true);
+  const saved = await alice.fetchBlob(representationDetail.id, published(representationDetail).revision);
+  expect(JSON.parse(await saved.text())).toEqual(representation);
+  expect(JSON.parse(await (await alice.fetchBlob(regionDetail.id, regionRef.revision)).text())).toEqual(regionPayload);
+  const revisedPayload = {
+    ...regionPayload,
+    regions: regionPayload.regions.map((region, i) => (i === 0 ? { ...region, triangles: '1-8,12' } : region)),
+  };
+  const revisedBlob = await alice.uploadBlob(new Blob([bytes(JSON.stringify(revisedPayload))]));
+  const revisedDetail = await alice.commit({
+    id: regionDetail.id,
+    kind: 'model-regions',
+    audience: 'client',
+    visibility: 'public',
+    sha256: revisedBlob.sha256,
+    dependencies: [modelV1Ref],
+    publish: true,
+  });
+  expect(JSON.parse(await (await alice.fetchBlob(regionDetail.id, published(revisedDetail).revision)).text())).toEqual(revisedPayload);
+  expect(JSON.parse(await (await alice.fetchBlob(regionDetail.id, regionRef.revision)).text())).toEqual(regionPayload);
   const representationMissing = await alice.uploadBlob(
     new Blob([bytes(JSON.stringify({ base: modelDetail.id }))]),
   );

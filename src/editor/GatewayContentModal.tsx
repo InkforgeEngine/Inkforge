@@ -75,7 +75,7 @@ const projectKindLabel: Record<ProjectKind, string> = {
   ai: 'AI behaviour package',
 };
 
-const EDITABLE_KINDS = ['script', 'representation', 'rpg', 'ai', 'prefab'] as const;
+const EDITABLE_KINDS = ['script', 'representation', 'model-regions', 'rpg', 'ai', 'prefab'] as const;
 
 export function GatewayContentModal({
   s,
@@ -498,6 +498,23 @@ export function GatewayContentModal({
     }
   };
 
+  const migrateAppearances = async () => {
+    if (!session || !confirm(
+      `Publish this zone’s local region sets and representations as ${visibility} resources and replace local assignments with pinned gateway revisions?`,
+    )) return;
+    setPlan(undefined);
+    setPlanBusy(true);
+    setPlanError('');
+    try {
+      await s.migrateLocalAppearances(visibility);
+      setRefreshTick((tick) => tick + 1);
+    } catch (err) {
+      setPlanError((err as Error).message);
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+
   const reviewRepresentationPlan = async () => {
     if (!session) return;
     setPlanBusy(true);
@@ -513,7 +530,7 @@ export function GatewayContentModal({
         publish: false,
         base: representationBase,
         parts: representationParts.map((mesh) => ({ mesh })),
-      });
+      }, zone);
       setPlan(nextPlan);
     } catch (err) {
       setPlanError((err as Error).message);
@@ -966,6 +983,15 @@ export function GatewayContentModal({
                   >
                     Review publication
                   </button>
+                  {!s.remoteAuthor && !!(zone.representationResources?.length || zone.modelRegionResources?.length) && (
+                    <button
+                      type="button"
+                      disabled={planBusy || busy || !session.canAuthor() || !session.canPublish()}
+                      onClick={() => void migrateAppearances()}
+                    >
+                      Publish local appearances and replace assignments
+                    </button>
+                  )}
                 </div>
               </section>
 
@@ -1366,6 +1392,7 @@ export function GatewayContentModal({
                         'script',
                         'library',
                         'representation',
+                        'model-regions',
                         'ai',
                         'rpg',
                       ]
@@ -1468,7 +1495,7 @@ export function GatewayContentModal({
                         </div>
                       </dl>
                       <div className="row gateway-detail-actions">
-                        {selected.kind === 'model' && (
+                        {(selected.kind === 'model' || selected.kind === 'representation') && (
                           <button
                             type="button"
                             disabled={busy}

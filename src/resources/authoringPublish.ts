@@ -157,6 +157,8 @@ function allocId(
               ? 'prefabs'
               : kind === 'representation'
                 ? 'representations'
+                : kind === 'model-regions'
+                  ? 'model-regions'
                 : kind === 'rpg'
                   ? 'rpg'
                   : kind === 'ai'
@@ -171,7 +173,7 @@ function allocId(
           ? '.lua'
           : kind === 'prefab'
             ? '.json'
-            : kind === 'representation' || kind === 'ai'
+            : kind === 'representation' || kind === 'model-regions' || kind === 'ai'
               ? '.json'
               : kind === 'rpg'
                 ? '.yaml'
@@ -492,6 +494,50 @@ async function resolveModelReference(
   return target;
 }
 
+async function resolveRegionSetReference(
+  ctx: PlannerContext,
+  value: string,
+  dependencies: PublicationDependency[],
+): Promise<string> {
+  if (value.startsWith('engine:')) return value;
+  const local = ctx.zone.modelRegionResources?.find((entry) => entry.id === value);
+  if (local) {
+    const key = localKey('model-regions', value);
+    const existing = ctx.steps.get(key);
+    if (existing) {
+      addDependency(dependencies, { stepKey: key });
+      return existing.id;
+    }
+    const regionDependencies: PublicationDependency[] = [];
+    const base = await resolveModelReference(ctx, local.value.base, regionDependencies);
+    if (base.startsWith('engine:')) {
+      addDependency(regionDependencies, { ref: reference(local.baseRef) });
+    } else {
+      const baseRef = regionDependencies.find((entry) => entry.ref?.id === base)?.ref;
+      if (!baseRef || baseRef.revision !== local.baseRef.revision ||
+          (local.baseRef.sha256 && baseRef.sha256 !== local.baseRef.sha256)) {
+        throw Error(`Published base for model region set "${value}" does not match its authored revision`);
+      }
+    }
+    const id = allocId(ctx, 'model-regions', value);
+    registerStep(ctx, key, id, {
+      kind: 'model-regions',
+      audience: 'client',
+      bytes: bytesOf(JSON.stringify({ ...local.value, base })),
+      dependencies: regionDependencies,
+      source: `Local model region set ${value}`,
+    });
+    addDependency(dependencies, { stepKey: key });
+    return id;
+  }
+  const existing = await lookupExisting(ctx, value);
+  if (!existing || existing.kind !== 'model-regions') {
+    throw Error(`Model region set "${value}" is unavailable or not a model region set`);
+  }
+  addDependency(dependencies, { ref: asRef(existing) });
+  return existing.id;
+}
+
 async function planLocalPrefab(
   ctx: PlannerContext,
   prefabId: string,
@@ -522,6 +568,11 @@ async function planLocalPrefab(
         }
         for (const part of node.representation.parts ?? []) {
           part.mesh = await resolveModelReference(ctx, part.mesh, dependencies);
+        }
+        if (node.representation.regionSet) {
+          node.representation.regionSet = await resolveRegionSetReference(
+            ctx, node.representation.regionSet, dependencies,
+          );
         }
       }
       if (node.solid?.material) {
@@ -677,11 +728,11 @@ export async function planProjectGameplayPublication(
   const visibility = request.visibility ?? 'public';
   const ctx = await createContext(gateway, zone, visibility);
   const effective = ctx.effective;
-  const bytes =
+  let source =
     kind === 'rpg'
-      ? bytesOf(effective.rpg ?? zone.rpg ?? '')
-      : bytesOf(serializeAiDefinitions(effective.ai ?? zone.ai ?? {}));
-  if (!bytes.byteLength) throw Error(`The project has no ${kind.toUpperCase()} definitions to publish`);
+      ? effective.rpg ?? zone.rpg ?? ''
+      : serializeAiDefinitions(effective.ai ?? zone.ai ?? {});
+  if (!source.length) throw Error(`The project has no ${kind.toUpperCase()} definitions to publish`);
   const id = allocId(
     ctx,
     kind,
@@ -689,8 +740,35 @@ export async function planProjectGameplayPublication(
     request.path ?? `${kind}-package.${kind === 'rpg' ? 'yaml' : 'json'}`,
   );
   const dependencies: PublicationDependency[] = [];
+  if (kind === 'rpg' && zone.modelRegionResources?.length) {
+    const document = parse(source);
+    const visit = async (value: unknown): Promise<void> => {
+      if (!value || typeof value !== 'object') return;
+      if (Array.isArray(value)) {
+        for (const item of value) await visit(item);
+        return;
+      }
+      const record = value as Record<string, unknown>;
+      if (typeof record.regionSet === 'string' &&
+          zone.modelRegionResources?.some((entry) => entry.id === record.regionSet)) {
+        record.regionSet = await resolveRegionSetReference(ctx, record.regionSet, dependencies);
+      }
+      for (const child of Object.values(record)) await visit(child);
+    };
+    await visit(document);
+    source = stringify(document);
+  }
+  const bytes = bytesOf(source);
   const refs = payloadRequiredReferences(kind, id, bytes);
   for (const required of refs) {
+    let planned = false;
+    for (const step of ctx.steps.values()) {
+      if (step.id === required.id && step.kind === required.kind) {
+        planned = true;
+        break;
+      }
+    }
+    if (planned) continue;
     const existing = await lookupExisting(ctx, required.id);
     if (!existing || existing.kind !== required.kind) {
       throw Error(
@@ -874,35 +952,30 @@ export async function planGatewayPrefabPublication(
 
 export async function planRepresentationPublication(
   gateway: GatewayContentSession,
-  request: PublicationRequest & {
-    base: string;
-    parts?: { id?: string; mesh: string; visible?: boolean }[];
-    scale?: number;
-  },
+  request: PublicationRequest & ModelRepresentation & { base: string },
+  zone: Zone = gatewayAudienceZone(),
 ): Promise<PublicationPlan> {
-  const ctx = await createContext(gateway, gatewayAudienceZone(), request.visibility ?? 'public');
+  const ctx = await createContext(gateway, zone, request.visibility ?? 'public');
   const dependencies: PublicationDependency[] = [];
-  const requireModel = async (id: string) => {
-    const existing = await lookupExisting(ctx, id);
-    if (!existing || existing.kind !== 'model') {
-      throw Error(`Model resource "${id}" is unavailable or not a model`);
-    }
-    addDependency(dependencies, { ref: asRef(existing) });
-    return existing.id;
-  };
-  const base = await requireModel(request.base);
+  const base = await resolveModelReference(ctx, request.base, dependencies);
   const parts: NonNullable<ModelRepresentation['parts']> = [];
   for (const part of request.parts ?? []) {
     parts.push({
-      ...(part.id ? { id: part.id } : {}),
-      mesh: await requireModel(part.mesh),
-      ...(part.visible !== undefined ? { visible: part.visible } : {}),
+      ...part,
+      mesh: await resolveModelReference(ctx, part.mesh, dependencies),
     });
+  }
+  let regionSet: string | undefined;
+  if (request.regionSet) {
+    regionSet = await resolveRegionSetReference(ctx, request.regionSet, dependencies);
   }
   const representation: ModelRepresentation = {
     base,
     ...(parts.length ? { parts } : {}),
-    ...(request.scale !== undefined ? { scale: request.scale } : {}),
+    ...(regionSet ? { regionSet } : {}),
+    offset: request.offset,
+    rotation: request.rotation,
+    scale: request.scale,
   };
   const leaf = request.path?.split('/').pop()?.replace(/\.[^.]+$/, '') ?? 'representation';
   const id = allocId(ctx, 'representation', request.path ?? `${leaf}.json`, request.path);
@@ -1000,6 +1073,22 @@ export async function executePublicationPlan(
   }
   let root: ContentResourceDetail;
   if (publish) {
+    for (const step of ordered) {
+      if (step.key === plan.rootKey) continue;
+      const committedRef = committed.get(step.key);
+      if (!committedRef) throw Error(`Publication step ${step.id} was not committed`);
+      const publishedDetail = await gateway.publish(step.id, committedRef.revision, false);
+      const published = publishedDetail.revisions.find(
+        (entry) => entry.revision === publishedDetail.publishedRevision,
+      );
+      if (published) {
+        committed.set(step.key, {
+          id: published.id,
+          revision: published.revision,
+          ...(published.sha256 ? { sha256: published.sha256 } : {}),
+        });
+      }
+    }
     root = await gateway.publish(plan.rootId, undefined, false);
   } else {
     root = await gateway.detail(plan.rootId);

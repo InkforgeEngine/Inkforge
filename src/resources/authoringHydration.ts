@@ -23,9 +23,15 @@ import {
   rpgResourceReferences,
 } from './authoringSchemas';
 import {
+  materializeRepresentation,
+  readRepresentations,
+  representationResolver,
   rewriteNodeReferences,
+  rewriteOverrideValue,
   rewritePrefabReferences,
   rewriteRepresentation,
+  rewriteRpgRepresentations,
+  type ResolveRepresentation,
 } from './environmentHydration';
 import { validatePrefab } from './project';
 import { runtimeResourceHandle } from './runtimeRefs';
@@ -41,6 +47,8 @@ export type HydratedAuthoringResources = {
   refsByHandle: Map<string, Ref>;
   /** Runtime-facing libraries with conflicting revisions rewritten to exact handles. */
   renderLibraries: GameLibrary[];
+  /** Resolve an exact client representation resource to runtime-facing locators. */
+  resolveRepresentation?: ResolveRepresentation;
 };
 
 function refKey(ref: Pick<Ref, 'id' | 'revision'>) {
@@ -209,6 +217,9 @@ export async function hydrateAuthoringResources(
     };
   };
 
+  const representationValues = await readRepresentations(descriptors, read);
+  const resolveRepresentation = representationResolver(descriptors, representationValues, runtimeKey);
+
   const textures = new Map<string, string>();
   const textureFor = async (descriptor: Descriptor): Promise<string> => {
     const key = runtimeKey(descriptor);
@@ -267,6 +278,7 @@ export async function hydrateAuthoringResources(
         { dependencies: descriptor.dependencies },
         rewrite,
       );
+      for (const node of rewritten.nodes) materializeRepresentation(node, resolveRepresentation);
       validatePrefab(rewritten);
       renderPrefabs[key] = rewritten;
       continue;
@@ -344,6 +356,11 @@ export async function hydrateAuthoringResources(
       const normalized = { ...library, id: library.id ?? descriptor.id };
       authoredLibraries.push(structuredClone(normalized));
       const rewrittenLibrary = structuredClone(normalized);
+      rewrittenLibrary.rpg = rewriteRpgRepresentations(
+        rewrittenLibrary.rpg,
+        (id, field) => rewrite(id, field, descriptor.dependencies),
+        resolveRepresentation,
+      );
       if (rewrittenLibrary.prefabs) {
         for (const [id, prefab] of Object.entries(rewrittenLibrary.prefabs)) {
           rewrittenLibrary.prefabs[id] = rewritePrefabReferences(
@@ -362,7 +379,14 @@ export async function hydrateAuthoringResources(
       parseRpgPayload(raw, descriptor.id);
       const entry = { version: 1 as const, id: key, rpg: raw };
       if (isUnique(descriptor.id)) authoredLibraries.push({ ...entry, id: descriptor.id });
-      renderLibraries.push(entry);
+      renderLibraries.push({
+        ...entry,
+        rpg: rewriteRpgRepresentations(
+          raw,
+          (id, field) => rewrite(id, field, descriptor.dependencies),
+          resolveRepresentation,
+        ),
+      });
       continue;
     }
     if (descriptor.kind === 'ai') {
@@ -418,62 +442,8 @@ export async function hydrateAuthoringResources(
     handlesByRef,
     refsByHandle,
     renderLibraries: renderCombined,
+    resolveRepresentation,
   };
-}
-
-function rewriteOverrideValue(
-  path: readonly string[],
-  raw: unknown,
-  rewrite: (id: string, field: string) => string,
-): unknown {
-  const value = structuredClone(raw);
-  if (!path.length) return value;
-  if (path.length === 1 && path[0] === 'mesh' && typeof value === 'string') {
-    return rewrite(value, 'mesh');
-  }
-  if (path[0] === 'solid' && value && typeof value === 'object' && !Array.isArray(value)) {
-    if (path.length === 1) {
-      const solid = value as Record<string, unknown>;
-      return typeof solid.material === 'string'
-        ? { ...solid, material: rewrite(solid.material, 'material') }
-        : value;
-    }
-    if (path.length === 2 && path[1] === 'material' && typeof value === 'string') {
-      return rewrite(value, 'material');
-    }
-  }
-  if (path.length === 1 && path[0] === 'scripts' && Array.isArray(value)) {
-    return value.map((entry) =>
-      entry && typeof entry === 'object' && !Array.isArray(entry)
-        ? {
-            ...(entry as Record<string, unknown>),
-            ...(typeof (entry as { script?: unknown }).script === 'string'
-              ? { script: rewrite((entry as { script: string }).script, 'script') }
-              : {}),
-          }
-        : entry,
-    );
-  }
-  if (path[0] === 'representation') {
-    if (path.length === 1 && value && typeof value === 'object' && !Array.isArray(value)) {
-      return rewriteRepresentation(value as ModelRepresentation, rewrite);
-    }
-    if (path.length === 2 && path[1] === 'base' && typeof value === 'string') {
-      return rewrite(value, 'base');
-    }
-    if (path[1] === 'parts') {
-      if (path.length === 3 && value && typeof value === 'object' && !Array.isArray(value)) {
-        const part = value as Record<string, unknown>;
-        return typeof part.mesh === 'string'
-          ? { ...part, mesh: rewrite(part.mesh, 'part') }
-          : value;
-      }
-      if (path.length === 4 && path[3] === 'mesh' && typeof value === 'string') {
-        return rewrite(value, 'part');
-      }
-    }
-  }
-  return value;
 }
 
 /**
@@ -484,17 +454,20 @@ export function projectAuthoringZone(
   zone: Zone,
   hydrated: HydratedAuthoringResources | undefined,
   editing?: Ref,
+  localRepresentation?: (ref: Ref) => ModelRepresentation | undefined,
 ): Zone {
   const attached = librariesFor(zone) ?? [];
   const renderLibs = hydrated?.renderLibraries ?? [];
   const merged = applyLibraries(zone, [...attached, ...renderLibs]);
-  if (!hydrated || !hydrated.descriptors.size) return merged;
-  const editingDeps = editing && hydrated.descriptors.get(refKey(editing))?.dependencies;
-  const byLogical = hydrated.descriptorsByLogical;
+  if (!hydrated?.descriptors.size && !localRepresentation) return merged;
+  const descriptors = hydrated?.descriptors ?? new Map<string, Descriptor>();
+  const editingDeps = editing ? descriptors.get(refKey(editing))?.dependencies : undefined;
+  const byLogical = hydrated?.descriptorsByLogical ?? new Map<string, Descriptor[]>();
+  const handlesByRef = hydrated?.handlesByRef ?? new Map<string, string>();
   const runtimeKeyFor = (descriptor: Descriptor) =>
     (byLogical.get(descriptor.id)?.length ?? 0) === 1
       ? descriptor.id
-      : (hydrated.handlesByRef.get(refKey(descriptor)) ?? descriptor.id);
+      : (handlesByRef.get(refKey(descriptor)) ?? descriptor.id);
   const rewriteFor = (
     deps: readonly Ref[] | undefined,
     context: string,
@@ -505,7 +478,7 @@ export function projectAuthoringZone(
       if (Object.hasOwn(merged.scripts, id) && !byLogical.has(id)) return id;
       const exact = deps?.find((dep) => dep.id === id);
       if (exact) {
-        const descriptor = hydrated.descriptors.get(refKey(exact));
+        const descriptor = descriptors.get(refKey(exact));
         if (descriptor) return runtimeKeyFor(descriptor);
       }
       const candidates = byLogical.get(id);
@@ -543,7 +516,9 @@ export function projectAuthoringZone(
     const rewrite = rewriteFor([...direct, ...(deps ?? [])], label);
     const next = structuredClone(node);
     if (next.prefab && byLogical.has(next.prefab)) {
-      next.prefab = runtimeKeyFor(next.prefabRef ? hydrated.descriptors.get(refKey(next.prefabRef))! : byLogical.get(next.prefab)![0]!);
+      next.prefab = runtimeKeyFor(
+        next.prefabRef ? descriptors.get(refKey(next.prefabRef))! : byLogical.get(next.prefab)![0]!,
+      );
       delete next.prefabRef;
     }
     if (next.mesh) next.mesh = rewrite(next.mesh, 'mesh');
@@ -553,6 +528,13 @@ export function projectAuthoringZone(
     if (next.representation) {
       next.representation = rewriteRepresentation(next.representation, rewrite) ?? next.representation;
     }
+    if (next.representationRef && next.representation === undefined) {
+      if (next.prefabOverrides?.some((entry) => entry.path[0] === 'representation' && !entry.remove)) {
+        delete next.representationRef;
+      } else {
+        next.representation = materializeAuthoredRef(next.representationRef, rewrite);
+      }
+    }
     for (const attachment of next.scripts) {
       attachment.script = rewrite(attachment.script, 'script');
     }
@@ -560,32 +542,73 @@ export function projectAuthoringZone(
       next.prefabOverrides = next.prefabOverrides.map((entry) =>
         entry.remove || entry.value === undefined
           ? { ...entry, path: [...entry.path] }
-          : { ...entry, path: [...entry.path], value: rewriteOverrideValue(entry.path, entry.value, rewrite) },
+          : { ...entry, path: [...entry.path], value: rewriteOverrideValue(entry.path, entry.value, deps, rewrite) },
       );
     }
     return next;
   };
+  const materializeAuthoredRef = (
+    ref: Ref,
+    rewrite: (id: string, field: string) => string,
+  ): ModelRepresentation => {
+    if (ref.id.startsWith('project:') && localRepresentation) {
+      const value = localRepresentation(ref);
+      if (value) return rewriteRepresentation(value, rewrite) ?? value;
+    }
+    if (hydrated?.resolveRepresentation) {
+      return hydrated.resolveRepresentation(ref);
+    }
+    if (localRepresentation) {
+      const value = localRepresentation(ref);
+      if (value) return rewriteRepresentation(value, rewrite) ?? value;
+    }
+    throw Error(`Representation reference ${ref.id}@${ref.revision} is unavailable`);
+  };
+  const rpgRewrite = rewriteFor(undefined, 'zone.rpg');
+  const rpg =
+    merged.rpg &&
+    (hydrated?.resolveRepresentation || localRepresentation)
+      ? rewriteRpgRepresentations(
+          merged.rpg,
+          (id, field) => rpgRewrite(id, field),
+          (ref) => materializeAuthoredRef(ref, rpgRewrite),
+        )
+      : merged.rpg;
   const entities = merged.entities.map((entity, index) => projectNode(entity, `entity[${index}]`));
   const renderPrefabIds = new Set(
-    hydrated.renderLibraries.flatMap((library) => Object.keys(library.prefabs ?? {})),
+    (hydrated?.renderLibraries ?? []).flatMap((library) => Object.keys(library.prefabs ?? {})),
   );
+  const refsByHandle = hydrated?.refsByHandle ?? new Map<string, Ref>();
   const prefabs: Zone['prefabs'] = {};
   for (const [id, prefab] of Object.entries(merged.prefabs)) {
-    if (renderPrefabIds.has(id) || hydrated.refsByHandle.has(id) || id.startsWith('runtime:')) {
+    if (renderPrefabIds.has(id) || refsByHandle.has(id) || id.startsWith('runtime:')) {
       prefabs[id] = prefab;
       continue;
     }
     const rewrite = rewriteFor(editing?.id === id ? editingDeps : undefined, `prefab ${id}`);
     prefabs[id] = {
       ...prefab,
-      nodes: prefab.nodes.map((node) =>
-        rewriteNodeReferences(node, undefined, (refId, field) =>
+      nodes: prefab.nodes.map((node) => {
+        const next = rewriteNodeReferences(node, undefined, (refId, field) =>
           rewrite(refId, field),
-        ),
-      ),
+        );
+        if (next.representationRef && next.representation === undefined) {
+          if (next.prefabOverrides?.some((entry) => entry.path[0] === 'representation' && !entry.remove)) {
+            delete next.representationRef;
+          } else {
+            next.representation = materializeAuthoredRef(next.representationRef, rewrite);
+          }
+        }
+        return next;
+      }),
     };
   }
-  return { ...merged, entities, prefabs };
+  return {
+    ...merged,
+    ...(rpg !== undefined ? { rpg } : {}),
+    entities,
+    prefabs,
+  };
 }
 
 /** Scan authored fields for logical resource IDs that require exact environment pins. */
@@ -603,8 +626,10 @@ export function referencedAuthoringResourceIds(zone: Zone): Set<string> {
     }
   };
   const node = (entity: Zone['entities'][number]) => {
+    if (entity.representationRef) add(entity.representationRef.id);
     add(entity.mesh);
     add(entity.representation?.base);
+    add(entity.representation?.regionSet);
     for (const part of entity.representation?.parts ?? []) add(part.mesh);
     add(entity.solid?.material);
     for (const attachment of entity.scripts) add(attachment.script);
@@ -618,6 +643,11 @@ export function referencedAuthoringResourceIds(zone: Zone): Set<string> {
             add((attachment as { script?: unknown }).script);
           }
         }
+      } else if (override.path[0] === 'representationRef') {
+        if (typeof value === 'string') add(value);
+        else if (value && typeof value === 'object' && 'id' in value && typeof value.id === 'string') {
+          add(value.id);
+        }
       } else if (override.path[0] === 'mesh' && override.path.length === 1) {
         add(value);
       } else if (override.path[0] === 'solid' && value && typeof value === 'object') {
@@ -627,14 +657,18 @@ export function referencedAuthoringResourceIds(zone: Zone): Set<string> {
         if (override.path.length === 1 && value && typeof value === 'object') {
           const representation = value as {
             base?: string;
+            regionSet?: string;
             parts?: Array<{ mesh?: string }>;
           };
           add(representation.base);
+          add(representation.regionSet);
           for (const part of representation.parts ?? []) add(part.mesh);
-        } else if (override.path.length === 2 && override.path[1] === 'base') {
+        } else if (override.path.length === 2 && (override.path[1] === 'base' || override.path[1] === 'regionSet')) {
           add(value);
         } else if (override.path[1] === 'parts') {
-          if (override.path.length === 3 && value && typeof value === 'object') {
+          if (override.path.length === 2 && Array.isArray(value)) {
+            for (const part of value) add(part?.mesh);
+          } else if (override.path.length === 3 && value && typeof value === 'object') {
             add((value as { mesh?: unknown }).mesh);
           } else if (override.path.length === 4 && override.path[3] === 'mesh') {
             add(value);

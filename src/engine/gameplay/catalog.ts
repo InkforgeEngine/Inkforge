@@ -1,4 +1,5 @@
 import { parse } from 'yaml';
+import { reference, type Ref } from '../../resources/catalog';
 import { valeRpg } from '../../project/valeRpg';
 import { validateAiAgentConfig } from '../ai/definitions';
 import { isCallbackModule } from '../callbackModule';
@@ -30,6 +31,7 @@ export type Definition = {
   model?: string;
   /** Reusable modular model representation for player/NPC archetypes. */
   representation?: ModelRepresentation | null;
+  representationRef?: Ref;
   equipSlot?: string;
   kind?: 'skill' | 'feat' | 'ability';
   stats?: Stats;
@@ -258,6 +260,14 @@ export function parseCatalog(src: string): Catalog {
         fail('tags');
     }
     if (d.ai !== undefined) validateAiSpec(d.ai, fail);
+    if (d.representationRef !== undefined) {
+      if (group !== 'player' && group !== 'npcs') fail('representationRef');
+      try {
+        d.representationRef = reference(d.representationRef);
+      } catch {
+        fail('representationRef');
+      }
+    }
     if (d.representation !== undefined) {
       try {
         validateModelRepresentation(d.representation, group + '.' + id + ' representation');

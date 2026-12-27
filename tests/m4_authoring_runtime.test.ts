@@ -9,6 +9,7 @@ import { payloadRequiredReferences } from '../src/resources/authoringSchemas';
 import {
   hydrateAuthoringResources,
   projectAuthoringZone,
+  referencedAuthoringResourceIds,
   type HydratedAuthoringResources,
 } from '../src/resources/authoringHydration';
 import type { Descriptor } from '../src/resources/catalog';
@@ -125,6 +126,61 @@ test('runtime override rewriting preserves exact model, material and script refe
   ).toBe('u:scripts/client.lua');
 });
 
+test('prefab composition overrides pin and resolve part resources but not geometry keys', async () => {
+  const zone = await decode(Bun.file(starter));
+  const node = entity('Console');
+  const regionSet = 'u:regions/console.json';
+  const part = {
+    mesh: 'u:models/display.gltf',
+    mode: 'replace',
+    replaces: ['dial', 'mesh:1:abcdef12'],
+  };
+  node.prefabOverrides = [
+    { path: ['representation', 'regionSet'], value: regionSet },
+    { path: ['representation', 'parts'], value: [part] },
+  ];
+  zone.entities = [node];
+  const ids = referencedAuthoringResourceIds(zone);
+  expect(ids.has(part.mesh)).toBe(true);
+  expect(ids.has(regionSet)).toBe(true);
+  expect(ids.has(part.replaces[1])).toBe(false);
+  const rewritten = rewriteNodeReferences(node, undefined, (id) => {
+    if (id === regionSet) return 'handle:regions';
+    expect(id).toBe(part.mesh);
+    return 'handle:display';
+  });
+  expect(rewritten.prefabOverrides).toEqual([
+    { path: ['representation', 'regionSet'], value: 'handle:regions' },
+    { path: ['representation', 'parts'], value: [{ ...part, mesh: 'handle:display' }] },
+  ]);
+  expect(part.mesh).toBe('u:models/display.gltf');
+});
+
+test('region sets and representations declare their resource dependencies without treating mesh keys as resources', () => {
+  const base = 'u:models/base.gltf';
+  const regionSet = 'u:regions/body.json';
+  const mesh = 'mesh:0:010a020b';
+  const regions = { base, regions: [{ id: 'torso', mesh, triangles: '0-7,10' }] };
+  const requiredRegions = payloadRequiredReferences('model-regions', regionSet, new TextEncoder().encode(JSON.stringify(regions)) as Uint8Array<ArrayBuffer>);
+  expect(requiredRegions.map(({ id, kind }) => `${id}:${kind}`)).toEqual([`${base}:model`]);
+
+  const representation = {
+    base,
+    regionSet,
+    parts: [{ mesh: 'u:models/armor.gltf', mode: 'replace', replaces: ['torso', mesh] }],
+  };
+  const requiredRepresentation = payloadRequiredReferences(
+    'representation',
+    'u:representations/armor.json',
+    new TextEncoder().encode(JSON.stringify(representation)) as Uint8Array<ArrayBuffer>,
+  );
+  expect(requiredRepresentation.map(({ id, kind }) => `${id}:${kind}`).sort()).toEqual([
+    'u:models/armor.gltf:model',
+    `${base}:model`,
+    `${regionSet}:model-regions`,
+  ].sort());
+});
+
 test('payload dependency derivation deduplicates repeated references across prefab nodes', () => {
   const prefab = {
     name: 'Two Panels',
@@ -211,9 +267,15 @@ test('Studio projection rewrites distinct prefab dependencies to their exact mod
       },
     ],
   };
+  const part = { mesh: 'test:models/shared', mode: 'replace', replaces: ['mesh:2:abcd1234'] };
+  for (const node of zone.entities) {
+    node.prefabOverrides = [{ path: ['representation', 'parts'], value: [part] }];
+  }
   const projected = projectAuthoringZone(zone, hydrated);
   expect(projected.entities[0]?.mesh).toBe(handle1);
   expect(projected.entities[1]?.mesh).toBe(handle2);
+  expect(projected.entities[0]?.prefabOverrides?.[0]?.value).toEqual([{ ...part, mesh: handle1 }]);
+  expect(projected.entities[1]?.prefabOverrides?.[0]?.value).toEqual([{ ...part, mesh: handle2 }]);
   expect(JSON.stringify(zone)).not.toContain('runtime:');
 });
 

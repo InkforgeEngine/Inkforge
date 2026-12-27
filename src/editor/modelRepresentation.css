@@ -1,0 +1,247 @@
+.editor .model-representation {
+  min-width: 0;
+  padding: 8px;
+  margin: 10px 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.editor .model-representation legend {
+  padding: 0 4px;
+  color: var(--gold);
+  font-weight: 600;
+}
+.model-representation .model-part-list,
+.model-representation .model-part-row,
+.model-representation .model-region-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.model-representation .model-part-list {
+  margin: 8px 0;
+}
+.model-representation .model-part-row,
+.model-representation .model-region-list {
+  background: #ffffff04;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px;
+}
+.model-representation .model-region-list {
+  margin-top: 10px;
+}
+.model-representation .model-part-heading,
+.model-representation .model-region-item span,
+.model-representation .ai-help {
+  overflow-wrap: anywhere;
+}
+.editor .model-representation small {
+  display: block;
+  margin: 2px 0 0;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-representation .model-region-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+.model-representation .model-materials,
+.model-representation .model-representation-transform {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(148px, 100%), 1fr));
+  gap: 4px 8px;
+}
+.model-representation .model-representation-transform {
+  margin-top: 8px;
+}
+.editor .model-representation .row label {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+}
+.editor .model-representation .model-composition .segmented {
+  width: 100%;
+  max-width: 320px;
+}
+.editor .model-composition .segmented button {
+  flex: 1;
+}
+.editor .model-composition button[aria-pressed='true'],
+.model-region-dialog .region-tools button[aria-pressed='true'] {
+  background: #ffc67622;
+  color: var(--gold);
+}
+.model-representation .model-composition p {
+  margin: 6px 0;
+}
+.model-representation .model-targets {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-height: 232px;
+  overflow-y: auto;
+  padding: 0 6px 5px;
+  border-radius: 5px;
+  background: #11151d;
+}
+.model-representation .model-targets strong {
+  padding: 7px 2px 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.editor .model-representation .model-targets label.model-target {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  margin: 0;
+  border-radius: 4px;
+}
+.editor .model-representation .model-targets label:hover {
+  background: #ffffff0c;
+}
+.editor .model-representation .model-target input[type='checkbox'] {
+  flex: 0 0 14px;
+  margin: 4px;
+}
+.model-representation .model-targets button {
+  justify-self: start;
+  margin-top: 4px;
+}
+.editor .model-representation .model-representation-warning {
+  color: #ffcb88;
+}
+.editor .model-representation .model-representation-error,
+.model-region-dialog [role='alert'] {
+  color: #ffad9d;
+}
+
+dialog.model-region-dialog {
+  width: min(768px, 94vw);
+  max-height: 94vh;
+  margin: auto;
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px solid #ffffff22;
+  background: #1b1f27;
+  color: #e9ebef;
+  box-shadow: 0 24px 64px #000000aa;
+  font: 13px/1.4 'Segoe UI', system-ui, sans-serif;
+}
+.model-region-dialog::backdrop {
+  background: #080b10aa;
+  backdrop-filter: blur(2px);
+}
+.model-region-dialog h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+.model-region-dialog p,
+.model-region-dialog details {
+  margin: 5px 0;
+  color: #aeb8c8;
+  font-size: 12px;
+}
+.model-region-dialog .region-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: 12px 0;
+}
+.model-region-dialog label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  color: #c3cbd5;
+}
+.model-region-dialog :is(input, textarea, select, button) {
+  min-width: 0;
+  border: 1px solid #414957;
+  padding: 6px 9px;
+  border-radius: 5px;
+  background: #12161b;
+  color: inherit;
+  font: inherit;
+}
+.model-region-dialog summary,
+.model-region-dialog button {
+  cursor: pointer;
+}
+.model-region-dialog button {
+  background: #272d37;
+  font-weight: 500;
+}
+.model-region-dialog button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.model-region-dialog button:not(:disabled):hover {
+  border-color: var(--gold);
+}
+.model-region-dialog button.region-save {
+  background: var(--gold);
+  color: #241905;
+}
+.model-region-dialog button.region-delete {
+  color: #ffad9d;
+}
+.model-region-dialog button.region-delete:first-child {
+  margin-right: auto;
+}
+.model-region-dialog .region-tools,
+.model-region-dialog .region-summary,
+.model-region-dialog footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.model-region-dialog .region-tools button:nth-last-child(2) {
+  margin-left: auto;
+}
+.model-region-dialog .region-stage {
+  position: relative;
+  overflow: hidden;
+  margin: 8px 0;
+  background: radial-gradient(ellipse at center, #252e3a, #0f131a);
+  border: 1px solid #ffffff16;
+  border-radius: 7px;
+}
+.model-region-dialog .region-stage canvas {
+  display: block;
+  width: 100%;
+  height: clamp(210px, 45vh, 540px);
+  touch-action: none;
+}
+.model-region-dialog .region-marquee {
+  position: absolute;
+  pointer-events: none;
+  background: #4ee7ca22;
+  border: 1px dashed #4ee7ca;
+}
+.model-region-dialog .region-summary {
+  justify-content: space-between;
+  color: #aeb8c8;
+  margin-top: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.model-region-dialog .region-summary strong {
+  color: #4ee7ca;
+}
+.model-region-dialog details label {
+  padding: 8px 0;
+}
+.model-region-dialog footer {
+  justify-content: flex-end;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #ffffff14;
+}
+.model-region-dialog footer p {
+  margin-right: auto;
+}

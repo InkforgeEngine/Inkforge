@@ -292,7 +292,7 @@ type RecordData = { id: string; name: string; data: Blob };
 let opening: Promise<IDBDatabase> | undefined;
 function database() {
   return (opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('InkforgeEngine', 2);
+    const request = indexedDB.open('InkforgeEngine', 3);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains('zones')) db.createObjectStore('zones', { keyPath: 'id' });

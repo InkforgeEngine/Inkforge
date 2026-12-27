@@ -10,9 +10,13 @@ import type { RuntimeEnvironmentResponse } from '../../Server/packages/shared/co
 import { reference, type Descriptor, type Ref, type ResourceId } from './catalog';
 import {
   bindRuntimeDescriptors,
+  materializeRepresentation,
+  readRepresentations,
+  representationResolver,
   resolveRuntimeHandle,
   rewriteNodeReferences,
   rewritePrefabReferences,
+  rewriteRpgRepresentations,
   runtimeRefKey,
   type RuntimeBindings,
 } from './environmentHydration';
@@ -102,6 +106,21 @@ export async function hydrateClientEnvironment(
   const hydratedScripts = new Set<string>();
   const hydratedMaterials = new Set<string>();
   const libraries: GameLibrary[] = [];
+  const representationValues = await readRepresentations(bindings.descriptorsByRef, (descriptor) =>
+    resources.read(reference(descriptor)),
+  );
+  const resolveRepresentation = representationResolver(
+    bindings.descriptorsByRef,
+    representationValues,
+    (descriptor) => {
+      const ref = reference({
+        id: descriptor.id,
+        revision: descriptor.revision,
+        ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
+      });
+      return bindings.handlesByRef.get(runtimeRefKey(ref)) ?? descriptor.id;
+    },
+  );
 
   const rawHandle = (id: string) => {
     for (const handle of bindings.handlesByRef.values()) if (handle === id) return id;
@@ -195,6 +214,11 @@ export async function hydrateClientEnvironment(
       const parsed = parseLibrary(await (await resources.read(ref)).text());
       const lib: GameLibrary = structuredClone(parsed);
       if (lib.ai !== undefined) throw Error('AI definitions in client library');
+      lib.rpg = rewriteRpgRepresentations(
+        lib.rpg,
+        (id, field) => rewriteReference(id, field, descriptor.dependencies),
+        resolveRepresentation,
+      );
       for (const [id, prefab] of Object.entries(lib.prefabs ?? {})) {
         lib.prefabs![id] = rewritePrefabReferences(prefab, { dependencies: descriptor.dependencies }, rewriteReference);
       }
@@ -216,7 +240,15 @@ export async function hydrateClientEnvironment(
         ...(descriptor.sha256 ? { sha256: descriptor.sha256 } : {}),
       })).text();
       parseRpgPayload(raw, descriptor.id);
-      libraries.push({ version: 1, id: descriptor.id, rpg: raw });
+      libraries.push({
+        version: 1,
+        id: descriptor.id,
+        rpg: rewriteRpgRepresentations(
+          raw,
+          (id, field) => rewriteReference(id, field, descriptor.dependencies),
+          resolveRepresentation,
+        ),
+      });
     }
   }
 
@@ -286,6 +318,7 @@ export async function hydrateClientEnvironment(
     const prefab = rewritePrefabReferences(parsed, { dependencies: descriptor.dependencies }, rewriteReference);
     for (const node of prefab.nodes) {
       if (hasAuthoritativeAiFields(node)) throw Error(`AI fields in client prefab ${descriptor.id}`);
+      materializeRepresentation(node, resolveRepresentation);
     }
     zone.prefabs[handle] = prefab;
     const list = resourcePrefabById.get(descriptor.id) ?? [];
@@ -319,7 +352,9 @@ export async function hydrateClientEnvironment(
   const resourcePrefabHandles = new Set(bindings.handlesByRef.values());
   for (const [id, prefab] of Object.entries(zone.prefabs)) {
     if (resourcePrefabHandles.has(id)) continue;
-    zone.prefabs[id] = rewritePrefabReferences(prefab, undefined, rewriteReference);
+    const rewritten = rewritePrefabReferences(prefab, undefined, rewriteReference);
+    for (const node of rewritten.nodes) materializeRepresentation(node, resolveRepresentation);
+    zone.prefabs[id] = rewritten;
   }
 
   // Material/script references need their hydrated runtime definitions before
@@ -412,6 +447,7 @@ export async function hydrateClientEnvironment(
   }
   const synced = syncAllPrefabInstances(zone);
   if (synced.changed) zone.entities = synced.entities;
+  for (const entity of zone.entities) materializeRepresentation(entity, resolveRepresentation);
   await hashZoneScripts(zone);
   return { zone, bindings };
 }

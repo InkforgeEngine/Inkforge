@@ -308,6 +308,7 @@ rpg: |
     class: warden
     representation:
       base: engine://models/characters/SuperheroBase/Superhero_Female_FullBody.gltf
+      regionSet: vale:shared/female-body-regions
       parts:
         - id: hair
           mesh: engine://models/characters/SuperheroBase/Hair_Long.gltf
@@ -315,16 +316,24 @@ rpg: |
           mesh: engine://models/characters/SuperheroBase/Eyebrows_Female.gltf
         - id: body
           mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Body.gltf
+          mode: replace
+          replaces: [torso]
         - id: belts
           mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Body_Belts.gltf
         - id: ranger-arms
           mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Arms.gltf
+          mode: replace
+          replaces: [arms]
         - id: bracer
           mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Arms_Bracer.gltf
         - id: ranger-legs
           mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Legs.gltf
+          mode: replace
+          replaces: [legs]
         - id: boots
           mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Feet_Boots.gltf
+          mode: replace
+          replaces: [feet]
         - id: kneepads
           mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Feet_Kneepads.gltf
         - id: pauldrons
@@ -375,6 +384,7 @@ rpg: |
       class: warden
       representation:
         base: engine://models/characters/SuperheroBase/Superhero_Female_FullBody.gltf
+        regionSet: vale:shared/female-body-regions
         parts:
           - id: hair
             mesh: engine://models/characters/SuperheroBase/Hair_Long.gltf
@@ -382,16 +392,24 @@ rpg: |
             mesh: engine://models/characters/SuperheroBase/Eyebrows_Female.gltf
           - id: body
             mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Body.gltf
+            mode: replace
+            replaces: [torso]
           - id: belts
             mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Body_Belts.gltf
           - id: ranger-arms
             mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Arms.gltf
+            mode: replace
+            replaces: [arms]
           - id: bracer
             mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Arms_Bracer.gltf
           - id: ranger-legs
             mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Legs.gltf
+            mode: replace
+            replaces: [legs]
           - id: boots
             mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Feet_Boots.gltf
+            mode: replace
+            replaces: [feet]
           - id: kneepads
             mesh: engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Feet_Kneepads.gltf
           - id: pauldrons
@@ -417,6 +435,7 @@ rpg: |
       class: warden
       representation:
         base: engine://models/characters/SuperheroBase/Superhero_Male_FullBody.gltf
+        regionSet: vale:shared/male-body-regions
         parts:
           - id: hair
             mesh: engine://models/characters/SuperheroBase/Hair_SimpleParted.gltf
@@ -424,12 +443,20 @@ rpg: |
             mesh: engine://models/characters/SuperheroBase/Eyebrows_Regular.gltf
           - id: body
             mesh: engine://models/characters/Clothing/Modular_Parts/Male_Peasant_Body.gltf
+            mode: replace
+            replaces: [torso]
           - id: peasant-arms
             mesh: engine://models/characters/Clothing/Modular_Parts/Male_Peasant_Arms.gltf
+            mode: replace
+            replaces: [arms]
           - id: peasant-legs
             mesh: engine://models/characters/Clothing/Modular_Parts/Male_Peasant_Legs.gltf
+            mode: replace
+            replaces: [legs]
           - id: feet
             mesh: engine://models/characters/Clothing/Modular_Parts/Male_Peasant_Feet.gltf
+            mode: replace
+            replaces: [feet]
       stats: { Insight: 4 }
       tags: [vale, villager]
       ai:

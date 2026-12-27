@@ -7,6 +7,7 @@ import {
 } from '../engine/materials';
 import {
   validateModelRepresentation,
+  validateModelRegionSet,
   type ModelRepresentation,
 } from '../engine/representation';
 import {
@@ -16,9 +17,17 @@ import {
 import { parseCatalog, type Catalog, type Definition } from '../engine/gameplay/catalog';
 import type { Prefab } from '../engine/scene';
 import { validatePrefab } from './project';
-import { resolveResourceId, type Kind, type ResourceId } from './catalog';
+import { parseLibrary, type GameLibrary } from '../engine/gameplay/library';
+import { reference, resolveResourceId, type Kind, type Ref, type ResourceId } from './catalog';
 
-export type RequiredResource = { id: ResourceId; kind: Kind; field: string };
+export type RequiredResource = {
+  id: ResourceId;
+  kind: Kind;
+  field: string;
+  pin?: Ref;
+  regionBase?: ResourceId;
+  targets?: string[];
+};
 
 const NAMESPACE = /^[a-z][a-z0-9.-]*:/i;
 
@@ -68,6 +77,16 @@ export function parseRepresentationPayload(
   const value = validateModelRepresentation(raw, id);
   if (!value) throw Error(`${id}: representation cannot be null`);
   return value;
+}
+
+export function parseModelRegionsPayload(source: string, id: string) {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(source);
+  } catch (error) {
+    throw Error(`${id}: ${(error as Error).message}`);
+  }
+  return validateModelRegionSet(raw, id);
 }
 
 export function parseAiPayload(source: string, id: string): AiDefinitions {
@@ -123,14 +142,37 @@ function pushRef(out: { id: ResourceId; field: string }[], value: unknown, field
   if (id) out.push({ id, field });
 }
 
+function appearanceReferences(
+  out: RequiredResource[],
+  source: { representation?: ModelRepresentation | null; representationRef?: Ref },
+  field: string,
+) {
+  if (source.representationRef !== undefined) {
+    const pin = reference(source.representationRef);
+    out.push({ id: pin.id, kind: 'representation', field: `${field}Ref`, pin });
+  }
+  const value = source.representation;
+  if (!value) return;
+  for (const ref of representationModelReferences(value, field)) {
+    out.push({ ...ref, kind: 'model' });
+  }
+  if (value.regionSet) {
+    out.push({
+      id: resolveResourceId(value.regionSet),
+      kind: 'model-regions',
+      field: `${field}.regionSet`,
+      regionBase: resolveResourceId(value.base!),
+      targets: (value.parts ?? []).flatMap(part => part.replaces ?? []).filter(id => !id.startsWith('mesh:')),
+    });
+  }
+}
+
 export function prefabResourceReferences(prefab: Prefab): RequiredResource[] {
   const out: RequiredResource[] = [];
   for (const [index, node] of prefab.nodes.entries()) {
     const label = `nodes[${index}]`;
     pushReference(out, node.mesh, 'model', `${label}.mesh`);
-    for (const ref of representationModelReferences(node.representation, `${label}.representation`)) {
-      out.push({ id: ref.id, kind: 'model', field: ref.field });
-    }
+    appearanceReferences(out, node, `${label}.representation`);
     if (node.solid?.material) {
       pushReference(out, node.solid.material, 'material', `${label}.solid.material`);
     }
@@ -179,9 +221,7 @@ function rpgDefinitionReferences(
   pushReference(out, definition.model, 'model', `${label}.model`);
   pushReference(out, definition.deployPrefab, 'prefab', `${label}.deployPrefab`);
   pushReference(out, definition.script, 'script', `${label}.script`);
-  for (const ref of representationModelReferences(definition.representation, `${label}.representation`)) {
-    out.push({ id: ref.id, kind: 'model', field: ref.field });
-  }
+  appearanceReferences(out, definition, `${label}.representation`);
   return out;
 }
 
@@ -228,6 +268,27 @@ export function aiResourceReferences(ai: AiDefinitions): RequiredResource[] {
   return out;
 }
 
+function libraryReferences(library: GameLibrary, id: string): RequiredResource[] {
+  const refs = rpgResourceReferences(parseRpgPayload(library.rpg, id));
+  for (const prefab of Object.values(library.prefabs ?? {})) {
+    validatePrefab(prefab);
+    refs.push(...prefabResourceReferences(prefab));
+  }
+  for (const surface of library.materials?.surfaces ?? []) refs.push(...materialTextureReferences(surface));
+  if (library.ai) refs.push(...aiResourceReferences(library.ai));
+  // Definitions provided by this library are not external dependencies.
+  return refs.filter(ref => {
+    switch (ref.kind) {
+      case 'script': return !Object.hasOwn(library.scripts ?? {}, ref.id);
+      case 'prefab': return !Object.hasOwn(library.prefabs ?? {}, ref.id);
+      case 'model': return !Object.hasOwn(library.assets ?? {}, ref.id);
+      case 'texture': return !Object.hasOwn(library.materials?.images ?? {}, ref.id);
+      case 'material': return !library.materials?.surfaces?.some(surface => surface.id === ref.id);
+      default: return true;
+    }
+  });
+}
+
 /** Derive exact dependency IDs from an authored payload without executing it. */
 export function payloadRequiredReferences(
   kind: Kind,
@@ -236,6 +297,9 @@ export function payloadRequiredReferences(
 ): RequiredResource[] {
   let required: RequiredResource[] = [];
   switch (kind) {
+    case 'library':
+      required = libraryReferences(parseLibrary(text(bytes, id)), id);
+      break;
     case 'prefab': {
       const prefab = parsePrefabPayload(text(bytes, id), id);
       required = prefabResourceReferences(prefab);
@@ -248,11 +312,14 @@ export function payloadRequiredReferences(
     }
     case 'representation': {
       const representation = parseRepresentationPayload(text(bytes, id), id);
-      required = representationModelReferences(representation).map((ref) => ({
-        id: ref.id,
-        kind: 'model' as Kind,
-        field: ref.field,
-      }));
+      appearanceReferences(required, { representation }, 'representation');
+      if (required.filter(ref => ref.kind === 'model').length !== 1 + (representation.parts?.length ?? 0))
+        throw Error(`${id}: representation models must be resource IDs`);
+      break;
+    }
+    case 'model-regions': {
+      const regions = parseModelRegionsPayload(text(bytes, id), id);
+      required.push({ id: resolveResourceId(regions.base), kind: 'model', field: 'model-regions.base' });
       break;
     }
     case 'rpg': {
@@ -284,12 +351,21 @@ export function payloadRequiredReferences(
 export function uniqueRequiredResources(refs: readonly RequiredResource[]): RequiredResource[] {
   const seen = new Map<string, RequiredResource>();
   for (const ref of refs) {
-    const key = `${ref.id}:${ref.kind}`;
-    const existing = seen.get(key);
+    const existing = seen.get(ref.id);
     if (!existing) {
-      seen.set(key, ref);
+      seen.set(ref.id, ref);
     } else if (existing.kind !== ref.kind) {
       throw Error(`Resource ${ref.id} is required as both ${existing.kind} and ${ref.kind}`);
+    } else if (existing.regionBase !== ref.regionBase) {
+      throw Error(`Region set ${ref.id} is used with different base models`);
+    } else if (ref.pin) {
+      const prior = existing.pin;
+      if (prior && (prior.revision !== ref.pin.revision ||
+          (prior.sha256 && ref.pin.sha256 && prior.sha256 !== ref.pin.sha256)))
+        throw Error(`Conflicting exact revisions for ${ref.id}`);
+      if (!prior?.sha256) seen.set(ref.id, ref);
+    } else if (ref.targets?.length) {
+      seen.set(ref.id, { ...existing, targets: [...new Set([...(existing.targets ?? []), ...ref.targets])] });
     }
   }
   return [...seen.values()];

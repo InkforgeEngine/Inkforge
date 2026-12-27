@@ -239,6 +239,13 @@ export class Resources {
   catalog(id: string): Catalog | undefined {
     return this.catalogs.get(resolveResourceId(id));
   }
+  /** Return a mounted collection owning the resolved exact resource revision. */
+  catalogFor(ref: Ref | string): Catalog | undefined {
+    const descriptor = this.describe(ref);
+    const entry = this.entries.get(refKey(descriptor));
+    const source = entry?.sources.values().next().value;
+    return source?.source.catalog;
+  }
   /** A mounted collection view for composing a fresh resolver (e.g. download validation). */
   collection(id: string): Collection | undefined {
     const catalog = this.catalog(id);

@@ -6,6 +6,7 @@ import {
   validateModelRepresentation,
   type ModelPart,
   type ModelRepresentation,
+  type ModelRegion,
 } from '../engine/representation';
 import {
   checkModelSkeletonCompatibility,
@@ -19,6 +20,8 @@ import {
   skeletonMatchesSignature,
   type SkeletonCompatibility,
 } from './skeletonAssembly';
+
+import { ModelComposition } from './modelComposition';
 
 export interface CharacterPartAttachment {
   readonly config: ModelPart;
@@ -285,6 +288,9 @@ export class CharacterVisual {
   private parts = new Map<string, CharacterPartAttachment>();
   private partRequests = new Map<string, number>();
   private partErrorsByKey = new Map<string, string>();
+  private composition?: ModelComposition;
+  private compositionErrors: string[] = [];
+  private regions: readonly ModelRegion[] = [];
 
   constructor(
     private readonly cache: ModelAssetCache,
@@ -313,7 +319,7 @@ export class CharacterVisual {
   }
 
   private refreshPartErrors(): void {
-    this.partErrors = [...this.partErrorsByKey.values()];
+    this.partErrors = [...this.partErrorsByKey.values(), ...this.compositionErrors];
   }
 
   private partKey(part: ModelPart): string {
@@ -342,8 +348,18 @@ export class CharacterVisual {
     this.bumpRevision();
   }
 
+  private syncComposition(): void {
+    if (!this.composition) return;
+    this.compositionErrors = this.composition.sync(this.regions, this.parts.values());
+    this.refreshPartErrors();
+  }
+
   private disposeBase(): void {
     if (!this.base) return;
+    this.composition?.sync([], []);
+    this.composition = undefined;
+    this.compositionErrors = [];
+    this.refreshPartErrors();
     this.base.instance.dispose();
     this.base.lease.release();
     this.base = undefined;
@@ -355,6 +371,7 @@ export class CharacterVisual {
     this.partErrorsByKey.clear();
     this.refreshPartErrors();
     this.disposeBase();
+    this.regions = [];
     this.root.clear();
     this.bumpRevision();
   }
@@ -409,6 +426,7 @@ export class CharacterVisual {
           this.partErrorsByKey.delete(key);
           this.refreshPartErrors();
           base.instance.root.add(attachment.root);
+          if (part.mode === 'replace') this.syncComposition();
           this.bumpRevision();
         } catch (error) {
           lease.release();
@@ -464,6 +482,13 @@ export class CharacterVisual {
       }
       this.startPartLoad(generation, part, base);
     }
+    // A same-base edit may introduce the first replacement after overlays have loaded.
+    if (!this.composition && rep?.parts?.some((p) => p.visible !== false && p.mode === 'replace')) {
+      const attached = new Set<T.Mesh>();
+      for (const part of this.parts.values()) for (const mesh of part.meshes) attached.add(mesh);
+      this.composition = new ModelComposition(base.instance.root, attached);
+    }
+    this.syncComposition();
   }
 
   /**
@@ -510,6 +535,25 @@ export class CharacterVisual {
       this.log(this.error);
       return { state: 'failed', error: this.error, partErrors: [] };
     }
+    let regions: readonly ModelRegion[] = [];
+    if (normalized.regionSet) {
+      try {
+        regions = (await this.cache.loadRegionSet(normalized.regionSet, baseRef)).regions;
+      } catch (error) {
+        if (this.disposed || generation !== this.generation) {
+          return { state: this.state, ...(this.error ? { error: this.error } : {}), partErrors: [] };
+        }
+        this.representation = undefined;
+        this.clearAll();
+        this.state = 'failed';
+        this.error = `region set ${normalized.regionSet}: ${(error as Error).message}`;
+        this.log(this.error);
+        return { state: 'failed', error: this.error, partErrors: [] };
+      }
+      if (this.disposed || generation !== this.generation) {
+        return { state: this.state, ...(this.error ? { error: this.error } : {}), partErrors: [] };
+      }
+    }
     const sameBase =
       this.representation?.base === baseRef &&
       this.base !== undefined &&
@@ -517,6 +561,7 @@ export class CharacterVisual {
     this.representation = normalized;
     this.setRootTransform(normalized);
     if (sameBase && this.base) {
+      this.regions = regions;
       this.state = 'ready';
       this.error = undefined;
       this.syncParts(generation, normalized, this.base);
@@ -524,6 +569,7 @@ export class CharacterVisual {
       return { state: 'ready', partErrors: [...this.partErrors] };
     }
     this.clearAll();
+    this.regions = regions;
     this.representation = normalized;
     this.setRootTransform(normalized);
     this.state = 'loading';

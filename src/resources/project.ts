@@ -2,10 +2,22 @@ import { parse } from 'yaml';
 import { parseModel } from '../vendor/yam';
 import { hasAuthoritativeAiFields, stripAuthoritativeAiFields, validateAiEntityFields } from '../engine/ai/definitions';
 import { syncAllPrefabInstances } from '../engine/prefab';
-import { validateModelRepresentation } from '../engine/representation';
+import {
+  validateModelRepresentation,
+  validateModelRegionSet,
+  type ModelRepresentation,
+  type ModelRegionSet,
+} from '../engine/representation';
 import { readMaterials, rectangle, type Surface } from '../engine/materials';
 import { SceneData, type Prefab, type Script } from '../engine/scene';
-import { decode, encode, type Zone, type Asset } from '../engine/world';
+import {
+  decode,
+  encode,
+  type Zone,
+  type Asset,
+  type LocalModelRegions,
+  type LocalRepresentation,
+} from '../engine/world';
 import {
   librariesFor,
   loadLibraryRefs,
@@ -29,6 +41,126 @@ import {
 } from './catalog';
 import { verifyDescriptorCapabilities } from './capabilities';
 import { Resources, type Resolved } from './resolver';
+
+const localRegions = new WeakMap<Resources, Map<string, LocalModelRegions>>();
+const localRepresentations = new WeakMap<Resources, Map<string, LocalRepresentation>>();
+
+/** Mount portable project region resources with their exact model dependency. */
+export function mountLocalModelRegions(
+  resources: Resources,
+  records: readonly LocalModelRegions[],
+  replaceExisting = false,
+) {
+  let known = localRegions.get(resources);
+  if (!known) localRegions.set(resources, (known = new Map()));
+  for (const raw of records) {
+    const id = resourceId(raw.id);
+    if (!/^project:model-regions\/[A-Za-z0-9_-]{1,128}$/.test(id)) throw Error('Invalid local model regions ID');
+    if (known.has(id) && !replaceExisting) continue;
+    const value = validateModelRegionSet(raw.value);
+    const baseRef = reference(raw.baseRef);
+    const base = resources.describe(baseRef);
+    if (base.kind !== 'model' || resources.describe(value.base).id !== base.id) {
+      throw Error('Model regions base does not match its dependency');
+    }
+    const blob = new Blob([JSON.stringify(value)], { type: 'application/json' });
+    const descriptor: Descriptor = {
+      id, revision: raw.revision, sha256: raw.sha256, size: blob.size,
+      kind: 'model-regions', audience: 'client', dependencies: [baseRef],
+    };
+    const catalogId = resourceId('project:region-sets/' + id.slice('project:model-regions/'.length));
+    const owner = resources.catalogFor(baseRef);
+    if (!owner) throw Error('Model regions base collection is unavailable');
+    const source = collection({
+      format: 1, id: catalogId, revision: raw.revision,
+      requires: [reference({ id: owner.id, revision: owner.revision })],
+      resources: [descriptor],
+    }, async () => blob);
+    if (resources.catalog(catalogId)) resources.replace(source);
+    else resources.mount(source);
+    known.set(id, {
+      id, revision: raw.revision, sha256: raw.sha256, baseRef, value,
+      ...(raw.baseCatalog ? { baseCatalog: reference(raw.baseCatalog) } : {}),
+    });
+  }
+}
+
+export function localModelRegionSnapshot(resources: Resources): LocalModelRegions[] {
+  return [...(localRegions.get(resources)?.values() ?? [])];
+}
+
+export function removeLocalModelRegions(resources: Resources, id: string) {
+  resources.unmount(resourceId('project:region-sets/' + id.slice('project:model-regions/'.length)));
+  localRegions.get(resources)?.delete(id);
+}
+
+/** Mount portable local representation resources with their exact dependency pins. */
+export function mountLocalRepresentations(
+  resources: Resources,
+  records: readonly LocalRepresentation[],
+  replaceExisting = false,
+) {
+  let known = localRepresentations.get(resources);
+  if (!known) localRepresentations.set(resources, (known = new Map()));
+  for (const raw of records) {
+    const id = resourceId(raw.id);
+    if (!/^project:representations\/[A-Za-z0-9_-]{1,128}$/.test(id)) {
+      throw Error('Invalid local representation ID');
+    }
+    if (known.has(id) && !replaceExisting) continue;
+    const value = validateModelRepresentation(raw.value);
+    if (!value) throw Error('Local representation cannot be null');
+    const dependencies = raw.dependencies.map(reference);
+    if (dependencies.some((dep) => dep.id === id)) throw Error('Local representation cannot depend on itself');
+    const blob = new Blob([JSON.stringify(value)], { type: 'application/json' });
+    const descriptor: Descriptor = {
+      id,
+      revision: raw.revision,
+      sha256: raw.sha256,
+      size: blob.size,
+      kind: 'representation',
+      audience: 'client',
+      dependencies,
+    };
+    const catalogId = resourceId('project:representation-sets/' + id.slice('project:representations/'.length));
+    const requires = new Map<string, Ref>();
+    for (const dependency of dependencies) {
+      const owner = resources.catalogFor(dependency);
+      if (!owner) throw Error(`Local representation dependency ${dependency.id} is not mounted`);
+      requires.set(owner.id, reference({ id: owner.id, revision: owner.revision }));
+    }
+    const source = collection({
+      format: 1,
+      id: catalogId,
+      revision: raw.revision,
+      requires: [...requires.values()],
+      resources: [descriptor],
+    }, async () => blob);
+    if (resources.catalog(catalogId)) resources.replace(source);
+    else resources.mount(source);
+    known.set(id, {
+      id,
+      revision: raw.revision,
+      sha256: raw.sha256,
+      title: raw.title,
+      dependencies,
+      value,
+    });
+  }
+}
+
+export function localRepresentationSnapshot(resources: Resources): LocalRepresentation[] {
+  return [...(localRepresentations.get(resources)?.values() ?? [])];
+}
+
+export function localRepresentationValue(resources: Resources, id: string) {
+  return localRepresentations.get(resources)?.get(id)?.value;
+}
+
+export function removeLocalRepresentation(resources: Resources, id: string) {
+  resources.unmount(resourceId('project:representation-sets/' + id.slice('project:representations/'.length)));
+  localRepresentations.get(resources)?.delete(id);
+}
 
 export const zoneId = (id: string) => resourceId('project:zones/' + id);
 /** Both the editable store and bundled manifest address a zone by the same logical ID. */
@@ -430,7 +562,9 @@ type Definition =
   | { kind: 'prefab'; value: Prefab }
   | { kind: 'script'; value: Script }
   | { kind: 'material'; value: Surface }
-  | { kind: 'texture'; value: string };
+  | { kind: 'texture'; value: string }
+  | { kind: 'representation'; value: ModelRepresentation | null }
+  | { kind: 'model-regions'; value: ModelRegionSet };
 async function definition({ descriptor: d, data }: Resolved): Promise<Definition> {
   if (d.kind === 'texture') return { kind: d.kind, value: await texture(data) };
   const source = await data.text();
@@ -453,6 +587,16 @@ async function definition({ descriptor: d, data }: Resolved): Promise<Definition
       validatePrefab(value);
       return { kind: d.kind, value };
     }
+    case 'representation':
+      return {
+        kind: d.kind,
+        value: validateModelRepresentation(parse(source, { maxAliasCount: 30 }), d.id),
+      };
+    case 'model-regions':
+      return {
+        kind: d.kind,
+        value: validateModelRegionSet(parse(source, { maxAliasCount: 30 })),
+      };
     default:
       throw Error('A zone is not an asset');
   }
@@ -491,6 +635,11 @@ export async function importContent(zone: Content, resources: Resources, root: R
       throw Error('Only published client assets can be imported');
     const id = d.id,
       old = result.imports![id];
+    if (d.kind === 'model' && (d.capabilities?.format === 'gltf' || d.capabilities?.format === 'glb')) {
+      // glTF/GLB models are resource-backed content and stay referenced by ID.
+      result.imports![id] = reference(d);
+      continue;
+    }
     if (old) {
       if (old.revision !== d.revision || old.sha256 !== d.sha256) throw Error('Revision conflict ' + id);
       continue;
@@ -547,6 +696,10 @@ export async function importContent(zone: Content, resources: Resources, root: R
         result.prefabs[id] = item.value;
         break;
       }
+      case 'representation':
+      case 'model-regions':
+        if (!item.value) throw Error('Invalid ' + item.kind + ' resource ' + id);
+        break;
     }
     result.imports![id] = reference(d);
   }

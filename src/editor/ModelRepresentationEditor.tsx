@@ -1,6 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ModelPart, ModelRepresentation } from '../engine/representation';
+import {
+  validateModelRepresentation,
+  type ModelPart,
+  type ModelRegion,
+  type ModelRepresentation,
+} from '../engine/representation';
+import { ModelAssetCache, modelClosureKey, type ModelLease } from '../render/modelCache';
+import { compositionMeshes } from '../render/modelComposition';
 import type { Resources } from '../resources/resolver';
+import type { Session } from '../engine/session';
 import { Num } from './fields';
 import { labelFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
 import { partCompatibility, type ModelPickerInfo } from './modelPicker';
@@ -8,6 +16,11 @@ import {
   checkResourcePartCompatibility,
   checkResourcePartsCompatibility,
 } from './modelCompatibility';
+import { ModelRegionEditor, type BaseMesh } from './ModelRegionEditor';
+import { loadModelRegions, saveModelRegions } from './modelRegionResources';
+import type { ContentVisibility } from '../../Server/packages/shared/content';
+import { ResourceVisibility } from './RepresentationResources';
+import './modelRepresentation.css';
 
 export interface ModelRepresentationEditorProps {
   value: ModelRepresentation | null | undefined;
@@ -21,6 +34,7 @@ export interface ModelRepresentationEditorProps {
   };
   /** Resource resolver used for the full bind/rest compatibility preflight. */
   resources?: Pick<Resources, 'describe' | 'read'>;
+  session: Session;
   onChange: (next: ModelRepresentation | undefined | null) => void;
 }
 
@@ -28,17 +42,155 @@ function partName(item: PickerItem | undefined, mesh: string): string {
   return item?.name ?? labelFromId(mesh) ?? mesh;
 }
 
+function overlay(part: ModelPart): ModelPart {
+  const next = { ...part };
+  delete next.mode;
+  delete next.replaces;
+  return next;
+}
+
+/** Target keys and triangle numbers belong only to the base they were authored on. */
+export function changeRepresentationBase(
+  value: ModelRepresentation | null | undefined,
+  base: string,
+): ModelRepresentation {
+  const next = { ...value, base };
+  if (value?.base !== base) {
+    delete next.regionSet;
+    if (next.parts) next.parts = next.parts.map(overlay);
+  }
+  return next;
+}
+
+function retainTargets(part: ModelPart, regions: ModelRegion[]): ModelPart {
+  if (!part.replaces) return part;
+  const replaces = part.replaces.filter((target) =>
+    /^mesh:(?:0|[1-9]\d{0,8}):[a-f0-9]{8}$/.test(target) ||
+    regions.some((region) => region.id === target),
+  );
+  return replaces.length ? { ...part, replaces } : overlay(part);
+}
+
+function PartComposition({
+  part,
+  meshes,
+  regions,
+  onRequestMeshes,
+  onNewRegion,
+  canEditRegions,
+  onChange,
+}: {
+  part: ModelPart;
+  meshes?: BaseMesh[];
+  regions: ModelRegion[];
+  onRequestMeshes: () => void;
+  onNewRegion: () => void;
+  canEditRegions: boolean;
+  onChange: (part: ModelPart) => boolean;
+}) {
+  // Selecting Replace is a local draft until the creator ticks a target.
+  const [choosing, setChoosing] = useState(false);
+  const replacing = choosing || part.mode === 'replace';
+  const selected = part.replaces ?? [];
+  const target = (key: string, label: string, missing = false) => (
+    <label className="model-target" key={key}>
+      <input
+        type="checkbox"
+        checked={selected.includes(key)}
+        disabled={missing && !selected.includes(key)}
+        onChange={(event) => {
+          const replaces = event.target.checked
+            ? [...selected, key]
+            : selected.filter((item) => item !== key);
+          const next = replaces.length ? { ...part, mode: 'replace' as const, replaces } : overlay(part);
+          if (onChange(next)) {
+            if (!replaces.length) onRequestMeshes();
+            setChoosing(!replaces.length);
+          }
+        }}
+      />
+      <span className={missing ? 'model-representation-warning' : ''}>{label}</span>
+    </label>
+  );
+  return (
+    <div className="model-composition">
+      <div className="segmented" role="group" aria-label="How this part fits">
+        <button
+          type="button"
+          aria-pressed={!replacing}
+          onClick={() => {
+            if (!selected.length || onChange(overlay(part))) setChoosing(false);
+          }}
+        >
+          Overlay
+        </button>
+        <button
+          type="button"
+          aria-pressed={replacing}
+          onClick={() => {
+            onRequestMeshes();
+            if (!selected.length) setChoosing(true);
+          }}
+        >
+          Replace
+        </button>
+      </div>
+      {replacing && (
+        <>
+          <p className="ai-help">
+            {selected.length
+              ? 'Hide the checked areas of the base while this part is visible.'
+              : 'Choose what to hide. Until then, this part stays overlaid.'}
+          </p>
+          {meshes && (
+            <div className="model-targets" role="group" aria-label="Replace targets">
+              <strong>Whole meshes</strong>
+              {meshes.map((mesh) => target(mesh.key, mesh.label))}
+              {selected
+                .filter((id) => !meshes.some((mesh) => mesh.key === id) && !regions.some((r) => r.id === id))
+                .map((id) => target(id, 'Missing target · uncheck to remove', true))}
+              <strong>Custom regions</strong>
+              {regions.map((region) =>
+                target(region.id, region.id.replaceAll('_', ' '), !meshes.some((mesh) => mesh.key === region.mesh)),
+              )}
+              <button type="button" disabled={!canEditRegions} onClick={onNewRegion}>New region</button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 /**
  * Reusable modular representation editor. Shared by Scene Inspector and RPG
  * archetype/player definitions; structural edits flow through existing
  * entity/prefab/RPG save paths.
  */
-export function ModelRepresentationEditor({
+export function ModelRepresentationEditor(props: ModelRepresentationEditorProps) {
+  const base = props.value?.base ?? props.fallbackBase;
+  const info = props.modelPicker.info(base);
+  const { resources } = props;
+  // Mounted resources can change revision without changing the locator or resolver.
+  const identity = useMemo(() => {
+    if (!base || !resources || !info) return base;
+    try {
+      return modelClosureKey(resources, base);
+    } catch {
+      // Resolution failures are presented by the loader when targets are requested.
+      return base;
+    }
+  }, [resources, base, info]);
+  return <RepresentationForm key={identity} {...props} />;
+}
+
+function RepresentationForm({
   value,
   fallbackBase,
   showBasePicker = false,
   modelPicker,
   resources,
+  session,
   onChange,
 }: ModelRepresentationEditorProps) {
   const [error, setError] = useState('');
@@ -48,6 +200,77 @@ export function ModelRepresentationEditor({
   const base = value?.base ?? fallbackBase;
   const baseInfo = modelPicker.info(base);
   const parts = value?.parts ?? [];
+  const [regions, setRegions] = useState<ModelRegion[]>([]);
+  const [regionLoadError, setRegionLoadError] = useState('');
+  const [loadedRegionSet, setLoadedRegionSet] = useState<string>();
+  const [editing, setEditing] = useState<ModelRegion | null>();
+  const [visibility, setVisibility] = useState<ContentVisibility>('private');
+  const [publish, setPublish] = useState(false);
+  const [draft, setDraft] = useState('');
+  const regionSet = value?.regionSet;
+  useEffect(() => {
+    let alive = true;
+    setRegions([]);
+    setLoadedRegionSet(undefined);
+    setRegionLoadError('');
+    if (!regionSet || !base) return;
+    void loadModelRegions(session, regionSet, base).then((items) => {
+      if (alive) {
+        setRegions(items);
+        setLoadedRegionSet(regionSet);
+      }
+    }).catch((reason: Error) => {
+      if (alive) setRegionLoadError(reason.message);
+    });
+    return () => { alive = false; };
+  }, [session, regionSet, base]);
+  const canEditRegions = !regionSet || (loadedRegionSet === regionSet && !regionLoadError);
+  const regionItems = new Map<string, PickerItem>();
+  for (const descriptor of [
+    ...session.resources.listAll('model-regions'),
+    ...(session.gatewayContent?.catalog?.resources ?? []),
+  ]) {
+    if (descriptor.kind === 'model-regions') {
+      regionItems.set(descriptor.id, { id: descriptor.id, name: labelFromId(descriptor.id), subtitle: descriptor.id });
+    }
+  }
+  const [requested, setRequested] = useState(false);
+  const [meshes, setMeshes] = useState<BaseMesh[]>();
+  const [loadError, setLoadError] = useState('');
+  const needsMeshes = requested || regions.length > 0 || parts.some((part) => part.mode === 'replace');
+  useEffect(() => {
+    if (!needsMeshes || !base) return;
+    if (!resources) {
+      setLoadError('Base model resources are unavailable.');
+      return;
+    }
+    const cache = new ModelAssetCache(resources);
+    let lease: ModelLease | undefined;
+    setMeshes(undefined);
+    setLoadError('');
+    void cache.acquire(base).then((result) => {
+      if (cache.disposed) {
+        result.release();
+        return;
+      }
+      lease = result;
+      const root = lease.asset.template;
+      root.updateMatrixWorld(true);
+      const list = compositionMeshes(root).map((entry, index) => ({
+        ...entry,
+        label: entry.mesh.name ? `${index + 1} · ${entry.mesh.name}` : `Mesh ${index + 1}`,
+      }));
+      if (!list.length) throw Error('The base has no selectable meshes.');
+      setMeshes(list);
+    }).catch((reason: Error) => {
+      if (!cache.disposed) setLoadError(reason.message);
+    });
+    return () => {
+      lease?.release();
+      cache.dispose();
+    };
+  }, [base, needsMeshes, resources]);
+  useEffect(() => () => { checkSeq.current++; }, []);
   const meshKey = parts.map((part) => part.mesh).join('|');
   const representationItems = useMemo(
     () => modelPicker.items.filter((item) => !!modelPicker.info(item.id)),
@@ -62,24 +285,21 @@ export function ModelRepresentationEditor({
       }),
     [representationItems, modelPicker, base],
   );
-  const commit = (next: ModelRepresentation) => {
-    const baseModel = next.base ?? base;
-    if (!baseModel) {
-      onChange(undefined);
-      return;
+  const commit = (next: ModelRepresentation): boolean => {
+    let cleaned: ModelRepresentation | null;
+    try {
+      cleaned = validateModelRepresentation({ ...next, base: next.base ?? base });
+    } catch (reason) {
+      setError((reason as Error).message);
+      return false;
     }
-    const cleaned: ModelRepresentation = {
-      base: baseModel,
-      ...(next.parts?.length ? { parts: next.parts } : {}),
-      ...(next.offset ? { offset: next.offset } : {}),
-      ...(next.rotation ? { rotation: next.rotation } : {}),
-      ...(next.scale !== undefined ? { scale: next.scale } : {}),
-    };
+    setError('');
     onChange(cleaned);
+    return true;
   };
   const updatePart = (index: number, next: ModelPart) => {
     const list = parts.map((part, i) => (i === index ? next : part));
-    commit({ ...(value ?? {}), ...(base ? { base } : {}), parts: list });
+    return commit({ ...value, parts: list });
   };
   const validatePart = (mesh: string): string => {
     const result = partCompatibility(baseInfo, modelPicker.info(mesh));
@@ -152,7 +372,7 @@ export function ModelRepresentationEditor({
     });
   };
   return (
-    <fieldset className="model-representation">
+    <fieldset className="model-representation" disabled={checking}>
       <legend>Model representation</legend>
       {showBasePicker && (
         <ResourcePicker
@@ -167,10 +387,7 @@ export function ModelRepresentationEditor({
               onChange(undefined);
               return;
             }
-            onChange({
-              ...(value ?? {}),
-              base: nextBase,
-            });
+            commit(changeRepresentationBase(value, nextBase));
           }}
         />
       )}
@@ -183,6 +400,58 @@ export function ModelRepresentationEditor({
       {baseInfo && !baseInfo.capabilities.skinned && (
         <p className="ai-help model-representation-warning" role="status">
           Base model has no skeleton; modular skinned parts are unavailable.
+        </p>
+      )}
+      {base && (
+        <>
+          <ResourcePicker
+            compact
+            label="Region set"
+            value={regionSet}
+            placeholder="No region set"
+            items={[...regionItems.values()]}
+            onChange={(id) => {
+              const select = async () => {
+                setError('');
+                setChecking(true);
+                try {
+                  let selectedRegions: ModelRegion[] = [];
+                  if (id) {
+                    if (session.gatewayContent?.catalog?.resources.some((item) => item.id === id && item.kind === 'model-regions')) {
+                      await session.ensureAuthoringResource(id);
+                    }
+                    selectedRegions = await loadModelRegions(session, id, base);
+                  }
+                  const nextParts = parts.map((part) => retainTargets(part, selectedRegions));
+                  const removed = parts.reduce((count, part, index) =>
+                    count + (part.replaces?.length ?? 0) - (nextParts[index]?.replaces?.length ?? 0), 0);
+                  if (removed && !confirm(`This region set does not contain ${removed} selected replacement target${removed === 1 ? '' : 's'}. Remove those targets?`)) return;
+                  const next = { ...(value ?? {}), base, parts: nextParts };
+                  if (id) next.regionSet = id;
+                  else delete next.regionSet;
+                  commit(next);
+                } catch (reason) {
+                  setError((reason as Error).message);
+                } finally {
+                  setChecking(false);
+                }
+              };
+              void select();
+            }}
+          />
+          <p className="ai-help">Region sets are reusable. Editing saves a new set without changing other representations.</p>
+          {draft && <p className="ai-help" role="status">Draft saved: {draft}. Publish it in Gateway Content before selecting it here. The current region set is unchanged.</p>}
+          <button type="button" disabled={!canEditRegions} onClick={() => {
+            setRequested(true);
+            setError('');
+            setEditing(null);
+          }}>New region</button>
+          {regionLoadError && <p className="ai-help model-representation-error" role="alert">{regionLoadError}</p>}
+        </>
+      )}
+      {needsMeshes && !meshes && (
+        <p className={`ai-help${loadError ? ' model-representation-error' : ''}`} role="status">
+          {loadError || 'Loading base meshes…'}
         </p>
       )}
       {parts.length > 0 && (
@@ -198,7 +467,7 @@ export function ModelRepresentationEditor({
               partErrors[String(index)] ||
               '';
             return (
-              <div className="model-part-row" key={`${part.id ?? part.mesh}:${index}`}>
+              <div className="model-part-row" key={part.id ?? part.mesh}>
                 <div className="model-part-heading">
                   <strong>{partName(item, part.mesh)}</strong>
                   <small>{part.id ? `${part.id} · ` : ''}{part.mesh}</small>
@@ -208,6 +477,18 @@ export function ModelRepresentationEditor({
                     {message}
                   </p>
                 )}
+                <PartComposition
+                  part={part}
+                  meshes={meshes}
+                  regions={regions}
+                  onRequestMeshes={() => setRequested(true)}
+                  onNewRegion={() => {
+                    setError('');
+                    setEditing(null);
+                  }}
+                  canEditRegions={canEditRegions}
+                  onChange={(next) => updatePart(index, next)}
+                />
                 <div className="row">
                   <label>
                     <input
@@ -247,7 +528,7 @@ export function ModelRepresentationEditor({
                     Remove
                   </button>
                 </div>
-                <div className="row">
+                <div className="model-materials">
                   <Num
                     label="Opacity"
                     value={part.opacity ?? 1}
@@ -275,7 +556,7 @@ export function ModelRepresentationEditor({
                 </div>
                 <ResourcePicker
                   compact
-                  label="Replace"
+                  label="Change part"
                   value={part.mesh}
                   items={candidates}
                   clearable={false}
@@ -309,6 +590,86 @@ export function ModelRepresentationEditor({
           items={candidates}
           clearable={false}
           onChange={(mesh) => mesh && void addPart(mesh)}
+        />
+      )}
+      {regions.length > 0 && (
+        <div className="model-region-list">
+          <strong>Custom regions</strong>
+          {regions.map((region) => {
+            const mesh = meshes?.find((item) => item.key === region.mesh);
+            return (
+              <div className="model-region-item" key={region.id}>
+                <span>
+                  {region.id.replaceAll('_', ' ')}
+                  {meshes && <small>{mesh?.label ?? 'Mesh missing · choose another'}</small>}
+                </span>
+                <button type="button" disabled={!meshes} onClick={() => {
+                  setError('');
+                  setEditing(region);
+                }}>
+                  Edit
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {editing !== undefined && meshes && base && (
+        <ModelRegionEditor
+          meshes={meshes}
+          original={editing}
+          regions={regions}
+          usage={parts.filter((part) => editing && part.replaces?.includes(editing.id)).length}
+          saveOptions={
+            <>
+              <ResourceVisibility session={session} visibility={visibility} publish={publish}
+                onVisibility={setVisibility} onPublish={setPublish} />
+              {session.gatewayContent && !publish && (
+                <p>Drafts are not assigned until published and selected.</p>
+              )}
+            </>
+          }
+          onSave={(region) => {
+            const save = async () => {
+              setChecking(true);
+              setError('');
+              try {
+                const nextRegions = editing
+                  ? region
+                    ? regions.map((item) => item.id === editing.id ? region : item)
+                    : regions.filter((item) => item.id !== editing.id)
+                  : region ? [...regions, region] : regions;
+                const nextParts = parts.map((part) => {
+                  if (!editing || editing.id === region?.id || !part.replaces?.includes(editing.id)) return part;
+                  const replaces = region
+                    ? part.replaces.map((target) => target === editing.id ? region.id : target)
+                    : part.replaces.filter((target) => target !== editing.id);
+                  return replaces.length ? { ...part, replaces } : overlay(part);
+                });
+                const gateway = session.gatewayContent;
+                const id = await saveModelRegions(session, base, nextRegions, {
+                  title: `Regions for ${labelFromId(base)}`,
+                  visibility,
+                  publish,
+                });
+                if (gateway && !publish) {
+                  setDraft(id);
+                  setEditing(undefined);
+                  return;
+                }
+                setDraft('');
+                if (commit({ ...value, base, regionSet: id, parts: nextParts })) setEditing(undefined);
+              } catch (reason) {
+                setError((reason as Error).message);
+              } finally {
+                setChecking(false);
+              }
+            };
+            void save();
+          }}
+          onCancel={() => setEditing(undefined)}
+          error={error}
+          saving={checking}
         />
       )}
       {error && (

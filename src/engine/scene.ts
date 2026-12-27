@@ -3,6 +3,7 @@ import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import { key, type Point } from './terrain';
 import type { AffordanceValues, AiAgentConfig, NpcTraitBiases, NpcTraits } from './ai/types';
 import type { ModelRepresentation } from './representation';
+import type { Ref } from '../resources/catalog';
 
 export type { AffordanceValues, AiAgentConfig, NpcTraitBiases, NpcTraits };
 
@@ -44,11 +45,13 @@ export interface Entity {
   transform: Transform;
   mesh?: string;
   /** Direct catalog selections. A prefab's inherited fields use its own closure. */
-  meshRef?: import('../resources/catalog').Ref;
-  materialRef?: import('../resources/catalog').Ref;
+  meshRef?: Ref;
+  materialRef?: Ref;
   clip?: string;
   /** Optional modular model representation; null explicitly clears an inherited default. */
   representation?: ModelRepresentation | null;
+  /** Exact reusable definition. Runtime projections materialize it in representation. */
+  representationRef?: Ref;
   active?: boolean;
   /** Projected interaction target, even if only a private behaviour is attached. */
   interactive?: boolean;
@@ -71,7 +74,7 @@ export interface Entity {
   wires: Wire[];
   prefab?: string;
   /** Authored exact gateway source, independent of transient render handles. */
-  prefabRef?: import('../resources/catalog').Ref;
+  prefabRef?: Ref;
   template?: string;
   /** Explicit authored instance overrides; runtime state never writes this list. */
   prefabOverrides?: PrefabOverride[];

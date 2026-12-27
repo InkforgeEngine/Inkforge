@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { validateModelRegionSet, type ModelRegionSet } from '../engine/representation';
 import {
   reference,
   resolveResourceId,
@@ -746,6 +747,35 @@ export function createModelInstance(asset: LoadedModelAsset): ModelInstance {
  * distinct keys and explicitly invalidated entries are released after leases end.
  */
 export class ModelAssetCache {
+  async loadRegionSet(ref: string, base: string): Promise<ModelRegionSet> {
+    const descriptor = this.resources.describe(ref);
+    if (descriptor.kind !== 'model-regions') throw Error(`Resource ${ref} is not a model region set`);
+    const key = `${descriptor.id}@${descriptor.revision}#${descriptor.sha256 ?? ''}`;
+    let pending = this.regionSets.get(key);
+    if (!pending) {
+      pending = this.resources.read(descriptor).then(async (blob) =>
+        validateModelRegionSet(JSON.parse(await blob.text()), ref),
+      );
+      this.regionSets.set(key, pending);
+      void pending.catch(() => {
+        if (this.regionSets.get(key) === pending) this.regionSets.delete(key);
+      });
+      if (this.regionSets.size > this.maxEntries) this.regionSets.delete(this.regionSets.keys().next().value!);
+    }
+    const result = await pending;
+    const actual = this.resources.describe(base);
+    const baseId = resolveResourceId(result.base);
+    // Bundled packs reference the installed engine catalog without pinning its revision.
+    const expected = descriptor.dependencies.find((dependency) => dependency.id === baseId) ??
+      (baseId.startsWith('engine:') ? this.resources.describe(baseId) : undefined);
+    if (!expected || actual.id !== expected.id || actual.revision !== expected.revision ||
+        (expected.sha256 !== undefined && actual.sha256 !== expected.sha256)) {
+      throw Error(`Region set ${ref} belongs to a different base model revision`);
+    }
+    return result;
+  }
+
+  private readonly regionSets = new Map<string, Promise<ModelRegionSet>>();
   private readonly entries = new Map<string, CacheEntry>();
   private readonly loader: ModelLoader;
   private readonly maxEntries: number;
@@ -948,5 +978,6 @@ export class ModelAssetCache {
     this.invalidate();
     for (const entry of this.entries.values()) entry.evicted = true;
     this.entries.clear();
+    this.regionSets.clear();
   }
 }

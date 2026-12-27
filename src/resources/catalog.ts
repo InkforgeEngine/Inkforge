@@ -15,6 +15,7 @@ export type Kind =
   | 'binary'
   | 'content'
   | 'representation'
+  | 'model-regions'
   | 'ai'
   | 'rpg';
 export type Audience = 'client' | 'server';
@@ -130,6 +131,7 @@ const kinds: Kind[] = [
   'binary',
   'content',
   'representation',
+  'model-regions',
   'ai',
   'rpg',
 ];

@@ -25,6 +25,7 @@ import type { Session } from '../engine/session';
 import { reference, type Descriptor } from '../resources/catalog';
 import type { ContentResourceSummary } from '../../Server/packages/shared/content';
 import { labelFromId } from './ResourcePicker';
+import { RepresentationDialog } from './RepresentationDialog';
 import { copyToSharedLibrary } from './sharedLibraryClient';
 import type { TerrainLayer } from '../engine/terrain';
 import { UploadFiles, nameFor } from './fields';
@@ -90,6 +91,7 @@ export function ProjectDock({
   const eff = effectiveZone(z);
   const sharedLibs = librariesFor(z) ?? [];
   const [projectFolder, setProjectFolder] = useState('');
+  const [editingRepresentation, setEditingRepresentation] = useState(false);
   const [catalogFolder, setCatalogFolder] = useState('');
   const [extraFolders, setExtraFolders] = useState<string[]>([]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['']));
@@ -687,6 +689,9 @@ export function ProjectDock({
         </button>
       </div>
 
+      {editingRepresentation && (
+        <RepresentationDialog session={s} onClose={() => setEditingRepresentation(false)} />
+      )}
       {!collapsed && tab === 'Project' && (
         <div className="dock-body">
           <div className="dock-tree">
@@ -695,6 +700,11 @@ export function ProjectDock({
           <div className="dock-content">
             <div className="dock-toolbar">
               {breadcrumbs('project://', projectFolder, setProjectFolder)}
+              {canEditEntities && (
+                <button type="button" onClick={() => setEditingRepresentation(true)}>
+                  <Plus /> Representation
+                </button>
+              )}
               <input
                 type="search"
                 placeholder="Filter project…"
@@ -939,6 +949,7 @@ export function ProjectDock({
                     'script',
                     'library',
                     'representation',
+                    'model-regions',
                     'ai',
                     'rpg',
                     'binary',
