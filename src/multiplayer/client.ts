@@ -211,6 +211,16 @@ export class Multiplayer {
   private appearanceSerials = new Map<number, number>();
   private nextAppearanceSerial = 0;
   private localAppearanceVersion = 0;
+  private entityVisuals = new Map<string, { token: string; serial: number }>();
+  private entityAppearanceTokens = new Map<
+    string,
+    {
+      count: number;
+      scope?: { representation: ModelRepresentation; release(): void };
+      pending?: Promise<{ representation: ModelRepresentation; release(): void }>;
+    }
+  >();
+  private entityAppearanceSerial = 0;
   exits: string[] = [];
   notice?: {
     message: string;
@@ -375,6 +385,138 @@ export class Multiplayer {
     this.appearanceScopes.delete(playerId);
   }
 
+  private retainEntityAppearance(token: string) {
+    let entry = this.entityAppearanceTokens.get(token);
+    if (!entry) {
+      entry = { count: 0 };
+      this.entityAppearanceTokens.set(token, entry);
+    }
+    entry.count++;
+    if (entry.scope) return Promise.resolve(entry.scope);
+    const current = entry;
+    if (!entry.pending) {
+      current.pending = this.session.openGatewayAppearance(token).then(
+        (scope) => {
+          if (this.entityAppearanceTokens.get(token) !== current) {
+            scope.release();
+            throw Error('Entity appearance scope was closed');
+          }
+          const retained = { representation: scope.representation, release: () => scope.release() };
+          current.scope = retained;
+          return retained;
+        },
+        (error) => {
+          current.pending = undefined;
+          if (current.count <= 0 && this.entityAppearanceTokens.get(token) === current) {
+            this.entityAppearanceTokens.delete(token);
+          }
+          throw error;
+        },
+      );
+    }
+    return current.pending!;
+  }
+
+  private releaseEntityAppearanceToken(token: string) {
+    const entry = this.entityAppearanceTokens.get(token);
+    if (!entry) return;
+    entry.count--;
+    if (entry.count > 0) return;
+    this.entityAppearanceTokens.delete(token);
+    if (entry.scope) {
+      entry.scope.release();
+    } else if (entry.pending) {
+      void entry.pending.then(
+        (scope) => scope.release(),
+        () => undefined,
+      );
+    }
+  }
+
+  private setEntityRepresentation(entityId: string, value: ModelRepresentation | null) {
+    const entity = this.sim?.scene.nodes.get(entityId);
+    if (!entity) return;
+    entity.representation = value;
+    this.sim!.scene.refresh(entityId);
+  }
+
+  private clearEntityVisual(entityId: string) {
+    const previous = this.entityVisuals.get(entityId);
+    if (previous) {
+      this.entityVisuals.delete(entityId);
+      this.releaseEntityAppearanceToken(previous.token);
+    }
+    this.setEntityRepresentation(entityId, null);
+  }
+
+  private resetEntityVisual(entityId: string) {
+    const previous = this.entityVisuals.get(entityId);
+    if (previous) {
+      this.entityVisuals.delete(entityId);
+      this.releaseEntityAppearanceToken(previous.token);
+    }
+    const entity = this.sim?.scene.nodes.get(entityId);
+    if (!entity) return;
+    delete entity.representation;
+    this.sim!.scene.refresh(entityId);
+  }
+
+  private applyEntityVisual(entityId: string, token: string) {
+    const previous = this.entityVisuals.get(entityId);
+    if (previous?.token === token) {
+      // The transform patch was already assigned; refresh derives world matrices
+      // and spatial position even when the visual definition is unchanged.
+      this.sim?.scene.refresh(entityId);
+      return;
+    }
+    if (previous) this.releaseEntityAppearanceToken(previous.token);
+    const record = { token, serial: ++this.entityAppearanceSerial };
+    this.entityVisuals.set(entityId, record);
+    const generation = this.generation;
+    this.setEntityRepresentation(entityId, null);
+    void this.retainEntityAppearance(token).then(
+      (scope) => {
+        if (this.generation !== generation || this.entityVisuals.get(entityId) !== record) {
+          this.releaseEntityAppearanceToken(token);
+          return;
+        }
+        const entity = this.sim?.scene.nodes.get(entityId);
+        if (!entity) {
+          this.entityVisuals.delete(entityId);
+          this.releaseEntityAppearanceToken(token);
+          return;
+        }
+        entity.representation = structuredClone(scope.representation);
+        this.sim!.scene.refresh(entityId);
+      },
+      (error) => {
+        if (this.entityVisuals.get(entityId) !== record) {
+          this.releaseEntityAppearanceToken(token);
+          return;
+        }
+        this.entityVisuals.delete(entityId);
+        this.releaseEntityAppearanceToken(token);
+        this.session.log(`entity appearance unavailable: ${(error as Error).message}`);
+        this.session.notify();
+      },
+    );
+  }
+
+  private clearEntityAppearances() {
+    for (const record of this.entityVisuals.values()) {
+      this.releaseEntityAppearanceToken(record.token);
+    }
+    this.entityVisuals.clear();
+    for (const scope of this.entityAppearanceTokens.values()) {
+      scope.count = 0;
+      if (scope.scope) scope.scope.release();
+      else if (scope.pending) {
+        void scope.pending.then((resolved) => resolved.release(), () => undefined);
+      }
+    }
+    this.entityAppearanceTokens.clear();
+  }
+
   private async updatePeerAppearance(playerId: number, appearance: string | null) {
     if (playerId === this.self) this.localAppearanceVersion++;
     this.releasePeerAppearance(playerId);
@@ -407,6 +549,7 @@ export class Multiplayer {
 
   private wait() {
     this.releaseAllAppearances();
+    this.clearEntityAppearances();
     this.notice = undefined;
     this.sheet = undefined;
     this.ready = false;
@@ -504,21 +647,45 @@ export class Multiplayer {
         this.session.notify();
         break;
       case Op.Node: {
-        const { index, id, patch } = readNode(r);
+        const { index, id, patch, appearanceId, appearanceReset } = readNode(r);
         if (id) {
           net.bind(id, index);
-          sim.replicate([{ id, ...patch, scripts: [], wires: [] }], []);
+          sim.replicate(
+            [
+              {
+                id,
+                ...patch,
+                scripts: [],
+                wires: [],
+                ...(typeof appearanceId === 'string' || appearanceId === null
+                  ? { representation: null }
+                  : {}),
+              },
+            ],
+            [],
+          );
+          if (typeof appearanceId === 'string') this.applyEntityVisual(id, appearanceId);
+          else if (appearanceId === null) this.clearEntityVisual(id);
+          else if (appearanceReset) this.resetEntityVisual(id);
         } else {
           const key = net.keys.get(index)!;
-          Object.assign(sim.scene.nodes.get(key)!, patch);
-          sim.scene.refresh(key);
+          const node = sim.scene.nodes.get(key);
+          if (!node) break;
+          Object.assign(node, patch);
+          if (appearanceReset) this.resetEntityVisual(key);
+          else if (appearanceId === null) this.clearEntityVisual(key);
+          else if (typeof appearanceId === 'string') this.applyEntityVisual(key, appearanceId);
+          else sim.scene.refresh(key);
         }
         break;
       }
       case Op.Destroy: {
         const key = net.keys.get(r.u32());
         r.end();
-        if (key) sim.replicate([], [key]);
+        if (key) {
+          this.clearEntityVisual(key);
+          sim.replicate([], [key]);
+        }
         break;
       }
       case Op.Player: {
@@ -594,6 +761,7 @@ export class Multiplayer {
     clearTimeout(this.timeout);
     this.generation++;
     this.releaseAllAppearances();
+    this.clearEntityAppearances();
     this.ready = false;
     this.token = undefined;
     this.emitDiagEvent('disconnected');

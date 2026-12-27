@@ -92,6 +92,13 @@ export type Command =
       representation: ModelRepresentation;
       dependencies: Ref[];
     }
+  | {
+      op: 'registerEntityAppearance';
+      worldId: string;
+      worldRevision: string;
+      representation: ModelRepresentation;
+      dependencies: Ref[];
+    }
   | { op: 'worldSaved'; zone: string; revision: number; authoredHash: string }
   | { op: 'worldStats'; stats: Record<string, WorldStatEntry> }
   | { op: 'nodeMetrics'; metrics: NodeRuntimeMetrics }

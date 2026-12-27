@@ -154,6 +154,20 @@ async function mount(zone: ZoneConfig, mode: 'current' | 'published' = 'current'
     onAiDiagnosticRequest: (p, event, data) =>
       aiDiagnostics.handleRequest(p, event, data, worlds.values()),
     onWorldUnloaded: (zoneId, w) => aiDiagnostics.onZoneUnloaded(zoneId, w),
+    appearanceRegistrar: async (input) => {
+      const link = gatewayRef;
+      if (!link?.live) throw Error('Gateway control link unavailable');
+      const result = await link.call({ op: 'registerEntityAppearance', ...input });
+      if (
+        !result ||
+        typeof result !== 'object' ||
+        !('appearanceId' in result) ||
+        typeof result.appearanceId !== 'string'
+      ) {
+        throw Error('Gateway did not register the entity appearance');
+      }
+      return { appearanceId: result.appearanceId };
+    },
   });
   log.info(
     'Environment',

@@ -1,13 +1,14 @@
 import type { Entity, InteractionAction } from '../../../src/engine/scene';
-import {
-  MAX_REPRESENTATION_BYTES,
-  validateModelRepresentation,
-  type ModelRepresentation,
-} from '../../../src/engine/representation';
 import { Op, Reader, Writer, check } from './protocol';
 
 // Never serialize the original node. Attachments, overrides and author data may be private.
-export function nodePacket(index: number, node: Entity, created: boolean) {
+export function nodePacket(
+  index: number,
+  node: Entity,
+  created: boolean,
+  appearanceId?: string | null,
+  appearanceReset = false,
+) {
   const t = node.transform;
   const w = new Writer(Op.Node, 128).u32(index).u8(+created);
   if (created) w.str(node.id);
@@ -35,12 +36,14 @@ export function nodePacket(index: number, node: Entity, created: boolean) {
   ]) {
     w.str(s ?? '');
   }
-  let representationJson = '';
-  if (node.representation !== undefined) {
-    const representation = validateModelRepresentation(node.representation, 'node representation');
-    representationJson = JSON.stringify(representation);
+  // 0 = retain hydrated visual, 1 = explicit no visual, 2 = opaque appearance
+  // reference, 3 = use the entity's simple mesh/fallback after clearing an
+  // earlier appearance reference.
+  w.u8(appearanceReset ? 3 : appearanceId === undefined ? 0 : appearanceId === null ? 1 : 2);
+  if (typeof appearanceId === 'string' && !appearanceReset) {
+    check(/^[A-Za-z0-9_-]{1,128}$/.test(appearanceId));
+    w.str(appearanceId, 128);
   }
-  w.str(representationJson, MAX_REPRESENTATION_BYTES);
   const interactionsJson = node.interactions?.length ? JSON.stringify(node.interactions.slice(0, 16)) : '';
   w.str(interactionsJson, 1024);
   return w.finish();
@@ -72,19 +75,13 @@ export function readNode(r: Reader) {
   const faction = r.str() || undefined;
   const npc = r.str() || undefined;
   const prefab = r.str() || undefined;
-  const rawRepresentation = r.str(MAX_REPRESENTATION_BYTES);
+  const visual = r.u8();
+  check(visual <= 3);
+  const appearanceReset = visual === 3;
+  const appearanceId = visual === 2 ? r.str(128) : visual === 1 ? null : undefined;
+  if (typeof appearanceId === 'string') check(/^[A-Za-z0-9_-]{1,128}$/.test(appearanceId));
   const rawInteractions = r.str(1024);
   r.end();
-  let representation: ModelRepresentation | null | undefined;
-  if (rawRepresentation) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawRepresentation);
-      representation = validateModelRepresentation(parsed, 'node representation');
-    } catch {
-      throw Error('Invalid representation');
-    }
-  }
   let interactions: InteractionAction[] | undefined;
   if (rawInteractions) {
     const parsed = JSON.parse(rawInteractions) as unknown;
@@ -109,8 +106,7 @@ export function readNode(r: Reader) {
     faction,
     npc,
     prefab,
-    representation,
     interactions,
   };
-  return { index, id, patch };
+  return { index, id, patch, appearanceId, appearanceReset };
 }

@@ -79,13 +79,17 @@ export async function exerciseM5Join(
   gateway()!.value = option()!.value;
   document.querySelector<HTMLInputElement>('.realm input[name=name]')!.value = auth.account;
   document.querySelector<HTMLInputElement>('.realm input[name=password]')!.value = auth.password;
+  const isObserver = auth.account === 'appearance_observer';
+  const expected = isObserver ? '#228844' : '#663322';
   const originalOpen = s.openGatewayAppearance.bind(s);
   let firstOpen = 0;
-  const opened: string[] = [];
+  const opened: Array<{ token: string; color?: string }> = [];
   s.openGatewayAppearance = async (token) => {
-    firstOpen ||= performance.now();
-    opened.push(token);
-    return originalOpen(token);
+    const scope = await originalOpen(token);
+    const color = scope.representation.parts?.[0]?.color;
+    opened.push({ token, color });
+    if (!firstOpen && color === expected) firstOpen = performance.now();
+    return scope;
   };
   const started = performance.now();
   await click('Sign in');
@@ -111,8 +115,6 @@ export async function exerciseM5Join(
   const coldMs = performance.now() - firstOpen;
   const coldBytes = s.gatewayContent!.counters.appearanceBytes;
   const headers = { Authorization: 'Bearer ' + s.realm!.token, 'Content-Type': 'application/json' };
-  const isObserver = auth.account === 'appearance_observer';
-  const expected = isObserver ? '#228844' : '#663322';
   if (s.playerAppearance?.parts?.[0].color !== expected) throw Error('Wrong local tint');
   const openOnline = async () => {
     const viewport = document.querySelector('canvas')!;
@@ -255,10 +257,17 @@ export async function exerciseM5Join(
     });
   await waitFor(s, 'Concurrent modular peer', peerReady);
   s.openGatewayAppearance = originalOpen;
+  const scopesWithPeer = s.gatewayContent!.activeAppearanceCount;
   if (isObserver) {
-    const metadataPath = url + '/content/runtime/appearances/' + opened[1];
+    const peerAppearance = [...opened]
+      .reverse()
+      .find((entry) => entry.color === '#663322' && entry.token !== opened[0]?.token);
+    if (!peerAppearance) throw Error('Missing peer appearance token');
+    const metadataPath =
+      url + '/content/runtime/appearances/' + peerAppearance.token;
     const snapshot = await (await fetch(metadataPath, { headers })).json();
     const hair = snapshot.dependencies.find((d: { id: string }) => d.id.endsWith('/private-hair.gltf'));
+    if (!hair) throw Error('Peer appearance is missing the private hair dependency');
     const blobPath =
       metadataPath + '/resources/' + encodeURIComponent(hair.id) + '/blob?revision=' + hair.revision;
     const discovery = await fetch(url + '/content/resources/' + encodeURIComponent(hair.id), {
@@ -274,7 +283,9 @@ export async function exerciseM5Join(
     await waitFor(
       s,
       'Peer interest leave',
-      () => !s.remote?.others.size && s.gatewayContent?.activeAppearanceCount === 1,
+      () =>
+        !s.remote?.others.size &&
+        s.gatewayContent!.activeAppearanceCount < scopesWithPeer,
     );
     for (const path of [metadataPath, blobPath]) {
       if ((await fetch(path, { headers })).status !== 403)
@@ -286,11 +297,14 @@ export async function exerciseM5Join(
     if (legacy) {
       await enter('Legacy garden');
       await waitFor(s, 'Pocket peer', peerReady);
+      const pocketScopes = s.gatewayContent!.activeAppearanceCount;
       await barrier('personal');
       await waitFor(
         s,
         'Pocket lost interest',
-        () => !s.remote?.others.size && s.gatewayContent?.activeAppearanceCount === 1,
+        () =>
+          !s.remote?.others.size &&
+          s.gatewayContent!.activeAppearanceCount < pocketScopes,
       );
       await barrier('pocketAway');
       await waitFor(s, 'Pocket regained interest', peerReady);
@@ -319,7 +333,11 @@ export async function exerciseM5Join(
   };
   await barrier('joined');
   await teleport(200);
-  await waitFor(s, 'Interest leave', () => !s.remote?.others.size);
+  await waitFor(
+    s,
+    'Interest leave',
+    () => !s.remote?.others.size && s.gatewayContent!.activeAppearanceCount < scopesWithPeer,
+  );
   await barrier('departed');
   await teleport(0);
   await waitFor(s, 'Interest reentry', peerReady);
@@ -423,8 +441,17 @@ export async function exerciseM5Join(
     resume = resolve;
   });
   let pending = false;
+  let staleReleased = false;
   s.openGatewayAppearance = async (token) => {
     const scope = await originalOpen(token);
+    const release = scope.release.bind(scope);
+    let released = false;
+    scope.release = () => {
+      if (released) return;
+      released = true;
+      staleReleased = true;
+      release();
+    };
     pending = true;
     await gate;
     return scope;
@@ -474,7 +501,7 @@ export async function exerciseM5Join(
     () => s.playerAppearance?.base === initialBase && s.modelState?.('local')?.parts === 1,
   );
   resume();
-  await waitFor(s, 'Stale scope release', () => s.gatewayContent?.activeAppearanceCount === 2);
+  await waitFor(s, 'Stale scope release', () => staleReleased);
   if (s.playerAppearance?.base !== initialBase)
     throw Error('Stale assignment changed the current model');
   await press('.adm-panel section button', 'Clear');

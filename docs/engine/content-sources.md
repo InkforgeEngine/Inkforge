@@ -64,7 +64,7 @@ Payloads are never inspected merely because a catalog was listed. `Resources.cap
 
 Structured reusable definitions live in immutable resources, not inherently inside a zone, realm, `GameLibrary` or RPG catalog. Every definition descriptor names exact resource revisions/digests and lists referenced resources in `dependencies`. Typed validation belongs at publication/load time for that kind.
 
-Audience remains explicit: client-runnable definitions and server-authoritative definitions are separated; server-only resources are excluded from client closures. Existing kinds cover prefabs (`prefab`), materials (`material`), scripts (`script`), textures (`texture`), models (`model`), binary dependencies (`binary`), opaque structured/text data (`content`), zones (`zone`) and gameplay compositions (`library`). `GameLibrary` remains an optional gameplay composition, not a prerequisite for consuming a model, prefab or representation.
+Audience remains explicit: client-runnable definitions and server-authoritative definitions are separated; server-only resources are excluded from client closures. Existing kinds cover prefabs (`prefab`), materials (`material`), scripts (`script`), textures (`texture`), models (`model`), reusable modular representations (`representation`), named model triangle selections (`model-regions`), binary dependencies (`binary`), opaque structured/text data (`content`), zones (`zone`), RPG/AI definitions (`rpg`, `ai`) and gameplay compositions (`library`). `GameLibrary` remains an optional gameplay composition, not a prerequisite for consuming a model, prefab or representation.
 
 ## Internal provider and scope adapters
 

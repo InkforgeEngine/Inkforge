@@ -1,7 +1,7 @@
 import { Pockets, type PocketRequest } from './pockets';
 import { ContentRepository } from './content';
 import { WorldRepository } from './worlds';
-import { GatewayError, forbidden, notFound } from './errors';
+import { GatewayError, badRequest, forbidden, notFound } from './errors';
 import { pocketRights } from '@inkforge/shared/permissions';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -31,9 +31,10 @@ import type {
   RuntimeEnvironmentResponse,
 } from '@inkforge/shared/content';
 import type { Descriptor, Ref, ResourceId } from '../../../src/resources/catalog';
-import { reference, resourceId, sha256 } from '../../../src/resources/catalog';
+import { reference, resolveResourceId, resourceId, sha256 } from '../../../src/resources/catalog';
 import type { ModelRepresentation } from '../../../src/engine/representation';
 import {
+  APPEARANCE_KINDS,
   resolveInlineAppearance,
   resolveRepresentationAssignment,
 } from './appearances';
@@ -117,6 +118,16 @@ type AppearanceRow = {
   created_by: string;
   created_at: number;
   updated_at: number;
+};
+type EntityAppearanceRow = {
+  realm: string;
+  appearance_id: string;
+  world_id: string;
+  world_revision: string;
+  representation: string;
+  dependencies: string;
+  client: string;
+  created_at: number;
 };
 type AuthorTicket = {
   account: string;
@@ -392,6 +403,19 @@ export class Realm {
       PRIMARY KEY(realm, account),
       UNIQUE(realm, appearance_id)
     );
+    CREATE TABLE IF NOT EXISTS entity_appearances(
+      realm TEXT NOT NULL,
+      appearance_id TEXT NOT NULL,
+      world_id TEXT NOT NULL,
+      world_revision TEXT NOT NULL,
+      representation TEXT NOT NULL,
+      dependencies TEXT NOT NULL,
+      client TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY(realm, appearance_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_entity_appearances_world
+      ON entity_appearances(realm, world_id, world_revision);
     CREATE TABLE IF NOT EXISTS player_data(
       realm TEXT NOT NULL,
       actor_key TEXT NOT NULL,
@@ -459,6 +483,7 @@ export class Realm {
       options.content ?? DEFAULT_SERVER_SETTINGS.content,
       (actor, action, target, details) =>
         this.audit(actor, 'content', action, target, undefined, 'ok', details),
+      options.engineResources,
     );
     this.worlds = new WorldRepository(
       this.db,
@@ -1439,6 +1464,24 @@ export class Realm {
       .get(this.config.realm, appearanceId) ?? undefined;
   }
 
+  private entityAppearanceRowById(appearanceId: string): EntityAppearanceRow | undefined {
+    return this.db
+      .query<EntityAppearanceRow, [string, string]>(
+        'SELECT * FROM entity_appearances WHERE realm=? AND appearance_id=?',
+      )
+      .get(this.config.realm, appearanceId) ?? undefined;
+  }
+
+  private canAccessEntityAppearance(requester: string, row: EntityAppearanceRow): boolean {
+    const requesterOwner = this.activeOwnerFor(requester);
+    return Boolean(
+      requesterOwner &&
+        requesterOwner.zone === row.world_id &&
+        (!requesterOwner.environmentRevision ||
+          requesterOwner.environmentRevision === row.world_revision),
+    );
+  }
+
   private activeOwnerFor(account: string): Owner | undefined {
     const lease = this.occupied.get(account);
     const owner = lease ? this.owners.get(lease) : undefined;
@@ -1525,17 +1568,30 @@ export class Realm {
 
   runtimeAppearance(session: string, appearanceId: string): RuntimeAppearanceResponse {
     const requester = this.authenticated(session);
-    const row = this.appearanceRowById(appearanceId);
-    if (!row) throw notFound('Character appearance not found');
-    if (!this.canAccessRuntimeAppearance(requester.account, row)) {
+    const characterRow = this.appearanceRowById(appearanceId);
+    if (characterRow) {
+      if (!this.canAccessRuntimeAppearance(requester.account, characterRow)) {
+        throw forbidden('Appearance is not available in the current admission context');
+      }
+      return {
+        format: 1,
+        appearanceId: characterRow.appearance_id,
+        representation: JSON.parse(characterRow.representation) as ModelRepresentation,
+        dependencies: JSON.parse(characterRow.dependencies) as Ref[],
+        client: JSON.parse(characterRow.client) as Descriptor[],
+      };
+    }
+    const entityRow = this.entityAppearanceRowById(appearanceId);
+    if (!entityRow) throw notFound('Appearance not found');
+    if (!this.canAccessEntityAppearance(requester.account, entityRow)) {
       throw forbidden('Appearance is not available in the current admission context');
     }
     return {
       format: 1,
-      appearanceId: row.appearance_id,
-      representation: JSON.parse(row.representation) as ModelRepresentation,
-      dependencies: JSON.parse(row.dependencies) as Ref[],
-      client: JSON.parse(row.client) as Descriptor[],
+      appearanceId: entityRow.appearance_id,
+      representation: JSON.parse(entityRow.representation) as ModelRepresentation,
+      dependencies: JSON.parse(entityRow.dependencies) as Ref[],
+      client: JSON.parse(entityRow.client) as Descriptor[],
     };
   }
 
@@ -1546,21 +1602,92 @@ export class Realm {
     revision: string,
   ): { bytes: Uint8Array<ArrayBuffer>; descriptor: Descriptor } {
     const requester = this.authenticated(session);
-    const row = this.appearanceRowById(appearanceId);
-    if (!row) throw notFound('Character appearance not found');
-    if (!this.canAccessRuntimeAppearance(requester.account, row)) {
+    const characterRow = this.appearanceRowById(appearanceId);
+    const entityRow = characterRow ? undefined : this.entityAppearanceRowById(appearanceId);
+    if (!characterRow && !entityRow) throw notFound('Appearance not found');
+    if (characterRow) {
+      if (!this.canAccessRuntimeAppearance(requester.account, characterRow)) {
+        throw forbidden('Appearance is not available in the current admission context');
+      }
+    } else if (!this.canAccessEntityAppearance(requester.account, entityRow!)) {
       throw forbidden('Appearance is not available in the current admission context');
     }
-    const client = JSON.parse(row.client) as Descriptor[];
+    const client = JSON.parse((characterRow ?? entityRow)!.client) as Descriptor[];
     const descriptor = client.find(
       (entry) => entry.id === id && entry.revision === revision,
     );
     if (!descriptor) throw forbidden('Resource is outside the authorized appearance closure');
-    if (descriptor.audience !== 'client' || !['model', 'texture', 'material', 'binary', 'content'].includes(descriptor.kind)) {
-      throw forbidden('Resource kind is not authorized for character appearance delivery');
+    if (descriptor.audience !== 'client' || !APPEARANCE_KINDS.has(descriptor.kind)) {
+      throw forbidden('Resource kind is not authorized for appearance delivery');
     }
     const result = this.content.readRevisionSystem(resourceId(id), revision);
     return { bytes: result.bytes, descriptor };
+  }
+
+  /** Register a world-scoped visual definition from the authoritative node. */
+  registerEntityAppearance(
+    node: NodeLink,
+    worldId: string,
+    worldRevision: string,
+    representation: ModelRepresentation,
+    dependencies: Ref[],
+  ): { appearanceId: string } {
+    this.assertNodeAssigned(node.data.config, worldId);
+    if (!this.zones.has(worldId) && !this.worlds.has(worldId)) {
+      throw notFound('World not found');
+    }
+    this.worlds.bundleFor(worldId, worldRevision);
+    const resolvedDependencies = dependencies.map(reference);
+    const knownDependencies = new Map(resolvedDependencies.map((dep) => [dep.id, dep]));
+    for (const locator of [
+      representation.base,
+      representation.regionSet,
+      ...(representation.parts ?? []).map((part) => part.mesh),
+    ]) {
+      if (!locator || locator.startsWith('engine:')) continue;
+      let id: ResourceId;
+      try {
+        id = resolveResourceId(locator);
+      } catch {
+        continue;
+      }
+      if (knownDependencies.has(id)) continue;
+      if (!this.content.isPublicResource(id)) {
+        throw forbidden(
+          `Dynamic appearance reference ${id} is not in the authorized environment or public`,
+        );
+      }
+      let descriptor: Descriptor;
+      try {
+        descriptor = this.content.exactPublishedDescriptor(undefined, id);
+      } catch {
+        throw badRequest(`Dynamic appearance reference ${id} is not published`);
+      }
+      if (descriptor.audience !== 'client' || !APPEARANCE_KINDS.has(descriptor.kind)) {
+        throw badRequest(`Dynamic appearance reference ${id} is not a client visual resource`);
+      }
+      const pinned = reference(descriptor);
+      resolvedDependencies.push(pinned);
+      knownDependencies.set(pinned.id, pinned);
+    }
+    const snapshot = resolveInlineAppearance(this.content, representation, resolvedDependencies);
+    const appearanceId = token();
+    this.db.run(
+      `INSERT INTO entity_appearances
+         (realm, appearance_id, world_id, world_revision, representation, dependencies, client, created_at)
+       VALUES (?,?,?,?,?,?,?,?)`,
+      [
+        this.config.realm,
+        appearanceId,
+        worldId,
+        worldRevision,
+        JSON.stringify(snapshot.representation),
+        JSON.stringify(snapshot.dependencies),
+        JSON.stringify(snapshot.client),
+        Date.now(),
+      ],
+    );
+    return { appearanceId };
   }
 
   private requireAssignableAccount(actor: string, targetInput: string): string {
@@ -1873,6 +2000,15 @@ export class Realm {
       return this.establishAppearance(
         c.lease,
         node,
+        c.representation,
+        c.dependencies,
+      );
+    }
+    if (c.op === 'registerEntityAppearance') {
+      return this.registerEntityAppearance(
+        node,
+        c.worldId,
+        c.worldRevision,
         c.representation,
         c.dependencies,
       );
