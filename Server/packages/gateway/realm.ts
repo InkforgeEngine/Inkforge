@@ -906,9 +906,9 @@ export class Realm {
   requireLibraryAccess(session: string, write: boolean) {
     const { account, access } = this.authenticated(session);
     const ok = write
-      ? can(access, 'access.manage') || can(access, 'world.edit') || can(access, 'world.publish')
+      ? can(access, 'admin.access.manage') || can(access, 'world.edit') || can(access, 'world.publish')
       : can(access, 'account.read') ||
-        can(access, 'access.manage') ||
+        can(access, 'admin.access.manage') ||
         can(access, 'world.read') ||
         can(access, 'world.edit');
     check(ok, 'Access denied');
@@ -1200,12 +1200,22 @@ export class Realm {
     req: MaintenanceRequest,
   ): Promise<WorldSummary> {
     const { account, access } = this.authenticated(session);
+    return this.maintenanceActionFor(account, access, zoneId, req);
+  }
+
+  /** Apply a maintenance lifecycle transition for an already-authenticated actor (HTTP or console). */
+  async maintenanceActionFor(
+    account: string,
+    access: Access,
+    zoneId: string,
+    req: MaintenanceRequest,
+  ): Promise<WorldSummary> {
     const meta = this.zoneConfigs.get(zoneId);
     check(meta, 'Unknown world');
     if (meta.zone.space?.pocket && (req.op === 'online' || req.op === 'restart')) {
       check(canWorld(access, account, zoneId, 'publish', meta.zone.space), 'Access denied');
       await this.ensure(zoneId);
-      this.authenticated(session);
+      access = this.access.resolve(account);
     }
     const lc = this.getLifecycle(zoneId);
 

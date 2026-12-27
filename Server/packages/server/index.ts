@@ -31,6 +31,7 @@ import {
   type Route,
   type Welcome,
 } from '@inkforge/shared/protocol';
+import { can } from '@inkforge/shared/permissions';
 import { AuthorRoom, type EditorSocket } from './author';
 import { ControlLink } from './control';
 import { HostedAiDiagnosticsManager } from './aiDiagnostics';
@@ -432,8 +433,8 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
         const ok = p.world.teleportPlayerLocal(action.account, action.destination);
         return ok ? { ok: true } : { ok: false, error: 'Destination spawn unavailable' };
       }
-      await transfer(ws, action.destination, true);
-      return { ok: true };
+      const transferred = await transfer(ws, action.destination, true);
+      return transferred ? { ok: true } : { ok: false, error: 'Destination unavailable' };
     }
 
     case 'adminLogs': {
@@ -485,11 +486,14 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
       const line = action.command.trim();
       const tokens = line.match(/"([^"]*)"|'([^']*)'|(\S+)/g)?.map((t) => t.replace(/^["']|["']$/g, '')) ?? [];
       const cmd = (tokens.shift() ?? '').toLowerCase();
+      const requirePermission = (permission: string) => {
+        if (!can(action.access, permission)) throw Error(`Missing permission: ${permission}`);
+      };
       switch (cmd) {
         case 'help': {
           const luaCmds: string[] = [];
           for (const [id, w] of worlds) {
-            const res = w.execAdminCommand(action.actor, 'help');
+            const res = w.execAdminCommand(action.actor, 'help', action.access);
             if (res.ok && Array.isArray(res.commands)) {
               for (const c of res.commands) luaCmds.push(`${c.name} (${id})${c.description ? ' — ' + c.description : ''}`);
             }
@@ -512,6 +516,7 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
           return { ok: true, data: { output: lines.join('\n'), lines } };
         }
         case 'status': {
+          requirePermission('admin.servers.read');
           const m = collectMetrics();
           const lines = [
             `Node: ${config.id} | Uptime: ${Math.round(m.uptimeMs / 1000)}s | Log level: ${m.logLevel}`,
@@ -522,6 +527,7 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
           return { ok: true, data: { output: lines.join('\n'), lines } };
         }
         case 'players': {
+          requirePermission('gm.inspect');
           const list = [];
           for (const w of worlds.values()) list.push(...w.playerSnapshots(config.id, playerConnectedAt));
           const lines = list.length
@@ -530,30 +536,35 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
           return { ok: true, data: { output: lines.join('\n'), lines } };
         }
         case 'worlds': {
+          requirePermission('world.list');
           const lines = [...worlds.entries()].map(
             ([id, w]) => `${id} — ${w.playerCount} players, ${rooms.get(id)?.editorCount ?? 0} editors${maintenanceZones.has(id) ? ' [maintenance]' : ' [online]'}`,
           );
           return { ok: true, data: { output: lines.join('\n'), lines } };
         }
         case 'say': {
+          requirePermission('admin.servers.announce');
           const msg = tokens.join(' ').trim();
           if (!msg) return { ok: false, error: 'Usage: say <message>' };
           for (const w of worlds.values()) w.sendAdminMessage(undefined, msg, action.actor, 'system');
           return { ok: true, data: { output: `Announced to ${worlds.size} world(s).` } };
         }
         case 'kick': {
+          requirePermission('gm.kick');
           const target = tokens[0]?.toLowerCase();
           if (!target) return { ok: false, error: 'Usage: kick <account> [reason]' };
           const res = await handleNodeAction({ op: 'adminKick', account: target, reason: tokens.slice(1).join(' ') || 'Kicked from console' });
           return res.ok ? { ok: true, data: { output: `Kicked ${target}.` } } : res;
         }
         case 'kill': {
+          requirePermission('gm.kill');
           const target = tokens[0]?.toLowerCase();
           if (!target) return { ok: false, error: 'Usage: kill <account> [reason]' };
           const res = await handleNodeAction({ op: 'adminKill', account: target, actor: action.actor, reason: tokens.slice(1).join(' ') });
           return res.ok ? { ok: true, data: { output: `Killed ${target}.` } } : res;
         }
         case 'tp': {
+          requirePermission('gm.teleport');
           const target = tokens[0]?.toLowerCase();
           const zone = tokens[1];
           if (!target || !zone) return { ok: false, error: 'Usage: tp <account> <zone> [x] [y] [z]' };
@@ -565,6 +576,7 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
           return res.ok ? { ok: true, data: { output: `Teleported ${target} to ${zone}.` } } : res;
         }
         case 'loglevel': {
+          requirePermission('admin.servers.manage');
           const lvl = tokens[0]?.toLowerCase() as LogLevel;
           if (!['debug', 'info', 'warn', 'error'].includes(lvl)) {
             return { ok: false, error: 'Usage: loglevel <debug|info|warn|error>' };
@@ -579,7 +591,7 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
           const targets = zoneHint ? [[zoneHint, worlds.get(zoneHint)!] as const] : [...worlds.entries()];
           for (const [, w] of targets) {
             const subLine = zoneHint ? `${cmd} ${tokens.join(' ')}` : line;
-            const res = w.execAdminCommand(action.actor, subLine);
+            const res = w.execAdminCommand(action.actor, subLine, action.access);
             if (!res.notFound) {
               if (!res.ok) return { ok: false, error: res.error ?? 'Command failed' };
               const lines = Array.isArray(res.lines) ? res.lines : [];
@@ -880,6 +892,9 @@ async function admit(ws: PlayPeer, ticket: string, requestedContent?: unknown) {
     }
   }
   d.busy = true;
+  // Admission (including a same-node transfer) may wait on the gateway before `d.player`
+  // exists; measure the pre-join timeout from this attempt, not the socket's creation time.
+  d.since = Date.now();
   try {
     const grant = (await gateway.call({ op: 'claim', ticket })) as Grant;
     const world = worlds.get(grant.state.zone)!;
@@ -949,10 +964,10 @@ async function admit(ws: PlayPeer, ticket: string, requestedContent?: unknown) {
   }
 }
 
-async function transfer(ws: PlayPeer, destination: State, adminOverride = false) {
+async function transfer(ws: PlayPeer, destination: State, adminOverride = false): Promise<boolean> {
   const d = ws.data,
     p = d.player;
-  if (!p || d.busy || d.closed || !p.ready || d.preparing) return;
+  if (!p || d.busy || d.closed || !p.ready || d.preparing) return false;
   if (!adminOverride) {
     d.preparing = true;
     try {
@@ -960,26 +975,45 @@ async function transfer(ws: PlayPeer, destination: State, adminOverride = false)
     } catch (e) {
       if (!d.closed)
         ws.send(JSON.stringify({ op: 'notice', kind: 'travel', message: (e as Error).message }));
-      return;
+      return false;
     } finally {
       d.preparing = false;
     }
   }
-  if (d.closed || d.player !== p || !p.ready) return;
+  if (d.closed || d.player !== p || !p.ready) return false;
   d.busy = true;
-  aiDiagnostics.onParticipantZoneChange(p);
-  const playerData = p.world.detach(p);
+  // Snapshot without detaching so a rejected transfer leaves authoritative state in place.
+  const playerData = p.world.exportRealmPlayerData(p.grant.account);
+  let route: Route;
   try {
-    const route = (await gateway.call({
+    route = (await gateway.call({
       op: adminOverride ? 'adminTransfer' : 'transfer',
       lease: p.grant.lease,
       state: p.state,
       destination,
       playerData,
     })) as Route;
-    d.player = undefined;
-    leases.delete(p.grant.lease);
-      if (d.closed) return;
+  } catch (e) {
+    d.busy = false;
+    if (!d.closed) {
+      ws.send(
+        JSON.stringify({
+          op: 'notice',
+          kind: 'travel',
+          message: (e as Error).message || 'Destination unavailable',
+        }),
+      );
+    }
+    return false;
+  }
+  if (d.closed || d.player !== p) return false;
+  aiDiagnostics.onParticipantZoneChange(p);
+  p.world.detach(p);
+  d.player = undefined;
+  d.since = Date.now();
+  leases.delete(p.grant.lease);
+  if (d.closed) return false;
+  try {
     if (worlds.has(route.zone)) {
       d.rejoining = true;
       await admit(ws, route.ticket);
@@ -987,12 +1021,14 @@ async function transfer(ws: PlayPeer, destination: State, adminOverride = false)
       ws.send(JSON.stringify({ op: 'redirect', route }));
       ws.close(1000, 'Transfer');
     }
+    return true;
   } catch {
     d.busy = false;
     if (!d.closed) {
       ws.send(JSON.stringify({ op: 'error', reason: 'Destination unavailable' }));
       ws.close(1012);
     }
+    return false;
   }
 }
 

@@ -309,9 +309,17 @@ export function pocketRights(
   access: Pick<Access, 'effective'> & Partial<Pick<Access, 'roles'>>,
 ): PocketAccess[] {
   const p = space.pocket!;
-  if (p.collective ? can(access, 'collective.' + p.collective + '.manage') : account === space.owner)
+  const ownerMatch =
+    String(account ?? '').toLowerCase() === String(space.owner ?? '').toLowerCase();
+  if (p.collective ? can(access, 'collective.' + p.collective + '.manage') : ownerMatch)
     return ['manage', 'visit', 'edit', 'publish'];
-  const rights = Object.hasOwn(p.grants, account) ? [...p.grants[account]] : [];
+  const normalized = String(account ?? '').toLowerCase();
+  const grantKey = Object.hasOwn(p.grants, account)
+    ? account
+    : Object.hasOwn(p.grants, normalized)
+      ? normalized
+      : Object.keys(p.grants).find((key) => key.toLowerCase() === normalized);
+  const rights = grantKey ? [...p.grants[grantKey]] : [];
   if (p.collective && access.roles?.includes(p.collective)) rights.push('visit');
   return rights;
 }

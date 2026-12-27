@@ -151,6 +151,18 @@ function M:OnInit()
   Admin.RegisterCommand("pingadmin", function(ctx, args)
     ctx.reply("PONG:" .. (args[1] or "ok"))
   end, { description = "Test Lua admin command", permission = "admin.console.exec" })
+  Admin.RegisterCommand("banish", function(ctx, args)
+    ctx.reply("BANISHED:" .. (args[1] or "target"))
+  end, { description = "Test Lua permission denial", permission = "gm.ban" })
+  Admin.RegisterCommand("mark", function(ctx, args)
+    local target = args[1] or ctx.actor
+    PlayerData.Set(target, "phase_a_mark", args[2] or "set", "realm")
+    ctx.reply("MARKED:" .. target)
+  end, { permission = "admin.console.exec" })
+  Admin.RegisterCommand("readmark", function(ctx, args)
+    local target = args[1] or ctx.actor
+    ctx.reply("MARK:" .. tostring(PlayerData.Get(target, "phase_a_mark", "realm")))
+  end, { permission = "admin.console.exec" })
 end
 function M:OnPlayerJoined(actorId)
   if Vitals.Get(actorId, "health") <= 0 then
@@ -243,6 +255,10 @@ return M
 
       gatewayProc = Bun.spawn([gwExe, '--settings', settingsPath], {
         cwd: dir,
+        env: {
+          ...process.env,
+          FAKE_REMOTE_KEY: 'FAKE_REMOTE_KEY_0123456789abcdef0123456789abcdef',
+        },
         stdout: 'pipe',
         stderr: 'pipe',
         stdin: 'pipe',
@@ -443,6 +459,197 @@ return M
       expect(nodeHelp.data.ok).toBe(true);
       expect(nodeHelp.data.output).toContain('Built-in node commands:');
 
+      const nodeAdminStatus = await reqJson<{ ok: boolean; output: string }>(gwUrl, '/admin/console', adminAuth.session, {
+        method: 'POST',
+        body: JSON.stringify({ target: 'west', command: 'status' }),
+      });
+      expect(nodeAdminStatus.data.ok).toBe(true);
+      expect(nodeAdminStatus.data.output).toContain('Node: west');
+
+      // Limited console role: admin.console.exec alone must not grant built-in admin powers.
+      const limitedReg = await reqJson<{ session: string }>(gwUrl, '/register', undefined, {
+        method: 'POST',
+        body: JSON.stringify({ name: 'consoleuser', password: 'password1234' }),
+      });
+      const limitedAuth = limitedReg.data;
+      for (const op of [
+        { op: 'createRole', role: 'consoleonly' },
+        { op: 'rule', role: 'consoleonly', key: 'admin.console.exec', value: true },
+        { op: 'add', account: 'consoleuser', role: 'consoleonly' },
+      ]) {
+        const r = await reqJson(gwUrl, '/access', adminAuth.session, {
+          method: 'POST',
+          body: JSON.stringify(op),
+        });
+        expect(r.status).toBe(200);
+      }
+      const consoleAs = (session: string, target: string, command: string) =>
+        reqJson<{ ok: boolean; output: string; error?: string }>(gwUrl, '/admin/console', session, {
+          method: 'POST',
+          body: JSON.stringify({ target, command }),
+        });
+      const limitedGatewayStatus = await consoleAs(limitedAuth.session, 'gateway', 'status');
+      expect(limitedGatewayStatus.data.ok).toBe(false);
+      expect(limitedGatewayStatus.data.error).toContain('Missing permission: admin.gateway.read');
+      const limitedGatewayWorlds = await consoleAs(limitedAuth.session, 'gateway', 'worlds');
+      expect(limitedGatewayWorlds.data.ok).toBe(false);
+      expect(limitedGatewayWorlds.data.error).toContain('Missing permission: world.list');
+      const limitedNodeHelp = await consoleAs(limitedAuth.session, 'west', 'help');
+      expect(limitedNodeHelp.data.ok).toBe(true);
+      expect(limitedNodeHelp.data.output).toContain('Built-in node commands:');
+      expect(limitedNodeHelp.data.output).toContain('pingadmin');
+      expect(limitedNodeHelp.data.output).not.toContain('banish');
+      for (const [command, permission] of [
+        ['status', 'admin.servers.read'],
+        ['say unauthorized', 'admin.servers.announce'],
+        ['kick bobplayer', 'gm.kick'],
+        ['kill bobplayer', 'gm.kill'],
+        ['tp bobplayer alpha', 'gm.teleport'],
+        ['loglevel debug', 'admin.servers.manage'],
+      ]) {
+        const res = await consoleAs(limitedAuth.session, 'west', command);
+        expect(res.data.ok).toBe(false);
+        expect(res.data.error).toContain(`Missing permission: ${permission}`);
+      }
+      // Lua admin command permission resolves from the gateway access, not connected peers.
+      const limitedLuaAllowed = await consoleAs(limitedAuth.session, 'west', 'pingadmin limited');
+      expect(limitedLuaAllowed.data.ok).toBe(true);
+      expect(limitedLuaAllowed.data.output).toBe('PONG:limited');
+      const limitedLuaDenied = await consoleAs(limitedAuth.session, 'west', 'banish target');
+      expect(limitedLuaDenied.data.ok).toBe(false);
+      expect(limitedLuaDenied.data.error).toContain('Missing permission: gm.ban');
+      const limitedLibraries = await fetch(new URL('/libraries', gwUrl), {
+        headers: { Authorization: 'Bearer ' + limitedAuth.session },
+      });
+      expect(limitedLibraries.status).toBe(403);
+      const adminLibraries = await fetch(new URL('/libraries', gwUrl), {
+        headers: { Authorization: 'Bearer ' + adminAuth.session },
+      });
+      expect(adminLibraries.status).toBe(200);
+      const libReg = await reqJson<{ session: string }>(gwUrl, '/register', undefined, {
+        method: 'POST',
+        body: JSON.stringify({ name: 'libraryuser', password: 'password1234' }),
+      });
+      for (const op of [
+        { op: 'createRole', role: 'libraryonly' },
+        { op: 'rule', role: 'libraryonly', key: 'admin.access.manage', value: true },
+        { op: 'rule', role: 'libraryonly', key: 'world.scripts.server', value: true },
+        { op: 'add', account: 'libraryuser', role: 'libraryonly' },
+      ]) {
+        const r = await reqJson(gwUrl, '/access', adminAuth.session, {
+          method: 'POST',
+          body: JSON.stringify(op),
+        });
+        expect(r.status).toBe(200);
+      }
+      const libraryId = 'test:shared/library';
+      const libraryPut = await reqJson<{ ok: boolean }>(
+        gwUrl,
+        '/libraries/' + encodeURIComponent(libraryId),
+        libReg.data.session,
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            raw: JSON.stringify({ version: 1, id: libraryId, name: 'Shared Console Library' }),
+          }),
+        },
+      );
+      expect(libraryPut.status).toBe(200);
+      const libraryGet = await reqJson<{ raw: string }>(
+        gwUrl,
+        '/libraries/' + encodeURIComponent(libraryId),
+        libReg.data.session,
+      );
+      expect(libraryGet.status).toBe(200);
+      expect(libraryGet.data.raw).toContain('Shared Console Library');
+
+      // Maintenance console command.
+      const maintEnter = await consoleAs(adminAuth.session, 'gateway', 'maintenance beta enter "Phase A test"');
+      expect(maintEnter.data.ok).toBe(true);
+      expect(maintEnter.data.output).toContain('maintenance');
+      const adminWorlds = await reqJson<{ items: { id: string; state: string }[] }>(
+        gwUrl,
+        '/admin/worlds',
+        adminAuth.session,
+      );
+      expect(adminWorlds.data.items.find((w) => w.id === 'beta')?.state).toBe('maintenance');
+      const limitedMaint = await consoleAs(limitedAuth.session, 'gateway', 'maintenance beta online');
+      expect(limitedMaint.data.ok).toBe(false);
+      expect(limitedMaint.data.error).toContain('Access denied');
+      const maintOnline = await consoleAs(adminAuth.session, 'gateway', 'maintenance beta online');
+      expect(maintOnline.data.ok).toBe(true);
+      expect(maintOnline.data.output).toContain('online');
+
+      // Failed zone transfers preserve the live connection and authoritative player state.
+      const bobWsAlpha = await connectPlayWs(bobWsBeta.redirect!);
+      activeWs.push(bobWsAlpha);
+      await until(async () => {
+        const res = await reqJson<{ items: { account: string; zone: string }[] }>(
+          gwUrl,
+          '/admin/players',
+          adminAuth.session,
+        );
+        return res.data.items.some((p) => p.account === 'bobplayer' && p.zone === 'alpha');
+      }, 'bob reconnected on alpha');
+      const markBefore = await consoleAs(adminAuth.session, 'west', 'mark bobplayer saved');
+      expect(markBefore.data.ok).toBe(true);
+      const stopEastForTransfer = await reqJson(gwUrl, '/admin/servers/east/stop', adminAuth.session, {
+        method: 'POST',
+      });
+      expect(stopEastForTransfer.status).toBe(200);
+      await until(async () => {
+        const s = await reqJson<{ items: { id: string; state: string }[] }>(gwUrl, '/admin/servers', adminAuth.session);
+        return s.data.items.find((x) => x.id === 'east')?.state === 'offline';
+      }, 'east stopped for failed transfer');
+      const failedTransfer = await reqJson<{ error?: string }>(
+        gwUrl,
+        '/admin/players/bobplayer/teleport',
+        adminAuth.session,
+        {
+          method: 'POST',
+          body: JSON.stringify({ zone: 'beta' }),
+        },
+      );
+      expect(failedTransfer.status).toBe(400);
+      expect(failedTransfer.data.error).toBe('Destination unavailable');
+      expect(bobWsAlpha.closed).toBe(false);
+      const stillOnline = await reqJson<{ items: { account: string; zone: string }[] }>(
+        gwUrl,
+        '/admin/players',
+        adminAuth.session,
+      );
+      expect(stillOnline.data.items.some((p) => p.account === 'bobplayer' && p.zone === 'alpha')).toBe(true);
+      const markAfter = await consoleAs(adminAuth.session, 'west', 'mark bobplayer after-failure');
+      expect(markAfter.data.ok).toBe(true);
+      bobWsAlpha.close();
+      await until(async () => {
+        const res = await reqJson<{ items: { account: string }[] }>(gwUrl, '/admin/players', adminAuth.session);
+        return !res.data.items.some((p) => p.account === 'bobplayer');
+      }, 'bob disconnected after failed transfer');
+      const bobReenter = await reqJson<Route>(gwUrl, '/enter', bobAuth.session, { method: 'POST' });
+      const bobWsReconnected = await connectPlayWs(bobReenter.data);
+      activeWs.push(bobWsReconnected);
+      await until(async () => {
+        const res = await reqJson<{ items: { account: string; zone: string }[] }>(
+          gwUrl,
+          '/admin/players',
+          adminAuth.session,
+        );
+        return res.data.items.some((p) => p.account === 'bobplayer' && p.zone === 'alpha');
+      }, 'bob re-entered alpha');
+      const markRead = await consoleAs(adminAuth.session, 'west', 'readmark bobplayer');
+      expect(markRead.data.ok).toBe(true);
+      expect(markRead.data.output).toBe('MARK:after-failure');
+      bobWsReconnected.close();
+      const startEastForTransfer = await reqJson(gwUrl, '/admin/servers/east/start', adminAuth.session, {
+        method: 'POST',
+      });
+      expect(startEastForTransfer.status).toBe(200);
+      await until(async () => {
+        const s = await reqJson<{ items: { id: string; state: string }[] }>(gwUrl, '/admin/servers', adminAuth.session);
+        return s.data.items.find((x) => x.id === 'east')?.state === 'online';
+      }, 'east restarted after failed transfer');
+
       // Check west node logs contain the authoritative death log
       await until(async () => {
         const logs = await reqJson<{ items: { message: string }[] }>(gwUrl, '/admin/logs?target=west&limit=200', adminAuth.session);
@@ -535,6 +742,43 @@ return M
       expect(tplDel.status).toBe(200);
 
       // Remote node start refusal (add a fake remote node definition, verify 400 on start)
+      const duplicateZone = await reqJson<{ error?: string }>(gwUrl, '/admin/servers', adminAuth.session, {
+        method: 'POST',
+        body: JSON.stringify({
+          id: 'dupzone',
+          host: '127.0.0.1',
+          port: ePort + 20,
+          endpoint: `http://127.0.0.1:${ePort + 20}`,
+          zones: [{ id: 'alpha', file: 'alpha.inkforge' }],
+        }),
+      });
+      expect(duplicateZone.status).toBe(400);
+      expect(duplicateZone.data.error).toContain('Zone already exists');
+      const invalidPocketHost = await reqJson(gwUrl, '/admin/servers', adminAuth.session, {
+        method: 'POST',
+        body: JSON.stringify({
+          id: 'badpocket',
+          host: '127.0.0.1',
+          port: ePort + 21,
+          endpoint: `http://127.0.0.1:${ePort + 21}`,
+          pocketHost: { capacity: 0, idleSeconds: 60 },
+          zones: [],
+        }),
+      });
+      expect(invalidPocketHost.status).toBe(400);
+      const missingKey = await reqJson<{ error?: string }>(gwUrl, '/admin/servers', adminAuth.session, {
+        method: 'POST',
+        body: JSON.stringify({
+          id: 'missingkey',
+          host: '127.0.0.1',
+          port: ePort + 22,
+          endpoint: `http://127.0.0.1:${ePort + 22}`,
+          remoteKeyEnv: 'UNSET_NODE_KEY_ENV',
+          zones: [{ id: 'delta', file: 'delta.inkforge' }],
+        }),
+      });
+      expect(missingKey.status).toBe(400);
+      expect(missingKey.data.error).toContain('Missing or invalid node key');
       const addRemote = await reqJson(gwUrl, '/admin/servers', adminAuth.session, {
         method: 'POST',
         body: JSON.stringify({
@@ -543,14 +787,32 @@ return M
           port: ePort + 10,
           endpoint: `http://127.0.0.1:${ePort + 10}`,
           remoteKeyEnv: 'FAKE_REMOTE_KEY',
-          zones: [],
+          zones: [{ id: 'gamma', file: 'gamma.inkforge' }],
         }),
       });
       expect(addRemote.status).toBe(201);
+      const worldsWithGamma = await reqJson<{ items: { id: string }[] }>(gwUrl, '/admin/worlds', adminAuth.session);
+      expect(worldsWithGamma.data.items.some((w) => w.id === 'gamma')).toBe(true);
       const refuseStart = await reqJson(gwUrl, '/admin/servers/remote1/start', adminAuth.session, { method: 'POST' });
       expect(refuseStart.status).toBe(400);
       const delRemote = await reqJson(gwUrl, '/admin/servers/remote1', adminAuth.session, { method: 'DELETE' });
       expect(delRemote.status).toBe(200);
+      const worldsAfterDelete = await reqJson<{ items: { id: string }[] }>(gwUrl, '/admin/worlds', adminAuth.session);
+      expect(worldsAfterDelete.data.items.some((w) => w.id === 'gamma')).toBe(false);
+      const readdZone = await reqJson(gwUrl, '/admin/servers', adminAuth.session, {
+        method: 'POST',
+        body: JSON.stringify({
+          id: 'remote2',
+          host: '127.0.0.1',
+          port: ePort + 11,
+          endpoint: `http://127.0.0.1:${ePort + 11}`,
+          remoteKeyEnv: 'FAKE_REMOTE_KEY',
+          zones: [{ id: 'gamma', file: 'gamma.inkforge' }],
+        }),
+      });
+      expect(readdZone.status).toBe(201);
+      const delRemote2 = await reqJson(gwUrl, '/admin/servers/remote2', adminAuth.session, { method: 'DELETE' });
+      expect(delRemote2.status).toBe(200);
 
       // CORS preflight must permit PATCH and DELETE for remote admin clients
       const preflight = await fetch(`${gwUrl}/admin/gateway`, { method: 'OPTIONS' });

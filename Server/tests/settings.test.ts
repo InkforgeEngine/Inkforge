@@ -15,7 +15,7 @@ import {
 
 test('server settings validate defaults, partial overrides and reject invalid values', () => {
   expect(parseServerSettings('')).toEqual(DEFAULT_SERVER_SETTINGS);
-  const parsed = parseServerSettings(`
+      const parsed = parseServerSettings(`
 paths:
   worlds: custom-worlds
 gateway:
@@ -27,13 +27,14 @@ server:
 logging:
   level: debug
 `);
-  expect(parsed.paths.worlds).toBe('custom-worlds');
-  expect(parsed.gateway.sessionTTLSeconds).toBe(1800);
-  expect(parsed.gateway.corsOrigin).toBe('https://game.example.com');
-  expect(parsed.server.maxClients).toBe(256);
-  expect(parsed.server.autoloadAssets).toBe(false);
-  expect(parsed.logging.level).toBe('debug');
-  expect(parseServerSettings(stringifyServerSettings(parsed))).toEqual(parsed);
+      expect(parsed.paths.worlds).toBe('custom-worlds');
+      expect(parsed.gateway.sessionTTLSeconds).toBe(1800);
+      expect(parsed.gateway.corsOrigin).toBe('https://game.example.com');
+      expect(parsed.server.maxClients).toBe(256);
+      // Legacy pre-gateway setting is accepted but no longer part of the settings model.
+      expect('autoloadAssets' in parsed.server).toBe(false);
+      expect(stringifyServerSettings(parsed)).not.toContain('autoloadAssets');
+      expect(parseServerSettings(stringifyServerSettings(parsed))).toEqual(parsed);
 
   for (const invalid of [
     'version: 2',

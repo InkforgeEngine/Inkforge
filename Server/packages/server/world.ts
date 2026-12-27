@@ -16,7 +16,7 @@ import { createClock } from '../../../src/scripting/clock';
 import type { EngineBridge, EngineGlobals, EngineEvents } from '../../../src/scripting/runtime';
 import { ENGINE_INFO } from '../../../src/config';
 import { channel as encodeChannel, Network } from '@inkforge/shared/network';
-import { can } from '@inkforge/shared/permissions';
+import { can, type Access } from '@inkforge/shared/permissions';
 import {
   DEFAULT_SERVER_SETTINGS,
   createLogger,
@@ -744,8 +744,12 @@ export class World {
     return true;
   }
 
-  execAdminCommand(actor: string, command: string) {
-    return this.sim.execAdminCommand(actor, command);
+  execAdminCommand(actor: string, command: string, access?: Access) {
+    return this.sim.execAdminCommand(
+      actor,
+      command,
+      access ? (permission) => can(access, permission) : undefined,
+    );
   }
 
   private broadcast = (data: Packet, target?: string) => {

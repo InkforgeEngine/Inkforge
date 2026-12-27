@@ -570,6 +570,23 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
       'persistent signal state preserved across world reload',
     );
 
+    // A same-node transfer requested after the pre-admission timeout window must still complete.
+    // The gateway/server run as child processes and measure this timeout with Date.now() plus a
+    // setInterval loop, so fake timers in this process cannot advance their clock; wait past the 8s window.
+    await Bun.sleep(8500);
+    for (const [zone, point] of [
+      ['mill', { x: 80, y: 3, z: 85 }],
+      ['amberwind', { x: 82, y: 3, z: 90 }],
+    ] as const) {
+      const res = await fetch(url + '/admin/players/playeruser/teleport', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + adminAuth2.session, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ zone, point }),
+      });
+      expect(res.ok).toBe(true);
+      await until(() => p2.active.id === zone && !p2.loading, 'same-node transfer to ' + zone);
+    }
+
     // 11. Player-owned space (`mill`) allows owner & collaborator, denies non-owner, enforces restrictions.
     expect((await listWorlds(url, ownerAuth2.session)).worlds.map((w) => w.id)).toEqual(['mill']);
     expect((await listWorlds(url, collabAuth2.session)).worlds.map((w) => w.id)).toEqual(['mill']);

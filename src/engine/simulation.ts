@@ -239,6 +239,7 @@ export class Simulation {
   private unsubPd?: () => void;
   private keyUnsubs: (() => void)[] = [];
   private disposed = false;
+  private adminActorCheck?: { actor: string; can: (permission: string) => boolean };
   transfer?: Destination;
   luaMS = 0;
   timeMS = 0;
@@ -871,6 +872,7 @@ export class Simulation {
   execAdminCommand(
     actor: string,
     rawLine: string,
+    canActor?: (permission: string) => boolean,
   ): {
     ok: boolean;
     notFound?: boolean;
@@ -894,7 +896,16 @@ export class Simulation {
     }
     const name = (tokens.shift() ?? '').toLowerCase();
     const rawArgs = text.slice(name.length).trim();
-    const raw = this.dispatch('admin_command', name, actor, JSON.stringify(tokens), rawArgs);
+    const previous = this.adminActorCheck;
+    this.adminActorCheck = canActor
+      ? { actor: String(actor ?? '').toLowerCase(), can: canActor }
+      : undefined;
+    let raw: string | null | undefined;
+    try {
+      raw = this.dispatch('admin_command', name, actor, JSON.stringify(tokens), rawArgs);
+    } finally {
+      this.adminActorCheck = previous;
+    }
     if (!raw) return { ok: false, notFound: true, error: `Unknown admin command: ${name}` };
     try {
       return JSON.parse(raw);
@@ -993,9 +1004,17 @@ export class Simulation {
         return safeJsonParse(a);
       case 'net':
         return this.context.network?.host(id, a, b, c, ...args.slice(3));
-      case 'can':
+      case 'can': {
+        if (
+          this.adminActorCheck &&
+          typeof a === 'string' &&
+          a.toLowerCase() === this.adminActorCheck.actor
+        ) {
+          return this.adminActorCheck.can(String(b ?? ''));
+        }
         if (this.context.can) return this.context.can(a, b);
         return this.context.side === 'standalone';
+      }
       case 'role':
         if (this.context.hasRole) return this.context.hasRole(a, b);
         return this.context.side === 'standalone';

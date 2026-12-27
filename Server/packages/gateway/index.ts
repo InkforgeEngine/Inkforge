@@ -461,7 +461,8 @@ const http = Bun.serve<NodeLink['data'] | AdminSocketData>({
     };
     if (!stopping && req.method === 'GET' && path === '/libraries') {
       try {
-        realm.requireLibraryAccess(bearer(req) ?? '', false);
+        const reader = realm.requireLibraryAccess(bearer(req) ?? '', false);
+        check(can(reader.access, 'world.scripts.server'), 'Access denied');
         const cols = await discoverAssetDirectory(env.assetsDir, { allowServer: true });
         const libraries: {
           id: string;
