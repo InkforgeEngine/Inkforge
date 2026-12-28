@@ -8,6 +8,8 @@
     "build": "vite build",
     "build:all": "bun run build:studio && bun run build:desktop && bun run --cwd Server build windows && bun run --cwd Server build linux",
     "smoke:multiplayer": "bun desktop/multiplayer.ts",
+    "smoke:content": "bun desktop/contentSlice.ts",
+    "content:demo": "bun tools/content/demo.ts --packs content/packs --out public/content-demo.inkforge",
     "build:desktop": "bun desktop/build.ts",
     "build:studio": "bun desktop/build.ts --studio",
     "preview": "vite preview",

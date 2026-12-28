@@ -164,7 +164,7 @@ In the **browser preview** (`bun run dev` / `bun run preview`), `SettingManager`
 - `bun run build:desktop` updates `InkforgeEngine.exe`, `neutralino.exe`, and `resources.neu` in `build/Windows x64/`.
 - `bun run build:studio` does the same for `build/Studio x64/` with local authoring enabled.
 - Both build scripts seed `gateways.json` and `settings.yaml` **only if missing**, preserving local edits across rebuilds.
-- Desktop smoke tests (`bun desktop/smoke.ts`, `bun desktop/smoke.ts --studio`, and `bun run smoke:multiplayer`) set `INKFORGE_VERIFY_DIR` to an isolated temporary directory and remove it on exit — they never create `verification/` folders or touch user settings, caches, or saved zones.
+- Desktop smoke tests (`bun desktop/smoke.ts`, `bun desktop/smoke.ts --studio`, `bun run smoke:multiplayer` and `bun run smoke:content`) set `INKFORGE_VERIFY_DIR` to an isolated temporary directory and remove it on exit — they never create `verification/` folders or touch user settings, caches, or saved zones.
 
 ## Programmatic API (`SettingManager`)
 

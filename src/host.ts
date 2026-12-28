@@ -195,11 +195,20 @@ export async function ready(session: Session) {
       m4Join?: boolean;
       m4Studio?: boolean;
       m5Join?: boolean;
+      contentSlice?: boolean;
     };
   };
   if (verification?.testRealm) {
     try {
-      const result = verification.verifyAuth?.m5Join
+      const result = verification.verifyAuth?.contentSlice
+        ? await (await import('../desktop/verifyContent')).exerciseContentJoin(
+            session,
+            verification.testRealm,
+            downloads,
+            verification.verifyAuth,
+            !editor,
+          )
+        : verification.verifyAuth?.m5Join
         ? await (await import('../desktop/verifyM5')).exerciseM5Join(
             session,
             verification.testRealm,
