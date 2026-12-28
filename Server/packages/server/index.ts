@@ -72,6 +72,12 @@ let tickMaxMs = 0;
 const pendingLogs: LogRecord[] = [];
 let gatewayRef: ControlLink | undefined;
 let registered = false;
+/**
+ * Worlds mount before the control link exists. Mount-time appearance
+ * registrations wait on this gate, then resolve to whether startup reached
+ * readiness; shutdown/failure resolves false so waiting registrations settle.
+ */
+const gatewayReady = Promise.withResolvers<boolean>();
 let log = createLogger(settings.logging.level, {
   source: 'node',
   bufferSize: 1000,
@@ -161,6 +167,7 @@ async function mount(zone: ZoneConfig, mode: 'current' | 'published' = 'current'
       aiDiagnostics.handleRequest(p, event, data, worlds.values()),
     onWorldUnloaded: (zoneId, w) => aiDiagnostics.onZoneUnloaded(zoneId, w),
     appearanceRegistrar: async (input) => {
+      if (!(await gatewayReady.promise)) throw Error('Gateway startup failed');
       const link = gatewayRef;
       if (!link?.live) throw Error('Gateway control link unavailable');
       const result = await link.call({ op: 'registerEntityAppearance', ...input });
@@ -254,6 +261,7 @@ const playerConnectedAt = new Map<string, number>();
 let serial = 0,
   stopping = false;
 let loop: ReturnType<typeof setInterval> | undefined;
+let checkpoints: ReturnType<typeof setInterval> | undefined;
 
 function evictZonePlayers(zoneId: string, reason: string) {
   const releases: Promise<void>[] = [];
@@ -833,8 +841,16 @@ const http = Bun.serve<PlayPeerData | AuthorPeerData>({
     },
   },
 });
-await gateway.ready([...worlds.keys()], config.pocketHost?.capacity);
+try {
+  await gateway.ready([...worlds.keys()], config.pocketHost?.capacity);
+} catch (error) {
+  gatewayReady.resolve(false);
+  log.error('Gateway registration failed', (error as Error).message);
+  await shutdown(true);
+  throw error;
+}
 registered = true;
+gatewayReady.resolve(true);
 log.info('Serving', config.id, http.url.href);
 log.debug('Server paths', {
   settings: env.settingsPath,
@@ -1091,13 +1107,14 @@ loop = setInterval(() => {
 }, step * 1000);
 
 // Outside the simulation loop. Concurrent checkpoints coalesce per mounted pocket.
-const checkpoints = setInterval(() => {
+checkpoints = setInterval(() => {
   for (const id of mountedPockets) void worlds.get(id)?.checkpoint().catch(e => log.warn('Pocket checkpoint', id, e.message));
 }, 30000);
 
 async function shutdown(lost = false) {
   if (stopping) return;
   stopping = true;
+  gatewayReady.resolve(false);
   clearInterval(loop);
   clearInterval(logFlusher);
   clearInterval(checkpoints);
