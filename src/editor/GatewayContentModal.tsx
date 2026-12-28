@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { GatewayModelPreview, formatBytes } from './GatewayModelPreview';
 import {
   Copy,
@@ -101,6 +101,8 @@ export function GatewayContentModal({
   const [refreshTick, setRefreshTick] = useState(0);
   const [selected, setSelected] = useState<ContentResourceDetail>();
   const [preview, setPreview] = useState<{ id: string; revision?: string }>();
+  const previewRef = useRef<HTMLDivElement>(null);
+  const duplicateHintId = useId();
   const [files, setFiles] = useState<File[]>([]);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -192,6 +194,19 @@ export function GatewayContentModal({
     selectedPolicyBlocked &&
     !!selected &&
     ['model', 'texture', 'binary', 'content', 'script'].includes(selected.kind);
+  const duplicateDisabledReason = rawDuplicateBlocked
+    ? selectedPolicyBlockers.length > 0
+      ? `Cannot duplicate: ${formatExportBlocker(selectedPolicyBlockers[0])}`
+      : 'Raw export-restricted content cannot be duplicated into another independent resource.'
+    : !session?.canAuthor()
+      ? 'This account lacks content authoring permission.'
+      : undefined;
+
+  useEffect(() => {
+    if (preview) {
+      previewRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [preview]);
 
   const loadOptions = async (active: GatewayContentSession) => {
     const [textures, models] = await Promise.all([
@@ -1586,7 +1601,8 @@ export function GatewayContentModal({
                         >
                           <strong>{item.title || item.id}</strong>
                           <small>
-                            {item.id} · {item.kind} · {item.owner.kind}:{item.owner.id} ·{' '}
+                            {item.title && item.title !== item.id ? `${item.id} · ` : ''}
+                            {item.kind} · {item.owner.kind}:{item.owner.id} ·{' '}
                             {item.publishedRevision ? `published r${item.publishedRevision}` : 'draft'}
                             {item.draftRevision ? ` · draft r${item.draftRevision}` : ''}
                           </small>
@@ -1611,7 +1627,8 @@ export function GatewayContentModal({
                         <div>
                           <h4>{selected.title || selected.id}</h4>
                           <small>
-                            {selected.id} · {selected.kind} · owned by {selected.owner.kind}:
+                            {selected.title && selected.title !== selected.id ? `${selected.id} · ` : ''}
+                            {selected.kind} · owned by {selected.owner.kind}:
                             {selected.owner.id} · {selected.visibility}
                           </small>
                         </div>
@@ -1679,6 +1696,15 @@ export function GatewayContentModal({
                           </button>
                         )}
                       </div>
+                      {preview && (
+                        <div ref={previewRef}>
+                          <GatewayModelPreview
+                            session={session}
+                            id={preview.id}
+                            revision={preview.revision}
+                          />
+                        </div>
+                      )}
                       {publishedPolicyBlocked && (
                         <div className="remote-error gateway-export-blocked" role="status">
                           <strong>Portable export unavailable for this content.</strong>
@@ -1688,13 +1714,6 @@ export function GatewayContentModal({
                             ))}
                           </ul>
                         </div>
-                      )}
-                      {preview && (
-                        <GatewayModelPreview
-                          session={session}
-                          id={preview.id}
-                          revision={preview.revision}
-                        />
                       )}
 
                       {canDuplicate && (
@@ -1711,15 +1730,16 @@ export function GatewayContentModal({
                             <button
                               type="button"
                               disabled={busy || policyBusy || !session.canAuthor() || rawDuplicateBlocked}
+                              title={duplicateDisabledReason}
+                              aria-describedby={duplicateHintId}
                               onClick={() => void duplicateSelected()}
                             >
                               <Copy size={13} /> Duplicate resource
                             </button>
                           </div>
-                          <small>
-                            {rawDuplicateBlocked
-                              ? 'Raw export-restricted content cannot be duplicated into another independent resource.'
-                              : 'Creates a new independently editable draft; shared dependencies are referenced rather than duplicated.'}
+                          <small id={duplicateHintId}>
+                            {duplicateDisabledReason ??
+                              'Creates a new independently editable draft; shared dependencies are referenced rather than duplicated.'}
                           </small>
                         </div>
                       )}

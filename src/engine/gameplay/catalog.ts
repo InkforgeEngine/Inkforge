@@ -527,3 +527,23 @@ export function computeEffectiveProfile(
     .map(([id, sources]) => ({ id, sources: [...sources].sort() }));
   return { stats, powers };
 }
+
+/**
+ * Normalize list-shaped Sheet fields according to the declared Sheet schema.
+ * Empty Lua tables serialize as `{}` instead of `[]`; object-typed maps
+ * (stats, cooldowns, active, toggles, vitals, bonus) are preserved as objects.
+ */
+export function normalizeSheet(sheet: Sheet): Sheet {
+  if (!Array.isArray(sheet.items)) sheet.items = [];
+  for (const item of sheet.items) {
+    if (item.effects !== undefined && !Array.isArray(item.effects)) item.effects = [];
+  }
+  if (!sheet.powers || typeof sheet.powers !== 'object' || Array.isArray(sheet.powers)) {
+    sheet.powers = {};
+  } else {
+    for (const key of Object.keys(sheet.powers)) {
+      if (!Array.isArray(sheet.powers[key])) sheet.powers[key] = [];
+    }
+  }
+  return sheet;
+}

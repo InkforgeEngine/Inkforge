@@ -1,6 +1,7 @@
 import { support, settle, clearSight } from './surfaces';
 import { isCallbackModule } from './callbackModule';
 import {
+  normalizeSheet,
   parseCatalog,
   sourceFor,
   type Catalog,
@@ -559,13 +560,7 @@ export class Simulation {
     if (!this.isAuthoritative || this.disposed) throw Error('Character unavailable');
     const raw = this.dispatch('character', actor, verb, id, uid, JSON.stringify(intent ?? {}));
     if (!raw) throw Error('Character module unavailable');
-    const sheet = JSON.parse(raw) as Sheet;
-    // Empty Lua tables serialize as `{}` rather than `[]`; normalize list-shaped Sheet fields.
-    if (!Array.isArray(sheet.items)) sheet.items = [];
-    for (const item of sheet.items) {
-      if (item.effects !== undefined && !Array.isArray(item.effects)) item.effects = [];
-    }
-    return sheet;
+    return normalizeSheet(JSON.parse(raw) as Sheet);
   }
 
   dialogueStart(actorId: string, conversationId: string, entityId = ''): boolean {

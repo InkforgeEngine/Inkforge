@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { createLuaBridge, jsonBindings } from 'webluabridge';
 import { ENGINE_INFO } from '../src/config';
-import { parseCatalog } from '../src/engine/gameplay/catalog';
+import { normalizeSheet, parseCatalog, type Sheet } from '../src/engine/gameplay/catalog';
 import { HotbarManager, seedDefaultProfile } from '../src/engine/gameplay/hotbar';
 import { PlayerDataStore } from '../src/engine/gameplay/playerData';
 import { Simulation } from '../src/engine/simulation';
@@ -118,6 +118,42 @@ describe('Sheet.items contract', () => {
     } finally {
       sim.dispose();
       bridge.close();
+    }
+  });
+
+  test('normalizes empty Lua tables in powers arrays without altering object-typed Sheet maps', () => {
+    const raw = {
+      actor: 'player:local',
+      capacity: 32,
+      items: {},
+      stats: {},
+      powers: {
+        strike: {},
+        dash: ['class:rogue'],
+      },
+      cooldowns: {},
+      active: {},
+      toggles: {},
+      vitals: {},
+    } as unknown as Sheet;
+
+    const normalized = normalizeSheet(raw);
+    expect(Array.isArray(normalized.items)).toBe(true);
+    expect(normalized.items).toEqual([]);
+    expect(Array.isArray(normalized.powers.strike)).toBe(true);
+    expect(normalized.powers.strike).toEqual([]);
+    expect(normalized.powers.dash).toEqual(['class:rogue']);
+
+    // Object-typed maps remain plain objects rather than arrays.
+    for (const map of [
+      normalized.stats,
+      normalized.cooldowns,
+      normalized.active,
+      normalized.toggles,
+      normalized.vitals,
+    ]) {
+      expect(Array.isArray(map)).toBe(false);
+      expect(map).toEqual({});
     }
   });
 });
