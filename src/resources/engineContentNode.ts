@@ -3,10 +3,13 @@ import { lstat, mkdir, readdir, readFile, realpath, rename, writeFile } from 'no
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import {
   contentResourceId,
+  parseResourceRestrictions,
   reference,
   sha256,
   validateCatalog,
   type Descriptor,
+  type ResourceRestriction,
+  type ResourceRestrictionProvenance,
 } from './catalog.ts';
 import {
   ENGINE_CONTENT_ID,
@@ -34,6 +37,11 @@ export interface EngineContentBuildOptions {
   sourceDir?: string;
   /** Optional generated index path; avoided when scanning sourceDir recursively. */
   outputFile?: string;
+  /**
+   * Operator-declared restrictions keyed by resource ID or relative path.
+   * Bundled engine content is operator-owned shared content.
+   */
+  restrictions?: Readonly<Record<string, readonly ResourceRestriction[]>>;
 }
 
 export interface EngineContentWriteResult {
@@ -141,6 +149,11 @@ export async function buildEngineContentIndex(
   await walk(base, '');
   pending.sort((a, b) => compareAscii(a.relativePath, b.relativePath));
   const byPath = new Map(pending.map((item) => [item.relativePath, item]));
+  const restrictions = options.restrictions ?? {};
+  const knownPaths = new Set(pending.flatMap((item) => [item.relativePath, item.id]));
+  for (const key of Object.keys(restrictions)) {
+    if (!knownPaths.has(key)) throw Error(`Unknown engine content restriction target: ${key}`);
+  }
   const metadata: Record<string, EngineContentResourceMetadata> = {};
   const descriptors: Descriptor[] = [];
   for (const item of pending) {
@@ -169,6 +182,17 @@ export async function buildEngineContentIndex(
       mediaType: item.inspection.mediaType,
       ...(item.inspection.gltf ? { gltf: item.inspection.gltf } : {}),
     };
+    const declared = parseResourceRestrictions(
+      restrictions[item.id] ?? restrictions[item.relativePath],
+      `restrictions for ${item.id}`,
+    );
+    const restrictionProvenance: ResourceRestrictionProvenance[] | undefined = declared?.map(
+      (restriction) => ({
+        restriction,
+        authority: 'operator' as const,
+        source: ENGINE_CONTENT_ID,
+      }),
+    );
     const descriptor: Descriptor = Object.freeze({
       id: item.id,
       revision: item.sha256,
@@ -178,6 +202,8 @@ export async function buildEngineContentIndex(
       size: item.size,
       dependencies: Object.freeze(dependencies),
       capabilities,
+      ...(declared?.length ? { restrictions: declared } : {}),
+      ...(restrictionProvenance?.length ? { restrictionProvenance } : {}),
     });
     descriptors.push(descriptor);
     metadata[item.id] = {

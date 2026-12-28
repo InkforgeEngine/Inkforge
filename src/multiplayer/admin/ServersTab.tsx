@@ -382,11 +382,11 @@ export function ServersTab({
                   <input value={fEndpoint} onChange={(e) => setFEndpoint(e.target.value)} />
                 </div>
                 {modal.node.managed && (
-                  <>
                     <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                       <input type="checkbox" checked={fAutoRestart} onChange={(e) => setFAutoRestart(e.target.checked)} />
                       Auto-restart on unexpected exit
                     </label>
+                )}
                     <div className="adm-form-grid">
                       <div className="adm-field">
                         <label>Pocket capacity (0 = disabled)</label>
@@ -397,8 +397,6 @@ export function ServersTab({
                         <input type="number" min={1} value={fIdle} onChange={(e) => setFIdle(e.target.value)} />
                       </div>
                     </div>
-                  </>
-                )}
               </div>
             )}
 
@@ -458,7 +456,7 @@ export function ServersTab({
                         endpoint: fEndpoint.trim(),
                         zones: [],
                         ...(fRemoteEnv.trim() ? { remoteKeyEnv: fRemoteEnv.trim() } : {}),
-                        ...(cap > 0 && !fRemoteEnv.trim()
+                        ...(cap > 0
                           ? { pocketHost: { capacity: cap, idleSeconds: Number(fIdle) || 90 } }
                           : {}),
                       });
@@ -468,12 +466,8 @@ export function ServersTab({
                         host: fHost.trim(),
                         port: Number(fPort),
                         endpoint: fEndpoint.trim(),
-                        ...(m.node.managed
-                          ? {
-                              autoRestart: fAutoRestart,
-                              pocketHost: cap > 0 ? { capacity: cap, idleSeconds: Number(fIdle) || 90 } : null,
-                            }
-                          : {}),
+                        ...(m.node.managed ? { autoRestart: fAutoRestart } : {}),
+                        pocketHost: cap > 0 ? { capacity: cap, idleSeconds: Number(fIdle) || 90 } : null,
                       });
                     } else if (m.kind === 'settings') {
                       await api.updateServerSettings(m.node.id, {

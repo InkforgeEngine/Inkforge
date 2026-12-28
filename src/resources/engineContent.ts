@@ -623,6 +623,10 @@ export async function computeEngineContentRevision(
       audience: d.audience,
       size: d.size,
       capabilities: d.capabilities ?? null,
+      ...(d.restrictions?.length ? { restrictions: d.restrictions } : {}),
+      ...(d.restrictionProvenance?.length
+        ? { restrictionProvenance: d.restrictionProvenance }
+        : {}),
       dependencies: d.dependencies.map((dep) => ({
         id: dep.id,
         revision: dep.revision,

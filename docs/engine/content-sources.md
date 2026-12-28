@@ -64,7 +64,9 @@ Payloads are never inspected merely because a catalog was listed. `Resources.cap
 
 Structured reusable definitions live in immutable resources, not inherently inside a zone, realm, `GameLibrary` or RPG catalog. Every definition descriptor names exact resource revisions/digests and lists referenced resources in `dependencies`. Typed validation belongs at publication/load time for that kind.
 
-Audience remains explicit: client-runnable definitions and server-authoritative definitions are separated; server-only resources are excluded from client closures. Existing kinds cover prefabs (`prefab`), materials (`material`), scripts (`script`), textures (`texture`), models (`model`), binary dependencies (`binary`), opaque structured/text data (`content`), zones (`zone`) and gameplay compositions (`library`). `GameLibrary` remains an optional gameplay composition, not a prerequisite for consuming a model, prefab or representation.
+Audience remains explicit: client-runnable definitions and server-authoritative definitions are separated; server-only resources are excluded from client closures. Existing kinds cover prefabs (`prefab`), materials (`material`), scripts (`script`), textures (`texture`), models (`model`), reusable modular representations (`representation`), named model triangle selections (`model-regions`), binary dependencies (`binary`), opaque structured/text data (`content`), zones (`zone`), RPG/AI definitions (`rpg`, `ai`) and gameplay compositions (`library`). `GameLibrary` remains an optional gameplay composition, not a prerequisite for consuming a model, prefab or representation.
+
+Descriptors may declare `restrictions: ['export']` with optional `restrictionProvenance` entries (`authority`: `operator`, `pack`, `source`, or `creator`; optional `source`). Pack YAML also accepts `no-export: true` at pack or resource level, which imports as pack provenance. Effective restrictions propagate over exact dependency refs and are revalidated at export boundaries; see [content architecture](content-architecture.md#export-restrictions).
 
 ## Internal provider and scope adapters
 
@@ -118,7 +120,7 @@ Each resolution builds a fresh `Resources` resolver over that collection's exact
 - A client resource whose dependency requires a server-private resource fails resolution instead of silently publishing a broken projection.
 - An ambient server `assets/` directory does not satisfy this contract unless the corresponding trusted source/collection is available to the client scope.
 
-`Server/packages/server/content.ts` accepts an optional `contentScope` in `PrepareOptions` for legacy/local preparation. Online servers use the gateway's exact `EnvironmentManifest` closure (`Server/packages/server/gatewayContent.ts`); the ambient `sharedAssets` path is now limited to legacy/pocket fallback.
+`Server/packages/server/content.ts` accepts an optional `contentScope` in `PrepareOptions` for legacy/local preparation. Online servers use the gateway's exact `EnvironmentManifest` closure (`Server/packages/server/gatewayContent.ts`); the ambient `sharedAssets` path is now limited to local/offline preparation.
 
 ## Characteristics and limits
 
@@ -130,8 +132,8 @@ Each resolution builds a fresh `Resources` resolver over that collection's exact
 ## Remaining migration paths
 
 1. M1 added the gateway content repository and Studio model import/publish/browse/preview workflow; M2 extended the gateway to reusable definition kinds and exact server-side manifests.
-2. M2 added gateway-authored world documents, legacy migration, node-scoped delivery and exact manifest hydration. Local/offline preparation and pocket hosts still use transient legacy projection; M3 removes the client delivery adapter/per-environment client projection, and M4 migrates full Studio authoring UI.
-3. Client long-lived gateway sessions, client multi-revision rendering and closure-keyed decoded/model caches, character appearance persistence and player-space references follow in M3/M5/M6.
+2. M2 added gateway-authored world documents, legacy migration, node-scoped delivery and exact manifest hydration. M3 moved client delivery to the gateway, M4 integrated Studio and M6 moved pocket hosts to the same path. Local/offline preparation remains available.
+3. Client long-lived gateway sessions, client multi-revision rendering and closure-keyed decoded/model caches, character appearance persistence and player-space references were delivered in M3/M5/M6; local/offline authoring remains supported.
 
 ## C4 integration requirement
 

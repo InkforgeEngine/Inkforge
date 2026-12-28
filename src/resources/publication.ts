@@ -1,4 +1,6 @@
 import { decode } from '../engine/world';
+import { parseLibrary, type GameLibrary } from '../engine/gameplay/library';
+import { parseAiPayload, parseModelRegionsPayload, parseRepresentationPayload, parseRpgPayload } from './authoringSchemas';
 import { clientZone, importContent, loadPublishedZone, type Content } from './project';
 import {
   collection,
@@ -106,6 +108,21 @@ export async function stageRevision(source: Collection, dependencies: readonly C
       await verifyDescriptorCapabilities(d, payloads.get(d.id)!);
     } else if (d.kind === 'binary' || d.kind === 'content') {
       await verifyDescriptorCapabilities(d, payloads.get(d.id)!);
+    } else if (d.kind === 'representation') {
+      parseRepresentationPayload(await payloads.get(d.id)!.text(), d.id);
+    } else if (d.kind === 'model-regions') {
+      parseModelRegionsPayload(await payloads.get(d.id)!.text(), d.id);
+    } else if (d.kind === 'rpg') {
+      parseRpgPayload(await payloads.get(d.id)!.text(), d.id);
+    } else if (d.kind === 'ai') {
+      parseAiPayload(await payloads.get(d.id)!.text(), d.id);
+    } else if (d.kind === 'library') {
+      const library: GameLibrary = parseLibrary(await payloads.get(d.id)!.text());
+      if (library.scriptFiles || library.prefabFiles) {
+        throw Error(`Unresolved library file list in ${d.id}`);
+      }
+      if (library.rpg.trim()) parseRpgPayload(library.rpg, d.id);
+      if (library.ai) parseAiPayload(JSON.stringify(library.ai), d.id);
     } else if (d.audience === 'client') content = await importContent(content, registry, d);
     else if (d.kind !== 'script') throw Error('Unsupported private asset ' + d.id);
   }

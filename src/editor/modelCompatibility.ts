@@ -38,7 +38,9 @@ export async function checkResourcePartsCompatibility(
         partLease = await cache.acquire(part);
         results.set(
           part,
-          checkModelSkeletonCompatibility(baseLease.asset, partLease.asset),
+          checkModelSkeletonCompatibility(baseLease.asset, partLease.asset, {
+            allowBindPoseDifference: true,
+          }),
         );
       } catch (error) {
         results.set(part, { compatible: false, reason: (error as Error).message });

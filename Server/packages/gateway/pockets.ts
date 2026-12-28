@@ -1,6 +1,8 @@
-import type { Database } from 'bun:sqlite';
+import { Database } from 'bun:sqlite';
 import { join, resolve } from 'node:path';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { pocketRows, validateRows, type PocketRows } from '../shared/pocketState';
+import type { WorldRepository } from './worlds';
 import { accountName } from './access';
 import { check } from '@inkforge/shared/protocol';
 import {
@@ -37,7 +39,10 @@ function validateTemplate(key: string, t: PocketTemplate) {
       t.limits.entities > 0 &&
       t.limits.entities <= 5000 &&
       t.limits.scale > 0 &&
-      t.limits.scale <= 32,
+      t.limits.scale <= 32 &&
+      [t.limits.maxDocumentBytes, t.limits.prefabInstances].every(
+        (value) => value === undefined || (Number.isSafeInteger(value) && value > 0),
+      ),
     'Invalid pocket template ' + key,
   );
 }
@@ -50,7 +55,11 @@ export class Pockets {
     private config: Deployment,
     private data: string,
     private worlds: string,
+    private repository: WorldRepository,
   ) {
+    db.exec(
+      'CREATE TABLE IF NOT EXISTS pocket_state(realm TEXT, zone TEXT, epoch TEXT, snapshot TEXT, PRIMARY KEY(realm,zone))',
+    );
     config.pocketDimensions ??= { templates: {} };
     this.templates = config.pocketDimensions.templates;
     for (const [key, t] of Object.entries(this.templates)) {
@@ -65,6 +74,43 @@ export class Pockets {
       if (Object.hasOwn(this.templates, row.template)) this.entries.set(row.id, this.describe(row));
     }
   }
+  checkout(id: string) {
+    const existing = this.db
+      .query<{ epoch: string; snapshot: string }, [string, string]>(
+        'SELECT epoch, snapshot FROM pocket_state WHERE realm=? AND zone=?',
+      )
+      .get(this.config.realm, id);
+    let rows: PocketRows = existing ? JSON.parse(existing.snapshot) : {};
+    if (!existing) {
+      const path = join(this.data, 'pocket-dimensions', id, 'properties.sqlite');
+      if (existsSync(path)) {
+        const source = new Database(path, { readonly: true });
+        try {
+          rows = pocketRows(source, id);
+        } finally {
+          source.close();
+        }
+      }
+    }
+    const epoch = crypto.randomUUID();
+    this.db.run('INSERT OR REPLACE INTO pocket_state VALUES (?,?,?,?)', [
+      this.config.realm,
+      id,
+      epoch,
+      JSON.stringify(rows),
+    ]);
+    return { previous: existing?.epoch ?? '', epoch, rows };
+  }
+
+  checkpoint(id: string, epoch: string, rows: PocketRows) {
+    validateRows(rows);
+    const saved = this.db.run(
+      'UPDATE pocket_state SET snapshot=? WHERE realm=? AND zone=? AND epoch=?',
+      [JSON.stringify(rows), this.config.realm, id, epoch],
+    );
+    check(saved.changes === 1, 'Obsolete pocket assignment');
+  }
+
   listTemplates() {
     return Object.entries(this.templates).map(([id, tpl]) => {
       let instanceCount = 0;
@@ -221,12 +267,14 @@ export class Pockets {
     validatePocket(zone, config.space!);
     checkPocketStart(zone);
     const bytes = new Uint8Array(await encode(zone).arrayBuffer());
-    this.db
-      .transaction(() => {
+    await this.repository.saveRevision({
+      worldId: row.id,
+      bytes,
+      config,
+      createdBy: account,
+      onCommit: () => {
         check(eligible(refresh()), 'Access denied');
         available();
-        mkdirSync(join(config.file, '..'), { recursive: true });
-        writeFileSync(config.file, bytes, { flag: 'wx' });
         this.db.run('INSERT INTO pockets VALUES (?,?,?,?,?,?)', [
           this.config.realm,
           row.id,
@@ -235,8 +283,8 @@ export class Pockets {
           key,
           row.grants,
         ]);
-      })
-      .immediate();
+      },
+    });
     this.entries.set(row.id, config);
     return config;
   }
@@ -269,10 +317,12 @@ export class Pockets {
     validatePocket(zone, config.space!);
     checkPocketStart(zone);
     const bytes = new Uint8Array(await encode(zone).arrayBuffer());
-    this.db
-      .transaction(() => {
-        mkdirSync(join(config.file, '..'), { recursive: true });
-        writeFileSync(config.file, bytes, { flag: 'wx' });
+    await this.repository.saveRevision({
+      worldId: row.id,
+      bytes,
+      config,
+      createdBy: normalizedOwner,
+      onCommit: () => {
         this.db.run('INSERT INTO pockets VALUES (?,?,?,?,?,?)', [
           this.config.realm,
           row.id,
@@ -281,8 +331,8 @@ export class Pockets {
           key,
           row.grants,
         ]);
-      })
-      .immediate();
+      },
+    });
     this.entries.set(row.id, config);
     return config;
   }
@@ -304,13 +354,19 @@ export class Pockets {
     validatePocket(zone, config.space);
     checkPocketStart(zone);
     const bytes = new Uint8Array(await encode(zone).arrayBuffer());
-    const dir = join(config.file, '..');
-    mkdirSync(dir, { recursive: true });
-    for (const name of ['properties.sqlite', 'properties.sqlite-wal', 'properties.sqlite-shm', 'blobs']) {
-      const target = join(dir, name);
-      if (existsSync(target)) rmSync(target, { recursive: true, force: true });
-    }
-    writeFileSync(config.file, bytes);
+    const saved = await this.repository.saveRevision({
+      worldId: id,
+      bytes,
+      config,
+      createdBy: 'pocket-reset',
+    });
+    this.repository.activate(id, saved.revision);
+    this.db.run('INSERT OR REPLACE INTO pocket_state VALUES (?,?,?,?)', [
+      this.config.realm,
+      id,
+      crypto.randomUUID(),
+      '{}',
+    ]);
     return config;
   }
 }

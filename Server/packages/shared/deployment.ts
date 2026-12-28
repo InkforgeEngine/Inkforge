@@ -77,6 +77,8 @@ export type Command =
   | { op: 'pulse' }
   | { op: 'claim'; ticket: string }
   | { op: 'claimAuthor'; ticket: string }
+  | { op: 'leaveAuthor'; saveToken: string }
+  | { op: 'draftReset'; zone: string }
   | {
       op: 'save' | 'release' | 'transfer' | 'adminTransfer';
       lease: string;
@@ -87,6 +89,13 @@ export type Command =
   | {
       op: 'establishAppearance';
       lease: string;
+      representation: ModelRepresentation;
+      dependencies: Ref[];
+    }
+  | {
+      op: 'registerEntityAppearance';
+      worldId: string;
+      worldRevision: string;
       representation: ModelRepresentation;
       dependencies: Ref[];
     }

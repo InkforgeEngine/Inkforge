@@ -2,6 +2,18 @@ import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { checkPocketStart, validatePocket, validatePassiveNode } from '../shared/pocket';
+import {
+  validatePrefabPin,
+  exactPrefabs,
+  instanceGroups,
+  syncAllPrefabInstances,
+  validatePrefabEntity,
+} from '../../../src/engine/prefab';
+import { rememberResourceLibraries } from '../../../src/engine/gameplay/library';
+import { parsePrefabPayload, prefabResourceReferences } from '../../../src/resources/authoringSchemas';
+import { referencedAuthoringResourceIds } from '../../../src/resources/authoringHydration';
+import type { Prefab } from '../../../src/engine/scene';
 import { decode, type Zone } from '../../../src/engine/world';
 import {
   reference,
@@ -23,6 +35,31 @@ import type {
   NodeWorldSummary,
 } from '../shared/content';
 import { GatewayError, badRequest, forbidden, notFound } from './errors';
+import {
+  evaluateZoneExportPolicy,
+  formatExportBlocker,
+  formatExportRejection,
+} from '../../../src/resources/restrictions';
+
+function pocketRootRefs(zone: Zone): Ref[] {
+  const referenced = referencedAuthoringResourceIds(zone);
+  const exactUsed = new Set<string>();
+  const exactIds = new Set<string>();
+  for (const entity of zone.entities) {
+    for (const pin of [entity.prefabRef, entity.meshRef, entity.materialRef]) {
+      if (!pin || pin.id.startsWith('engine:')) continue;
+      exactUsed.add(`${pin.id}@${pin.revision}`);
+      exactIds.add(pin.id);
+    }
+  }
+  return (zone.resourceRefs ?? []).filter((ref) => {
+    if (ref.id.startsWith('engine:')) return true;
+    return (
+      exactUsed.has(`${ref.id}@${ref.revision}`) ||
+      (!exactIds.has(ref.id) && referenced.has(ref.id))
+    );
+  });
+}
 
 type WorldRow = {
   realm: string;
@@ -90,6 +127,7 @@ export class WorldRepository {
     private readonly realm: string,
     contentDir: string,
     private readonly content: ContentRepository,
+    private readonly engineResources: readonly Descriptor[] = [],
   ) {
     this.documentDir = resolve(contentDir, 'worlds');
     mkdirSync(this.documentDir, { recursive: true });
@@ -345,8 +383,11 @@ export class WorldRepository {
     for (const id of config.dependencies ?? []) {
       addRoot(resolveDeclared(id));
     }
-    for (const ref of zone.resourceRefs ?? []) {
-      const known = baselineRefs.has(`${ref.id}@${ref.revision}`);
+    const declaredRoots = config.space?.pocket ? pocketRootRefs(zone) : zone.resourceRefs ?? [];
+    for (const ref of declaredRoots) {
+      const known =
+        baselineRefs.has(`${ref.id}@${ref.revision}`) ||
+        (config.space?.pocket && this.drafts.get(worldId)?.roots.has(ref.id + '@' + ref.revision));
       let descriptor: Descriptor;
       if (options.actor && !known) {
         descriptor = this.content.exactPublishedDescriptor(options.actor, ref.id, ref.revision);
@@ -419,12 +460,192 @@ export class WorldRepository {
         [this.realm, worldId, now, now, serialized],
       );
     } else {
-      this.db.run(
-        'UPDATE world_environments SET legacy_refs=?, updated_at=? WHERE realm=? AND id=?',
-        [serialized, now, this.realm, worldId],
-      );
+      this.db.run('UPDATE world_environments SET legacy_refs=?, updated_at=? WHERE realm=? AND id=?', [
+        serialized,
+        now,
+        this.realm,
+        worldId,
+      ]);
       return;
     }
+  }
+
+  // Only placement identities and authorized roots are retained while a room is being edited.
+  private drafts = new Map<
+    string,
+    { roots: Set<string>; placements: Set<string>; client: Descriptor[] }
+  >();
+  pocketDescriptors(id: string) {
+    return this.drafts.get(id)?.client ?? this.bundleFor(id, 'published').manifest.client;
+  }
+  closePocket(id: string) {
+    this.drafts.delete(id);
+  }
+  closeDraftsExcept(activeZones: ReadonlySet<string>) {
+    for (const id of [...this.drafts.keys()]) {
+      if (!activeZones.has(id)) this.drafts.delete(id);
+    }
+  }
+
+  private validateSpace(
+    zone: Zone,
+    config: ZoneConfig,
+    manifest: EnvironmentManifest,
+    durable: boolean,
+  ) {
+    const space = config.space!;
+    validatePocket(zone, space);
+    const sources = new Map<string, Prefab>();
+    for (const ref of manifest.engineDependencies) {
+      const d = this.engineResources.find((d) => d.id === ref.id && d.revision === ref.revision);
+      if (
+        !d ||
+        d.audience !== 'client' ||
+        !['model', 'model-regions', 'material', 'texture', 'binary', 'content'].includes(d.kind) ||
+        (ref.sha256 && ref.sha256 !== d.sha256)
+      )
+        throw badRequest('Invalid engine dependency ' + ref.id);
+    }
+    const keyOf = (ref: Ref) => ref.id + '@' + ref.revision;
+    const usedRoots = new Set(pocketRootRefs(zone).map(keyOf));
+    for (const ref of zone.resourceRefs ?? []) {
+      if (ref.id.startsWith('engine:')) continue;
+      this.content.assertPassiveRevision(ref.id, ref.revision);
+      if (durable && !usedRoots.has(keyOf(ref)))
+        throw badRequest('Unreferenced pocket resource ' + ref.id + '@' + ref.revision);
+      const descriptor = this.content.exactDescriptorSystem(ref.id, ref.revision);
+      if (ref.sha256 && descriptor.sha256 !== ref.sha256)
+        throw badRequest('Pinned resource digest mismatch for ' + ref.id);
+    }
+    const descriptors = new Map(manifest.server.map((d) => [d.id + '@' + d.revision, d]));
+    const lib = { version: 1 as const, rpg: '' };
+    for (const prefab of Object.values(zone.prefabs)) prefab.nodes.forEach(validatePassiveNode);
+    for (const d of [...manifest.server, ...manifest.client]) {
+      if (
+        d.audience !== 'client' ||
+        !['model', 'model-regions', 'texture', 'material', 'prefab', 'binary', 'content', 'representation'].includes(
+          d.kind,
+        )
+      )
+        throw badRequest('Only passive client resources are allowed in pockets: ' + d.id);
+      const key = d.id + '@' + d.revision;
+      if (d.kind !== 'prefab' || sources.has(key)) continue;
+      const { bytes } = this.content.readRevisionSystem(d.id, d.revision);
+      const prefab = parsePrefabPayload(new TextDecoder().decode(bytes), d.id);
+      prefab.nodes.forEach(validatePassiveNode);
+      if (prefab.nodes.length > space.limits.entities)
+        throw badRequest('Prefab exceeds pocket entity quota');
+      sources.set(key, prefab);
+    }
+    exactPrefabs.set(lib, sources);
+    rememberResourceLibraries(zone, [lib]);
+    let expanded = 0,
+      instances = 0;
+    for (const ref of zone.resourceRefs ?? []) {
+      const prefab = sources.get(ref.id + '@' + ref.revision);
+      if (!prefab) continue;
+      for (const group of instanceGroups(zone, ref.id, prefab.nodes[0].id, ref.revision)) {
+        if (++instances > (space.limits.prefabInstances ?? space.limits.entities))
+          throw badRequest('Pocket prefab instance quota exceeded');
+        expanded += prefab.nodes.length;
+        if (expanded > space.limits.entities) throw badRequest('Pocket entity quota exceeded');
+        if (
+          group.nodes.length !== prefab.nodes.length ||
+          new Set(group.nodes.map((n) => n.template)).size !== prefab.nodes.length
+        )
+          throw badRequest('Incomplete prefab instance');
+      }
+    }
+    const placements = new Map<string, Ref>();
+    const validateBindings = (e: Zone['entities'][number]) => {
+      validatePrefabPin(e, zone.resourceRefs);
+      for (const pin of [e.prefabRef, e.meshRef, e.materialRef]) {
+        if (!pin || pin.id.startsWith('engine:')) continue;
+        const descriptor = descriptors.get(pin.id + '@' + pin.revision);
+        if (!descriptor) throw badRequest('Missing pocket resource ' + pin.id);
+        if (pin.sha256 && descriptor.sha256 !== pin.sha256)
+          throw badRequest('Pinned resource digest mismatch for ' + pin.id);
+      }
+      const key = (ref: Ref) => JSON.stringify([e.id, ref.id, ref.revision]);
+      if (e.prefab) validatePrefabEntity(zone, e);
+      if (e.prefabRef) placements.set(key(e.prefabRef), e.prefabRef);
+      const deps = e.prefabRef
+        ? descriptors.get(e.prefabRef.id + '@' + e.prefabRef.revision)?.dependencies
+        : undefined;
+      for (const required of prefabResourceReferences({ name: e.name, nodes: [e] })) {
+        if (required.id.startsWith('engine:')) {
+          const d = this.engineResources.find((d) => d.id === required.id && d.kind === required.kind);
+          if (!d || d.audience !== 'client' || d.capabilities?.gltf?.capabilities.renderable === false)
+            throw badRequest('Unknown or unsuitable bundled resource ' + required.id);
+          continue;
+        }
+        if (
+          Object.hasOwn(zone.assets, required.id) ||
+          zone.library.surfaces.some((s) => s.id === required.id)
+        )
+          continue;
+        const direct = [e.meshRef, e.materialRef].find((r) => r?.id === required.id);
+        const inherited = !direct && deps?.some((d) => d.id === required.id);
+        const matches = (direct ? [direct] : inherited ? deps : zone.resourceRefs)?.filter(
+          (r) =>
+            r.id === required.id && descriptors.get(r.id + '@' + r.revision)?.kind === required.kind,
+        );
+        if (matches?.length !== 1)
+          throw badRequest('Missing or ambiguous pocket resource ' + required.id);
+        if (!inherited) placements.set(key(matches[0]), matches[0]);
+      }
+    };
+    zone.entities.forEach(validateBindings);
+    const synced = syncAllPrefabInstances(zone);
+    const resolved = { ...zone, entities: synced.entities };
+    resolved.entities.forEach(validateBindings);
+    validatePocket(resolved, space);
+    if (durable) checkPocketStart(resolved);
+    return placements;
+  }
+
+  async validatePocketEdit(
+    config: ZoneConfig,
+    actor: ContentActor,
+    bytes: Uint8Array<ArrayBuffer>,
+    durable = false,
+  ) {
+    const space = config.space;
+    if (!space?.pocket) throw badRequest('Not a pocket');
+    if (space.limits.maxDocumentBytes && bytes.length > space.limits.maxDocumentBytes)
+      throw badRequest('Pocket document quota exceeded');
+    const zone = await decode(new Blob([bytes]));
+    const prior = this.bundleFor(config.id, 'published');
+    const original = await decode(new Blob([this.documentBytes(config.id, prior.revision).bytes]));
+    if (
+      zone.id !== config.id ||
+      zone.dimension !== original.dimension ||
+      JSON.stringify(zone.transitions) !== JSON.stringify(original.transitions) ||
+      JSON.stringify(zone.terrain.grid) !== JSON.stringify(original.terrain.grid) ||
+      JSON.stringify([zone.assets, zone.prefabs, zone.library]) !==
+        JSON.stringify([original.assets, original.prefabs, original.library])
+    )
+      throw badRequest('Protected pocket template fields changed');
+    if (!space.allowTerrain) {
+      for (const field of ['heights', 'materials', 'resources', 'covers', 'effects'] as const) {
+        if (!Buffer.from(zone.terrain[field].buffer).equals(Buffer.from(original.terrain[field].buffer)))
+          throw badRequest('Terrain editing is disabled for this pocket');
+      }
+    }
+    const previous =
+      this.drafts.get(config.id)?.placements ??
+      this.validateSpace(original, config, prior.manifest, false);
+    const manifest = this.buildManifest(config.id, zone, config, { actor });
+    const placements = this.validateSpace(zone, config, manifest, durable);
+    for (const [key, ref] of placements) {
+      if (!previous.has(key)) this.content.exactPublishedDescriptor(actor, ref.id, ref.revision);
+    }
+    if (!durable)
+      this.drafts.set(config.id, {
+        client: [...manifest.client],
+        placements: new Set(placements.keys()),
+        roots: new Set(pocketRootRefs(zone).map((ref) => ref.id + '@' + ref.revision)),
+      });
   }
 
   async saveRevision(options: {
@@ -435,10 +656,17 @@ export class WorldRepository {
     actor?: ContentActor;
     legacyRefs?: Ref[];
     sourceKey?: string;
+    onCommit?: () => void;
     setActiveIfMissing?: boolean;
     authorizeDeclared?: boolean;
   }): Promise<NodeWorldBundle> {
     const { worldId, bytes, config } = options;
+    if (
+      config.space?.pocket &&
+      config.space.limits.maxDocumentBytes &&
+      bytes.length > config.space.limits.maxDocumentBytes
+    )
+      throw badRequest('Pocket document quota exceeded');
     const docSha = digest(bytes);
     let zone: Zone;
     try {
@@ -447,8 +675,20 @@ export class WorldRepository {
       throw new GatewayError(400, 'invalid_world_document', (error as Error).message);
     }
     if (zone.id !== worldId) throw badRequest(`World ID mismatch: expected ${worldId}, got ${zone.id}`);
-    if (config.space?.pocket) {
-      throw badRequest('Player-owned pocket documents remain on the legacy storage path until M6');
+    const embeddedPolicy = evaluateZoneExportPolicy(zone, (ref) =>
+      this.content.policyDescriptor(ref),
+    );
+    if (!embeddedPolicy.allowed) {
+      const root = embeddedPolicy.blockers[0]?.path[0] ?? {
+        id: resourceId(worldId),
+        revision: 'world',
+      };
+      throw new GatewayError(
+        400,
+        'export_restricted',
+        formatExportRejection(root, embeddedPolicy),
+        embeddedPolicy.blockers.map(formatExportBlocker),
+      );
     }
     if (options.legacyRefs) this.setLegacyRefs(worldId, options.legacyRefs);
     const manifest = this.buildManifest(worldId, zone, config, {
@@ -456,6 +696,7 @@ export class WorldRepository {
       legacyRefs: options.legacyRefs,
       authorizeDeclared: options.authorizeDeclared,
     });
+    if (config.space?.pocket) this.validateSpace(zone, config, manifest, true);
     manifest.documentSha256 = docSha;
     manifest.documentSize = bytes.byteLength;
     manifest.revision = '';
@@ -470,47 +711,50 @@ export class WorldRepository {
       // Re-saving/reverting to an existing immutable document still republishes
       // that exact revision; active simulation stays on its current revision.
       const now = Date.now();
-      this.db.transaction(() => {
-        if (!this.worldRow(worldId)) {
-          this.db.run(
-            'INSERT INTO world_environments(realm, id, created_at, updated_at, legacy_refs) VALUES (?,?,?,?,?)',
-            [this.realm, worldId, now, now, JSON.stringify(uniqueRefs(options.legacyRefs ?? []))],
-          );
-        } else {
-          this.db.run('UPDATE world_environments SET updated_at=? WHERE realm=? AND id=?', [
-            now,
-            this.realm,
-            worldId,
-          ]);
-        }
-        const pub = this.publicationRow(worldId);
-        if (!pub) {
-          this.db.run(
-            'INSERT INTO world_publications(realm, world_id, published_revision, active_revision, updated_at) VALUES (?,?,?,?,?)',
-            [
+      this.db
+        .transaction(() => {
+          options.onCommit?.();
+          if (!this.worldRow(worldId)) {
+            this.db.run(
+              'INSERT INTO world_environments(realm, id, created_at, updated_at, legacy_refs) VALUES (?,?,?,?,?)',
+              [this.realm, worldId, now, now, JSON.stringify(uniqueRefs(options.legacyRefs ?? []))],
+            );
+          } else {
+            this.db.run('UPDATE world_environments SET updated_at=? WHERE realm=? AND id=?', [
+              now,
               this.realm,
               worldId,
-              environmentRevision,
-              options.setActiveIfMissing === false ? null : environmentRevision,
-              now,
-            ],
-          );
-        } else {
-          this.db.run(
-            'UPDATE world_publications SET published_revision=?, updated_at=? WHERE realm=? AND world_id=?',
-            [environmentRevision, now, this.realm, worldId],
-          );
-        }
-        if (options.sourceKey) {
-          this.db.run(
-            `INSERT INTO world_legacy_sources(realm, source_key, source_hash, revision, updated_at)
+            ]);
+          }
+          const pub = this.publicationRow(worldId);
+          if (!pub) {
+            this.db.run(
+              'INSERT INTO world_publications(realm, world_id, published_revision, active_revision, updated_at) VALUES (?,?,?,?,?)',
+              [
+                this.realm,
+                worldId,
+                environmentRevision,
+                options.setActiveIfMissing === false ? null : environmentRevision,
+                now,
+              ],
+            );
+          } else {
+            this.db.run(
+              'UPDATE world_publications SET published_revision=?, updated_at=? WHERE realm=? AND world_id=?',
+              [environmentRevision, now, this.realm, worldId],
+            );
+          }
+          if (options.sourceKey) {
+            this.db.run(
+              `INSERT INTO world_legacy_sources(realm, source_key, source_hash, revision, updated_at)
              VALUES (?,?,?,?,?)
              ON CONFLICT(realm, source_key) DO UPDATE SET
                source_hash=excluded.source_hash, revision=excluded.revision, updated_at=excluded.updated_at`,
-            [this.realm, options.sourceKey, docSha, environmentRevision, now],
-          );
-        }
-      }).immediate();
+              [this.realm, options.sourceKey, docSha, environmentRevision, now],
+            );
+          }
+        })
+        .immediate();
       return {
         worldId,
         revision: environmentRevision,
@@ -526,65 +770,74 @@ export class WorldRepository {
           'SELECT MAX(sequence) AS n FROM world_revisions WHERE realm=? AND world_id=?',
         )
         .get(this.realm, worldId)?.n ?? 0) + 1;
-    this.db.transaction(() => {
-      if (!this.worldRow(worldId)) {
-        this.db.run(
-          'INSERT INTO world_environments(realm, id, created_at, updated_at, legacy_refs) VALUES (?,?,?,?,?)',
-          [this.realm, worldId, now, now, JSON.stringify(uniqueRefs(options.legacyRefs ?? []))],
-        );
-      } else {
-        this.db.run('UPDATE world_environments SET updated_at=? WHERE realm=? AND id=?', [
-          now,
-          this.realm,
-          worldId,
-        ]);
-      }
-      this.db.run(
-        `INSERT INTO world_revisions
-           (realm, world_id, revision, sequence, document_sha256, size, manifest, created_by, created_at)
-         VALUES (?,?,?,?,?,?,?,?,?)`,
-        [
-          this.realm,
-          worldId,
-          environmentRevision,
-          sequence,
-          docSha,
-          bytes.byteLength,
-          JSON.stringify(manifest),
-          options.createdBy,
-          now,
-        ],
-      );
-      const pub = this.publicationRow(worldId);
-      if (!pub) {
-        this.db.run(
-          'INSERT INTO world_publications(realm, world_id, published_revision, active_revision, updated_at) VALUES (?,?,?,?,?)',
-          [this.realm, worldId, environmentRevision, options.setActiveIfMissing === false ? null : environmentRevision, now],
-        );
-      } else {
-        this.db.run(
-          `UPDATE world_publications
-           SET published_revision=?, active_revision=?, updated_at=?
-           WHERE realm=? AND world_id=?`,
-          [
-            environmentRevision,
-            pub.active_revision ?? (options.setActiveIfMissing === false ? null : environmentRevision),
+    this.db
+      .transaction(() => {
+        options.onCommit?.();
+        if (!this.worldRow(worldId)) {
+          this.db.run(
+            'INSERT INTO world_environments(realm, id, created_at, updated_at, legacy_refs) VALUES (?,?,?,?,?)',
+            [this.realm, worldId, now, now, JSON.stringify(uniqueRefs(options.legacyRefs ?? []))],
+          );
+        } else {
+          this.db.run('UPDATE world_environments SET updated_at=? WHERE realm=? AND id=?', [
             now,
             this.realm,
             worldId,
+          ]);
+        }
+        this.db.run(
+          `INSERT INTO world_revisions
+           (realm, world_id, revision, sequence, document_sha256, size, manifest, created_by, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
+          [
+            this.realm,
+            worldId,
+            environmentRevision,
+            sequence,
+            docSha,
+            bytes.byteLength,
+            JSON.stringify(manifest),
+            options.createdBy,
+            now,
           ],
         );
-      }
-      if (options.sourceKey) {
-        this.db.run(
-          `INSERT INTO world_legacy_sources(realm, source_key, source_hash, revision, updated_at)
+        const pub = this.publicationRow(worldId);
+        if (!pub) {
+          this.db.run(
+            'INSERT INTO world_publications(realm, world_id, published_revision, active_revision, updated_at) VALUES (?,?,?,?,?)',
+            [
+              this.realm,
+              worldId,
+              environmentRevision,
+              options.setActiveIfMissing === false ? null : environmentRevision,
+              now,
+            ],
+          );
+        } else {
+          this.db.run(
+            `UPDATE world_publications
+           SET published_revision=?, active_revision=?, updated_at=?
+           WHERE realm=? AND world_id=?`,
+            [
+              environmentRevision,
+              pub.active_revision ?? (options.setActiveIfMissing === false ? null : environmentRevision),
+              now,
+              this.realm,
+              worldId,
+            ],
+          );
+        }
+        if (options.sourceKey) {
+          this.db.run(
+            `INSERT INTO world_legacy_sources(realm, source_key, source_hash, revision, updated_at)
            VALUES (?,?,?,?,?)
            ON CONFLICT(realm, source_key) DO UPDATE SET
              source_hash=excluded.source_hash, revision=excluded.revision, updated_at=excluded.updated_at`,
-          [this.realm, options.sourceKey, docSha, environmentRevision, now],
-        );
-      }
-    }).immediate();
+            [this.realm, options.sourceKey, docSha, environmentRevision, now],
+          );
+        }
+      })
+      .immediate();
     return {
       worldId,
       revision: environmentRevision,
@@ -720,7 +973,8 @@ export class WorldRepository {
     }
     let worlds = 0;
     for (const zone of options.zones) {
-      if (zone.space?.pocket) continue;
+      // A legacy pocket file is a one-time seed. Never republish it over later edits.
+      if (zone.space?.pocket && this.has(zone.id)) continue;
       const file = resolve(options.worldsDir, zone.file);
       if (!existsSync(file)) continue;
       try {
@@ -826,6 +1080,10 @@ export class WorldRepository {
         audience: descriptor.audience,
         bytes: new Uint8Array(bytes) as Uint8Array<ArrayBuffer>,
         dependencies,
+        ...(descriptor.restrictions?.length ? { restrictions: descriptor.restrictions } : {}),
+        ...(descriptor.restrictionProvenance?.length
+          ? { restrictionProvenance: descriptor.restrictionProvenance }
+          : {}),
         visibility: 'public',
       });
       byOriginal.set(descriptor.id, {

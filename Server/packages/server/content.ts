@@ -29,17 +29,21 @@ import {
 import {
   parseAiPayload,
   parseRepresentationPayload,
+  parseModelRegionsPayload,
   parseRpgPayload,
 } from '../../../src/resources/authoringSchemas';
 import { clientZone, importContent, validatePrefab } from '../../../src/resources/project';
 import { openAssetPack, orderCollections } from '../../../src/resources/directory';
 import {
   bindRuntimeDescriptors,
+  materializeRepresentation,
   resolveRuntimeHandle,
   rewritePrefabReferences,
   rewriteNodeReferences,
+  rewriteRpgRepresentations,
   runtimeHandleForRef,
   runtimeRefKey,
+  runtimeRepresentationResolver,
   type RuntimeBindings,
 } from '../../../src/resources/environmentHydration';
 import { foundation } from '../../../src/resources/foundation';
@@ -47,6 +51,7 @@ import { Resources } from '../../../src/resources/resolver';
 import { publish } from '../../../src/resources/publication';
 import {
   reference,
+  resolveResourceId,
   resourceId,
   sha256,
   validateCatalog,
@@ -149,6 +154,49 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+async function validateRepresentationPin(
+  ref: Ref | undefined,
+  representation: ModelRepresentation | null | undefined,
+  label: string,
+  resources: Resources,
+  localAssets: Record<string, unknown>,
+  diagnostics: string[],
+): Promise<{ representation: ModelRepresentation; dependencies: Ref[] } | undefined> {
+  if (!ref) return undefined;
+  if (representation !== undefined) {
+    diagnostics.push(`${label}: declare either representation or representationRef, not both`);
+    return undefined;
+  }
+  try {
+    const descriptor = resources.describe(reference(ref));
+    if (descriptor.kind !== 'representation' || descriptor.audience !== 'client') {
+      diagnostics.push(
+        `${label}.representationRef ${ref.id}@${ref.revision} must be a client-visible representation`,
+      );
+      return undefined;
+    }
+    const value = parseRepresentationPayload(
+      await (await resources.read(descriptor)).text(),
+      descriptor.id,
+    );
+    await validateRepresentationReferences(
+      value,
+      `${label}.representationRef`,
+      resources,
+      localAssets,
+      diagnostics,
+      descriptor.dependencies,
+    );
+    return {
+      representation: value,
+      dependencies: descriptor.dependencies.filter((dep) => !dep.id.startsWith('engine:')),
+    };
+  } catch (error) {
+    diagnostics.push(`${label}.representationRef: ${(error as Error).message}`);
+    return undefined;
+  }
+}
+
 async function validateRepresentationReferences(
   representation: ModelRepresentation | undefined | null,
   label: string,
@@ -158,6 +206,29 @@ async function validateRepresentationReferences(
   exactDependencies?: readonly Ref[],
 ) {
   if (!representation) return;
+  if (representation.regionSet) {
+    try {
+      const descriptor = resolveResourceReference(resources, representation.regionSet, exactDependencies);
+      if (descriptor.kind !== 'model-regions') {
+        diagnostics.push(`${label}.regionSet "${representation.regionSet}" is a ${descriptor.kind}, not model-regions`);
+      } else {
+        const regionSet = parseModelRegionsPayload(
+          await (await resources.read(descriptor)).text(),
+          descriptor.id,
+        );
+        if (
+          representation.base &&
+          resolveResourceId(regionSet.base) !== resolveResourceId(representation.base)
+        ) {
+          diagnostics.push(
+            `${label}.regionSet "${representation.regionSet}" belongs to base model ${regionSet.base}, not ${representation.base}`,
+          );
+        }
+      }
+    } catch (error) {
+      diagnostics.push(`${label}.regionSet "${representation.regionSet}": ${(error as Error).message}`);
+    }
+  }
   const references: { field: string; mesh: string }[] = [];
   if (representation.base) references.push({ field: 'base', mesh: representation.base });
   for (const [index, part] of (representation.parts ?? []).entries()) {
@@ -453,6 +524,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
 
   // Resolve shared GameLibrary refs for this zone (keeping server scripts authoritative & private).
   const serverLibraries: GameLibrary[] = [];
+  const serverLibraryDeps = new Map<GameLibrary, readonly Ref[]>();
   const checkLibrary = libraryRevisionGuard();
   const prefabDependencies = new Map<string, readonly Ref[]>();
   const clientLibResources: {
@@ -474,6 +546,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       const raw = await (await resources.read(desc)).text();
       const lib = parseLibrary(raw);
       serverLibraries.push(lib);
+      serverLibraryDeps.set(lib, desc.dependencies);
       const projected = clientLibrary(lib);
       const blob = new Blob([JSON.stringify(projected)]);
       const pubId = resourceId(`world:libraries/${zone.id}/${libRef.replace(/[^a-zA-Z0-9_-]/g, '_')}`);
@@ -586,12 +659,9 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
         if (descriptor.kind === 'library') {
           const raw = await (await resources.read(descriptor)).text();
           const lib = parseLibrary(raw);
-          for (const [id, prefab] of Object.entries(lib.prefabs ?? {})) {
-            lib.prefabs![id] = rewritePrefabReferences(prefab, descriptor, (locator) =>
-              resolveRuntimeHandle(bindings, locator, descriptor.dependencies) ?? locator);
-          }
           checkLibrary(descriptor.id, lib);
           serverLibraries.push(lib);
+          serverLibraryDeps.set(lib, descriptor.dependencies);
         } else if (descriptor.kind === 'prefab') {
           const raw = await (await resources.read(descriptor)).text();
           const parsed = (
@@ -651,30 +721,38 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
         } else if (descriptor.kind === 'rpg') {
           const raw = await (await resources.read(descriptor)).text();
           parseRpgPayload(raw, descriptor.id);
-          serverLibraries.push({ version: 1, id: descriptor.id, rpg: raw });
+          const lib = { version: 1 as const, id: descriptor.id, rpg: raw };
+          serverLibraries.push(lib);
+          serverLibraryDeps.set(lib, descriptor.dependencies);
         } else if (descriptor.kind === 'ai') {
           const raw = await (await resources.read(descriptor)).text();
           const ai = parseAiPayload(raw, descriptor.id);
-          serverLibraries.push({ version: 1, id: descriptor.id, rpg: '{}', ai });
+          const lib = { version: 1 as const, id: descriptor.id, rpg: '{}', ai };
+          serverLibraries.push(lib);
+          serverLibraryDeps.set(lib, descriptor.dependencies);
         } else if (descriptor.kind === 'representation') {
           parseRepresentationPayload(
             await (await resources.read(descriptor)).text(),
             descriptor.id,
           );
+        } else if (descriptor.kind === 'model-regions') {
+          parseModelRegionsPayload(await (await resources.read(descriptor)).text(), descriptor.id);
         }
       } catch (error) {
         diagnostics.push(`Resource ${descriptor.id}@${descriptor.revision}: ${(error as Error).message}`);
       }
     }
   }
-  const mergedZone = serverLibraries.length ? applyLibraries(zone, serverLibraries) : zone;
+  let mergedZone = serverLibraries.length ? applyLibraries(zone, serverLibraries) : zone;
   if (serverLibraries.length) rememberLibraries(mergedZone, serverLibraries);
   const syncedInstances = syncAllPrefabInstances(mergedZone);
   if (syncedInstances.changed) mergedZone.entities = syncedInstances.entities;
   for (const [index, entity] of mergedZone.entities.entries()) {
-    const exactDependencies = entity.prefab
-      ? prefabDependencies.get(entity.prefab)
-      : undefined;
+    const exactDependencies = [
+      entity.meshRef,
+      entity.materialRef,
+      ...(entity.prefab ? (prefabDependencies.get(entity.prefab) ?? []) : []),
+    ].filter((r): r is Ref => !!r);
     await validateEngineReferences(
       [entity],
       `entity[${index}]`,
@@ -683,21 +761,32 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       mergedZone.assets,
       exactDependencies,
     );
-    if (entity.representation === undefined) continue;
-    try {
-      validateModelRepresentation(entity.representation, `entity ${entity.id} representation`);
-    } catch (error) {
-      diagnostics.push(`entity ${entity.id} representation: ${(error as Error).message}`);
-      continue;
+    if (entity.representation === undefined && entity.representationRef === undefined) continue;
+    if (entity.representation !== undefined) {
+      try {
+        validateModelRepresentation(entity.representation, `entity ${entity.id} representation`);
+      } catch (error) {
+        diagnostics.push(`entity ${entity.id} representation: ${(error as Error).message}`);
+        continue;
+      }
+      await validateRepresentationReferences(
+        resolveEntityRepresentation(entity),
+        `entity ${entity.id} representation`,
+        resources,
+        mergedZone.assets,
+        diagnostics,
+        exactDependencies,
+      );
+    } else {
+      await validateRepresentationPin(
+        entity.representationRef,
+        entity.representation,
+        `entity ${entity.id}`,
+        resources,
+        mergedZone.assets,
+        diagnostics,
+      );
     }
-    await validateRepresentationReferences(
-      resolveEntityRepresentation(entity),
-      `entity ${entity.id} representation`,
-      resources,
-      mergedZone.assets,
-      diagnostics,
-      exactDependencies,
-    );
   }
   for (const [id, prefab] of Object.entries(mergedZone.prefabs)) {
     const exactPrefabDependencies = prefabDependencies.get(id);
@@ -710,26 +799,37 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       exactPrefabDependencies,
     );
     for (const [index, node] of prefab.nodes.entries()) {
-      if (node.representation === undefined) continue;
-      try {
-        validateModelRepresentation(
-          node.representation,
+      if (node.representation === undefined && node.representationRef === undefined) continue;
+      if (node.representation !== undefined) {
+        try {
+          validateModelRepresentation(
+            node.representation,
+            `prefab ${id} node[${index}] representation`,
+          );
+        } catch (error) {
+          diagnostics.push(
+            `prefab ${id} node[${index}] representation: ${(error as Error).message}`,
+          );
+          continue;
+        }
+        await validateRepresentationReferences(
+          resolveEntityRepresentation(node),
           `prefab ${id} node[${index}] representation`,
+          resources,
+          mergedZone.assets,
+          diagnostics,
+          exactPrefabDependencies,
         );
-      } catch (error) {
-        diagnostics.push(
-          `prefab ${id} node[${index}] representation: ${(error as Error).message}`,
+      } else {
+        await validateRepresentationPin(
+          node.representationRef,
+          node.representation,
+          `prefab ${id} node[${index}]`,
+          resources,
+          mergedZone.assets,
+          diagnostics,
         );
-        continue;
       }
-      await validateRepresentationReferences(
-        resolveEntityRepresentation(node),
-        `prefab ${id} node[${index}] representation`,
-        resources,
-        mergedZone.assets,
-        diagnostics,
-        exactPrefabDependencies,
-      );
     }
   }
   const publicExits = config.publicExits ?? [];
@@ -762,6 +862,14 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       diagnostics,
       undefined,
     );
+    const playerPin = await validateRepresentationPin(
+      rpgCatalog.player.representationRef,
+      rpgCatalog.player.representation,
+      'rpg.player',
+      resources,
+      {},
+      diagnostics,
+    );
     for (const [id, definition] of Object.entries(rpgCatalog.npcs)) {
       await validateRepresentationReferences(
         definition.representation,
@@ -770,9 +878,17 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
         {},
         diagnostics,
       );
+      await validateRepresentationPin(
+        definition.representationRef,
+        definition.representation,
+        `rpg.npcs.${id}`,
+        resources,
+        {},
+        diagnostics,
+      );
     }
     const rawDefault =
-      rpgCatalog.player.representation ??
+      (playerPin?.representation ?? rpgCatalog.player.representation) ??
       (rpgCatalog.player.model ? { base: rpgCatalog.player.model } : undefined);
     if (rawDefault !== undefined) {
       try {
@@ -783,6 +899,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
         if (representation) {
           const locators = [
             representation.base,
+            representation.regionSet,
             ...(representation.parts ?? []).map((part) => part.mesh),
           ].filter((value): value is string => typeof value === 'string' && !!value);
           const dependencies: Ref[] = [];
@@ -803,7 +920,9 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
               break;
             }
             const candidates = manifestBindings.refsById.get(resolved) ?? [];
-            if (candidates.length !== 1) {
+            const exact = playerPin?.dependencies.find((dep) => dep.id === resolved) ??
+              (candidates.length === 1 ? candidates[0] : undefined);
+            if (!exact) {
               diagnostics.push(
                 `rpg.player representation model "${locator}" is ambiguous or missing from the environment manifest`,
               );
@@ -811,17 +930,17 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
               dependencies.length = 0;
               break;
             }
-            const pinned = reference(candidates[0]!);
+            const pinned = reference(exact);
             const descriptor = manifestBindings.descriptorsByRef.get(
               runtimeRefKey(pinned),
             );
             if (
               !descriptor ||
-              descriptor.kind !== 'model' ||
+              descriptor.kind !== (representation.regionSet === locator ? 'model-regions' : 'model') ||
               descriptor.audience !== 'client'
             ) {
               diagnostics.push(
-                `rpg.player representation model "${locator}" must be a client-visible model resource`,
+                `rpg.player representation reference "${locator}" must be a client-visible ${representation.regionSet === locator ? 'model-regions' : 'model'} resource`,
               );
               validDefault = false;
               dependencies.length = 0;
@@ -861,10 +980,11 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   }
   if (gatewayManifest && manifestBindings) {
     const bindings = manifestBindings;
+    const runtimeResolve = await runtimeRepresentationResolver(bindings, resources);
     const rewriteId = (
       id: string,
       field: string,
-      deps: readonly Ref[] | undefined,
+      deps?: readonly Ref[],
     ): string => {
       try {
         const local = field === 'script' ? originalScriptIds : originalAssetIds;
@@ -874,13 +994,46 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
         return id;
       }
     };
+    const runtimeLibraries = serverLibraries.map((library) => {
+      const dependencies = serverLibraryDeps.get(library);
+      const rewrite = (id: string, field: string, deps?: readonly Ref[]) =>
+        rewriteId(id, field, deps ?? dependencies);
+      const next = structuredClone(library);
+      if (next.rpg.trim()) {
+        next.rpg = rewriteRpgRepresentations(next.rpg, rewrite, runtimeResolve);
+      }
+      if (next.prefabs) {
+        for (const [id, prefab] of Object.entries(next.prefabs)) {
+          const rewritten = rewritePrefabReferences(
+            prefab,
+            dependencies ? { dependencies } : undefined,
+            rewriteId,
+          );
+          for (const node of rewritten.nodes) {
+            materializeRepresentation(node, runtimeResolve);
+          }
+          next.prefabs[id] = rewritten;
+        }
+      }
+      return next;
+    });
+    const baseZone = zone.rpg?.trim()
+      ? { ...zone, rpg: rewriteRpgRepresentations(zone.rpg, rewriteId, runtimeResolve) }
+      : zone;
+    mergedZone = runtimeLibraries.length
+      ? applyLibraries(baseZone, runtimeLibraries)
+      : baseZone;
     for (const [id, prefab] of Object.entries(mergedZone.prefabs)) {
       const dependencies = prefabDependencies.get(id);
-      mergedZone.prefabs[id] = rewritePrefabReferences(
+      const rewritten = rewritePrefabReferences(
         prefab,
         dependencies ? { dependencies } : undefined,
         rewriteId,
       );
+      for (const node of rewritten.nodes) {
+        materializeRepresentation(node, runtimeResolve);
+      }
+      mergedZone.prefabs[id] = rewritten;
     }
     mergedZone.entities = mergedZone.entities.map((entity) => {
       const dependencies = entity.prefab ? prefabDependencies.get(entity.prefab) : undefined;
@@ -892,6 +1045,10 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     });
     const syncedRuntime = syncAllPrefabInstances(mergedZone);
     if (syncedRuntime.changed) mergedZone.entities = syncedRuntime.entities;
+    for (const entity of mergedZone.entities) {
+      materializeRepresentation(entity, runtimeResolve);
+    }
+    if (config.space?.pocket) validatePocket(mergedZone, config.space, undefined, true);
   }
   const scriptDigests = new Map<string, string>();
   for (const [id, script] of Object.entries(mergedZone.scripts)) {
@@ -916,6 +1073,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     root,
     engineContent: engineContent.ref,
     appearanceDefault,
+    runtimeBindings: manifestBindings,
   };
 }
 export type Content = Awaited<ReturnType<typeof prepare>>;

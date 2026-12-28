@@ -32,7 +32,6 @@ export type ServerSettings = {
     visibilityRadius: number;
     luaTimeoutMs: number;
     backpressureLimitBytes: number;
-    autoloadAssets: boolean;
   };
   content: {
     /** Maximum single uploaded resource size in bytes. */
@@ -76,7 +75,6 @@ export const DEFAULT_SERVER_SETTINGS: ServerSettings = {
     visibilityRadius: 120,
     luaTimeoutMs: 100,
     backpressureLimitBytes: 2097152,
-    autoloadAssets: true,
   },
   logging: {
     level: 'info',
@@ -188,6 +186,7 @@ export function validateServerSettings(raw: unknown): ServerSettings {
       'visibilityRadius',
       'luaTimeoutMs',
       'backpressureLimitBytes',
+      // Legacy pre-gateway asset autoload switch; accepted and ignored for config compatibility.
       'autoloadAssets',
     ],
     'server',
@@ -322,7 +321,6 @@ export function validateServerSettings(raw: unknown): ServerSettings {
         67108864,
         'server.backpressureLimitBytes',
       ),
-      autoloadAssets: bool(serverRaw.autoloadAssets, d.server.autoloadAssets, 'server.autoloadAssets'),
     },
     logging: { level },
   };

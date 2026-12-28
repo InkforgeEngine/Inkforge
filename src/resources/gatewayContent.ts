@@ -7,9 +7,11 @@ import {
   type Catalog,
   type Collection,
   type Descriptor,
+  type ExportPolicy,
   type Kind,
   type Ref,
   type ResourceId,
+  type ResourceRestriction,
 } from './catalog';
 import { decode } from '../engine/world';
 import type { Zone } from '../engine/world';
@@ -300,6 +302,7 @@ export class GatewayContentSession {
   async list(query: ContentListQuery = {}): Promise<ContentListResponse> {
     this.assertActive();
     const url = new URL('/content', this.gateway.url);
+    if (query.passive) url.searchParams.set('passive', '1');
     if (query.kind) url.searchParams.set('kind', query.kind);
     if (query.namespace) url.searchParams.set('namespace', query.namespace);
     if (query.q) url.searchParams.set('q', query.q);
@@ -436,6 +439,44 @@ export class GatewayContentSession {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+      },
+    );
+    await this.refreshCatalog().catch(() => undefined);
+    return data;
+  }
+
+  /** Authoritative current export policy for an exact revision (defaults to published). */
+  async exportPolicy(id: string, revision?: string): Promise<ExportPolicy> {
+    const url = new URL(
+      `/content/resources/${encodeURIComponent(id)}/export-policy`,
+      this.gateway.url,
+    );
+    if (revision) url.searchParams.set('revision', revision);
+    try {
+      const res = await fetch(url, {
+        headers: { Authorization: 'Bearer ' + this.token },
+        redirect: 'error',
+        signal: this.requestSignal(),
+      });
+      const data = await responseJson<ExportPolicy>(res);
+      this.assertActive();
+      return data;
+    } catch (error) {
+      throw this.handleFailure(error);
+    }
+  }
+
+  /** Operator-only dynamic restriction applied to all revisions of a resource. */
+  async setOperatorRestrictions(
+    id: string,
+    restrictions: readonly ResourceRestriction[],
+  ): Promise<ContentResourceDetail> {
+    const data = await this.request<ContentResourceDetail>(
+      `/content/resources/${encodeURIComponent(id)}/restrictions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restrictions }),
       },
     );
     await this.refreshCatalog().catch(() => undefined);
@@ -914,9 +955,10 @@ export class GatewayContentSession {
     }
   }
 
-  async fetchBlob(id: string, revision?: string): Promise<Blob> {
+  async fetchBlob(id: string, revision?: string, pocket?: string): Promise<Blob> {
     this.assertActive();
     const url = new URL(`/content/resources/${encodeURIComponent(id)}/blob`, this.gateway.url);
+    if (pocket) url.searchParams.set('pocket', pocket);
     if (revision) url.searchParams.set('revision', revision);
     try {
       const res = await fetch(url, {
@@ -945,12 +987,24 @@ export class GatewayContentSession {
    * Server-audience resources are fetched directly for authorized Studio tools
    * and never mounted into the client resolver.
    */
-  async resolveAuthoringRefs(refs: readonly Ref[]): Promise<{
+  async resolveAuthoringRefs(
+    refs: readonly Ref[],
+    pocket?: string,
+  ): Promise<{
     descriptors: Descriptor[];
     read(ref: Ref): Promise<Blob>;
   }> {
     this.assertActive();
     const descriptors = new Map<string, Descriptor>();
+    const scoped = new Map<string, Descriptor>();
+    if (pocket) {
+      const scene = await this.request<Descriptor[]>(
+        '/content/authoring?pocket=' + encodeURIComponent(pocket),
+      );
+      for (const d of scene) scoped.set(d.id + '@' + d.revision, d);
+    }
+    const read = (ref: Ref) =>
+      this.fetchBlob(ref.id, ref.revision, scoped.has(ref.id + '@' + ref.revision) ? pocket : undefined);
     const visiting = new Set<string>();
     const visit = async (raw: Ref, known?: ContentResourceDetail): Promise<void> => {
       const ref = reference(raw);
@@ -959,6 +1013,14 @@ export class GatewayContentSession {
       if (descriptors.has(key)) return;
       if (visiting.has(key)) return;
       visiting.add(key);
+      const bound = scoped.get(key);
+      if (bound) {
+        if (!matches(ref, bound)) throw Error('Pinned resource digest mismatch');
+        for (const dep of bound.dependencies) await visit(dep);
+        descriptors.set(key, bound);
+        visiting.delete(key);
+        return;
+      }
       const detail = known ?? (await this.detail(ref.id));
       const revision = detail.revisions.find((entry) => entry.revision === ref.revision);
       if (!revision) throw Error(`Unknown resource revision ${ref.id}@${ref.revision}`);
@@ -977,6 +1039,10 @@ export class GatewayContentSession {
         size: revision.size,
         dependencies: revision.dependencies,
         ...(revision.capabilities ? { capabilities: revision.capabilities } : {}),
+        ...(revision.restrictions?.length ? { restrictions: revision.restrictions } : {}),
+        ...(revision.restrictionProvenance?.length
+          ? { restrictionProvenance: revision.restrictionProvenance }
+          : {}),
       };
       for (const dependency of revision.dependencies) await visit(dependency);
       descriptors.set(key, descriptor);
@@ -997,23 +1063,31 @@ export class GatewayContentSession {
         const catalog = validateCatalog({
           format: 1,
           id: pinId,
-          revision: 'pin' + (await sha256(new Blob([JSON.stringify(client.map((d) => [d.id, d.revision, d.sha256]))]))).slice(0, 32),
+          revision:
+            'pin' +
+            (
+              await sha256(new Blob([JSON.stringify(client.map((d) => [d.id, d.revision, d.sha256]))]))
+            ).slice(0, 32),
           requires,
           resources: client,
         });
-        this.target.mount({
-          catalog,
-          retention: 'transient',
-          read: async (ref) => this.fetchBlob(ref.id, ref.revision),
-        }, { hidden: true });
+        this.target.mount(
+          {
+            catalog,
+            retention: 'transient',
+            read,
+          },
+          { hidden: true },
+        );
       }
     }
     return {
       descriptors: all,
       read: async (raw) => {
         const ref = reference(raw);
-        if (ref.id.startsWith('engine:')) return this.target ? this.target.read(ref) : (await foundation()).read(ref);
-        return this.fetchBlob(ref.id, ref.revision);
+        if (ref.id.startsWith('engine:'))
+          return this.target ? this.target.read(ref) : (await foundation()).read(ref);
+        return read(ref);
       },
     };
   }
@@ -1058,6 +1132,10 @@ export class GatewayContentSession {
         size: rev.size,
         dependencies: rev.dependencies,
         ...(rev.capabilities ? { capabilities: rev.capabilities } : {}),
+        ...(rev.restrictions?.length ? { restrictions: rev.restrictions } : {}),
+        ...(rev.restrictionProvenance?.length
+          ? { restrictionProvenance: rev.restrictionProvenance }
+          : {}),
       });
       for (const dependency of rev.dependencies) await visit(dependency);
     };
@@ -1103,6 +1181,7 @@ export class GatewayContentSession {
       title?: string;
       description?: string;
       visibility?: 'public' | 'restricted' | 'private';
+      restrictions?: ResourceRestriction[];
       publish?: boolean;
       path?: string;
     } = {},
@@ -1157,6 +1236,7 @@ export class GatewayContentSession {
         kind,
         audience: 'client',
         visibility,
+        ...(options.restrictions !== undefined ? { restrictions: options.restrictions } : {}),
         sha256: uploaded.sha256,
         dependencies: [],
         publish,
@@ -1184,6 +1264,7 @@ export class GatewayContentSession {
       visibility,
       ...(options.title ? { title: options.title } : {}),
       ...(options.description ? { description: options.description } : {}),
+      ...(options.restrictions !== undefined ? { restrictions: options.restrictions } : {}),
       sha256: uploadedRoot.sha256,
       dependencies: dependencyRefs,
       publish,

@@ -13,8 +13,17 @@ import type { Library } from './materials';
 import { parseAiDefinitions, validateAiEntityFields, type AiDefinitions } from './ai/definitions';
 import type { ConversationDef, EncounterDef, NarrativeDef } from './gameplay/library';
 import { validatePrefabPin, diffEntityOverrides, validatePrefabOverrides } from './prefab';
-import { validateModelRepresentation } from './representation';
-import { reference, type Ref } from '../resources/catalog';
+import { validateModelRepresentation, validateModelRegionSet, type ModelRepresentation, type ModelRegionSet } from './representation';
+import {
+  parseResourceRestrictions,
+  reference,
+  sha256,
+  validateRestrictionProvenance,
+  type Ref,
+  type ResourceId,
+  type ResourceRestriction,
+  type ResourceRestrictionProvenance,
+} from '../resources/catalog';
 export type Asset = {
   kind: string;
   source: string;
@@ -95,6 +104,96 @@ export function makeDimension(name: string, library: Library, preset: Preset, ex
   }
   return z;
 }
+/** Portable local project resource snapshot, carried by zone saves and exports. */
+export interface LocalModelRegions {
+  id: ResourceId;
+  revision: string;
+  sha256: string;
+  baseRef: Ref;
+  /** Legacy metadata; mounting no longer requires a pinned catalog revision. */
+  baseCatalog?: Ref;
+  value: ModelRegionSet;
+  restrictions?: readonly ResourceRestriction[];
+  restrictionProvenance?: readonly ResourceRestrictionProvenance[];
+}
+
+export interface LocalRepresentation {
+  id: ResourceId;
+  revision: string;
+  sha256: string;
+  title: string;
+  dependencies: Ref[];
+  value: ModelRepresentation;
+  restrictions?: readonly ResourceRestriction[];
+  restrictionProvenance?: readonly ResourceRestrictionProvenance[];
+}
+
+/**
+ * Revision digest for an embedded local resource. Unrestricted records keep
+ * the historical value-only digest so existing saved zones reopen unchanged.
+ */
+export async function localAppearanceDigest(
+  value: unknown,
+  restrictions?: readonly ResourceRestriction[],
+  restrictionProvenance?: readonly ResourceRestrictionProvenance[],
+): Promise<string> {
+  const payload = restrictions?.length
+    ? {
+        value,
+        restrictions,
+        ...(restrictionProvenance?.length ? { restrictionProvenance } : {}),
+      }
+    : value;
+  return sha256(new Blob([JSON.stringify(payload)]));
+}
+
+async function validateLocalResources(data: Zone) {
+  const seen = new Set<string>();
+  for (const [kind, records] of [
+    ['model-regions', data.modelRegionResources],
+    ['representations', data.representationResources],
+  ] as const) {
+    if (records === undefined) continue;
+    if (!Array.isArray(records) || records.length > 4096) throw Error('Invalid local resources');
+    for (const record of records) {
+      const ref = reference(record);
+      if (!ref.id.startsWith(`project:${kind}/`) || seen.has(ref.id) || !ref.sha256 ||
+          ref.revision !== ref.sha256) throw Error('Invalid local resource ' + ref.id);
+      seen.add(ref.id);
+      if ('baseRef' in record && kind === 'model-regions') {
+        record.baseRef = reference(record.baseRef);
+        if (record.baseCatalog) record.baseCatalog = reference(record.baseCatalog);
+        record.value = validateModelRegionSet(record.value);
+        if (!record.baseRef.sha256 || record.baseRef.id !== record.value.base)
+          throw Error('Invalid local model regions base');
+      } else if ('dependencies' in record && kind === 'representations') {
+        const value = validateModelRepresentation(record.value);
+        if (!value || !Array.isArray(record.dependencies) || record.dependencies.length > 512 ||
+            typeof record.title !== 'string' || record.title.length > 512)
+          throw Error('Invalid local representation');
+        record.dependencies = record.dependencies.map(reference);
+        if (record.dependencies.some((dep: Ref) => !dep.sha256)) throw Error('Missing local dependency digest');
+        record.value = value;
+      } else throw Error('Invalid local resource kind');
+      const restrictions = parseResourceRestrictions(
+        record.restrictions,
+        `restrictions for ${ref.id}`,
+      );
+      if (restrictions?.length) record.restrictions = restrictions;
+      else delete record.restrictions;
+      const provenance = validateRestrictionProvenance(
+        record.restrictionProvenance,
+        restrictions,
+        `restriction provenance for ${ref.id}`,
+      );
+      if (provenance?.length) record.restrictionProvenance = provenance;
+      else delete record.restrictionProvenance;
+      if (await localAppearanceDigest(record.value, restrictions, provenance) !== ref.sha256)
+        throw Error('Hash mismatch ' + ref.id);
+    }
+  }
+}
+
 export interface Zone {
   dimension?: Preset;
   /** Project YAML for items, powers, classes, NPCs and shared effects. */
@@ -103,6 +202,8 @@ export interface Zone {
   libraryRefs?: string[];
   /** Exact shared resource references hydrated at load time, never copied into the authored document. */
   resourceRefs?: Ref[];
+  modelRegionResources?: LocalModelRegions[];
+  representationResources?: LocalRepresentation[];
   imports?: Record<string, Ref>;
   id: string;
   name: string;
@@ -298,12 +399,18 @@ export async function decode(blob: Blob): Promise<Zone> {
     }
     data.resourceRefs = data.resourceRefs.map((ref: Ref) => reference(ref));
   }
+  await validateLocalResources(data);
   if (data.ai !== undefined) parseAiDefinitions(data.ai, 'zone.ai');
   expanded.forEach((entity: Entity, index: number) => {
     validateAiEntityFields(entity, `zone.entities[${index}]`);
     // Projected client documents carry their root list in the signed-in manifest.
-    validatePrefabPin(entity, data.resourceRefs ?? (entity.prefabRef ? [entity.prefabRef] : []));
+    validatePrefabPin(
+      entity,
+      data.resourceRefs ??
+        [entity.prefabRef, entity.meshRef, entity.materialRef].filter((r): r is Ref => !!r),
+    );
     validatePrefabOverrides(entity, `zone.entities[${index}]`);
+    if (entity.representationRef !== undefined) entity.representationRef = reference(entity.representationRef);
     if (entity.representation !== undefined) {
       validateModelRepresentation(entity.representation, `zone.entities[${index}].representation`);
     }
@@ -311,6 +418,7 @@ export async function decode(blob: Blob): Promise<Zone> {
   for (const [id, prefab] of Object.entries(data.prefabs ?? {})) {
     (prefab as Prefab).nodes.forEach((node, index) => {
       validateAiEntityFields(node, `zone.prefabs.${id}.nodes[${index}]`);
+      if (node.representationRef !== undefined) node.representationRef = reference(node.representationRef);
       if (node.representation !== undefined) {
         validateModelRepresentation(
           node.representation,

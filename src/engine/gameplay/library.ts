@@ -1,7 +1,7 @@
 import { parse, stringify } from 'yaml';
 import type { Asset, Zone } from '../world';
 import type { Prefab, Properties, Script } from '../scene';
-import type { PaletteMaterial, Surface } from '../materials';
+import { imageKey, type Library, type PaletteMaterial, type Surface } from '../materials';
 import { groups, parseCatalog, type Catalog } from './catalog';
 import {
   mergeAiDefinitions,
@@ -603,6 +603,79 @@ export function clearResourceLibraries(zone: Zone) {
   effectiveCache.delete(zone);
   resourcePrepared.delete(zone);
   setLibrarySlot(zone, RESOURCE_SLOT, undefined);
+}
+
+function surfaceImageKeys(surface: Surface): string[] {
+  const keys: string[] = [];
+  for (const region of [...Object.values(surface.faces), ...(surface.variants ?? [])]) {
+    if (!region) continue;
+    for (const texture of [
+      region.texture,
+      region.normalTexture,
+      region.emissiveTexture,
+      region.heightTexture,
+    ]) {
+      if (!texture) continue;
+      keys.push(texture, imageKey(texture));
+    }
+  }
+  return keys;
+}
+
+function appendMaterialSurfaces(
+  library: Library,
+  effective: Library,
+  surfaceIds: readonly (string | undefined)[],
+): Library {
+  const surfaces = [...library.surfaces];
+  const images = { ...library.images };
+  const localIds = new Set(surfaces.map((surface) => surface.id));
+  let changed = false;
+  for (const id of surfaceIds) {
+    if (!id || localIds.has(id)) continue;
+    const surface = effective.surfaces.find((entry) => entry.id === id);
+    if (!surface) continue;
+    // Append new surfaces after the existing local range so terrain cell indices never shift.
+    surfaces.push(structuredClone(surface));
+    localIds.add(id);
+    changed = true;
+    for (const key of surfaceImageKeys(surface)) {
+      if (images[key] !== undefined) continue;
+      const image = effective.images[key];
+      if (image !== undefined) images[key] = image;
+    }
+  }
+  return changed ? { ...library, surfaces, images } : library;
+}
+
+/**
+ * Copy one surface from the effective (local + shared) library into the local library.
+ * The surface is appended after existing local surfaces, keeping local terrain indices stable.
+ */
+export function materializeSurface(zone: Zone, surfaceId: string): Library {
+  return appendMaterialSurfaces(zone.library, effectiveZone(zone).library, [surfaceId]);
+}
+
+/**
+ * Copy a palette material and its referenced surfaces/images from the effective library
+ * into the local library so it can be painted into terrain without unstable shared indices.
+ */
+export function materializePaletteMaterial(zone: Zone, paletteId: string): Library {
+  const effective = effectiveZone(zone).library;
+  const material = (effective.palette ?? []).find((entry) => entry.id === paletteId);
+  if (!material) return zone.library;
+  const withSurfaces = appendMaterialSurfaces(zone.library, effective, [
+    material.base,
+    material.resource,
+    material.cover,
+    material.effect,
+    material.activeSurface,
+  ]);
+  if ((withSurfaces.palette ?? []).some((entry) => entry.id === material.id)) return withSurfaces;
+  return {
+    ...withSurfaces,
+    palette: [...(withSurfaces.palette ?? []), structuredClone(material)],
+  };
 }
 
 export function effectiveZone(zone: Zone): Zone {

@@ -2,11 +2,12 @@ import { support, settle, clearSight } from '../../../src/engine/surfaces';
 import { parseCatalog, sourceFor, verbs, type Verb } from '../../../src/engine/gameplay/catalog';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
+import { restorePocket, pocketRows } from '../shared/pocketState';
 import { Database } from 'bun:sqlite';
 import { createLuaBridge, jsonBindings } from 'webluabridge';
 import { Simulation, type DeployableRecord } from '../../../src/engine/simulation';
 import type { Destination } from '../../../src/engine/world';
-import { Sectors } from '../../../src/engine/scene';
+import { Sectors, type Entity } from '../../../src/engine/scene';
 import { advance } from '../../../src/engine/movement';
 import { PlayerDataStore } from '../../../src/engine/gameplay/playerData';
 import { GameKeyStore, type GameKeyState } from '../../../src/engine/gameplay/gameKeys';
@@ -15,7 +16,7 @@ import { createClock } from '../../../src/scripting/clock';
 import type { EngineBridge, EngineGlobals, EngineEvents } from '../../../src/scripting/runtime';
 import { ENGINE_INFO } from '../../../src/config';
 import { channel as encodeChannel, Network } from '@inkforge/shared/network';
-import { can } from '@inkforge/shared/permissions';
+import { can, type Access } from '@inkforge/shared/permissions';
 import {
   DEFAULT_SERVER_SETTINGS,
   createLogger,
@@ -39,8 +40,17 @@ import {
 import { nodePacket } from '@inkforge/shared/entity';
 import type { Grant, State, ZoneConfig } from '@inkforge/shared/deployment';
 import { AI_DIAG_CHANNEL } from '../../../src/engine/ai/diagnosticsContract';
-import type { Collection } from '../../../src/resources/catalog';
+import type { Collection, Ref } from '../../../src/resources/catalog';
 import type { EngineContentRuntime } from '../../../src/resources/engineContent';
+import {
+  logicalAppearanceFromRuntime,
+  type RuntimeBindings,
+} from '../../../src/resources/environmentHydration';
+import {
+  resolveEntityRepresentation,
+  validateModelRepresentation,
+  type ModelRepresentation,
+} from '../../../src/engine/representation';
 import type { EnvironmentManifest } from '@inkforge/shared/content';
 import type { GatewayNodeClient } from './gatewayContent';
 import { prepare, type Content } from './content';
@@ -69,6 +79,13 @@ function setLuaExecutionTimeout(bridge: EngineBridge, timeout: number) {
   lua.global.setTimeout(timeout);
 }
 
+export type EntityAppearanceRegistration = {
+  worldId: string;
+  worldRevision: string;
+  representation: ModelRepresentation;
+  dependencies: Ref[];
+};
+
 export type WorldLoadOptions = {
   runtimeDir: string;
   worldsDir?: string;
@@ -84,6 +101,7 @@ export type WorldLoadOptions = {
   document?: Uint8Array<ArrayBuffer>;
   manifest?: EnvironmentManifest;
   nodeContent?: GatewayNodeClient;
+  appearanceRegistrar?: (input: EntityAppearanceRegistration) => Promise<{ appearanceId: string }>;
 };
 
 type Packet = Uint8Array<ArrayBuffer>;
@@ -191,9 +209,15 @@ export class World {
   private runtimeDir!: string;
   private config!: ZoneConfig;
   content: Content;
+  private appearanceRegistrar?: (input: EntityAppearanceRegistration) => Promise<{ appearanceId: string }>;
+  private visualTokens = new Map<string, string>();
+  private visualRegistrations = new Map<string, Promise<void>>();
+  private visualFailures = new Map<string, number>();
+  private visualGeneration = 0;
 
   private constructor(content: Content, options: WorldLoadOptions) {
     this.content = content;
+    this.appearanceRegistrar = options.appearanceRegistrar;
     this.settings = options.settings ?? DEFAULT_SERVER_SETTINGS.server;
     this.log = options.logger ?? createLogger('info');
     this.maintenanceZones = options.maintenanceZones ?? new Set();
@@ -266,6 +290,12 @@ export class World {
         ...(options.nodeContent ? { nodeContent: options.nodeContent } : {}),
       });
       const world = new World(content, options);
+      if (config.space?.pocket && options.nodeContent) {
+        const snapshot = await options.nodeContent.checkoutPocket(config.id);
+        restorePocket(db, config.id, snapshot);
+        world.savePocket = () =>
+          options.nodeContent!.checkpointPocket(config.id, snapshot.epoch, pocketRows(db, config.id));
+      }
       world.db = db;
       world.runtimeDir = options.runtimeDir;
       world.config = config;
@@ -300,6 +330,10 @@ export class World {
       this.dirty.clear();
       this.spatial = new Sectors(64);
       this.graph = undefined;
+      this.visualGeneration++;
+      this.visualTokens.clear();
+      this.visualRegistrations.clear();
+      this.visualFailures.clear();
       await this.mountSimulation();
     } finally {
       this.reloading = false;
@@ -710,8 +744,12 @@ export class World {
     return true;
   }
 
-  execAdminCommand(actor: string, command: string) {
-    return this.sim.execAdminCommand(actor, command);
+  execAdminCommand(actor: string, command: string, access?: Access) {
+    return this.sim.execAdminCommand(
+      actor,
+      command,
+      access ? (permission) => can(access, permission) : undefined,
+    );
   }
 
   private broadcast = (data: Packet, target?: string) => {
@@ -721,6 +759,94 @@ export class World {
     }
     for (const p of this.peers.values()) p.send(data);
   };
+  private nodeVisual(entity: Entity): ModelRepresentation | null | undefined {
+    if (entity.representation === null) return null;
+    if (entity.representation !== undefined) {
+      try {
+        return validateModelRepresentation(entity.representation, 'node representation');
+      } catch (error) {
+        this.log.warn('Invalid entity representation', entity.id, (error as Error).message);
+        return null;
+      }
+    }
+    if (
+      entity.mesh &&
+      /^[a-z][a-z0-9.-]*:/i.test(entity.mesh) &&
+      !entity.mesh.startsWith('engine:')
+    ) {
+      return validateModelRepresentation({ base: entity.mesh }, 'node mesh');
+    }
+    return undefined;
+  }
+
+  private ensureVisual(key: string, representation: ModelRepresentation) {
+    if (this.visualTokens.has(key) || this.visualRegistrations.has(key)) return;
+    if ((this.visualFailures.get(key) ?? 0) > Date.now()) return;
+    const registrar = this.appearanceRegistrar;
+    const worldRevision = this.content.environmentRevision;
+    if (!registrar || !worldRevision) {
+      // Local/offline tests have no gateway delivery surface. Keep an opaque
+      // reference in packets; online play always uses the gateway registrar.
+      this.visualTokens.set(key, `local-${crypto.randomUUID().replaceAll('-', '')}`);
+      return;
+    }
+    let logical;
+    try {
+        logical = logicalAppearanceFromRuntime(this.content.runtimeBindings, representation);
+    } catch (error) {
+      this.visualFailures.set(key, Date.now() + 1000);
+      this.log.warn('Entity appearance conversion failed', (error as Error).message);
+      this.retryVisualNodes(key, true);
+      return;
+    }
+    const generation = this.visualGeneration;
+    const pending = Promise.resolve()
+      .then(() =>
+        registrar({
+          worldId: this.content.zone.id,
+          worldRevision,
+          representation: logical.representation,
+          dependencies: logical.dependencies,
+        }),
+      )
+      .then((result) => {
+        if (generation !== this.visualGeneration) return;
+        if (typeof result?.appearanceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(result.appearanceId)) {
+          throw Error('Gateway returned an invalid entity appearance token');
+        }
+        this.visualTokens.set(key, result.appearanceId);
+        this.visualFailures.delete(key);
+      })
+      .catch((error) => {
+        if (generation !== this.visualGeneration) return;
+        this.visualFailures.set(key, Date.now() + 1000);
+        this.log.warn('Entity appearance registration failed', (error as Error).message);
+      })
+      .finally(() => {
+        if (generation !== this.visualGeneration) return;
+        this.visualRegistrations.delete(key);
+        this.retryVisualNodes(key, !this.visualTokens.has(key));
+      });
+    this.visualRegistrations.set(key, pending);
+  }
+
+  private retryVisualNodes(key: string, failed = false) {
+    const retry = () => {
+      const scene = this.sim?.scene;
+      if (!scene) return;
+      for (const [id, node] of scene.nodes) {
+        const representation = this.nodeVisual(node);
+        if (representation && JSON.stringify(representation) === key) scene.changed.add(id);
+      }
+    };
+    if (!failed) {
+      retry();
+      return;
+    }
+    const timer = setTimeout(retry, 1000);
+    (timer as unknown as { unref?: () => void }).unref?.();
+  }
+
   private changes() {
     const scene = this.sim.scene;
     if (this.graph !== scene) {
@@ -735,7 +861,24 @@ export class World {
         }
     }
     for (const id of scene.changed) {
-      const e = scene.nodes.get(id)!;
+      const e = scene.nodes.get(id);
+      if (!e) continue;
+      const visual = this.nodeVisual(e);
+      let appearanceId: string | null | undefined;
+      let appearanceReset = false;
+      if (visual === undefined) {
+        appearanceReset = true;
+      } else if (visual === null) {
+        appearanceId = null;
+      } else {
+        const key = JSON.stringify(visual);
+        const known = this.visualTokens.get(key);
+        if (!known) {
+          this.ensureVisual(key, visual);
+          continue;
+        }
+        appearanceId = known;
+      }
       let n = this.index.get(id);
       const created = !n;
       if (!n) {
@@ -743,8 +886,13 @@ export class World {
         this.index.set(id, n);
         this.net.bind(id, n);
       }
-      const update = nodePacket(n, e, created);
-      this.latest.set(n, n > this.authored && !created ? nodePacket(n, e, true) : update);
+      const update = nodePacket(n, e, created, appearanceId, appearanceReset);
+      this.latest.set(
+        n,
+        n > this.authored && !created
+          ? nodePacket(n, e, true, appearanceId, appearanceReset)
+          : update,
+      );
       this.broadcast(update);
     }
     scene.changed.clear();
@@ -755,7 +903,7 @@ export class World {
     const q = this.sim.scene.position(id);
     return (
       Math.hypot(p.avatar.x - q.x, p.avatar.z - q.z, p.avatar.y - q.y) <= interactionRadius &&
-      clearSight(this.sim.scene, p.avatar, q, 1)
+      clearSight(this.sim.scene, p.avatar, q, 1, id)
     );
   }
   updateAppearance(p: Participant, appearance: string | null) {
@@ -995,6 +1143,19 @@ export class World {
     }
     this.departed = false;
     this.dirty.clear();
+  }
+  private savePocket?: () => Promise<void>;
+  private saving?: Promise<void>;
+  finalize(): Promise<void> {
+    if (!this.config.space?.pocket) return Promise.resolve();
+    this.saveNpcState();
+    return this.checkpoint(true);
+  }
+  checkpoint(final = false): Promise<void> {
+    if (!this.savePocket) return Promise.resolve();
+    if (this.saving) return final ? this.saving.catch(() => {}).then(() => this.checkpoint(true)) : this.saving;
+    this.saving = this.savePocket().finally(() => { this.saving = undefined; });
+    return this.saving;
   }
   private departed = false;
   close() {

@@ -1,7 +1,7 @@
 import { Pockets, type PocketRequest } from './pockets';
 import { ContentRepository } from './content';
 import { WorldRepository } from './worlds';
-import { GatewayError, forbidden, notFound } from './errors';
+import { GatewayError, badRequest, forbidden, notFound } from './errors';
 import { pocketRights } from '@inkforge/shared/permissions';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -26,14 +26,17 @@ import type {
   ContentListQuery,
   ContentListResponse,
   ContentCatalogResponse,
+  ContentOperatorRestrictionsRequest,
   ContentResourceDetail,
   NodeWorldSummary,
   RuntimeEnvironmentResponse,
 } from '@inkforge/shared/content';
+import type { ExportPolicy } from '../../../src/resources/catalog';
 import type { Descriptor, Ref, ResourceId } from '../../../src/resources/catalog';
-import { reference, resourceId, sha256 } from '../../../src/resources/catalog';
+import { reference, resolveResourceId, resourceId, sha256 } from '../../../src/resources/catalog';
 import type { ModelRepresentation } from '../../../src/engine/representation';
 import {
+  APPEARANCE_KINDS,
   resolveInlineAppearance,
   resolveRepresentationAssignment,
 } from './appearances';
@@ -75,9 +78,15 @@ import {
   type ZoneConfig,
 } from '@inkforge/shared/deployment';
 
+function authorSpace(space: NonNullable<ZoneConfig['space']>) {
+  if (!space.pocket) return space;
+  return { ...space, pocket: { ...space.pocket, grants: {} } };
+}
+
 export type NodeLink = ServerWebSocket<{ config: NodeConfig; ready: boolean; last: number }>;
 export type NodeDispatch = (node: NodeLink, action: NodeAction) => Promise<NodeActionResult>;
 export type RealmOptions = {
+  engineResources?: readonly import('../../../src/resources/catalog').Descriptor[];
   dataDir?: string;
   worldsDir?: string;
   assetsDir?: string;
@@ -111,6 +120,16 @@ type AppearanceRow = {
   created_by: string;
   created_at: number;
   updated_at: number;
+};
+type EntityAppearanceRow = {
+  realm: string;
+  appearance_id: string;
+  world_id: string;
+  world_revision: string;
+  representation: string;
+  dependencies: string;
+  client: string;
+  created_at: number;
 };
 type AuthorTicket = {
   account: string;
@@ -153,7 +172,7 @@ export class Realm {
   private readonly worldsDir: string;
   private readonly authorTokens = new Map<
     string,
-    { account: string; zone: string; session: string; expires: number }
+    { account: string; zone: string; session: string; expires: number; node: NodeLink }
   >();
   async dimensions(session: string, req: PocketRequest) {
     const { account, access } = this.authenticated(session);
@@ -230,21 +249,22 @@ export class Realm {
       return this.ensure(id);
     }
     if (this.zones.has(id)) return;
+    check(!this.mounted.has(id), 'Pocket assignment is busy');
     const node = [...this.nodes.values()].find(
       (n) =>
         n.data.ready &&
-        !n.data.config.remoteKeyEnv &&
         [...this.mounted.values()].filter((m) => m === n).length <
           (n.data.config.pocketHost?.capacity ?? 0),
     );
     check(node, 'No pocket hosting capacity available');
+    this.worlds.closePocket(id);
     this.mounted.set(id, node);
     const load = async () => {
       try {
         const lc = this.getLifecycle(id);
         const res = await this.callNode(node, {
           op: 'mountPocket',
-          config,
+          config: { ...config, file: '' },
           state: lc.state,
           revision: lc.revision,
           endsAt: lc.endsAt,
@@ -256,7 +276,7 @@ export class Realm {
         this.zoneConfigs.get(id)!.nodeId = node.data.config.id;
         this.pushLifecycle(id);
       } catch (e) {
-        this.mounted.delete(id);
+        if (this.mounted.get(id) === node) this.mounted.delete(id);
         throw e;
       } finally {
         this.loading.delete(id);
@@ -287,6 +307,7 @@ export class Realm {
       const work = this.callNode(node, { op: 'unmountPocket', zone: id })
         .then((res) => {
           if (res.ok && this.mounted.get(id) === node) {
+            this.worlds.closePocket(id);
             this.mounted.delete(id);
             this.zones.delete(id);
             this.worldStats.delete(id);
@@ -384,6 +405,19 @@ export class Realm {
       PRIMARY KEY(realm, account),
       UNIQUE(realm, appearance_id)
     );
+    CREATE TABLE IF NOT EXISTS entity_appearances(
+      realm TEXT NOT NULL,
+      appearance_id TEXT NOT NULL,
+      world_id TEXT NOT NULL,
+      world_revision TEXT NOT NULL,
+      representation TEXT NOT NULL,
+      dependencies TEXT NOT NULL,
+      client TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY(realm, appearance_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_entity_appearances_world
+      ON entity_appearances(realm, world_id, world_revision);
     CREATE TABLE IF NOT EXISTS player_data(
       realm TEXT NOT NULL,
       actor_key TEXT NOT NULL,
@@ -444,7 +478,6 @@ export class Realm {
     if (!cols.has('note')) this.db.exec('ALTER TABLE accounts ADD COLUMN note TEXT');
     this.access = new AccessStore(this.db, config.realm);
     this.revision = this.access.revision;
-    this.pockets = new Pockets(this.db, config, options.dataDir ?? '.', options.worldsDir ?? '.');
     this.content = new ContentRepository(
       this.db,
       config.realm,
@@ -452,12 +485,21 @@ export class Realm {
       options.content ?? DEFAULT_SERVER_SETTINGS.content,
       (actor, action, target, details) =>
         this.audit(actor, 'content', action, target, undefined, 'ok', details),
+      options.engineResources,
     );
     this.worlds = new WorldRepository(
       this.db,
       config.realm,
       options.contentDir ?? join(options.dataDir ?? '.', 'data', 'content'),
       this.content,
+      options.engineResources,
+    );
+    this.pockets = new Pockets(
+      this.db,
+      config,
+      options.dataDir ?? '.',
+      options.worldsDir ?? '.',
+      this.worlds,
     );
     this.nodeKeyResolver = options.nodeKey;
     this.assetsDir = options.assetsDir ?? join(options.dataDir ?? '.', 'assets');
@@ -468,6 +510,7 @@ export class Realm {
     for (const node of config.nodes) {
       for (const z of node.zones) {
         check(!z.id.startsWith('pd_'), 'Reserved pocket ID prefix');
+        check(!this.zoneConfigs.has(z.id), `Duplicate zone id: ${z.id}`);
         this.zoneConfigs.set(z.id, { nodeId: node.id, zone: z });
         this.db.run('INSERT OR IGNORE INTO world_lifecycle VALUES (?,?,?,?,?,?,?,?,?)', [
           config.realm,
@@ -711,10 +754,19 @@ export class Realm {
 
   private assertNodeAssigned(node: NodeConfig, worldId: string) {
     const configured = node.zones.some((zone) => zone.id === worldId);
-    const live = this.zoneConfigs.get(worldId)?.nodeId === node.id;
+    const live = this.pockets.entries.has(worldId)
+      ? this.mounted.get(worldId)?.data.config.id === node.id
+      : this.zoneConfigs.get(worldId)?.nodeId === node.id;
     if (!configured && !live) {
       throw new GatewayError(403, 'node_forbidden', `Node ${node.id} is not assigned environment ${worldId}`);
     }
+  }
+
+  assignedPocket(key: string, id: string) {
+    const node = this.nodeByKey(key);
+    if (this.mounted.get(id)?.data.config.id !== node.id)
+      throw new GatewayError(403, 'node_forbidden', 'Pocket is not assigned to this host');
+    return this.pockets;
   }
 
   nodeWorlds(key: string): { worlds: NodeWorldSummary[] } {
@@ -757,6 +809,10 @@ export class Realm {
     return { bytes: data.bytes, descriptor };
   }
 
+  private pruneAuthorDrafts() {
+    this.worlds.closeDraftsExcept(new Set([...this.authorTokens.values()].map((token) => token.zone)));
+  }
+
   private authorSaveActor(key: string, worldId: string, authorToken: string) {
     const node = this.nodeByKey(key);
     this.assertNodeAssigned(node, worldId);
@@ -764,6 +820,7 @@ export class Realm {
     const liveSession = token ? this.sessions.get(token.session) : undefined;
     if (
       !token ||
+      token.node.data.config.id !== node.id ||
       !liveSession ||
       liveSession.account !== token.account ||
       liveSession.expires <= Date.now() ||
@@ -771,6 +828,7 @@ export class Realm {
       token.expires <= Date.now()
     ) {
       this.authorTokens.delete(authorToken);
+      this.pruneAuthorDrafts();
       throw new GatewayError(403, 'author_forbidden', 'Authoring session expired');
     }
     const account = token.account;
@@ -800,6 +858,16 @@ export class Realm {
     this.authorSaveActor(key, worldId, authorToken);
   }
 
+  async validatePocketEdit(key: string, worldId: string, token: string, bytes: Uint8Array<ArrayBuffer>) {
+    const actor = this.authorSaveActor(key, worldId, token);
+    try { await this.worlds.validatePocketEdit(actor.config, actor, bytes); }
+    catch (error) {
+      if (error instanceof GatewayError) throw error;
+      throw new GatewayError(400, 'invalid_pocket', (error as Error).message);
+    }
+    this.authorSaveActor(key, worldId, token);
+  }
+
   async nodeSaveDocument(
     key: string,
     worldId: string,
@@ -807,13 +875,19 @@ export class Realm {
     bytes: Uint8Array<ArrayBuffer>,
   ) {
     const actor = this.authorSaveActor(key, worldId, authorToken);
-    return this.worlds.saveRevision({
+    if (actor.config.space?.pocket) {
+      await this.worlds.validatePocketEdit(actor.config, actor, bytes, true);
+      this.authorSaveActor(key, worldId, authorToken);
+    }
+    const saved = await this.worlds.saveRevision({
       worldId,
       bytes,
       config: actor.config,
       createdBy: actor.account,
       actor: { account: actor.account, access: actor.access },
     });
+    this.worlds.closePocket(worldId);
+    return saved;
   }
 
   contentAuth(session: string, requireAuthor = false) {
@@ -833,9 +907,9 @@ export class Realm {
   requireLibraryAccess(session: string, write: boolean) {
     const { account, access } = this.authenticated(session);
     const ok = write
-      ? can(access, 'access.manage') || can(access, 'world.edit') || can(access, 'world.publish')
+      ? can(access, 'admin.access.manage') || can(access, 'world.edit') || can(access, 'world.publish')
       : can(access, 'account.read') ||
-        can(access, 'access.manage') ||
+        can(access, 'admin.access.manage') ||
         can(access, 'world.read') ||
         can(access, 'world.edit');
     check(ok, 'Access denied');
@@ -880,7 +954,23 @@ export class Realm {
     return this.content.detail(actor, id);
   }
 
-  contentReadBlob(session: string, id: string, revision?: string) {
+  pocketAuthorDescriptors(session: string, id: string) {
+    const { account, access } = this.authenticated(session);
+    const space = this.pockets.entries.get(id)?.space;
+    if (!space || this.getLifecycle(id).state !== 'maintenance' ||
+        !canWorld(access,account,id,'read',space) ||
+        ![...this.authorTokens.values()].some(t => t.session === session && t.zone === id && t.expires > Date.now()))
+      throw forbidden('Not editing this pocket');
+    return this.worlds.pocketDescriptors(id);
+  }
+
+  contentReadBlob(session: string, id: string, revision?: string, pocket?: string) {
+    if (pocket && revision) {
+      const descriptors = this.pocketAuthorDescriptors(session,pocket);
+      if (!descriptors.some(d => d.id === id && d.revision === revision && d.audience === 'client'))
+        throw forbidden('Not part of this pocket');
+      return this.content.readRevisionSystem(id,revision);
+    }
     const actor = this.authenticated(session);
     return this.content.readBlob(actor, id, revision);
   }
@@ -888,6 +978,20 @@ export class Realm {
   contentCatalog(session: string, engineRevision?: string): Promise<ContentCatalogResponse> {
     const actor = this.authenticated(session);
     return this.content.catalog(actor, engineRevision);
+  }
+
+  contentExportPolicy(session: string, id: string, revision?: string): ExportPolicy {
+    const actor = this.authenticated(session);
+    return this.content.exportPolicy(actor, id, revision);
+  }
+
+  contentSetOperatorRestrictions(
+    session: string,
+    id: string,
+    body: ContentOperatorRestrictionsRequest,
+  ): ContentResourceDetail {
+    const actor = this.authenticated(session);
+    return this.content.setOperatorRestrictions(actor, id, body?.restrictions ?? []);
   }
 
   async contentUpdateAccess(
@@ -907,6 +1011,7 @@ export class Realm {
     for (const [key, token] of this.authorTokens) {
       if (token.session === session) this.authorTokens.delete(key);
     }
+    this.pruneAuthorDrafts();
     this.revoke(auth.account, false);
     return { ok: true as const };
   }
@@ -1096,12 +1201,22 @@ export class Realm {
     req: MaintenanceRequest,
   ): Promise<WorldSummary> {
     const { account, access } = this.authenticated(session);
+    return this.maintenanceActionFor(account, access, zoneId, req);
+  }
+
+  /** Apply a maintenance lifecycle transition for an already-authenticated actor (HTTP or console). */
+  async maintenanceActionFor(
+    account: string,
+    access: Access,
+    zoneId: string,
+    req: MaintenanceRequest,
+  ): Promise<WorldSummary> {
     const meta = this.zoneConfigs.get(zoneId);
     check(meta, 'Unknown world');
     if (meta.zone.space?.pocket && (req.op === 'online' || req.op === 'restart')) {
       check(canWorld(access, account, zoneId, 'publish', meta.zone.space), 'Access denied');
       await this.ensure(zoneId);
-      this.authenticated(session);
+      access = this.access.resolve(account);
     }
     const lc = this.getLifecycle(zoneId);
 
@@ -1205,6 +1320,7 @@ export class Realm {
           if (res.environmentRevision && this.worlds.has(zoneId)) {
             this.worlds.activate(zoneId, res.environmentRevision);
           }
+          if (this.pockets.entries.has(zoneId)) this.worlds.closePocket(zoneId);
           this.pushMaintenanceList();
           this.pushLifecycle(zoneId);
           return this.summary(zoneId, account, access);
@@ -1269,6 +1385,7 @@ export class Realm {
     for (const [token, auth] of this.authorTokens) {
       if (auth.account === account) this.authorTokens.delete(token);
     }
+    this.pruneAuthorDrafts();
     const editing = this.activeEditors.get(account);
     if (editing) {
       for (const zoneId of editing) {
@@ -1374,6 +1491,24 @@ export class Realm {
       .get(this.config.realm, appearanceId) ?? undefined;
   }
 
+  private entityAppearanceRowById(appearanceId: string): EntityAppearanceRow | undefined {
+    return this.db
+      .query<EntityAppearanceRow, [string, string]>(
+        'SELECT * FROM entity_appearances WHERE realm=? AND appearance_id=?',
+      )
+      .get(this.config.realm, appearanceId) ?? undefined;
+  }
+
+  private canAccessEntityAppearance(requester: string, row: EntityAppearanceRow): boolean {
+    const requesterOwner = this.activeOwnerFor(requester);
+    return Boolean(
+      requesterOwner &&
+        requesterOwner.zone === row.world_id &&
+        (!requesterOwner.environmentRevision ||
+          requesterOwner.environmentRevision === row.world_revision),
+    );
+  }
+
   private activeOwnerFor(account: string): Owner | undefined {
     const lease = this.occupied.get(account);
     const owner = lease ? this.owners.get(lease) : undefined;
@@ -1460,17 +1595,30 @@ export class Realm {
 
   runtimeAppearance(session: string, appearanceId: string): RuntimeAppearanceResponse {
     const requester = this.authenticated(session);
-    const row = this.appearanceRowById(appearanceId);
-    if (!row) throw notFound('Character appearance not found');
-    if (!this.canAccessRuntimeAppearance(requester.account, row)) {
+    const characterRow = this.appearanceRowById(appearanceId);
+    if (characterRow) {
+      if (!this.canAccessRuntimeAppearance(requester.account, characterRow)) {
+        throw forbidden('Appearance is not available in the current admission context');
+      }
+      return {
+        format: 1,
+        appearanceId: characterRow.appearance_id,
+        representation: JSON.parse(characterRow.representation) as ModelRepresentation,
+        dependencies: JSON.parse(characterRow.dependencies) as Ref[],
+        client: JSON.parse(characterRow.client) as Descriptor[],
+      };
+    }
+    const entityRow = this.entityAppearanceRowById(appearanceId);
+    if (!entityRow) throw notFound('Appearance not found');
+    if (!this.canAccessEntityAppearance(requester.account, entityRow)) {
       throw forbidden('Appearance is not available in the current admission context');
     }
     return {
       format: 1,
-      appearanceId: row.appearance_id,
-      representation: JSON.parse(row.representation) as ModelRepresentation,
-      dependencies: JSON.parse(row.dependencies) as Ref[],
-      client: JSON.parse(row.client) as Descriptor[],
+      appearanceId: entityRow.appearance_id,
+      representation: JSON.parse(entityRow.representation) as ModelRepresentation,
+      dependencies: JSON.parse(entityRow.dependencies) as Ref[],
+      client: JSON.parse(entityRow.client) as Descriptor[],
     };
   }
 
@@ -1481,21 +1629,92 @@ export class Realm {
     revision: string,
   ): { bytes: Uint8Array<ArrayBuffer>; descriptor: Descriptor } {
     const requester = this.authenticated(session);
-    const row = this.appearanceRowById(appearanceId);
-    if (!row) throw notFound('Character appearance not found');
-    if (!this.canAccessRuntimeAppearance(requester.account, row)) {
+    const characterRow = this.appearanceRowById(appearanceId);
+    const entityRow = characterRow ? undefined : this.entityAppearanceRowById(appearanceId);
+    if (!characterRow && !entityRow) throw notFound('Appearance not found');
+    if (characterRow) {
+      if (!this.canAccessRuntimeAppearance(requester.account, characterRow)) {
+        throw forbidden('Appearance is not available in the current admission context');
+      }
+    } else if (!this.canAccessEntityAppearance(requester.account, entityRow!)) {
       throw forbidden('Appearance is not available in the current admission context');
     }
-    const client = JSON.parse(row.client) as Descriptor[];
+    const client = JSON.parse((characterRow ?? entityRow)!.client) as Descriptor[];
     const descriptor = client.find(
       (entry) => entry.id === id && entry.revision === revision,
     );
     if (!descriptor) throw forbidden('Resource is outside the authorized appearance closure');
-    if (descriptor.audience !== 'client' || !['model', 'texture', 'material', 'binary', 'content'].includes(descriptor.kind)) {
-      throw forbidden('Resource kind is not authorized for character appearance delivery');
+    if (descriptor.audience !== 'client' || !APPEARANCE_KINDS.has(descriptor.kind)) {
+      throw forbidden('Resource kind is not authorized for appearance delivery');
     }
     const result = this.content.readRevisionSystem(resourceId(id), revision);
     return { bytes: result.bytes, descriptor };
+  }
+
+  /** Register a world-scoped visual definition from the authoritative node. */
+  registerEntityAppearance(
+    node: NodeLink,
+    worldId: string,
+    worldRevision: string,
+    representation: ModelRepresentation,
+    dependencies: Ref[],
+  ): { appearanceId: string } {
+    this.assertNodeAssigned(node.data.config, worldId);
+    if (!this.zones.has(worldId) && !this.worlds.has(worldId)) {
+      throw notFound('World not found');
+    }
+    this.worlds.bundleFor(worldId, worldRevision);
+    const resolvedDependencies = dependencies.map(reference);
+    const knownDependencies = new Map(resolvedDependencies.map((dep) => [dep.id, dep]));
+    for (const locator of [
+      representation.base,
+      representation.regionSet,
+      ...(representation.parts ?? []).map((part) => part.mesh),
+    ]) {
+      if (!locator || locator.startsWith('engine:')) continue;
+      let id: ResourceId;
+      try {
+        id = resolveResourceId(locator);
+      } catch {
+        continue;
+      }
+      if (knownDependencies.has(id)) continue;
+      if (!this.content.isPublicResource(id)) {
+        throw forbidden(
+          `Dynamic appearance reference ${id} is not in the authorized environment or public`,
+        );
+      }
+      let descriptor: Descriptor;
+      try {
+        descriptor = this.content.exactPublishedDescriptor(undefined, id);
+      } catch {
+        throw badRequest(`Dynamic appearance reference ${id} is not published`);
+      }
+      if (descriptor.audience !== 'client' || !APPEARANCE_KINDS.has(descriptor.kind)) {
+        throw badRequest(`Dynamic appearance reference ${id} is not a client visual resource`);
+      }
+      const pinned = reference(descriptor);
+      resolvedDependencies.push(pinned);
+      knownDependencies.set(pinned.id, pinned);
+    }
+    const snapshot = resolveInlineAppearance(this.content, representation, resolvedDependencies);
+    const appearanceId = token();
+    this.db.run(
+      `INSERT INTO entity_appearances
+         (realm, appearance_id, world_id, world_revision, representation, dependencies, client, created_at)
+       VALUES (?,?,?,?,?,?,?,?)`,
+      [
+        this.config.realm,
+        appearanceId,
+        worldId,
+        worldRevision,
+        JSON.stringify(snapshot.representation),
+        JSON.stringify(snapshot.dependencies),
+        JSON.stringify(snapshot.client),
+        Date.now(),
+      ],
+    );
+    return { appearanceId };
   }
 
   private requireAssignableAccount(actor: string, targetInput: string): string {
@@ -1706,6 +1925,25 @@ export class Realm {
       }
       return true;
     }
+    if (c.op === 'leaveAuthor') {
+      const t = this.authorTokens.get(c.saveToken);
+      if (t?.node === node) {
+        this.authorTokens.delete(c.saveToken);
+        if (
+          ![...this.authorTokens.values()].some(
+            (other) => other.account === t.account && other.zone === t.zone,
+          )
+        )
+          this.activeEditors.get(t.account)?.delete(t.zone);
+      }
+      this.pruneAuthorDrafts();
+      return true;
+    }
+    if (c.op === 'draftReset') {
+      check(this.zones.get(c.zone) === node, 'Wrong node for world');
+      this.worlds.closePocket(c.zone);
+      return true;
+    }
     if (c.op === 'claimAuthor') {
       const t = this.authorTickets.get(c.ticket);
       check(t && t.node === node && t.expires > Date.now(), 'Invalid author ticket');
@@ -1722,6 +1960,7 @@ export class Realm {
       const saveToken = token();
       const sessionExpires = t.session ? this.sessions.get(t.session)?.expires : undefined;
       this.authorTokens.set(saveToken, {
+        node,
         account: t.account,
         zone: t.zone,
         session: t.session ?? '',
@@ -1735,7 +1974,7 @@ export class Realm {
         zone: t.zone,
         access,
         permissions: worldPermissions(access, t.account, t.zone, meta.zone.space),
-        ...(meta.zone.space ? { space: meta.zone.space } : {}),
+        ...(meta.zone.space ? { space: authorSpace(meta.zone.space) } : {}),
         saveToken,
       };
     }
@@ -1792,6 +2031,15 @@ export class Realm {
         c.dependencies,
       );
     }
+    if (c.op === 'registerEntityAppearance') {
+      return this.registerEntityAppearance(
+        node,
+        c.worldId,
+        c.worldRevision,
+        c.representation,
+        c.dependencies,
+      );
+    }
     if (c.op === 'nodeMetrics' || c.op === 'nodeLog') return true;
     const owner = this.owners.get(c.lease);
     check(
@@ -1833,6 +2081,7 @@ export class Realm {
     node.data.ready = false;
     for (const [id, n] of this.mounted)
       if (n === node) {
+        this.worlds.closePocket(id);
         this.mounted.delete(id);
         this.worldStats.delete(id);
         this.touched.delete(id);
@@ -1853,6 +2102,8 @@ export class Realm {
         this.occupied.delete(r.account);
       }
     for (const [key, t] of this.authorTickets) if (t.node === node) this.authorTickets.delete(key);
+    for (const [key, t] of this.authorTokens) if (t.node === node) this.authorTokens.delete(key);
+    this.pruneAuthorDrafts();
   }
 
   sweep(now = Date.now()) {
@@ -1867,6 +2118,7 @@ export class Realm {
       }
     for (const [key, t] of this.authorTickets) if (now >= t.expires) this.authorTickets.delete(key);
     for (const [key, t] of this.authorTokens) if (now >= t.expires) this.authorTokens.delete(key);
+    this.pruneAuthorDrafts();
 
     // Server-managed maintenance countdowns continue even if Studio disconnects.
     for (const zoneId of this.zoneConfigs.keys()) {
@@ -2514,7 +2766,7 @@ export class Realm {
     const out: { id: string; ready: boolean; loaded: number; capacity: number }[] = [];
     for (const cfg of this.config.nodes) {
       const capacity = cfg.pocketHost?.capacity ?? 0;
-      if (cfg.remoteKeyEnv || capacity <= 0) continue;
+      if (capacity <= 0) continue;
       const live = this.nodes.get(cfg.id);
       const loaded = live
         ? [...this.mounted.values()].filter((m) => m === live).length
@@ -2553,13 +2805,25 @@ export class Realm {
     return { ok: true, id: config.id, started, node: nodeId };
   }
 
-  async startPocketAdmin(actor: string, zoneId: string, preferredNodeId?: string) {
+  private async pocketOperation<T>(id: string, operation: () => Promise<T>) {
+    check(!this.activating.has(id) && !this.loading.has(id), 'Pocket operation in progress');
+    const result = Promise.resolve().then(operation);
+    this.loading.set(id, result.then(() => {}, () => {}));
+    try { return await result; }
+    finally { this.loading.delete(id); }
+  }
+
+  startPocketAdmin(actor: string, zoneId: string, preferredNodeId?: string) {
+    return this.pocketOperation(zoneId, () => this.startPocket(actor, zoneId, preferredNodeId));
+  }
+
+  private async startPocket(actor: string, zoneId: string, preferredNodeId?: string) {
     const config = this.pockets.entries.get(zoneId);
     check(config, 'Not a pocket dimension');
     check(!this.mounted.has(zoneId), 'Pocket is already loaded');
     let node = preferredNodeId ? this.nodes.get(preferredNodeId) : undefined;
     if (preferredNodeId) {
-      check(node?.data.ready && !node.data.config.remoteKeyEnv, 'Selected server is offline or remote');
+      check(node?.data.ready, 'Selected server is offline');
       const cap = node.data.config.pocketHost?.capacity ?? 0;
       check(cap > 0, 'Selected server is not configured to host spaces');
       const loaded = [...this.mounted.values()].filter((m) => m === node).length;
@@ -2568,18 +2832,18 @@ export class Realm {
       node = [...this.nodes.values()].find(
         (n) =>
           n.data.ready &&
-          !n.data.config.remoteKeyEnv &&
           [...this.mounted.values()].filter((m) => m === n).length <
             (n.data.config.pocketHost?.capacity ?? 0),
       );
     }
     check(node, 'No pocket hosting capacity available');
+    this.worlds.closePocket(zoneId);
     this.mounted.set(zoneId, node);
     try {
       const lc = this.getLifecycle(zoneId);
       const res = await this.callNode(node, {
         op: 'mountPocket',
-        config,
+        config: { ...config, file: '' },
         state: lc.state,
         revision: lc.revision,
         endsAt: lc.endsAt,
@@ -2599,7 +2863,11 @@ export class Realm {
     }
   }
 
-  async resetPocketAdmin(actor: string, zoneId: string) {
+  resetPocketAdmin(actor: string, zoneId: string) {
+    return this.pocketOperation(zoneId, () => this.resetPocket(actor, zoneId));
+  }
+
+  private async resetPocket(actor: string, zoneId: string) {
     check(this.pockets.entries.has(zoneId), 'Not a pocket dimension');
     const node = this.mounted.get(zoneId);
     if (node?.data.ready) {
@@ -2611,18 +2879,24 @@ export class Realm {
       this.touched.delete(zoneId);
       this.zoneConfigs.get(zoneId)!.nodeId = '';
     }
+    this.worlds.closePocket(zoneId);
     await this.pockets.reset(zoneId);
     this.setLifecycle(zoneId, { state: 'online', revision: 1 });
     this.audit(actor, 'pockets', 'reset', zoneId, undefined, 'ok');
     return { ok: true };
   }
 
-  async unloadPocketAdmin(actor: string, zoneId: string) {
+  unloadPocketAdmin(actor: string, zoneId: string) {
+    return this.pocketOperation(zoneId, () => this.unloadPocket(actor, zoneId));
+  }
+
+  private async unloadPocket(actor: string, zoneId: string) {
     check(this.pockets.entries.has(zoneId), 'Not a pocket dimension');
     const node = this.mounted.get(zoneId);
     check(node?.data.ready, 'Pocket is not currently loaded');
     const res = await this.callNode(node, { op: 'unmountPocket', zone: zoneId });
     check(res.ok, res.error ?? 'Pocket is busy (players, editors, or unsaved edits)');
+    this.worlds.closePocket(zoneId);
     this.mounted.delete(zoneId);
     this.zones.delete(zoneId);
     this.worldStats.delete(zoneId);
@@ -2636,7 +2910,7 @@ export class Realm {
     let capacity = 0;
     let loaded = this.mounted.size;
     for (const n of this.nodes.values()) {
-      if (n.data.ready && !n.data.config.remoteKeyEnv) {
+      if (n.data.ready) {
         capacity += n.data.config.pocketHost?.capacity ?? 0;
       }
     }

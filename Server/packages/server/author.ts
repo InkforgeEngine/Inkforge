@@ -40,6 +40,7 @@ export type AuthorRoomOptions = {
   engineContent?: EngineContentRuntime;
   blobDir: string;
   onSaved: (revision: number, authoredHash: string) => void;
+  onDraftReset?: () => void | Promise<void>;
   log?: (message: string) => void;
   /** Authoritative online storage. When present, world documents live in the gateway. */
   gateway?: {
@@ -338,6 +339,21 @@ export class AuthorRoom {
             space: grant.space,
             resolveBlob: (hash) => this.readBlob(hash),
           });
+          if (
+            grant.space?.pocket &&
+            this.opts.gateway &&
+            (msg.delta.kind === 'resourceRefs' ||
+              (msg.delta.kind === 'entities' &&
+                (updated.zone.resourceRefs?.length || this.zone.resourceRefs?.length)))
+          ) {
+            if (!grant.saveToken) throw Error('Missing authoring session');
+            await this.opts.gateway.node.validatePocketEdit(
+              grant.zone,
+              grant.saveToken,
+              encode(updated.zone),
+            );
+            if (!this.editors.has(ws) || !grant.permissions.edit) throw Error('Access denied');
+          }
           this.zone = updated.zone;
           this.scene = updated.scene;
           this.revision++;
@@ -442,6 +458,7 @@ export class AuthorRoom {
         this.savedRevision = this.revision;
         this.dirty = false;
         this.history = [];
+        await this.opts.onDraftReset?.();
         this.broadcast({
           op: 'reverted',
           revision: this.revision,

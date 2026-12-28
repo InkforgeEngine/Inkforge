@@ -4,18 +4,24 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join, resolve } from 'node:path';
 import {
   namespaceOf,
+  parseResourceRestrictions,
   reference,
   resolveResourceId,
   resourceId,
   resourceKinds,
   validateCatalog,
   validateResourceCapabilities,
+  validateRestrictionProvenance,
   type Catalog,
   type Descriptor,
+  type ExportPolicy,
   type Kind,
   type Ref,
   type ResourceCapabilities,
   type ResourceId,
+  type ResourceRestriction,
+  type ResourceRestrictionAuthority,
+  type ResourceRestrictionProvenance,
 } from '../../../src/resources/catalog';
 import { capabilitiesForBlob } from '../../../src/resources/capabilities';
 import { inspectEngineContent } from '../../../src/resources/engineContent';
@@ -25,20 +31,30 @@ import { parseModel } from '../../../src/vendor/yam';
 import { parseLibrary, clientLibrary, type GameLibrary } from '../../../src/engine/gameplay/library';
 import {
   parseAiPayload,
-  parseMaterialPayload,
+  type RequiredResource,
   parsePrefabPayload as parseSharedPrefabPayload,
   parseRepresentationPayload,
+  parseModelRegionsPayload,
   parseRpgPayload,
   payloadRequiredReferences,
-  uniqueRequiredResources,
 } from '../../../src/resources/authoringSchemas';
 import { hasAuthoritativeAiFields, stripAuthoritativeAiFields } from '../../../src/engine/ai/definitions';
 import { validatePrefab } from '../../../src/resources/project';
 import type { Prefab } from '../../../src/engine/scene';
+import { validatePassiveNode } from '../shared/pocket';
 import { GatewayError, badRequest, conflict, forbidden, notFound, tooLarge } from './errors';
+import {
+  descriptorRef,
+  evaluateExportPolicySync,
+  formatExportBlocker,
+  formatExportRejection,
+  normalizeDeclaredPolicy,
+} from '../../../src/resources/restrictions';
 import {
   can,
   canAuthorContent,
+  canAuthorAllKinds,
+  canPublishAllKinds,
   canManageContent,
   canPublishContent,
   type Access,
@@ -73,6 +89,7 @@ const CONTENT_KINDS: readonly Kind[] = [
   'script',
   'library',
   'representation',
+  'model-regions',
   'ai',
   'rpg',
 ];
@@ -130,21 +147,8 @@ function namespaceRefs(value: unknown): string[] {
   }
 }
 
-function prefabResourceReferences(prefab: Prefab): {
-  mesh: string[];
-  script: string[];
-  material: string[];
-} {
-  const mesh: string[] = [];
-  const script: string[] = [];
-  const material: string[] = [];
+function validatePrefabScripts(prefab: Prefab) {
   for (const node of prefab.nodes) {
-    for (const ref of namespaceRefs(node.mesh)) mesh.push(ref);
-    for (const ref of namespaceRefs(node.representation?.base)) mesh.push(ref);
-    for (const part of node.representation?.parts ?? []) {
-      for (const ref of namespaceRefs(part.mesh)) mesh.push(ref);
-    }
-    for (const ref of namespaceRefs(node.solid?.material)) material.push(ref);
     for (const attachment of node.scripts) {
       if (typeof attachment.script !== 'string' || !/^[a-z][a-z0-9.-]*:/i.test(attachment.script)) {
         throw new GatewayError(
@@ -153,14 +157,8 @@ function prefabResourceReferences(prefab: Prefab): {
           `Prefab script attachment "${attachment.script}" must reference a script resource ID`,
         );
       }
-      for (const ref of namespaceRefs(attachment.script)) script.push(ref);
     }
   }
-  return {
-    mesh: [...new Set(mesh)],
-    script: [...new Set(script)],
-    material: [...new Set(material)],
-  };
 }
 
 function materialTextureReferences(text: string, id: string): string[] {
@@ -211,12 +209,27 @@ type RevisionRow = {
   size: number;
   dependencies: string;
   capabilities: string | null;
+  restrictions: string;
+  restriction_provenance: string;
   title: string | null;
   description: string | null;
   state: 'draft' | 'published';
   created_by: string;
   created_at: number;
   published_at: number | null;
+};
+
+type OperatorRestrictionRow = {
+  realm: string;
+  id: string;
+  restrictions: string;
+  updated_by: string;
+  updated_at: number;
+};
+
+type StoredPolicy = {
+  restrictions: ResourceRestriction[];
+  restrictionProvenance: ResourceRestrictionProvenance[];
 };
 
 type GrantRow = {
@@ -296,7 +309,10 @@ function grantMatches(
   actor: ContentActor,
 ) {
   if (grant.subject_kind === 'account') return grant.subject_id === actor.account.toLowerCase();
-  return actor.access.roles.some((role) => role.toLowerCase() === grant.subject_id.toLowerCase());
+  return (
+    can(actor.access, 'collective.' + grant.subject_id + '.manage') ||
+    actor.access.roles.some((role) => role.toLowerCase() === grant.subject_id.toLowerCase())
+  );
 }
 
 function canReadPublished(
@@ -339,11 +355,39 @@ function canSeeServerResource(
   );
 }
 
-function revisionRowToSummary(row: RevisionRow): ContentRevisionSummary {
+function parseStoredPolicy(row: RevisionRow): StoredPolicy {
+  let restrictions: ResourceRestriction[] = [];
+  let provenance: ResourceRestrictionProvenance[] = [];
+  try {
+    restrictions = [
+      ...(parseResourceRestrictions(
+        JSON.parse(row.restrictions || '[]'),
+        `stored restrictions for ${row.id}@${row.revision}`,
+      ) ?? []),
+    ];
+    provenance = [
+      ...(validateRestrictionProvenance(
+        JSON.parse(row.restriction_provenance || '[]'),
+        restrictions,
+        `stored restriction provenance for ${row.id}@${row.revision}`,
+      ) ?? []),
+    ];
+  } catch (error) {
+    throw new GatewayError(
+      500,
+      'corrupt_policy',
+      `Stored export policy is invalid for ${row.id}@${row.revision}: ${(error as Error).message}`,
+    );
+  }
+  return { restrictions, restrictionProvenance: provenance };
+}
+
+function revisionRowToSummary(row: RevisionRow, policy: ExportPolicy): ContentRevisionSummary {
   const capabilities = row.capabilities
     ? validateResourceCapabilities(JSON.parse(row.capabilities), `capabilities for ${row.id}`)
     : undefined;
   const dependencies = JSON.parse(row.dependencies) as Ref[];
+  const stored = parseStoredPolicy(row);
   return {
     id: row.id as ResourceId,
     revision: row.revision,
@@ -353,6 +397,12 @@ function revisionRowToSummary(row: RevisionRow): ContentRevisionSummary {
     audience: row.audience,
     dependencies,
     ...(capabilities ? { capabilities } : {}),
+    restrictions: stored.restrictions,
+    ...(stored.restrictionProvenance.length
+      ? { restrictionProvenance: stored.restrictionProvenance }
+      : {}),
+    effectiveRestrictions: [...policy.restrictions],
+    restrictionBlockers: [...policy.blockers],
     ...(row.title ? { title: row.title } : {}),
     ...(row.description ? { description: row.description } : {}),
     state: row.state,
@@ -401,6 +451,7 @@ export class ContentRepository {
     contentDir: string,
     private readonly settings: ServerSettings['content'],
     private readonly audit?: ContentAudit,
+    readonly engineResources: readonly Descriptor[] = [],
   ) {
     this.contentDir = resolve(contentDir);
     this.blobsDir = join(this.contentDir, 'blobs');
@@ -447,6 +498,8 @@ export class ContentRepository {
         size INTEGER NOT NULL,
         dependencies TEXT NOT NULL,
         capabilities TEXT,
+        restrictions TEXT NOT NULL DEFAULT '[]',
+        restriction_provenance TEXT NOT NULL DEFAULT '[]',
         title TEXT,
         description TEXT,
         state TEXT NOT NULL,
@@ -486,6 +539,14 @@ export class ContentRepository {
         kind TEXT NOT NULL,
         PRIMARY KEY(realm, source_id, source_revision)
       );
+      CREATE TABLE IF NOT EXISTS content_operator_restrictions(
+        realm TEXT NOT NULL,
+        id TEXT NOT NULL,
+        restrictions TEXT NOT NULL,
+        updated_by TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY(realm, id)
+      );
       CREATE TABLE IF NOT EXISTS content_legacy_sources(
         realm TEXT NOT NULL,
         source_key TEXT NOT NULL,
@@ -498,6 +559,22 @@ export class ContentRepository {
         PRIMARY KEY(realm, source_key)
       );
     `);
+    const revisionColumns = new Set(
+      this.db
+        .query<{ name: string }, []>('PRAGMA table_info(content_revisions)')
+        .all()
+        .map((column) => column.name),
+    );
+    if (!revisionColumns.has('restrictions')) {
+      this.db.exec(
+        "ALTER TABLE content_revisions ADD COLUMN restrictions TEXT NOT NULL DEFAULT '[]'",
+      );
+    }
+    if (!revisionColumns.has('restriction_provenance')) {
+      this.db.exec(
+        "ALTER TABLE content_revisions ADD COLUMN restriction_provenance TEXT NOT NULL DEFAULT '[]'",
+      );
+    }
     // Expired pending uploads no longer reserve quota. Blob files are retained:
     // destructive collection requires complete reference tracking across worlds,
     // drafts and active uploads, which is documented as a follow-up requirement.
@@ -638,8 +715,19 @@ export class ContentRepository {
     );
   }
 
+  private pendingBytes(account: string, consumed = '') {
+    return (
+      this.db
+        .query<{ used: number }, [string, string, string, number]>(
+          'SELECT COALESCE(SUM(size),0) used FROM content_uploads WHERE realm=? AND account=? AND sha256<>? AND created_at>=?',
+        )
+        .get(this.realm, account, consumed, Date.now() - 86400000)?.used ?? 0
+    );
+  }
+
   private quotaFor(actor: ContentActor): ContentQuota {
     return {
+      pendingBytes: this.pendingBytes(actor.account.toLowerCase()),
       usedBytes: this.usedBytes('account', actor.account.toLowerCase()),
       limitBytes: this.settings.accountQuotaBytes,
     };
@@ -655,9 +743,51 @@ export class ContentRepository {
       .get(this.realm, row.id)?.revision;
   }
 
-  private descriptorForRevision(row: ResourceRow, rev: RevisionRow): Descriptor {
-    const summary = revisionRowToSummary(rev);
-    return {
+  private operatorRestrictionRow(id: string) {
+    return this.db
+      .query<OperatorRestrictionRow, [string, string]>(
+        'SELECT * FROM content_operator_restrictions WHERE realm=? AND id=?',
+      )
+      .get(this.realm, id);
+  }
+
+  private operatorRestrictionsFor(id: string): ResourceRestriction[] {
+    const row = this.operatorRestrictionRow(id);
+    if (!row) return [];
+    try {
+      return [
+        ...(parseResourceRestrictions(
+          JSON.parse(row.restrictions),
+          `operator restrictions for ${id}`,
+        ) ?? []),
+      ];
+    } catch (error) {
+      throw new GatewayError(
+        500,
+        'corrupt_policy',
+        `Stored operator restrictions are invalid for ${id}: ${(error as Error).message}`,
+      );
+    }
+  }
+
+  private operatorDeclarationsFor(id: string): ResourceRestrictionProvenance[] {
+    const row = this.operatorRestrictionRow(id);
+    if (!row) return [];
+    const restrictions = this.operatorRestrictionsFor(id);
+    return restrictions.map((restriction) => ({
+      restriction,
+      authority: 'operator' as const,
+      source: 'operator:' + row.updated_by,
+    }));
+  }
+
+  private descriptorFromRevision(rev: RevisionRow): Descriptor {
+    const summary = revisionRowToSummary(rev, {
+      allowed: true,
+      restrictions: [],
+      blockers: [],
+    });
+    return Object.freeze({
       id: summary.id,
       revision: summary.revision,
       sha256: summary.sha256,
@@ -666,7 +796,154 @@ export class ContentRepository {
       size: summary.size,
       dependencies: summary.dependencies,
       ...(summary.capabilities ? { capabilities: summary.capabilities } : {}),
-    };
+      ...(summary.restrictions.length ? { restrictions: summary.restrictions } : {}),
+      ...(summary.restrictionProvenance?.length
+        ? { restrictionProvenance: summary.restrictionProvenance }
+        : {}),
+    });
+  }
+
+  private descriptorForRevision(_row: ResourceRow, rev: RevisionRow): Descriptor {
+    return this.descriptorFromRevision(rev);
+  }
+
+  private effectivePolicyForDescriptor(descriptor: Descriptor): ExportPolicy {
+    return evaluateExportPolicySync(
+      descriptor,
+      (ref) => {
+        if (ref.id.startsWith('engine:')) {
+          if (!this.engineResources.length) return undefined;
+          const engine = this.engineResources.find(
+            (entry) =>
+              entry.id === ref.id &&
+              entry.revision === ref.revision &&
+              (!ref.sha256 || entry.sha256 === ref.sha256),
+          );
+          if (!engine) {
+            throw Error(`Unknown or incompatible bundled engine dependency ${ref.id}@${ref.revision}`);
+          }
+          return engine;
+        }
+        const rev = this.revisionRow(ref.id, ref.revision);
+        return rev ? this.descriptorFromRevision(rev) : undefined;
+      },
+      {
+        externalPrefixes: ['engine:'],
+        extraDeclarations: (target) => this.operatorDeclarationsFor(target.id),
+      },
+    );
+  }
+
+  private policyForRevision(rev: RevisionRow): ExportPolicy {
+    return this.effectivePolicyForDescriptor(this.descriptorFromRevision(rev));
+  }
+
+  private revisionSummary(rev: RevisionRow): ContentRevisionSummary {
+    return revisionRowToSummary(rev, this.policyForRevision(rev));
+  }
+
+  /** Declared policy copied to derived resources; inherited/operator restrictions become source-locked. */
+  private revisionPolicyForCommit(
+    actor: ContentActor,
+    existing: ResourceRow | null | undefined,
+    ownerKind: ContentOwner['kind'],
+    ownerId: string,
+    inputRestrictions: readonly ResourceRestriction[] | undefined,
+    copiedPolicy?: StoredPolicy,
+  ): StoredPolicy {
+    if (copiedPolicy) return copiedPolicy;
+    if (!existing) {
+      if (inputRestrictions === undefined) return { restrictions: [], restrictionProvenance: [] };
+      const restrictions = [
+        ...(parseResourceRestrictions(inputRestrictions, 'restrictions') ?? []),
+      ];
+      const provenance = restrictions.map((restriction) => ({
+        restriction,
+        authority: 'creator' as const,
+        source: actor.account.toLowerCase(),
+      }));
+      return normalizeDeclaredPolicy(restrictions, provenance, 'restrictions');
+    }
+    const previous = this.revisionRows(existing.id).at(-1);
+    const previousStored = previous ? parseStoredPolicy(previous) : { restrictions: [], restrictionProvenance: [] };
+    const previousPolicy = normalizeDeclaredPolicy(
+      previousStored.restrictions,
+      previousStored.restrictionProvenance,
+      'stored restrictions',
+    );
+    const owner = ownerMatches({ kind: ownerKind, id: ownerId }, actor);
+    const manager = canManageContent(actor.access);
+    if (inputRestrictions !== undefined && !owner && !manager) {
+      throw forbidden('Only the resource owner or operator can change export restrictions');
+    }
+    if (inputRestrictions === undefined) {
+      return normalizeDeclaredPolicy(
+        previousPolicy.restrictions,
+        previousPolicy.restrictionProvenance,
+        'restrictions',
+      );
+    }
+    const requested = [
+      ...(parseResourceRestrictions(inputRestrictions, 'restrictions') ?? []),
+    ];
+    const locked = previousPolicy.restrictionProvenance.filter(
+      (entry) => entry.authority !== 'creator',
+    );
+    const authority: ResourceRestrictionAuthority = !owner && manager ? 'operator' : 'creator';
+    const source = authority === 'operator'
+      ? 'operator:' + actor.account.toLowerCase()
+      : actor.account.toLowerCase();
+    const declarations = [
+      ...locked,
+      ...requested.map((restriction) => ({ restriction, authority, source })),
+    ];
+    return normalizeDeclaredPolicy(
+      declarations.map((entry) => entry.restriction),
+      declarations,
+      'restrictions',
+    );
+  }
+
+  private derivedPolicy(sourceId: string, sourceRevision: string, sourceRev: RevisionRow): StoredPolicy {
+    const declared = parseStoredPolicy(sourceRev);
+    const policy = this.policyForRevision(sourceRev);
+    const provenance: ResourceRestrictionProvenance[] = [...declared.restrictionProvenance];
+    const source = `${sourceId}@${sourceRevision}`;
+    for (const restriction of policy.restrictions) {
+      const hasEntry = provenance.some((entry) => entry.restriction === restriction);
+      const declaredEntry = declared.restrictionProvenance.some(
+        (entry) => entry.restriction === restriction,
+      );
+      if (!declaredEntry || !hasEntry) {
+        provenance.push({ restriction, authority: 'source', source });
+      }
+    }
+    if (declared.restrictions.length && !provenance.length) {
+      for (const restriction of declared.restrictions) {
+        provenance.push({ restriction, authority: 'source', source });
+      }
+    }
+    return normalizeDeclaredPolicy(provenance.map((entry) => entry.restriction), provenance);
+  }
+
+  isPublicResource(id: string): boolean {
+    const row = this.resourceRow(id);
+    return row?.visibility === 'public' && !!row.published_revision;
+  }
+
+  /** Resolver used by world/document policy checks; verifies exact pins and bundled engine refs. */
+  policyDescriptor(ref: Ref): Descriptor | undefined {
+    if (ref.id.startsWith('engine:')) {
+      return this.engineResources.find(
+        (entry) =>
+          entry.id === ref.id &&
+          entry.revision === ref.revision &&
+          (!ref.sha256 || entry.sha256 === ref.sha256),
+      );
+    }
+    const rev = this.revisionRow(ref.id, ref.revision);
+    if (!rev || (ref.sha256 && rev.sha256 !== ref.sha256)) return undefined;
+    return this.descriptorFromRevision(rev);
   }
 
   /** Repository-internal exact revision descriptor (used by environment manifests). */
@@ -710,7 +987,7 @@ export class ContentRepository {
     if (!row || !rev || rev.state !== 'published') {
       throw notFound(`Published resource revision not found: ${id}@${revision}`);
     }
-    return { bytes: this.readStoredBlob(rev.sha256), revision: revisionRowToSummary(rev) };
+    return { bytes: this.readStoredBlob(rev.sha256), revision: this.revisionSummary(rev) };
   }
 
   clientProjectionOf(id: string, revision: string): { id: ResourceId; revision: string } {
@@ -746,8 +1023,7 @@ export class ContentRepository {
         `Client prefab ${id} contains server-authoritative AI fields; publish it as a server resource and derive its client projection`,
       );
     }
-    const refs = prefabResourceReferences(prefab);
-    return { prefab, refs };
+    validatePrefabScripts(prefab);
   }
 
   private inspectLibrary(id: string, audience: 'client' | 'server', text: string): GameLibrary {
@@ -838,6 +1114,13 @@ export class ContentRepository {
         throw new GatewayError(400, 'invalid_representation', (error as Error).message);
       }
     }
+    if (kind === 'model-regions') {
+      try {
+        parseModelRegionsPayload(this.requirePayloadText(bytes, id), id);
+      } catch (error) {
+        throw new GatewayError(400, 'invalid_model_regions', (error as Error).message);
+      }
+    }
     if (kind === 'ai') {
       try {
         parseAiPayload(this.requirePayloadText(bytes, id), id);
@@ -858,57 +1141,15 @@ export class ContentRepository {
   private requiredResourceReferences(
     id: string,
     kind: Kind,
-    audience: 'client' | 'server',
     bytes: Uint8Array<ArrayBuffer>,
-  ): { id: string; kind: Kind }[] {
-    if (kind === 'prefab') {
-      const { refs } = this.inspectPrefab(id, audience, this.requirePayloadText(bytes, id));
-      return [
-        ...refs.mesh.map((ref) => ({ id: ref, kind: 'model' as Kind })),
-        ...refs.script.map((ref) => ({ id: ref, kind: 'script' as Kind })),
-        ...refs.material.map((ref) => ({ id: ref, kind: 'material' as Kind })),
-      ];
+    capabilities?: ResourceCapabilities,
+  ): RequiredResource[] {
+    if (kind === 'model' && (capabilities?.format === 'glb' || capabilities?.format === 'gltf')) return [];
+    try {
+      return payloadRequiredReferences(kind, id, bytes);
+    } catch (error) {
+      throw new GatewayError(400, `invalid_${kind}`, (error as Error).message);
     }
-    if (kind === 'material') {
-      return materialTextureReferences(this.requirePayloadText(bytes, id), id).map((ref) => ({
-        id: ref,
-        kind: 'texture' as Kind,
-      }));
-    }
-    if (kind === 'model') {
-      const text = this.requirePayloadText(bytes, id);
-      let asset;
-      try {
-        asset = parseModel(text);
-      } catch {
-        return [];
-      }
-      const refs = new Set<string>();
-      for (const spec of asset.brushes.values()) {
-        for (const token of String(spec).split('+')) {
-          const base = token.trim().split('#')[0]!.trim();
-          if (!base || !/^[a-z][a-z0-9.-]*:/i.test(base)) continue;
-          if (base.startsWith('engine:')) continue;
-          try {
-            refs.add(resolveResourceId(base));
-          } catch {
-            throw new GatewayError(400, 'invalid_reference', `Invalid material reference ${base}`);
-          }
-        }
-      }
-      return [...refs].map((ref) => ({ id: ref, kind: 'material' as Kind }));
-    }
-    if (kind === 'representation' || kind === 'ai' || kind === 'rpg') {
-      try {
-        return uniqueRequiredResources(payloadRequiredReferences(kind, id, bytes)).map(
-          (ref) => ({ id: ref.id, kind: ref.kind }),
-        );
-      } catch (error) {
-        if (error instanceof GatewayError) throw error;
-        throw new GatewayError(400, `invalid_${kind}`, (error as Error).message);
-      }
-    }
-    return [];
   }
 
   private recordDerivation(
@@ -946,6 +1187,8 @@ export class ContentRepository {
     kind: Kind;
     bytes: Uint8Array<ArrayBuffer>;
     dependencies: Ref[];
+    restrictions?: ResourceRestriction[];
+    restrictionProvenance?: ResourceRestrictionProvenance[];
     title?: string;
     description?: string;
   }): Promise<
@@ -954,6 +1197,8 @@ export class ContentRepository {
         kind: Kind;
         bytes: Uint8Array<ArrayBuffer>;
         dependencies: Ref[];
+        restrictions: ResourceRestriction[];
+        restrictionProvenance: ResourceRestrictionProvenance[];
         title?: string;
         description?: string;
         capabilities?: ResourceCapabilities;
@@ -995,6 +1240,7 @@ export class ContentRepository {
       ) as Uint8Array<ArrayBuffer>;
     }
     const dependencies = input.dependencies.filter((dependency) => {
+      if (dependency.id.startsWith('engine:')) return true;
       try {
         return this.exactDescriptorSystem(dependency.id, dependency.revision).audience === 'client';
       } catch {
@@ -1008,6 +1254,8 @@ export class ContentRepository {
       kind: input.kind,
       bytes: projectedBytes,
       dependencies,
+      restrictions: input.restrictions ?? [],
+      restrictionProvenance: input.restrictionProvenance ?? [],
       ...(input.title ? { title: `${input.title} (client)` } : {}),
       ...(input.description ? { description: input.description } : {}),
       ...(capabilities ? { capabilities } : {}),
@@ -1022,6 +1270,8 @@ export class ContentRepository {
       kind: Kind;
       bytes: Uint8Array<ArrayBuffer>;
       dependencies: Ref[];
+      restrictions: ResourceRestriction[];
+      restrictionProvenance: ResourceRestrictionProvenance[];
       title?: string;
       description?: string;
       capabilities?: ResourceCapabilities;
@@ -1029,6 +1279,8 @@ export class ContentRepository {
   ) {
     const sha = sha256Hex(projection.bytes);
     const dependenciesJson = JSON.stringify(projection.dependencies);
+    const restrictionsJson = JSON.stringify(projection.restrictions);
+    const provenanceJson = JSON.stringify(projection.restrictionProvenance);
     const now = Date.now();
     const namespace = namespaceOf(projection.id);
     this.db
@@ -1038,13 +1290,21 @@ export class ContentRepository {
           throw conflict(`Derived client projection ${projection.id} has an incompatible kind or audience`);
         }
         const same = this.db
-          .query<RevisionRow, [string, string, string, string, string]>(
+          .query<RevisionRow, [string, string, string, string, string, string, string]>(
             `SELECT * FROM content_revisions
              WHERE realm=? AND id=? AND sha256=? AND kind=? AND audience='client'
-               AND dependencies=? AND state='published'
+               AND dependencies=? AND restrictions=? AND restriction_provenance=? AND state='published'
              ORDER BY CAST(revision AS INTEGER) DESC LIMIT 1`,
           )
-          .get(this.realm, projection.id, sha, projection.kind, dependenciesJson);
+          .get(
+            this.realm,
+            projection.id,
+            sha,
+            projection.kind,
+            dependenciesJson,
+            restrictionsJson,
+            provenanceJson,
+          );
         let targetRevision: string;
         if (same) {
           targetRevision = same.revision;
@@ -1106,8 +1366,9 @@ export class ContentRepository {
           this.db.run(
             `INSERT INTO content_revisions
                (realm, id, revision, kind, audience, sha256, size, dependencies, capabilities,
+                restrictions, restriction_provenance,
                 title, description, state, created_by, created_at, published_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
             [
               this.realm,
               projection.id,
@@ -1118,6 +1379,8 @@ export class ContentRepository {
               projection.bytes.byteLength,
               dependenciesJson,
               projection.capabilities ? JSON.stringify(projection.capabilities) : null,
+              restrictionsJson,
+              provenanceJson,
               title,
               description,
               'published',
@@ -1152,6 +1415,8 @@ export class ContentRepository {
     audience: 'client' | 'server';
     bytes: Uint8Array<ArrayBuffer>;
     dependencies: Ref[];
+    restrictions?: readonly ResourceRestriction[];
+    restrictionProvenance?: readonly ResourceRestrictionProvenance[];
     title?: string;
     visibility?: ContentVisibility;
   }): Promise<{ descriptor: Descriptor; projection?: Descriptor }> {
@@ -1161,12 +1426,33 @@ export class ContentRepository {
     const id = resourceId(input.id);
     const namespace = namespaceOf(id);
     if (RESERVED_NAMESPACES.has(namespace)) return { descriptor: this.importEnvironmentRoot(input) };
+    const dependencies = [...input.dependencies];
+    const policy = this.normalizeLegacyPolicy(input);
+    if (input.kind === 'model-regions') {
+      const regions = parseModelRegionsPayload(this.requirePayloadText(input.bytes, id), id);
+      const baseId = resolveResourceId(regions.base);
+      if (baseId.startsWith('engine:')) {
+        const base = this.engineResources.find(
+          (entry) => entry.id === baseId && entry.kind === 'model' && entry.audience === 'client',
+        );
+        if (base && !dependencies.some((entry) => entry.id === baseId)) {
+          dependencies.push(reference({
+            id: base.id,
+            revision: base.revision,
+            ...(base.sha256 ? { sha256: base.sha256 } : {}),
+          }));
+        }
+      }
+    }
     const sourceHash = sha256Hex(
       JSON.stringify({
+        id, kind: input.kind, audience: input.audience, visibility: input.visibility ?? 'public',
         bytes: sha256Hex(input.bytes),
-        dependencies: [...input.dependencies]
+        dependencies: [...dependencies]
           .map((dep) => `${dep.id}@${dep.revision}@${dep.sha256 ?? ''}`)
           .sort(),
+        restrictions: policy.restrictions,
+        restrictionProvenance: policy.restrictionProvenance,
       }),
     );
     const prior = this.db
@@ -1227,7 +1513,7 @@ export class ContentRepository {
       const prefab = parsePrefabPayload(text, id);
       const clientScripts = new Set<string>();
       let hasNonClientDependency = false;
-      for (const dependency of input.dependencies) {
+      for (const dependency of dependencies) {
         try {
           const target = this.exactDescriptorSystem(dependency.id, dependency.revision);
           if (target.audience === 'client') {
@@ -1256,13 +1542,15 @@ export class ContentRepository {
         };
       }
     }
-    const rawDependencies = input.dependencies;
+    const rawDependencies = dependencies;
     const rawDescriptor = await this.upsertLegacyRevision({
       id,
       kind: input.kind,
       audience: rawAudience,
       bytes: raw,
       dependencies: rawDependencies,
+      restrictions: policy.restrictions,
+      restrictionProvenance: policy.restrictionProvenance,
       title: input.title,
       visibility: input.visibility ?? 'public',
       sourceActor: 'legacy-import',
@@ -1270,18 +1558,25 @@ export class ContentRepository {
     let projectedDescriptor: Descriptor | undefined;
     if (projection) {
       const projectedDependencies = rawDependencies.filter((dep) => {
+        if (dep.id.startsWith('engine:')) return true;
         try {
           return this.exactDescriptorSystem(dep.id, dep.revision).audience === 'client';
         } catch {
           return false;
         }
       });
+      const rawRev = this.revisionRow(id, rawDescriptor.revision);
+      const projectionPolicy = rawRev
+        ? this.derivedPolicy(id, rawDescriptor.revision, rawRev)
+        : policy;
       projectedDescriptor = await this.upsertLegacyRevision({
         id: projection.id,
         kind: projection.kind,
         audience: 'client',
         bytes: projection.bytes,
         dependencies: projectedDependencies,
+        restrictions: projectionPolicy.restrictions,
+        restrictionProvenance: projectionPolicy.restrictionProvenance,
         title: input.title ? `${input.title} (client)` : undefined,
         visibility: input.visibility ?? 'public',
         sourceActor: 'legacy-import',
@@ -1318,6 +1613,8 @@ export class ContentRepository {
     this.audit?.(input.sourceKey, 'legacy_import', id, {
       revision: rawDescriptor.revision,
       projection: projectedDescriptor ? `${projectedDescriptor.id}@${projectedDescriptor.revision}` : null,
+      restrictions: policy.restrictions,
+      restrictionProvenance: policy.restrictionProvenance,
     });
     return {
       descriptor: rawDescriptor,
@@ -1333,17 +1630,53 @@ export class ContentRepository {
     );
   }
 
+  private normalizeLegacyPolicy(input: {
+    sourceKey: string;
+    restrictions?: readonly ResourceRestriction[];
+    restrictionProvenance?: readonly ResourceRestrictionProvenance[];
+  }): StoredPolicy {
+    const restrictions = [
+      ...(parseResourceRestrictions(input.restrictions ?? [], 'legacy resource restrictions') ?? []),
+    ];
+    if (!restrictions.length) return { restrictions: [], restrictionProvenance: [] };
+    const provenance = [
+      ...(validateRestrictionProvenance(
+        input.restrictionProvenance,
+        restrictions,
+        'legacy restriction provenance',
+      ) ?? []),
+    ];
+    for (const restriction of restrictions) {
+      if (!provenance.some((entry) => entry.restriction === restriction)) {
+        provenance.push({ restriction, authority: 'pack', source: input.sourceKey });
+      }
+    }
+    return normalizeDeclaredPolicy(restrictions, provenance);
+  }
+
   private async upsertLegacyRevision(input: {
     id: ResourceId;
     kind: Kind;
     audience: 'client' | 'server';
     bytes: Uint8Array<ArrayBuffer>;
     dependencies: Ref[];
+    restrictions?: readonly ResourceRestriction[];
+    restrictionProvenance?: readonly ResourceRestrictionProvenance[];
     title?: string;
     visibility: ContentVisibility;
     sourceActor: string;
   }): Promise<Descriptor> {
     const { id, kind, audience, bytes, dependencies } = input;
+    const policy = normalizeDeclaredPolicy(
+      input.restrictions ?? [],
+      input.restrictionProvenance ?? [],
+      `legacy restrictions for ${id}`,
+    );
+    const restrictionsJson = JSON.stringify(policy.restrictions);
+    const provenanceJson = JSON.stringify(policy.restrictionProvenance);
+    // Inspect before reading mutable repository state. Concurrent identical snapshots
+    // then hit the same synchronous lookup + insert section after the final await.
+    const capabilities = await this.inspectPayload(id, kind, audience, bytes);
     const sha = sha256Hex(bytes);
     const namespace = namespaceOf(id);
     const existing = this.resourceRow(id);
@@ -1364,6 +1697,18 @@ export class ContentRepository {
         'legacy_collision',
       );
     }
+    if (input.sourceActor === 'legacy-import') {
+      const inspection = kind === 'model' && (capabilities?.format === 'glb' || capabilities?.format === 'gltf')
+        ? inspectEngineContent(id.slice(namespace.length + 1), bytes)
+        : undefined;
+      this.assertDependencyIntegrity(undefined, {
+        id, kind, audience, dependencies, publish: true,
+        visibility: existing?.visibility ?? input.visibility,
+        ownerKind: 'operator', ownerId: this.realm,
+        inspectionDependencies: inspection?.dependencies,
+        requiredDependencies: this.requiredResourceReferences(id, kind, bytes, capabilities),
+      });
+    }
     // Reuse an existing identical published revision when present.
     const same = this.db
       .query<RevisionRow, [string, string, string, string]>(
@@ -1372,7 +1717,13 @@ export class ContentRepository {
          ORDER BY CAST(revision AS INTEGER) DESC LIMIT 1`,
       )
       .get(this.realm, id, sha, kind);
-    if (same && same.audience === audience && same.dependencies === JSON.stringify(dependencies)) {
+    if (
+      same &&
+      same.audience === audience &&
+      same.dependencies === JSON.stringify(dependencies) &&
+      same.restrictions === restrictionsJson &&
+      same.restriction_provenance === provenanceJson
+    ) {
       return this.descriptorForRevision(this.resourceRow(id) ?? ({
         realm: this.realm,
         id,
@@ -1390,7 +1741,6 @@ export class ContentRepository {
       } as ResourceRow), same);
     }
     const now = Date.now();
-    const capabilities = await this.inspectPayload(id, kind, audience, bytes);
     if (existing) {
       if (existing.kind !== kind) throw conflict(`Legacy resource ${id} kind changed`);
       if (existing.audience !== audience) {
@@ -1444,8 +1794,9 @@ export class ContentRepository {
       }
       this.db.run(
         `INSERT INTO content_revisions
-           (realm, id, revision, kind, audience, sha256, size, dependencies, capabilities, title, description, state, created_by, created_at, published_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+           (realm, id, revision, kind, audience, sha256, size, dependencies, capabilities,
+            restrictions, restriction_provenance, title, description, state, created_by, created_at, published_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           this.realm,
           id,
@@ -1456,6 +1807,8 @@ export class ContentRepository {
           bytes.byteLength,
           JSON.stringify(dependencies),
           capabilities ? JSON.stringify(capabilities) : null,
+          restrictionsJson,
+          provenanceJson,
           title,
           null,
           'published',
@@ -1481,23 +1834,18 @@ export class ContentRepository {
     if (actual !== expectedSha256) throw badRequest('Blob SHA-256 mismatch', 'digest_mismatch');
     const account = actor.account.toLowerCase();
     const now = Date.now();
+    this.db.run('DELETE FROM content_uploads WHERE realm=? AND account=? AND created_at<?', [
+      this.realm,
+      account,
+      now - 86400000,
+    ]);
     const pendingRow = this.db
       .query<{ size: number }, [string, string, string]>(
         'SELECT size FROM content_uploads WHERE realm=? AND account=? AND sha256=?',
       )
       .get(this.realm, account, actual);
     if (!pendingRow) {
-      this.db.run('DELETE FROM content_uploads WHERE realm=? AND account=? AND created_at<?', [
-        this.realm,
-        account,
-        now - 24 * 60 * 60 * 1000,
-      ]);
-      const pending =
-        this.db
-          .query<{ used: number | null }, [string, string]>(
-            'SELECT COALESCE(SUM(size),0) AS used FROM content_uploads WHERE realm=? AND account=?',
-          )
-          .get(this.realm, account)?.used ?? 0;
+      const pending = this.pendingBytes(account);
       const committed = this.usedBytes('account', account);
       if (committed + pending + bytes.byteLength > this.settings.accountQuotaBytes) {
         throw new GatewayError(
@@ -1516,7 +1864,7 @@ export class ContentRepository {
   }
 
   private assertDependencyIntegrity(
-    actor: ContentActor,
+    actor: ContentActor | undefined,
     options: {
       id: string;
       kind: Kind;
@@ -1527,7 +1875,7 @@ export class ContentRepository {
       dependencies: Ref[];
       publish: boolean;
       inspectionDependencies?: readonly string[];
-      requiredDependencies?: readonly { id: string; kind: Kind }[];
+      requiredDependencies?: readonly RequiredResource[];
     },
   ) {
     const { id, kind, audience, visibility, dependencies, publish } = options;
@@ -1550,8 +1898,17 @@ export class ContentRepository {
       }
     }
     for (const required of options.requiredDependencies ?? []) {
-      if (required.id.startsWith('engine:')) continue;
       const dep = dependencies.find((entry) => entry.id === required.id);
+      if (required.id.startsWith('engine:')) {
+        const bundled = this.engineResources.find(entry => entry.id === required.id);
+        if ((kind === 'model-regions' && !dep) ||
+            (required.pin && (!dep || dep.revision !== required.pin.revision ||
+                (required.pin.sha256 && required.pin.sha256 !== bundled?.sha256))) ||
+            (this.engineResources.length && (!bundled || bundled.kind !== required.kind ||
+                (audience === 'client' && bundled.audience !== 'client'))))
+          throw badRequest(`Missing or invalid engine dependency ${required.id}`);
+        continue;
+      }
       const depRevision = dep ? this.revisionRow(dep.id, dep.revision) : undefined;
       if (!dep || !depRevision) {
         throw new GatewayError(
@@ -1559,6 +1916,10 @@ export class ContentRepository {
           'missing_dependency',
           `Resource ${id} references ${required.kind} ${required.id} but does not declare it in dependencies`,
         );
+      }
+      if (required.pin && (dep.revision !== required.pin.revision ||
+          (required.pin.sha256 && required.pin.sha256 !== depRevision.sha256))) {
+        throw badRequest(`Exact representation dependency mismatch for ${required.id}`);
       }
       if (depRevision.kind !== required.kind) {
         throw new GatewayError(
@@ -1569,7 +1930,13 @@ export class ContentRepository {
       }
     }
     for (const dep of dependencies) {
-      if (dep.id.startsWith('engine:')) continue;
+      if (dep.id.startsWith('engine:')) {
+        if (this.engineResources.length && !this.engineResources.some(d =>
+          d.id === dep.id && d.revision === dep.revision && (!dep.sha256 || d.sha256 === dep.sha256) &&
+          (audience === 'server' || d.audience === 'client')))
+          throw badRequest(`Invalid bundled dependency ${dep.id}@${dep.revision}`);
+        continue;
+      }
       const depResource = this.resourceRow(dep.id);
       const depRevision = this.revisionRow(dep.id, dep.revision);
       if (!depResource || !depRevision) {
@@ -1634,7 +2001,7 @@ export class ContentRepository {
         }
       } else if (
         depRevision.state === 'draft' &&
-        !canEditResource(depResource, actor, this.grantRows(dep.id))
+        (!actor || !canEditResource(depResource, actor, this.grantRows(dep.id)))
       ) {
         throw new GatewayError(
           403,
@@ -1643,9 +2010,77 @@ export class ContentRepository {
         );
       }
     }
+    for (const required of options.requiredDependencies ?? []) {
+      if (!required.regionBase || required.id.startsWith('engine:')) continue;
+      const dep = dependencies.find(entry => entry.id === required.id)!;
+      const revision = this.revisionRow(dep.id, dep.revision)!;
+      const regions = parseModelRegionsPayload(this.requirePayloadText(this.readStoredBlob(revision.sha256), dep.id), dep.id);
+      const actual = dependencies.find(entry => entry.id === required.regionBase) ??
+        this.engineResources.find(entry => entry.id === required.regionBase);
+      const expected = (JSON.parse(revision.dependencies) as Ref[]).find(entry => entry.id === required.regionBase);
+      if (resolveResourceId(regions.base) !== required.regionBase || !expected ||
+          (!actual && !required.regionBase.startsWith('engine:')) ||
+          (actual && (expected.revision !== actual.revision ||
+            (expected.sha256 && actual.sha256 && expected.sha256 !== actual.sha256))))
+        throw badRequest(`Region set ${dep.id} does not match the exact base model revision`);
+      for (const target of required.targets ?? []) {
+        if (!regions.regions.some(region => region.id === target))
+          throw badRequest(`Unknown model region ${target} in ${dep.id}`);
+      }
+    }
+  }
+
+  private passive(kind: Kind, audience: string, deps: readonly Ref[], seen = new Set<string>()) {
+    if (
+      audience !== 'client' ||
+      !['binary', 'texture', 'model', 'prefab', 'representation', 'model-regions', 'material', 'content'].includes(kind)
+    )
+      throw forbidden('Only passive client assets are permitted');
+    for (const dep of deps) {
+      if (dep.id.startsWith('engine:')) continue;
+      const key = dep.id + '@' + dep.revision;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const rev = this.revisionRow(dep.id, dep.revision);
+      if (!rev) throw badRequest('Missing dependency');
+      this.passive(rev.kind, rev.audience, JSON.parse(rev.dependencies), seen);
+      if (rev.kind === 'prefab') this.passivePrefab(dep.id, this.readStoredBlob(rev.sha256));
+    }
+  }
+
+  assertPassiveRevision(id: string, revision: string) {
+    const row = this.resourceRow(id);
+    const rev = row ? this.revisionRow(id, revision) : undefined;
+    if (!row || !rev) throw badRequest('Missing pocket resource ' + id + '@' + revision);
+    this.passive(row.kind, row.audience, JSON.parse(rev.dependencies));
+    if (rev.kind === 'prefab') this.passivePrefab(id, this.readStoredBlob(rev.sha256));
+  }
+
+  private passiveResource(row: ResourceRow, revision = row.published_revision) {
+    const rev = revision && this.revisionRow(row.id, revision);
+    if (!rev) throw forbidden('No passive revision available');
+    this.passive(row.kind, row.audience, JSON.parse(rev.dependencies));
+    if (rev.kind === 'prefab') this.passivePrefab(row.id, this.readStoredBlob(rev.sha256));
+  }
+
+  private passivePrefab(id: string, bytes: Uint8Array) {
+    try {
+      parseSharedPrefabPayload(new TextDecoder().decode(bytes), id).nodes.forEach(validatePassiveNode);
+    } catch (error) {
+      throw badRequest((error as Error).message);
+    }
   }
 
   async commit(actor: ContentActor, input: ContentCommitRequest) {
+    return this.commitRevision(actor, input, false);
+  }
+
+  private async commitRevision(
+    actor: ContentActor,
+    input: ContentCommitRequest,
+    duplicate: boolean,
+    copiedPolicy?: StoredPolicy,
+  ) {
     if (!canAuthorContent(actor.access)) throw forbidden();
     if (!input || typeof input !== 'object') throw badRequest('Invalid content commit');
     if (!resourceKinds.includes(input.kind)) throw badRequest('Invalid resource kind');
@@ -1696,7 +2131,12 @@ export class ContentRepository {
         throw conflict('Resource audience cannot change between revisions');
       }
       if (input.visibility !== undefined && input.visibility !== existing.visibility) {
-        if (!canPublishContent(actor.access)) throw forbidden();
+        if (
+          !canPublishContent(actor.access) ||
+          (!ownerMatches({ kind: ownerKind, id: ownerId }, actor) && !canManageContent(actor.access))
+        )
+          throw forbidden();
+        if (!canPublishAllKinds(actor.access)) this.passiveResource(existing);
         if (existing.published_revision) {
           const published = this.revisionRow(existing.id, existing.published_revision);
           if (!published) throw conflict('Published revision unavailable');
@@ -1714,6 +2154,20 @@ export class ContentRepository {
       }
     }
 
+    // Runtime delivery reveals digests. Knowledge of one does not authorize publication.
+    const account = actor.account.toLowerCase();
+    if (
+      !duplicate &&
+      !this.db
+        .query(
+          'SELECT 1 FROM content_uploads WHERE realm=? AND account=? AND sha256=? AND created_at>=?',
+        )
+        .get(this.realm, account, input.sha256, Date.now() - 86400000) &&
+      !this.db
+        .query('SELECT 1 FROM content_revisions WHERE realm=? AND created_by=? AND sha256=?')
+        .get(this.realm, account, input.sha256)
+    )
+      throw forbidden('Upload this resource before committing it');
     const bytes = this.readStoredBlob(input.sha256);
     if (bytes.byteLength > this.settings.maxUploadBytes) {
       throw tooLarge(`Upload exceeds limit (${this.settings.maxUploadBytes} bytes)`);
@@ -1747,6 +2201,20 @@ export class ContentRepository {
     }
 
     const visibility = input.visibility ?? existing?.visibility ?? 'public';
+    let policy: StoredPolicy;
+    try {
+      policy = this.revisionPolicyForCommit(
+        actor,
+        existing,
+        ownerKind,
+        ownerId,
+        input.restrictions,
+        copiedPolicy,
+      );
+    } catch (error) {
+      if (error instanceof GatewayError) throw error;
+      throw badRequest((error as Error).message);
+    }
     this.assertDependencyIntegrity(actor, {
       id,
       kind: input.kind,
@@ -1757,14 +2225,17 @@ export class ContentRepository {
       dependencies,
       publish,
       inspectionDependencies: inspection?.dependencies,
-      requiredDependencies: this.requiredResourceReferences(
-        id,
-        input.kind,
-        input.audience,
-        bytes,
-      ),
+      requiredDependencies: this.requiredResourceReferences(id, input.kind, bytes, capabilities),
     });
-    const quota = this.usedBytes(ownerKind, ownerId);
+    if (!canAuthorAllKinds(actor.access) || (publish && !canPublishAllKinds(actor.access))) {
+      this.passive(input.kind, input.audience, dependencies);
+      if (input.kind === 'prefab') this.passivePrefab(id, bytes);
+    }
+    const quota =
+      this.usedBytes(ownerKind, ownerId) +
+      (ownerKind === 'account'
+        ? this.pendingBytes(ownerId, ownerId === account ? input.sha256 : '')
+        : 0);
     if (quota + bytes.byteLength > this.settings.accountQuotaBytes) {
       throw new GatewayError(
         409,
@@ -1833,8 +2304,8 @@ export class ContentRepository {
       this.db.run(
         `INSERT INTO content_revisions
            (realm, id, revision, kind, audience, sha256, size, dependencies, capabilities,
-            title, description, state, created_by, created_at, published_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            restrictions, restriction_provenance, title, description, state, created_by, created_at, published_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           this.realm,
           id,
@@ -1845,6 +2316,8 @@ export class ContentRepository {
           bytes.byteLength,
           JSON.stringify(dependencies),
           capabilities ? JSON.stringify(capabilities) : null,
+          JSON.stringify(policy.restrictions),
+          JSON.stringify(policy.restrictionProvenance),
           revisionTitle,
           revisionDescription,
           state,
@@ -1861,12 +2334,16 @@ export class ContentRepository {
       (input.kind === 'library' || input.kind === 'prefab')
     ) {
       const sourceRow = this.resourceRow(id);
-      if (sourceRow) {
+      const sourceRev = this.revisionRow(id, result.revision);
+      if (sourceRow && sourceRev) {
+        const projectionPolicy = this.derivedPolicy(id, result.revision, sourceRev);
         const projection = await this.computeClientProjection({
           id,
           kind: input.kind,
           bytes,
           dependencies,
+          restrictions: projectionPolicy.restrictions,
+          restrictionProvenance: projectionPolicy.restrictionProvenance,
           ...(projectionTitle ? { title: projectionTitle } : {}),
           ...(projectionDescription ? { description: projectionDescription } : {}),
         });
@@ -1881,6 +2358,8 @@ export class ContentRepository {
       visibility,
       size: bytes.byteLength,
       dependencies: dependencies.map((dep) => `${dep.id}@${dep.revision}`),
+      restrictions: policy.restrictions,
+      restrictionProvenance: policy.restrictionProvenance,
     });
     return this.detail(actor, id);
   }
@@ -1913,6 +2392,11 @@ export class ContentRepository {
     const targets: Array<{ resource: ResourceRow; revision: RevisionRow }> = [];
     const seen = new Set<string>();
     const collect = (resource: ResourceRow, current: RevisionRow, stack: Set<string>) => {
+      if (!canPublishAllKinds(actor.access)) {
+        this.passive(current.kind, current.audience, JSON.parse(current.dependencies));
+        if (current.kind === 'prefab')
+          this.passivePrefab(resource.id, this.readStoredBlob(current.sha256));
+      }
       const key = `${resource.id}@${current.revision}`;
       if (seen.has(key)) return;
       if (stack.has(key)) throw badRequest('Cyclic dependency closure');
@@ -1949,6 +2433,10 @@ export class ContentRepository {
           ownerKind: target.resource.owner_kind,
           ownerId: target.resource.owner_id,
           dependencies: JSON.parse(target.revision.dependencies) as Ref[],
+          requiredDependencies: this.requiredResourceReferences(
+            target.resource.id, target.revision.kind, this.readStoredBlob(target.revision.sha256),
+            target.revision.capabilities ? JSON.parse(target.revision.capabilities) : undefined,
+          ),
           publish: true,
         });
         this.db.run(
@@ -1971,11 +2459,18 @@ export class ContentRepository {
       const sourceRow = this.resourceRow(target.resource.id);
       const sourceRevision = this.revisionRow(target.resource.id, target.revision.revision);
       if (!sourceRow || !sourceRevision) continue;
+      const projectionPolicy = this.derivedPolicy(
+        target.resource.id,
+        sourceRevision.revision,
+        sourceRevision,
+      );
       const projection = await this.computeClientProjection({
         id: resourceId(sourceRow.id),
         kind: target.revision.kind as Kind,
         bytes: this.readStoredBlob(sourceRevision.sha256),
         dependencies: JSON.parse(sourceRevision.dependencies) as Ref[],
+        restrictions: projectionPolicy.restrictions,
+        restrictionProvenance: projectionPolicy.restrictionProvenance,
         ...(sourceRevision.title ? { title: sourceRevision.title } : {}),
         ...(sourceRevision.description ? { description: sourceRevision.description } : {}),
       });
@@ -2025,6 +2520,47 @@ export class ContentRepository {
     if (input.title !== undefined && (typeof input.title !== 'string' || input.title.length > 512)) {
       throw badRequest('Invalid title');
     }
+    const sourcePolicy = this.policyForRevision(rev);
+    const rawDuplicateKinds: readonly Kind[] = ['model', 'texture', 'binary', 'content', 'script'];
+    if (rawDuplicateKinds.includes(rev.kind) && sourcePolicy.restrictions.includes('export')) {
+      const sourceDescriptor = this.descriptorFromRevision(rev);
+      throw new GatewayError(
+        403,
+        'export_restricted',
+        formatExportRejection(descriptorRef(sourceDescriptor), sourcePolicy),
+        sourcePolicy.blockers.map(formatExportBlocker),
+      );
+    }
+    const storedSource = parseStoredPolicy(rev);
+    const normalizedSource = normalizeDeclaredPolicy(
+      storedSource.restrictions,
+      storedSource.restrictionProvenance,
+      `restrictions for ${sourceId}@${rev.revision}`,
+    );
+    const copiedDeclarations: ResourceRestrictionProvenance[] =
+      normalizedSource.restrictionProvenance.map((entry) =>
+        entry.authority === 'creator'
+          ? {
+              ...entry,
+              authority: 'source' as const,
+              source: `${sourceId}@${rev.revision}`,
+            }
+          : entry,
+      );
+    for (const restriction of sourcePolicy.restrictions) {
+      if (!copiedDeclarations.some((entry) => entry.restriction === restriction)) {
+        copiedDeclarations.push({
+          restriction,
+          authority: 'source',
+          source: `${sourceId}@${rev.revision}`,
+        });
+      }
+    }
+    const copiedPolicy: StoredPolicy = normalizeDeclaredPolicy(
+      copiedDeclarations.map((entry) => entry.restriction),
+      copiedDeclarations,
+      `duplicated restrictions for ${sourceId}@${rev.revision}`,
+    );
     const namespace = input.namespace !== undefined ? safeNamespace(input.namespace) : this.personalNamespace(actor);
     this.ensureNamespace(actor, namespace);
     const sourcePath = sourceId.slice(namespaceOf(sourceId).length + 1);
@@ -2035,24 +2571,30 @@ export class ContentRepository {
       throw conflict(`Resource already exists: ${targetId}`, 'resource_exists');
     }
     const bytes = this.readStoredBlob(rev.sha256);
-    await this.commit(actor, {
-      id: targetId,
-      kind: rev.kind,
-      audience: rev.audience,
-      visibility: input.visibility ?? row.visibility,
-      ...(input.title !== undefined
-        ? { title: input.title }
-        : row.title
-          ? { title: `${row.title} (copy)` }
-          : {}),
-      ...(row.description ? { description: row.description } : {}),
-      sha256: rev.sha256,
-      dependencies: JSON.parse(rev.dependencies) as Ref[],
-      publish: input.publish === true,
-    });
+    await this.commitRevision(
+      actor,
+      {
+        id: targetId,
+        kind: rev.kind,
+        audience: rev.audience,
+        visibility: input.visibility ?? row.visibility,
+        ...(input.title !== undefined
+          ? { title: input.title }
+          : row.title
+            ? { title: `${row.title} (copy)` }
+            : {}),
+        ...(row.description ? { description: row.description } : {}),
+        sha256: rev.sha256,
+        dependencies: JSON.parse(rev.dependencies) as Ref[],
+        publish: input.publish === true,
+      },
+      true,
+      copiedPolicy,
+    );
     this.audit?.(actor.account, 'duplicate', targetId, {
       source: `${sourceId}@${rev.revision}`,
       bytes: bytes.byteLength,
+      restrictions: copiedPolicy.restrictions,
     });
     return this.detail(actor, targetId);
   }
@@ -2079,13 +2621,25 @@ export class ContentRepository {
       if (!row.published_revision && readable && !canEdit && !canManageContent(actor.access)) continue;
       if (row.audience === 'server' && !canSeeServerResource(row, actor, grants)) continue;
       if (query.kind && row.kind !== query.kind) continue;
+      if (query.passive) {
+        const revision = row.published_revision ?? draftRev;
+        if (!revision) continue;
+        try {
+          this.passiveResource(row, revision);
+        } catch {
+          continue;
+        }
+      }
       if (query.namespace && row.namespace !== query.namespace) continue;
       if (query.owner) {
-        const [kind, ...rest] = query.owner.includes(':') ? query.owner.split(':') : ['account', query.owner];
+        const [kind, ...rest] = query.owner.includes(':')
+          ? query.owner.split(':')
+          : ['account', query.owner];
         if (row.owner_kind !== kind || row.owner_id !== rest.join(':').toLowerCase()) continue;
       }
       if (q) {
-        const hay = `${row.id} ${row.title ?? ''} ${row.description ?? ''} ${row.kind} ${row.namespace}`.toLowerCase();
+        const hay =
+          `${row.id} ${row.title ?? ''} ${row.description ?? ''} ${row.kind} ${row.namespace}`.toLowerCase();
         if (!hay.includes(q)) continue;
       }
       resources.push(resourceRowToSummary(row, includeDrafts ? draftRev : undefined));
@@ -2119,7 +2673,8 @@ export class ContentRepository {
     }
     const revisions = this.revisionRows(id)
       .filter((rev) => canEdit || rev.state === 'published')
-      .map(revisionRowToSummary);
+      .map((rev) => this.revisionSummary(rev));
+    const operatorRestrictions = this.operatorRestrictionsFor(id);
     const summary = resourceRowToSummary(row, draftRev);
     const publicGrants = grants.map((grant) => ({
       subjectKind: grant.subject_kind,
@@ -2133,6 +2688,7 @@ export class ContentRepository {
       ...(ownerMatches({ kind: row.owner_kind, id: row.owner_id }, actor) || canManageContent(actor.access)
         ? { usageBytes: revisions.reduce((sum, rev) => sum + rev.size, 0) }
         : {}),
+      ...(operatorRestrictions.length ? { operatorRestrictions } : {}),
     };
   }
 
@@ -2162,8 +2718,82 @@ export class ContentRepository {
     const bytes = this.readStoredBlob(rev.sha256);
     return {
       bytes,
-      revision: revisionRowToSummary(rev),
+      revision: this.revisionSummary(rev),
     };
+  }
+
+  /** Evaluate current declared, inherited and operator export restrictions for one revision. */
+  exportPolicy(actor: ContentActor, rawId: string, revision?: string): ExportPolicy {
+    let id: ResourceId;
+    try {
+      id = resourceId(rawId);
+    } catch {
+      throw badRequest('Invalid resource ID');
+    }
+    const row = this.resourceRow(id);
+    if (!row) throw notFound('Resource not found');
+    const grants = this.grantRows(id);
+    const canEdit = canEditResource(row, actor, grants);
+    const chosen =
+      revision ??
+      row.published_revision ??
+      (canEdit ? this.draftRevisionFor(row) : undefined);
+    if (!chosen) throw conflict('Resource has no revision to evaluate', 'not_published');
+    const rev = this.revisionRow(id, chosen);
+    if (!rev) throw notFound('Unknown revision');
+    if (rev.state === 'draft') {
+      if (!canEdit) throw forbidden();
+    } else if (!canReadPublished(row, actor, grants)) {
+      throw forbidden();
+    }
+    if (row.audience === 'server' && !canSeeServerResource(row, actor, grants)) {
+      throw forbidden();
+    }
+    return this.policyForRevision(rev);
+  }
+
+  /** Operator-imposed export restrictions apply to every revision of an existing resource. */
+  setOperatorRestrictions(
+    actor: ContentActor,
+    rawId: string,
+    restrictionsInput: unknown,
+  ): ContentResourceDetail {
+    if (!canManageContent(actor.access)) throw forbidden();
+    let id: ResourceId;
+    try {
+      id = resourceId(rawId);
+    } catch {
+      throw badRequest('Invalid resource ID');
+    }
+    if (!this.resourceRow(id)) throw notFound('Resource not found');
+    let restrictions: ResourceRestriction[];
+    try {
+      restrictions = [
+        ...(parseResourceRestrictions(
+          restrictionsInput ?? [],
+          `operator restrictions for ${id}`,
+        ) ?? []),
+      ];
+    } catch (error) {
+      throw badRequest((error as Error).message);
+    }
+    const now = Date.now();
+    if (restrictions.length) {
+      this.db.run(
+        `INSERT INTO content_operator_restrictions(realm, id, restrictions, updated_by, updated_at)
+         VALUES (?,?,?,?,?)
+         ON CONFLICT(realm, id) DO UPDATE SET
+           restrictions=excluded.restrictions, updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
+        [this.realm, id, JSON.stringify(restrictions), actor.account.toLowerCase(), now],
+      );
+    } else {
+      this.db.run('DELETE FROM content_operator_restrictions WHERE realm=? AND id=?', [
+        this.realm,
+        id,
+      ]);
+    }
+    this.audit?.(actor.account, 'operator_restrictions', id, { restrictions });
+    return this.detail(actor, id);
   }
 
   async catalog(
@@ -2277,10 +2907,15 @@ export class ContentRepository {
     if (!row) throw notFound('Resource not found');
     const isOwner = ownerMatches({ kind: row.owner_kind, id: row.owner_id }, actor);
     if (!isOwner && !canManageContent(actor.access)) throw forbidden();
+    if (!canPublishAllKinds(actor.access))
+      this.passiveResource(row, row.published_revision ?? this.draftRevisionFor(row));
     if (body.visibility !== undefined && !validVisibility(body.visibility)) {
       throw badRequest('Invalid visibility');
     }
-    if ((body.visibility !== undefined || body.grants !== undefined) && !canPublishContent(actor.access)) {
+    if (
+      (body.visibility !== undefined || body.grants !== undefined) &&
+      !canPublishContent(actor.access)
+    ) {
       throw forbidden();
     }
     if (body.visibility !== undefined && body.visibility !== row.visibility && row.published_revision) {

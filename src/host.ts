@@ -15,7 +15,18 @@ import {
   loadBundledEngineContent,
   type EngineContentRuntime,
 } from './resources/engineContent';
-import { checkExternalNamespaces, discover, type Ref, type Transport } from './resources/catalog';
+import {
+  checkExternalNamespaces,
+  discover,
+  reference,
+  resourceId,
+  type Ref,
+  type Transport,
+} from './resources/catalog';
+import {
+  evaluateZoneExportPolicy,
+  ResourceExportBlockedError,
+} from './resources/restrictions';
 import { browserCache, DownloadCache, type CacheStats } from './resources/cache';
 import { Modes, grants } from './engine/access';
 import { soundEngine } from './engine/audio';
@@ -184,11 +195,20 @@ export async function ready(session: Session) {
       m4Join?: boolean;
       m4Studio?: boolean;
       m5Join?: boolean;
+      contentSlice?: boolean;
     };
   };
   if (verification?.testRealm) {
     try {
-      const result = verification.verifyAuth?.m5Join
+      const result = verification.verifyAuth?.contentSlice
+        ? await (await import('../desktop/verifyContent')).exerciseContentJoin(
+            session,
+            verification.testRealm,
+            downloads,
+            verification.verifyAuth,
+            !editor,
+          )
+        : verification.verifyAuth?.m5Join
         ? await (await import('../desktop/verifyM5')).exerciseM5Join(
             session,
             verification.testRealm,
@@ -292,7 +312,7 @@ type RecordData = { id: string; name: string; data: Blob };
 let opening: Promise<IDBDatabase> | undefined;
 function database() {
   return (opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('InkforgeEngine', 2);
+    const request = indexedDB.open('InkforgeEngine', 3);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains('zones')) db.createObjectStore('zones', { keyPath: 'id' });
@@ -360,8 +380,24 @@ export const storage = {
     await hydrateZoneLibraries(zone, resources);
     return zone;
   },
-  export(z: Zone, client = true) {
+  export(z: Zone, client = true, exportResources: Resources = resources) {
     access.edit('editor.save');
+    if ((z.modelRegionResources?.length ?? 0) + (z.representationResources?.length ?? 0) + Object.keys(z.imports ?? {}).length) {
+      const policy = evaluateZoneExportPolicy(z, (ref) => {
+        try {
+          return exportResources.describe(ref);
+        } catch {
+          return undefined;
+        }
+      });
+      if (!policy.allowed) {
+        throw new ResourceExportBlockedError(
+          policy.blockers[0]?.path[0] ??
+            reference({ id: resourceId('project:zones/export'), revision: 'export' }),
+          policy,
+        );
+      }
+    }
     const link = document.createElement('a');
     link.href = URL.createObjectURL(client ? clientZone(z) : encode(z));
     link.download = z.name + (client ? '' : '.author') + '.inkforge';

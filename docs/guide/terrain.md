@@ -24,8 +24,8 @@ Open **F2 → Terrain → Paint** and switch between **Palette | Base | Resource
 - **Palette** paints a registered plain or composite material — stamping its base, resource, cover and effect layers together in a single undoable stroke.
 - Overlay layers include a **Clear** brush to remove veins, grass or effects without touching the base stone.
 - Compatibility rules are enforced automatically:
-  - Resources require a base with `canContainResource` enabled and matching `allowedBlocks` (when listed).
-  - Covers require a base with `canHostCover` enabled.
+  - Resources require a base that allows them (`canContainResource` is not `false`, and matching `allowedBlocks` when listed).
+  - Covers require a base that allows them (`canHostCover` is not `false`, and matching `allowedBlocks` when listed).
   - Painting a base to an incompatible material clears any invalid overlay atomically in the same undo step.
 
 ## Materials & Palette workspace

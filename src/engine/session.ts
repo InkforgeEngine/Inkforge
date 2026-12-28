@@ -8,7 +8,12 @@ import {
 } from './gameplay/catalog';
 import { PlayerDataStore } from './gameplay/playerData';
 import { playerRepresentationForZone } from './gameplay/appearance';
-import type { ModelRepresentation } from './representation';
+import {
+  validateModelRegionSet,
+  validateModelRepresentation,
+  type ModelRepresentation,
+  type ModelRegion,
+} from './representation';
 import {
   captureLocalDocument,
   hydrateLocalDocument,
@@ -21,6 +26,8 @@ import {
   clearResourceLibraries,
   effectiveZone,
   librariesFor,
+  materializePaletteMaterial,
+  materializeSurface,
   rememberLibraries,
   type DialogueView,
   type GameLibrary,
@@ -44,8 +51,27 @@ import type { CharacterIntent, Route } from '../../Server/packages/shared/protoc
 import type { Network } from '../../Server/packages/shared/network';
 import type { ModelCacheStats } from '../render/modelCache';
 import { Resources } from '../resources/resolver';
-import { content, importContent, validatePrefab } from '../resources/project';
-import { reference, type Descriptor, type Ref, type ResourceId } from '../resources/catalog';
+import {
+  content,
+  importContent,
+  validatePrefab,
+  mountLocalModelRegions,
+  removeLocalModelRegions,
+  mountLocalRepresentations,
+  removeLocalRepresentation,
+} from '../resources/project';
+import {
+  parseResourceRestrictions,
+  reference,
+  resourceId,
+  sha256,
+  validateRestrictionProvenance,
+  type Descriptor,
+  type Ref,
+  type ResourceId,
+  type ResourceRestriction,
+  type ResourceRestrictionProvenance,
+} from '../resources/catalog';
 import {
   hydrateAuthoringResources,
   projectAuthoringZone,
@@ -53,8 +79,21 @@ import {
   type HydratedAuthoringResources,
 } from '../resources/authoringHydration';
 import { payloadRequiredReferences, serializePrefab } from '../resources/authoringSchemas';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import type {
+  ContentResourceDetail,
+  ContentVisibility,
+} from '../../Server/packages/shared/content';
 import { History, Modes, type Mode, type Grant } from './access';
-import { syncLandmarks, type Zone, instance, type Destination } from './world';
+import {
+  syncLandmarks,
+  type Zone,
+  instance,
+  type Destination,
+  type LocalModelRegions,
+  type LocalRepresentation,
+  localAppearanceDigest,
+} from './world';
 import { SceneData, instantiate, uid, type Entity, type Prefab } from './scene';
 import { authorEntities, type Operation } from './authoring';
 import {
@@ -98,7 +137,11 @@ export type Shelf =
   | 'Lua'
   | 'RPG'
   | 'AI';
-type Store = { load(id: string): Promise<Zone>; save(zone: Zone): Promise<void> };
+type Store = {
+  load(id: string): Promise<Zone>;
+  save(zone: Zone): Promise<void>;
+  saveModelRegions?(record: LocalModelRegions): Promise<void>;
+};
 export type DungeonTool = 'select' | 'move' | 'resize' | 'rotate' | 'drawTunnel' | 'cutTunnel';
 export type DungeonSelection = { entityId: string; kind: 'section' | 'tunnel'; id: string };
 export interface PrefabEditContext {
@@ -191,6 +234,8 @@ export class Session extends EventTarget {
   loading = false;
   version = 0;
   private timer?: ReturnType<typeof setTimeout>;
+  private localRegionRecords = new Map<string, LocalModelRegions>();
+  private localRepresentationRecords = new Map<string, LocalRepresentation>();
   constructor(
     public zone: Zone,
     public access: Modes,
@@ -215,7 +260,42 @@ export class Session extends EventTarget {
     this.history = new History(access, options.undoLimit);
     this.snap = options.defaultSnap ?? false;
     this.scene = new SceneData(zone.entities);
+    this.loadLocalResources(zone);
     if (this.mode !== 'editor') this.run(zone);
+  }
+
+  private loadLocalResources(zone: Zone) {
+    this.localRegionRecords.clear();
+    this.localRepresentationRecords.clear();
+    for (const record of zone.modelRegionResources ?? []) {
+      this.localRegionRecords.set(record.id, record);
+      try {
+        mountLocalModelRegions(this.resources, [record], true);
+      } catch (error) {
+        this.logs.push(`Local model regions ${record.id}: ${(error as Error).message}`);
+      }
+    }
+    for (const record of zone.representationResources ?? []) {
+      this.localRepresentationRecords.set(record.id, record);
+      try {
+        mountLocalRepresentations(this.resources, [record], true);
+      } catch (error) {
+        this.logs.push(`Local representation ${record.id}: ${(error as Error).message}`);
+      }
+    }
+  }
+
+  private persistLocalResources(zone = this.zone) {
+    if (this.localRegionRecords.size) {
+      zone.modelRegionResources = [...this.localRegionRecords.values()];
+    } else {
+      delete zone.modelRegionResources;
+    }
+    if (this.localRepresentationRecords.size) {
+      zone.representationResources = [...this.localRepresentationRecords.values()];
+    } else {
+      delete zone.representationResources;
+    }
   }
   get active() {
     return this.sim?.zone ?? this.zone;
@@ -608,8 +688,7 @@ export class Session extends EventTarget {
       store = this.localData;
       this.persistUnsub = this.localData.onChanged(() => this.scheduleLocalSave());
     }
-    const runtimeZone =
-      zone === this.zone && this.authoringHydration ? this.authoringRenderZone() : zone;
+    const runtimeZone = zone === this.zone ? this.authoringRenderZone() : zone;
     this.sim = new Simulation(instance(runtimeZone), this.bridge, this.bootstrap, this.log, spawn, {
       side: 'standalone',
       playerData: store,
@@ -687,7 +766,8 @@ export class Session extends EventTarget {
   }
 
   private authoringProjectionKey() {
-    return `${this.version}:${this.zone.entities.length}:${Object.keys(this.zone.prefabs).length}:${Object.keys(this.zone.assets).length}:${Object.keys(this.zone.scripts).length}:${JSON.stringify(this.zone.resourceRefs ?? [])}`;
+    const editing = this.prefabEdit?.pin;
+    return `${this.zone.entities.length}:${Object.keys(this.zone.prefabs).length}:${Object.keys(this.zone.assets).length}:${Object.keys(this.zone.scripts).length}:${JSON.stringify(this.zone.resourceRefs ?? [])}:${editing ? JSON.stringify(editing) : ''}:${[...this.localRegionRecords.values()].map((item) => `${item.id}@${item.revision}`).join(',')}:${[...this.localRepresentationRecords.values()].map((item) => `${item.id}@${item.revision}`).join(',')}`;
   }
 
   private authoringProjection(): Zone {
@@ -708,7 +788,17 @@ export class Session extends EventTarget {
       return cached.projection;
     }
     try {
-      const projection = projectAuthoringZone(zone, this.authoringHydration, this.prefabEdit?.pin);
+      const localRepresentation = (ref: Ref) => {
+        const record = this.localRepresentationRecords.get(ref.id);
+        if (!record || (ref.revision && ref.revision !== record.revision)) return undefined;
+        return structuredClone(record.value);
+      };
+      const projection = projectAuthoringZone(
+        zone,
+        this.authoringHydration,
+        this.prefabEdit?.pin,
+        localRepresentation,
+      );
       const scene = new SceneData(projection.entities);
       this.projectionCache = {
         zone,
@@ -955,7 +1045,12 @@ export class Session extends EventTarget {
       return;
     }
     try {
-      const hydrated = await hydrateAuthoringResources(this.zone, this.resources, connection);
+      const hydrated = await hydrateAuthoringResources(
+        this.zone,
+        this.resources,
+        connection,
+        this.remoteAuthor?.space?.pocket ? this.remoteAuthor.zoneId : undefined,
+      );
       if (this.gatewayContent !== connection) return;
       this.authoringDescriptors = hydrated.descriptors;
       this.authoringHydration = hydrated;
@@ -1012,6 +1107,37 @@ export class Session extends EventTarget {
     await this.syncAuthoringResources({ force: true, prune: true });
   }
 
+  async repinDirect(instance: Entity, next: Ref, field: 'meshRef' | 'materialRef') {
+    this.access.edit('editor.entities');
+    const zone = this.zone;
+    if (!zone.entities.includes(instance) || instance[field]?.id !== next.id || !this.gatewayContent)
+      throw Error('Unknown direct resource');
+    const pin = reference(next);
+    const refs = zone.resourceRefs ?? [];
+    const updated = zone.entities.map((e) => (e === instance ? { ...e, [field]: pin } : e));
+    const roots = refs.some((r) => r.id === next.id && r.revision === next.revision)
+      ? refs
+      : [...refs, pin];
+    const candidate = { ...zone, entities: updated, resourceRefs: roots };
+    const gateway = this.gatewayContent;
+    const hydrated = await hydrateAuthoringResources(
+      candidate,
+      this.resources,
+      gateway,
+      this.remoteAuthor?.space?.pocket ? this.remoteAuthor.zoneId : undefined,
+    );
+    if (
+      this.zone !== zone ||
+      this.gatewayContent !== gateway ||
+      !zone.entities.includes(instance) ||
+      zone.resourceRefs !== refs
+    )
+      throw Error('Environment changed while resolving selection');
+    projectAuthoringZone(candidate, hydrated);
+    this.commitPrefabPins(updated, roots);
+    await this.syncAuthoringResources({ force: true });
+  }
+
   async repinPrefab(instance: Entity, next: Ref) {
     this.access.edit('editor.entities');
     const zone = this.zone;
@@ -1041,7 +1167,12 @@ export class Session extends EventTarget {
       ? refs
       : [...refs, pin];
     const candidate = { ...zone, resourceRefs: nextRefs, entities: updated };
-    const hydrated = await hydrateAuthoringResources(candidate, this.resources, gateway);
+    const hydrated = await hydrateAuthoringResources(
+      candidate,
+      this.resources,
+      gateway,
+      this.remoteAuthor?.space?.pocket ? this.remoteAuthor.zoneId : undefined,
+    );
     if (
       this.zone !== zone ||
       this.gatewayContent !== gateway ||
@@ -1536,6 +1667,470 @@ export class Session extends EventTarget {
       this.notify();
     }
   }
+  private localDeclaredPolicy(
+    previous:
+      | {
+          restrictions?: readonly ResourceRestriction[];
+          restrictionProvenance?: readonly ResourceRestrictionProvenance[];
+        }
+      | undefined,
+    requested: readonly ResourceRestriction[] | undefined,
+  ): {
+    restrictions?: readonly ResourceRestriction[];
+    restrictionProvenance?: readonly ResourceRestrictionProvenance[];
+  } {
+    if (requested === undefined) {
+      return previous?.restrictions?.length
+        ? {
+            restrictions: previous.restrictions,
+            ...(previous.restrictionProvenance?.length
+              ? { restrictionProvenance: previous.restrictionProvenance }
+              : {}),
+          }
+        : {};
+    }
+    const restrictions = [
+      ...(parseResourceRestrictions(requested, 'local resource restrictions') ?? []),
+    ];
+    const locked = (previous?.restrictionProvenance ?? []).filter(
+      (entry) => entry.authority !== 'creator',
+    );
+    const declarations: ResourceRestrictionProvenance[] = [
+      ...locked,
+      ...restrictions.map((restriction) => ({
+        restriction,
+        authority: 'creator' as const,
+        source: 'local',
+      })),
+    ];
+    const deduped = declarations.filter(
+      (entry, index, list) =>
+        list.findIndex(
+          (other) =>
+            other.restriction === entry.restriction &&
+            other.authority === entry.authority &&
+            other.source === entry.source,
+        ) === index,
+    );
+    const declared = [
+      ...(parseResourceRestrictions(
+        [...new Set(deduped.map((entry) => entry.restriction))],
+        'local resource restrictions',
+      ) ?? []),
+    ];
+    if (!declared.length) return {};
+    return {
+      restrictions: declared,
+      ...(deduped.length
+        ? {
+            restrictionProvenance: validateRestrictionProvenance(
+              deduped,
+              declared,
+              'local restriction provenance',
+            )!,
+          }
+        : {}),
+    };
+  }
+
+  /** Persist a reusable local region set and return its mounted resource ID. */
+  async upsertModelRegions(
+    base: string,
+    regions: ModelRegion[],
+    existingId?: string,
+    options: { restrictions?: readonly ResourceRestriction[] } = {},
+  ): Promise<string> {
+    this.access.edit('editor.entities');
+    this.access.edit('editor.save');
+    if (this.remoteAuthor) throw Error('Local model regions cannot be saved in a remote authoring session');
+    const zone = this.zone;
+    const model = this.resources.describe(base);
+    if (model.kind !== 'model') throw Error('Model regions base must be a model resource');
+    const value = validateModelRegionSet({ base: model.id, regions });
+    const id = resourceId(existingId ?? 'project:model-regions/' + crypto.randomUUID());
+    if (!/^project:model-regions\/[A-Za-z0-9_-]{1,128}$/.test(id)) throw Error('Invalid local model regions ID');
+    if (existingId && !this.localRegionRecords.has(id)) {
+      throw Error('Unknown local model regions resource ' + id);
+    }
+    const previous = this.localRegionRecords.get(id);
+    const policy = this.localDeclaredPolicy(previous, options.restrictions);
+    const digest = await localAppearanceDigest(
+      value,
+      policy.restrictions,
+      policy.restrictionProvenance,
+    );
+    const record: LocalModelRegions = {
+      id, revision: digest, sha256: digest,
+      baseRef: reference(model),
+      value,
+      ...policy,
+    };
+    if (this.zone !== zone) throw Error('Zone changed while saving model regions');
+    try {
+      mountLocalModelRegions(this.resources, [record], true);
+      await this.store.saveModelRegions?.(record);
+    } catch (error) {
+      if (previous) mountLocalModelRegions(this.resources, [previous], true);
+      else removeLocalModelRegions(this.resources, id);
+      throw error;
+    }
+    this.localRegionRecords.set(id, record);
+    this.persistLocalResources(zone);
+    this.notify();
+    return id;
+  }
+
+  /** Persist a reusable local representation and return its mounted resource ID. */
+  async upsertRepresentation(
+    input: ModelRepresentation,
+    title = 'Custom representation',
+    existingId?: string,
+    options: { restrictions?: readonly ResourceRestriction[] } = {},
+  ): Promise<string> {
+    this.access.edit('editor.entities');
+    this.access.edit('editor.save');
+    if (this.remoteAuthor) throw Error('Local representations cannot be saved in a remote authoring session');
+    const normalized = validateModelRepresentation(input);
+    if (!normalized?.base) throw Error('Representation base model is required');
+    const dependencies = new Map<string, Ref>();
+    const normalize = (locator: string | undefined, field: string): string | undefined => {
+      if (!locator) return locator;
+      if (locator.startsWith('engine:')) return locator;
+      let descriptor: Descriptor;
+      try {
+        descriptor = this.resources.describe(locator);
+      } catch {
+        throw Error(`Representation ${field} "${locator}" is not a mounted resource`);
+      }
+      const ref = reference(descriptor);
+      const previous = dependencies.get(descriptor.id);
+      if (previous && previous.revision !== ref.revision) {
+        throw Error(`Representation mixes revisions of ${descriptor.id}`);
+      }
+      dependencies.set(descriptor.id, ref);
+      return descriptor.id;
+    };
+    const value = validateModelRepresentation({
+      ...normalized,
+      base: normalize(normalized.base, 'base')!,
+      ...(normalized.regionSet ? { regionSet: normalize(normalized.regionSet, 'regionSet')! } : {}),
+      ...(normalized.parts
+        ? {
+            parts: normalized.parts.map((part) => ({
+              ...part,
+              mesh: normalize(part.mesh, `part ${part.id ?? part.mesh}`)!,
+            })),
+          }
+        : {}),
+    });
+    if (!value) throw Error('Representation cannot be null');
+    const zone = this.zone;
+    const id = resourceId(existingId ?? 'project:representations/' + crypto.randomUUID());
+    if (!/^project:representations\/[A-Za-z0-9_-]{1,128}$/.test(id)) {
+      throw Error('Invalid local representation ID');
+    }
+    if (existingId && !this.localRepresentationRecords.has(id)) {
+      throw Error('Unknown local representation resource ' + id);
+    }
+    const previous = this.localRepresentationRecords.get(id);
+    const policy = this.localDeclaredPolicy(previous, options.restrictions);
+    const digest = await localAppearanceDigest(
+      value,
+      policy.restrictions,
+      policy.restrictionProvenance,
+    );
+    const record: LocalRepresentation = {
+      id,
+      revision: digest,
+      sha256: digest,
+      title: title.slice(0, 512) || 'Representation',
+      dependencies: [...dependencies.values()].sort((a, b) =>
+        a.id === b.id ? a.revision.localeCompare(b.revision) : a.id.localeCompare(b.id),
+      ),
+      value,
+      ...policy,
+    };
+    if (this.zone !== zone) throw Error('Zone changed while saving representation');
+    try {
+      mountLocalRepresentations(this.resources, [record], true);
+    } catch (error) {
+      if (previous) mountLocalRepresentations(this.resources, [previous], true);
+      else removeLocalRepresentation(this.resources, id);
+      throw error;
+    }
+    this.localRepresentationRecords.set(id, record);
+    this.persistLocalResources(zone);
+    this.notify();
+    return id;
+  }
+
+  /**
+   * Publish this local zone's region sets and reusable representations to the
+   * connected gateway and replace local references with exact gateway pins.
+   */
+  async migrateLocalAppearances(visibility: ContentVisibility = 'private') {
+    this.access.edit('editor.entities');
+    if (this.remoteAuthor) throw Error('Gateway migration is only available from a local Studio zone');
+    const gateway = this.gatewayContent;
+    if (!gateway) throw Error('Connect Studio to a gateway first');
+    if (!gateway.canAuthor() || !gateway.canPublish()) {
+      throw Error('Gateway migration requires content authoring and publishing permission');
+    }
+    if (!this.localRegionRecords.size && !this.localRepresentationRecords.size) return;
+    if (!gateway.namespace) await gateway.list({ limit: 1 });
+    const slug = (value: string) =>
+      value.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'appearance';
+    const publishedDependency = async (dep: Ref, label: string): Promise<Ref> => {
+      if (dep.id.startsWith('engine:')) return reference(dep);
+      const direct = (gateway.catalog?.resources ?? []).find(
+        (entry) =>
+          entry.id === dep.id &&
+          entry.revision === dep.revision &&
+          (!dep.sha256 || entry.sha256 === dep.sha256),
+      );
+      if (direct) return reference(direct);
+      const detail = await gateway.detail(dep.id);
+      const revision = detail.revisions.find((entry) => entry.revision === dep.revision) ??
+        detail.revisions.find((entry) => entry.revision === detail.publishedRevision);
+      if (!revision || revision.state !== 'published') {
+        throw Error(`${label} dependency ${dep.id}@${dep.revision} is not published on the gateway`);
+      }
+      if (dep.sha256 && revision.sha256 !== dep.sha256) {
+        throw Error(`${label} dependency ${dep.id}@${dep.revision} digest mismatch`);
+      }
+      return reference({
+        id: revision.id,
+        revision: revision.revision,
+        ...(revision.sha256 ? { sha256: revision.sha256 } : {}),
+      });
+    };
+    const publishedRef = (detail: ContentResourceDetail): Ref => {
+      const revision = detail.revisions.find(
+        (entry) => entry.revision === detail.publishedRevision,
+      );
+      if (!revision) throw Error(`Gateway did not return a published revision for ${detail.id}`);
+      return reference({
+        id: revision.id,
+        revision: revision.revision,
+        ...(revision.sha256 ? { sha256: revision.sha256 } : {}),
+      });
+    };
+    const regionMap = new Map<string, Ref>();
+    for (const record of this.localRegionRecords.values()) {
+      const dependency = await publishedDependency(record.baseRef, 'Model regions base');
+      const value = structuredClone(record.value);
+      const id = resourceId(
+        `${gateway.namespace}:model-regions/${slug(record.baseRef.id)}-${crypto.randomUUID().slice(0, 8)}`,
+      );
+      const uploaded = await gateway.uploadBlob(new Blob([JSON.stringify(value)]));
+      const detail = await gateway.commit({
+        id,
+        kind: 'model-regions',
+        audience: 'client',
+        visibility,
+        title: `Regions for ${record.baseRef.id}`,
+        ...(record.restrictions?.length ? { restrictions: [...record.restrictions] } : {}),
+        sha256: uploaded.sha256,
+        dependencies: [dependency],
+        publish: true,
+      }, false);
+      const ref = publishedRef(detail);
+      regionMap.set(record.id, ref);
+    }
+    const representationMap = new Map<string, Ref>();
+    for (const record of this.localRepresentationRecords.values()) {
+      const value = structuredClone(record.value);
+      if (value.regionSet && regionMap.has(value.regionSet)) {
+        value.regionSet = regionMap.get(value.regionSet)!.id;
+      } else if (value.regionSet?.startsWith('project:model-regions/')) {
+        throw Error(`Local region set ${value.regionSet} was not migrated`);
+      }
+      const dependencies = new Map<string, Ref>();
+      for (const dep of record.dependencies) {
+        if (dep.id.startsWith('project:model-regions/')) {
+          const mapped = regionMap.get(dep.id);
+          if (!mapped) throw Error(`Local region set ${dep.id} was not migrated`);
+          dependencies.set(mapped.id, mapped);
+        } else if (dep.id.startsWith('engine:')) {
+          continue;
+        } else if (dep.id.startsWith('project:representations/')) {
+          throw Error('Representations cannot depend on other local representations');
+        } else {
+          const mapped = await publishedDependency(dep, 'Representation');
+          dependencies.set(mapped.id, mapped);
+        }
+      }
+      const id = resourceId(
+        `${gateway.namespace}:representations/${slug(record.title)}-${crypto.randomUUID().slice(0, 8)}`,
+      );
+      const uploaded = await gateway.uploadBlob(new Blob([JSON.stringify(value)]));
+      const detail = await gateway.commit({
+        id,
+        kind: 'representation',
+        audience: 'client',
+        visibility,
+        title: record.title,
+        ...(record.restrictions?.length ? { restrictions: [...record.restrictions] } : {}),
+        sha256: uploaded.sha256,
+        dependencies: [...dependencies.values()],
+        publish: true,
+      }, false);
+      representationMap.set(record.id, publishedRef(detail));
+    }
+    await gateway.refreshCatalog().catch(() => undefined);
+    const regionRefs = [...regionMap.values()];
+    const representationRefs = [...representationMap.values()];
+    const rewriteNodeCopy = (node: Entity): Entity => {
+      const next = structuredClone(node);
+      if (next.representationRef) {
+        const mapped = representationMap.get(next.representationRef.id);
+        if (mapped) {
+          next.representationRef = mapped;
+          delete next.representation;
+        } else if (next.representationRef.id.startsWith('project:representations/')) {
+          throw Error(`Local representation ${next.representationRef.id} was not migrated`);
+        }
+      }
+      if (next.representation?.regionSet) {
+        const mapped = regionMap.get(next.representation.regionSet);
+        if (mapped) next.representation = { ...next.representation, regionSet: mapped.id };
+        else if (next.representation.regionSet.startsWith('project:model-regions/')) {
+          throw Error(`Local region set ${next.representation.regionSet} was not migrated`);
+        }
+      }
+      if (next.prefabOverrides) {
+        next.prefabOverrides = next.prefabOverrides.map((override) => {
+          if (override.remove || override.value === undefined) return override;
+          const value = override.value;
+          if (override.path[0] === 'representationRef') {
+            if (typeof value === 'string' && representationMap.has(value)) {
+              return { ...override, value: representationMap.get(value)! };
+            }
+            if (value && typeof value === 'object' && 'id' in value && typeof value.id === 'string') {
+              const mapped = representationMap.get(value.id);
+              if (mapped) return { ...override, value: mapped };
+            }
+          } else if (override.path[0] === 'representation') {
+            if (
+              override.path.length === 2 &&
+              override.path[1] === 'regionSet' &&
+              typeof value === 'string' &&
+              regionMap.has(value)
+            ) {
+              return { ...override, value: regionMap.get(value)!.id };
+            }
+            if (override.path.length === 1 && value && typeof value === 'object' && !Array.isArray(value)) {
+              const record = value as Record<string, unknown>;
+              if (typeof record.regionSet === 'string' && regionMap.has(record.regionSet)) {
+                return { ...override, value: { ...record, regionSet: regionMap.get(record.regionSet)!.id } };
+              }
+            }
+          }
+          return override;
+        });
+      }
+      return next;
+    };
+    const nextEntities = this.zone.entities.map(rewriteNodeCopy);
+    const nextPrefabs = Object.fromEntries(
+      Object.entries(this.zone.prefabs).map(([id, prefab]) => [
+        id,
+        { ...prefab, nodes: prefab.nodes.map(rewriteNodeCopy) },
+      ]),
+    );
+    let nextRpg = this.zone.rpg;
+    if (nextRpg) {
+      const document: unknown = parseYaml(nextRpg, { maxAliasCount: 30 });
+      const visit = (value: unknown) => {
+        if (!value || typeof value !== 'object') return;
+        if (Array.isArray(value)) {
+          for (const item of value) visit(item);
+          return;
+        }
+        const record = value as Record<string, unknown>;
+        if (record.representationRef && typeof record.representationRef === 'object' && 'id' in record.representationRef) {
+          const id = record.representationRef.id;
+          if (typeof id === 'string' && representationMap.has(id)) {
+            record.representationRef = representationMap.get(id)!;
+            delete record.representation;
+          } else if (typeof id === 'string' && id.startsWith('project:representations/')) {
+            throw Error(`Local representation ${id} was not migrated`);
+          }
+        }
+        if (record.representation && typeof record.representation === 'object' && !Array.isArray(record.representation)) {
+          const representation = record.representation as Record<string, unknown>;
+          if (typeof representation.regionSet === 'string' && regionMap.has(representation.regionSet)) {
+            representation.regionSet = regionMap.get(representation.regionSet)!.id;
+          } else if (
+            typeof representation.regionSet === 'string' &&
+            representation.regionSet.startsWith('project:model-regions/')
+          ) {
+            throw Error(`Local region set ${representation.regionSet} was not migrated`);
+          }
+        }
+        for (const [key, child] of Object.entries(record)) {
+          if (key !== 'representation') visit(child);
+        }
+      };
+      visit(document);
+      nextRpg = stringifyYaml(document);
+    }
+    const refKey = (ref: Ref) => `${ref.id}@${ref.revision}`;
+    const refsByKey = new Map<string, Ref>();
+    for (const ref of [...(this.zone.resourceRefs ?? []), ...regionRefs, ...representationRefs]) {
+      refsByKey.set(refKey(ref), reference(ref));
+    }
+    const nextRefs = [...refsByKey.values()];
+    const previous = {
+      entities: this.zone.entities,
+      prefabs: this.zone.prefabs,
+      rpg: this.zone.rpg,
+      resourceRefs: this.zone.resourceRefs,
+      modelRegionResources: this.zone.modelRegionResources,
+      representationResources: this.zone.representationResources,
+      regions: new Map(this.localRegionRecords),
+      representations: new Map(this.localRepresentationRecords),
+    };
+    const applyMigration = () => {
+      this.zone.entities = nextEntities;
+      this.zone.prefabs = nextPrefabs;
+      this.zone.rpg = nextRpg;
+      this.zone.resourceRefs = nextRefs;
+      delete this.zone.modelRegionResources;
+      delete this.zone.representationResources;
+      this.localRegionRecords.clear();
+      this.localRepresentationRecords.clear();
+      for (const id of representationMap.keys()) removeLocalRepresentation(this.resources, id);
+      for (const id of regionMap.keys()) removeLocalModelRegions(this.resources, id);
+      this.scene = new SceneData(this.zone.entities);
+    };
+    const revertMigration = () => {
+      this.zone.entities = previous.entities;
+      this.zone.prefabs = previous.prefabs;
+      this.zone.rpg = previous.rpg;
+      this.zone.resourceRefs = previous.resourceRefs;
+      this.zone.modelRegionResources = previous.modelRegionResources;
+      this.zone.representationResources = previous.representationResources;
+      this.localRegionRecords = new Map(previous.regions);
+      this.localRepresentationRecords = new Map(previous.representations);
+      for (const record of this.localRegionRecords.values()) {
+        try { mountLocalModelRegions(this.resources, [record], true); } catch { /* reported on load */ }
+      }
+      for (const record of this.localRepresentationRecords.values()) {
+        try { mountLocalRepresentations(this.resources, [record], true); } catch { /* reported on load */ }
+      }
+      this.scene = new SceneData(this.zone.entities);
+    };
+    this.history.commit({
+      grant: 'editor.entities',
+      apply: applyMigration,
+      revert: revertMigration,
+    });
+    await this.syncAuthoringResources({ force: true, prune: true }).catch((error) => {
+      this.toast('Migrated resources, but authoring sync failed: ' + (error as Error).message);
+    });
+    this.notify();
+  }
   async save() {
     if (this.prefabEdit) {
       const committed =
@@ -1561,6 +2156,7 @@ export class Session extends EventTarget {
     });
     const h = this.history,
       rev = h.revision;
+    this.persistLocalResources(this.zone);
     await this.store.save(this.zone);
     if (h === this.history) {
       this.saved = rev;
@@ -1571,6 +2167,7 @@ export class Session extends EventTarget {
     this.access.edit('editor.access');
     if (!saved) this.access.edit('editor.terrain');
     const scene = new SceneData(zone.entities);
+    this.loadLocalResources(zone);
     this.finish();
     this.drafts.clear();
     this.approvals.clear();
@@ -1777,6 +2374,14 @@ export class Session extends EventTarget {
     this.notify();
   }
   edit(changes: Partial<Entity>) {
+    if ('mesh' in changes && changes.mesh !== this.current?.mesh && !changes.meshRef)
+      changes = { ...changes, meshRef: undefined };
+    if (
+      'solid' in changes &&
+      changes.solid?.material !== this.current?.solid?.material &&
+      !changes.materialRef
+    )
+      changes = { ...changes, materialRef: undefined };
     if (this.current) this.author({ op: 'edit', id: this.selected, changes });
   }
   editId(id: string, changes: Partial<Entity>) {
@@ -2157,9 +2762,26 @@ export class Session extends EventTarget {
       this.author({ op: 'place', prefab: this.placement.ref, pin: this.placement.pin, at: this.at(p) });
     else this.add(instantiate(this.placement.prefab, this.at(p)));
   }
+  materializeTerrainPalette(paletteId: string) {
+    const next = materializePaletteMaterial(this.zone, paletteId);
+    if (next !== this.zone.library) this.change('library', next, 'editor.entities');
+  }
+
+  materializeTerrainSurface(surfaceId: string): number {
+    const next = materializeSurface(this.zone, surfaceId);
+    if (next !== this.zone.library) this.change('library', next, 'editor.entities');
+    return this.zone.library.surfaces.findIndex((surface) => surface.id === surfaceId);
+  }
+
   paint(p: Point) {
     if (this.zone.terrain.grid.empty || this.remoteAuthor?.space?.allowTerrain === false) return;
     this.access.edit('editor.terrain');
+    if (this.brush.paletteId) {
+      this.materializeTerrainPalette(this.brush.paletteId);
+    } else if (this.brush.material >= this.zone.library.surfaces.length) {
+      const shared = effectiveZone(this.zone).library.surfaces[this.brush.material];
+      if (shared) this.brush.material = this.materializeTerrainSurface(shared.id);
+    }
     this.stroke ??= new Stroke(
       this.zone.terrain,
       { ...this.brush },

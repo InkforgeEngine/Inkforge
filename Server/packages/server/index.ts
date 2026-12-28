@@ -1,4 +1,3 @@
-import { Database } from 'bun:sqlite';
 import type { ZoneConfig } from '@inkforge/shared/deployment';
 import { expandLocations } from '@inkforge/shared/deployment';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -32,8 +31,7 @@ import {
   type Route,
   type Welcome,
 } from '@inkforge/shared/protocol';
-import { reference } from '../../../src/resources/catalog';
-import { discoverAssetDirectory } from '../../../src/resources/directory';
+import { can } from '@inkforge/shared/permissions';
 import { AuthorRoom, type EditorSocket } from './author';
 import { ControlLink } from './control';
 import { HostedAiDiagnosticsManager } from './aiDiagnostics';
@@ -74,6 +72,12 @@ let tickMaxMs = 0;
 const pendingLogs: LogRecord[] = [];
 let gatewayRef: ControlLink | undefined;
 let registered = false;
+/**
+ * Worlds mount before the control link exists. Mount-time appearance
+ * registrations wait on this gate, then resolve to whether startup reached
+ * readiness; shutdown/failure resolves false so waiting registrations settle.
+ */
+const gatewayReady = Promise.withResolvers<boolean>();
 let log = createLogger(settings.logging.level, {
   source: 'node',
   bufferSize: 1000,
@@ -105,6 +109,11 @@ if (process.env.INK_NODE) {
 }
 expandLocations(config);
 check(/^[A-Za-z0-9_-]{1,64}$/.test(config.id), 'Invalid node ID');
+const zoneIds = new Set<string>();
+for (const zone of config.zones) {
+  check(!zoneIds.has(zone.id), `Duplicate zone id: ${zone.id}`);
+  zoneIds.add(zone.id);
+}
 log = createLogger(settings.logging.level, {
   source: `node:${config.id}`,
   bufferSize: 1000,
@@ -118,19 +127,6 @@ check(gatewayUrl && gatewayKey, 'Missing INK_GATEWAY or INK_KEY environment vari
 const nodeContent = new GatewayNodeClient(gatewayUrl, gatewayKey, config.id, env.dataDir, {
   timeoutMs: Math.max(15000, settings.gateway.nodeStartTimeoutMs),
 });
-const hasLegacyPockets = config.zones.some((zone) => Boolean(zone.space?.pocket));
-const sharedAssets =
-  hasLegacyPockets && settings.server.autoloadAssets
-    ? await discoverAssetDirectory(env.assetsDir, { allowServer: true })
-    : [];
-if (sharedAssets.length) {
-  log.info(
-    'Assets',
-    config.id,
-    sharedAssets.map((c) => `${c.catalog.id}@${c.catalog.revision}`),
-  );
-}
-
 const maintenanceZones = new Set<string>();
 const worlds = new Map<string, World>();
 const rooms = new Map<string, AuthorRoom>();
@@ -149,79 +145,84 @@ log.info(
   `${engineContent.index.catalog.resources.length} resources`,
 );
 
-const locks = new Map<string, Database>();
+const mountedPockets = new Set<string>();
 async function mount(zone: ZoneConfig, mode: 'current' | 'published' = 'current') {
-  const worldDataDir = zone.space?.pocket
-    ? dirname(zone.file)
-    : resolveWorldDataDir(env.dataDir, zone.id);
+  const worldDataDir = resolveWorldDataDir(env.dataDir, zone.id);
   mkdirSync(worldDataDir, { recursive: true });
   const started = performance.now();
-  const gatewayWorld = zone.space?.pocket
-    ? undefined
-    : await nodeContent.loadWorld(zone.id, mode);
+  const gatewayWorld = await nodeContent.loadWorld(zone.id, mode);
   const world = await World.load(zone, {
     runtimeDir: env.runtimeDir,
     worldsDir: env.worldsDir,
     assetsDir: env.assetsDir,
-    sharedAssets,
     database: join(worldDataDir, 'properties.sqlite'),
     settings: settings.server,
     logger: log,
     maintenanceZones,
     engineContent,
-    ...(gatewayWorld
-      ? {
-          document: gatewayWorld.bytes,
-          manifest: gatewayWorld.bundle.manifest,
-          nodeContent,
-        }
-      : {}),
-    onAiDiagnosticRequest: (p, event, data) => aiDiagnostics.handleRequest(p, event, data, worlds.values()),
+    document: gatewayWorld.bytes,
+    manifest: gatewayWorld.bundle.manifest,
+    nodeContent,
+    onAiDiagnosticRequest: (p, event, data) =>
+      aiDiagnostics.handleRequest(p, event, data, worlds.values()),
     onWorldUnloaded: (zoneId, w) => aiDiagnostics.onZoneUnloaded(zoneId, w),
+    appearanceRegistrar: async (input) => {
+      if (!(await gatewayReady.promise)) throw Error('Gateway startup failed');
+      const link = gatewayRef;
+      if (!link?.live) throw Error('Gateway control link unavailable');
+      const result = await link.call({ op: 'registerEntityAppearance', ...input });
+      if (
+        !result ||
+        typeof result !== 'object' ||
+        !('appearanceId' in result) ||
+        typeof result.appearanceId !== 'string'
+      ) {
+        throw Error('Gateway did not register the entity appearance');
+      }
+      return { appearanceId: result.appearanceId };
+    },
   });
-  if (gatewayWorld) {
-    log.info(
-      'Environment',
-      zone.id,
-      gatewayWorld.bundle.revision.slice(0, 12),
-      `${gatewayWorld.bundle.manifest.server.length} server / ${gatewayWorld.bundle.manifest.client.length} client resources`,
-      `${Math.round(performance.now() - started)} ms`,
-      `cache ${nodeContent.cacheStats().memoryEntries} memory, ${nodeContent.cacheStats().diskCacheHits} disk hits`,
-    );
-  }
+  log.info(
+    'Environment',
+    zone.id,
+    gatewayWorld.bundle.revision.slice(0, 12),
+    `${gatewayWorld.bundle.manifest.server.length} server / ${gatewayWorld.bundle.manifest.client.length} client resources`,
+    `${Math.round(performance.now() - started)} ms`,
+    `cache ${nodeContent.cacheStats().memoryEntries} memory, ${nodeContent.cacheStats().diskCacheHits} disk hits`,
+  );
   let authoredWorld = gatewayWorld;
-  if (gatewayWorld) {
-    const published = await nodeContent.loadWorldBundle(zone.id, 'published');
-    if (published.revision !== gatewayWorld.bundle.revision) {
-      authoredWorld = await nodeContent.loadWorld(zone.id, 'published');
-    }
+  const published = await nodeContent.loadWorldBundle(zone.id, 'published');
+  if (published.revision !== gatewayWorld.bundle.revision) {
+    authoredWorld = await nodeContent.loadWorld(zone.id, 'published');
   }
   worlds.set(zone.id, world);
   rooms.set(
     zone.id,
     new AuthorRoom({
       config: zone,
+      sharedAssets: [],
       world,
       worldsDir: env.worldsDir,
       assetsDir: env.assetsDir,
-      sharedAssets,
       engineContent,
       blobDir: join(worldDataDir, 'blobs'),
       log: (message) => log.warn(message),
-      ...(authoredWorld
-        ? {
-            gateway: {
-              node: nodeContent,
-              worldId: zone.id,
-              initialDocument: authoredWorld.bytes,
-              initialRevision: authoredWorld.bundle.revision,
-            },
-          }
-        : {}),
+      gateway: {
+        node: nodeContent,
+        worldId: zone.id,
+        initialDocument: authoredWorld.bytes,
+        initialRevision: authoredWorld.bundle.revision,
+      },
       onSaved: (revision, authoredHash) => {
         void gatewayRef
           ?.call({ op: 'worldSaved', zone: zone.id, revision, authoredHash })
           .catch(() => {});
+      },
+      onDraftReset: () => {
+        if (zone.space?.pocket && gatewayRef)
+          return gatewayRef
+            .call({ op: 'draftReset', zone: zone.id })
+            .then(() => undefined, () => undefined);
       },
     }),
   );
@@ -232,7 +233,6 @@ type PlayPeerData = {
   mode: 'play';
   rejoining?: boolean;
   preparing?: boolean;
-  access: string;
   player?: Participant;
   busy: boolean;
   closed: boolean;
@@ -255,13 +255,13 @@ type AnyPeer = ServerWebSocket<PlayPeerData | AuthorPeerData>;
 type PlayPeer = ServerWebSocket<PlayPeerData>;
 
 const clients = new Set<PlayPeer>(),
-  access = new Map<string, World>(),
   authorAccess = new Map<string, { room: AuthorRoom; grant: AuthorGrant }>();
 const leases = new Map<string, PlayPeer>();
 const playerConnectedAt = new Map<string, number>();
 let serial = 0,
   stopping = false;
 let loop: ReturnType<typeof setInterval> | undefined;
+let checkpoints: ReturnType<typeof setInterval> | undefined;
 
 function evictZonePlayers(zoneId: string, reason: string) {
   const releases: Promise<void>[] = [];
@@ -287,23 +287,20 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
       const z = action.config;
       check(
         config.pocketHost &&
-          locks.size < config.pocketHost.capacity &&
+          mountedPockets.size < config.pocketHost.capacity &&
           !worlds.has(z.id) &&
-          !locks.has(z.id) &&
+          !mountedPockets.has(z.id) &&
           z.space?.pocket,
         'Host full',
       );
-      const lock = new Database(join(dirname(z.file), 'host.sqlite'), { create: true });
+      mountedPockets.add(z.id);
       try {
-        lock.exec('BEGIN IMMEDIATE');
-        locks.set(z.id, lock);
         await mount(z);
         rooms.get(z.id)!.syncLifecycle(action.state, action.revision, action.endsAt, action.reason);
         if (action.state === 'maintenance') maintenanceZones.add(z.id);
         return { ok: true };
       } catch (e) {
-        locks.delete(z.id);
-        lock.close();
+        mountedPockets.delete(z.id);
         throw e;
       }
     }
@@ -312,7 +309,7 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
         w = worlds.get(id),
         room = rooms.get(id);
       if (
-        !locks.has(id) ||
+        !mountedPockets.has(id) ||
         !w ||
         !room ||
         w.playerCount ||
@@ -323,12 +320,13 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
         [...clients].some((ws) => ws.data.player?.world === w)
       )
         return { ok: false };
+      await w.finalize();
+      if (w.playerCount || room.editorCount || room.busy || room.isDirty) return { ok: false };
       aiDiagnostics.onZoneUnloaded(id, w);
       w.close();
       rooms.delete(id);
       worlds.delete(id);
-      locks.get(id)!.close(true);
-      locks.delete(id);
+      mountedPockets.delete(id);
       return { ok: true };
     }
     case 'syncPocketHost': {
@@ -448,8 +446,8 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
         const ok = p.world.teleportPlayerLocal(action.account, action.destination);
         return ok ? { ok: true } : { ok: false, error: 'Destination spawn unavailable' };
       }
-      await transfer(ws, action.destination, true);
-      return { ok: true };
+      const transferred = await transfer(ws, action.destination, true);
+      return transferred ? { ok: true } : { ok: false, error: 'Destination unavailable' };
     }
 
     case 'adminLogs': {
@@ -501,11 +499,14 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
       const line = action.command.trim();
       const tokens = line.match(/"([^"]*)"|'([^']*)'|(\S+)/g)?.map((t) => t.replace(/^["']|["']$/g, '')) ?? [];
       const cmd = (tokens.shift() ?? '').toLowerCase();
+      const requirePermission = (permission: string) => {
+        if (!can(action.access, permission)) throw Error(`Missing permission: ${permission}`);
+      };
       switch (cmd) {
         case 'help': {
           const luaCmds: string[] = [];
           for (const [id, w] of worlds) {
-            const res = w.execAdminCommand(action.actor, 'help');
+            const res = w.execAdminCommand(action.actor, 'help', action.access);
             if (res.ok && Array.isArray(res.commands)) {
               for (const c of res.commands) luaCmds.push(`${c.name} (${id})${c.description ? ' — ' + c.description : ''}`);
             }
@@ -528,6 +529,7 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
           return { ok: true, data: { output: lines.join('\n'), lines } };
         }
         case 'status': {
+          requirePermission('admin.servers.read');
           const m = collectMetrics();
           const lines = [
             `Node: ${config.id} | Uptime: ${Math.round(m.uptimeMs / 1000)}s | Log level: ${m.logLevel}`,
@@ -538,6 +540,7 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
           return { ok: true, data: { output: lines.join('\n'), lines } };
         }
         case 'players': {
+          requirePermission('gm.inspect');
           const list = [];
           for (const w of worlds.values()) list.push(...w.playerSnapshots(config.id, playerConnectedAt));
           const lines = list.length
@@ -546,30 +549,35 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
           return { ok: true, data: { output: lines.join('\n'), lines } };
         }
         case 'worlds': {
+          requirePermission('world.list');
           const lines = [...worlds.entries()].map(
             ([id, w]) => `${id} — ${w.playerCount} players, ${rooms.get(id)?.editorCount ?? 0} editors${maintenanceZones.has(id) ? ' [maintenance]' : ' [online]'}`,
           );
           return { ok: true, data: { output: lines.join('\n'), lines } };
         }
         case 'say': {
+          requirePermission('admin.servers.announce');
           const msg = tokens.join(' ').trim();
           if (!msg) return { ok: false, error: 'Usage: say <message>' };
           for (const w of worlds.values()) w.sendAdminMessage(undefined, msg, action.actor, 'system');
           return { ok: true, data: { output: `Announced to ${worlds.size} world(s).` } };
         }
         case 'kick': {
+          requirePermission('gm.kick');
           const target = tokens[0]?.toLowerCase();
           if (!target) return { ok: false, error: 'Usage: kick <account> [reason]' };
           const res = await handleNodeAction({ op: 'adminKick', account: target, reason: tokens.slice(1).join(' ') || 'Kicked from console' });
           return res.ok ? { ok: true, data: { output: `Kicked ${target}.` } } : res;
         }
         case 'kill': {
+          requirePermission('gm.kill');
           const target = tokens[0]?.toLowerCase();
           if (!target) return { ok: false, error: 'Usage: kill <account> [reason]' };
           const res = await handleNodeAction({ op: 'adminKill', account: target, actor: action.actor, reason: tokens.slice(1).join(' ') });
           return res.ok ? { ok: true, data: { output: `Killed ${target}.` } } : res;
         }
         case 'tp': {
+          requirePermission('gm.teleport');
           const target = tokens[0]?.toLowerCase();
           const zone = tokens[1];
           if (!target || !zone) return { ok: false, error: 'Usage: tp <account> <zone> [x] [y] [z]' };
@@ -581,6 +589,7 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
           return res.ok ? { ok: true, data: { output: `Teleported ${target} to ${zone}.` } } : res;
         }
         case 'loglevel': {
+          requirePermission('admin.servers.manage');
           const lvl = tokens[0]?.toLowerCase() as LogLevel;
           if (!['debug', 'info', 'warn', 'error'].includes(lvl)) {
             return { ok: false, error: 'Usage: loglevel <debug|info|warn|error>' };
@@ -595,7 +604,7 @@ async function handleNodeAction(action: NodeAction): Promise<NodeActionResult> {
           const targets = zoneHint ? [[zoneHint, worlds.get(zoneHint)!] as const] : [...worlds.entries()];
           for (const [, w] of targets) {
             const subLine = zoneHint ? `${cmd} ${tokens.join(' ')}` : line;
-            const res = w.execAdminCommand(action.actor, subLine);
+            const res = w.execAdminCommand(action.actor, subLine, action.access);
             if (!res.notFound) {
               if (!res.ok) return { ok: false, error: res.error ?? 'Command failed' };
               const lines = Array.isArray(res.lines) ? res.lines : [];
@@ -623,7 +632,7 @@ function collectMetrics(): NodeRuntimeMetrics {
     tickMaxMs: tickMaxMs,
     players: clients.size,
     worlds: worlds.size,
-    pocketsLoaded: locks.size,
+    pocketsLoaded: mountedPockets.size,
     pocketsCapacity: config.pocketHost?.capacity ?? 0,
     logLevel: log.level,
     cpuUserMs: cpu.user / 1000,
@@ -683,7 +692,6 @@ const http = Bun.serve<PlayPeerData | AuthorPeerData>({
         s.upgrade(req, {
           data: {
             mode: 'play',
-            access: '',
             busy: false,
             closed: false,
             since: now,
@@ -747,34 +755,7 @@ const http = Bun.serve<PlayPeerData | AuthorPeerData>({
       return reply({}, 405);
     }
 
-    const world = access.get(bearer(req) ?? '');
-    if (!world) return reply({}, 403);
-    const key = searchParams.get('id') ?? '';
-    if (pathname === '/catalog') {
-      const catalog = world.content.catalogs.get(key);
-      const requestedRevision = searchParams.get('revision');
-      if (catalog && (!requestedRevision || catalog.revision === requestedRevision)) {
-        return reply(catalog);
-      }
-    }
-    if (pathname === '/resource') {
-      // Delivery is keyed by stable resource identity + exact revision, never
-      // by bare digest. Only resources in the active environment's client
-      // projection are present in this world's downloads map.
-      const revision = searchParams.get('revision') ?? '';
-      const read = revision ? world.content.downloads.get(`${key}@${revision}`) : undefined;
-      if (read) {
-        return read().then((blob) =>
-          new Response(blob, {
-            headers: {
-              ...headers,
-              'Access-Control-Expose-Headers': 'X-Inkforge-Revision',
-              'X-Inkforge-Revision': revision,
-            },
-          }),
-        );
-      }
-    }
+    if (!bearer(req)) return reply({}, 403);
     return reply({}, 404);
   },
   websocket: {
@@ -851,6 +832,8 @@ const http = Bun.serve<PlayPeerData | AuthorPeerData>({
       if (ws.data.mode === 'author') {
         ws.data.closed = true;
         if (ws.data.access) authorAccess.delete(ws.data.access);
+        if (ws.data.grant?.saveToken)
+          void gateway.call({ op: 'leaveAuthor', saveToken: ws.data.grant.saveToken }).catch(() => {});
         ws.data.room?.leave(ws as EditorSocket);
         return;
       }
@@ -858,8 +841,16 @@ const http = Bun.serve<PlayPeerData | AuthorPeerData>({
     },
   },
 });
-await gateway.ready([...worlds.keys()], config.pocketHost?.capacity);
+try {
+  await gateway.ready([...worlds.keys()], config.pocketHost?.capacity);
+} catch (error) {
+  gatewayReady.resolve(false);
+  log.error('Gateway registration failed', (error as Error).message);
+  await shutdown(true);
+  throw error;
+}
 registered = true;
+gatewayReady.resolve(true);
 log.info('Serving', config.id, http.url.href);
 log.debug('Server paths', {
   settings: env.settingsPath,
@@ -877,6 +868,8 @@ async function admitAuthor(ws: ServerWebSocket<AuthorPeerData>, raw: string) {
     const grant = (await gateway.call({ op: 'claimAuthor', ticket: hello.ticket })) as AuthorGrant;
     const room = rooms.get(grant.zone);
     if (d.closed || stopping || !room) {
+      if (grant.saveToken)
+        void gateway.call({ op: 'leaveAuthor', saveToken: grant.saveToken }).catch(() => {});
       ws.close(1008, 'Authoring room unavailable');
       return;
     }
@@ -920,6 +913,9 @@ async function admit(ws: PlayPeer, ticket: string, requestedContent?: unknown) {
     }
   }
   d.busy = true;
+  // Admission (including a same-node transfer) may wait on the gateway before `d.player`
+  // exists; measure the pre-join timeout from this attempt, not the socket's creation time.
+  d.since = Date.now();
   try {
     const grant = (await gateway.call({ op: 'claim', ticket })) as Grant;
     const world = worlds.get(grant.state.zone)!;
@@ -967,19 +963,15 @@ async function admit(ws: PlayPeer, ticket: string, requestedContent?: unknown) {
     playerConnectedAt.set(grant.account, d.since);
     p.reportInterest = targets => gateway.call({ op: 'appearanceInterest', lease: grant.lease, targets });
     leases.set(grant.lease, ws);
-    d.access = token();
-    access.set(d.access, world);
-    const { zone, catalogs, root } = world.content;
+    const { zone, environment } = world.content;
+    check(environment, 'Missing gateway environment');
     const welcome: Welcome = {
       op: 'zone',
       version,
       player: p.avatar.id,
       spawn: p.state.point!,
       zone: zone.id,
-      access: d.access,
-      root,
-      catalogs: Array.from(catalogs.values(), reference),
-      ...(world.content.environment ? { environment: world.content.environment } : {}),
+      environment,
       engineContent: world.content.engineContent,
       playerAppearance: p.appearanceId,
       ...(grant.appearanceCleared ? { appearanceCleared: true } : {}),
@@ -993,10 +985,10 @@ async function admit(ws: PlayPeer, ticket: string, requestedContent?: unknown) {
   }
 }
 
-async function transfer(ws: PlayPeer, destination: State, adminOverride = false) {
+async function transfer(ws: PlayPeer, destination: State, adminOverride = false): Promise<boolean> {
   const d = ws.data,
     p = d.player;
-  if (!p || d.busy || d.closed || !p.ready || d.preparing) return;
+  if (!p || d.busy || d.closed || !p.ready || d.preparing) return false;
   if (!adminOverride) {
     d.preparing = true;
     try {
@@ -1004,27 +996,45 @@ async function transfer(ws: PlayPeer, destination: State, adminOverride = false)
     } catch (e) {
       if (!d.closed)
         ws.send(JSON.stringify({ op: 'notice', kind: 'travel', message: (e as Error).message }));
-      return;
+      return false;
     } finally {
       d.preparing = false;
     }
   }
-  if (d.closed || d.player !== p || !p.ready) return;
+  if (d.closed || d.player !== p || !p.ready) return false;
   d.busy = true;
-  aiDiagnostics.onParticipantZoneChange(p);
-  const playerData = p.world.detach(p);
+  // Snapshot without detaching so a rejected transfer leaves authoritative state in place.
+  const playerData = p.world.exportRealmPlayerData(p.grant.account);
+  let route: Route;
   try {
-    const route = (await gateway.call({
+    route = (await gateway.call({
       op: adminOverride ? 'adminTransfer' : 'transfer',
       lease: p.grant.lease,
       state: p.state,
       destination,
       playerData,
     })) as Route;
-    d.player = undefined;
-    leases.delete(p.grant.lease);
-    access.delete(d.access);
-    if (d.closed) return;
+  } catch (e) {
+    d.busy = false;
+    if (!d.closed) {
+      ws.send(
+        JSON.stringify({
+          op: 'notice',
+          kind: 'travel',
+          message: (e as Error).message || 'Destination unavailable',
+        }),
+      );
+    }
+    return false;
+  }
+  if (d.closed || d.player !== p) return false;
+  aiDiagnostics.onParticipantZoneChange(p);
+  p.world.detach(p);
+  d.player = undefined;
+  d.since = Date.now();
+  leases.delete(p.grant.lease);
+  if (d.closed) return false;
+  try {
     if (worlds.has(route.zone)) {
       d.rejoining = true;
       await admit(ws, route.ticket);
@@ -1032,12 +1042,14 @@ async function transfer(ws: PlayPeer, destination: State, adminOverride = false)
       ws.send(JSON.stringify({ op: 'redirect', route }));
       ws.close(1000, 'Transfer');
     }
+    return true;
   } catch {
     d.busy = false;
     if (!d.closed) {
       ws.send(JSON.stringify({ op: 'error', reason: 'Destination unavailable' }));
       ws.close(1012);
     }
+    return false;
   }
 }
 
@@ -1046,7 +1058,6 @@ async function disconnect(ws: PlayPeer) {
   if (d.closed) return;
   clients.delete(ws);
   d.closed = true;
-  access.delete(d.access);
   const p = d.player;
   if (!p) return;
   leases.delete(p.grant.lease);
@@ -1095,16 +1106,32 @@ loop = setInterval(() => {
   }
 }, step * 1000);
 
+// Outside the simulation loop. Concurrent checkpoints coalesce per mounted pocket.
+checkpoints = setInterval(() => {
+  for (const id of mountedPockets) void worlds.get(id)?.checkpoint().catch(e => log.warn('Pocket checkpoint', id, e.message));
+}, 30000);
+
 async function shutdown(lost = false) {
   if (stopping) return;
   stopping = true;
+  gatewayReady.resolve(false);
   clearInterval(loop);
   clearInterval(logFlusher);
+  clearInterval(checkpoints);
   await Promise.all([...clients].map(disconnect));
   await http.stop(true);
   aiDiagnostics.dispose(worlds.values());
+  if (!lost)
+    await Promise.all(
+      [...worlds.values()].map((w) =>
+        w
+          .finalize()
+          .catch((error) =>
+            log.warn('Final pocket checkpoint failed', w.content.zone.id, error.message),
+          ),
+      ),
+    );
   for (const w of worlds.values()) w.close();
-  for (const lock of locks.values()) lock.close();
   gateway.close();
   process.exit(lost ? 1 : 0);
 }

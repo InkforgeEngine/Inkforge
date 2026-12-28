@@ -64,7 +64,7 @@ Server/build/
     <world-id>/
       properties.sqlite     World PlayerData, GameKeys, NPC minds & ServerProperties
       blobs/                Content-addressed authoring blobs
-    pocket-dimensions/<id>/ Pocket world.inkforge, properties & host lock
+    pocket-dimensions/<id>/ Legacy import source (world and properties)
 ```
 
 ## Common npm / bun scripts
@@ -79,6 +79,8 @@ Server/build/
 | `bun run typecheck` | Run TypeScript typecheck |
 | `bun test` | Run headless test suite |
 | `bun run smoke:multiplayer` | Launch both desktop apps against a disposable temp realm |
+| `bun run smoke:content` | Launch packaged Studio and Player against a disposable gateway with the prepared content packs |
+| `bun run content:demo` | Regenerate `public/content-demo.inkforge` |
 | `bun run pack:assets <dir> <out.zip>` | Package a resource pack into a `.zip` |
 | `bun run zone unpack <file> <dir>` | Unpack `.inkforge` for source control |
 | `bun run zone pack <dir> <file>` | Pack folder into private author `.inkforge` |

@@ -1,4 +1,5 @@
 import { parse } from 'yaml';
+import { reference, type Ref } from '../../resources/catalog';
 import { valeRpg } from '../../project/valeRpg';
 import { validateAiAgentConfig } from '../ai/definitions';
 import { isCallbackModule } from '../callbackModule';
@@ -30,6 +31,7 @@ export type Definition = {
   model?: string;
   /** Reusable modular model representation for player/NPC archetypes. */
   representation?: ModelRepresentation | null;
+  representationRef?: Ref;
   equipSlot?: string;
   kind?: 'skill' | 'feat' | 'ability';
   stats?: Stats;
@@ -258,6 +260,14 @@ export function parseCatalog(src: string): Catalog {
         fail('tags');
     }
     if (d.ai !== undefined) validateAiSpec(d.ai, fail);
+    if (d.representationRef !== undefined) {
+      if (group !== 'player' && group !== 'npcs') fail('representationRef');
+      try {
+        d.representationRef = reference(d.representationRef);
+      } catch {
+        fail('representationRef');
+      }
+    }
     if (d.representation !== undefined) {
       try {
         validateModelRepresentation(d.representation, group + '.' + id + ' representation');
@@ -516,4 +526,24 @@ export function computeEffectiveProfile(
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([id, sources]) => ({ id, sources: [...sources].sort() }));
   return { stats, powers };
+}
+
+/**
+ * Normalize list-shaped Sheet fields according to the declared Sheet schema.
+ * Empty Lua tables serialize as `{}` instead of `[]`; object-typed maps
+ * (stats, cooldowns, active, toggles, vitals, bonus) are preserved as objects.
+ */
+export function normalizeSheet(sheet: Sheet): Sheet {
+  if (!Array.isArray(sheet.items)) sheet.items = [];
+  for (const item of sheet.items) {
+    if (item.effects !== undefined && !Array.isArray(item.effects)) item.effects = [];
+  }
+  if (!sheet.powers || typeof sheet.powers !== 'object' || Array.isArray(sheet.powers)) {
+    sheet.powers = {};
+  } else {
+    for (const key of Object.keys(sheet.powers)) {
+      if (!Array.isArray(sheet.powers[key])) sheet.powers[key] = [];
+    }
+  }
+  return sheet;
 }

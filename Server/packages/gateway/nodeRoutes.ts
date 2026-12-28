@@ -31,6 +31,18 @@ export async function handleNodeRequest(
     if (req.method === 'GET' && path === '/node/worlds') {
       return reply(realm.nodeWorlds(key));
     }
+    const state = path.match(/^\/node\/worlds\/([^/]+)\/state$/);
+    if (state) {
+      const id = decode(state[1], 'world ID');
+      const pockets = realm.assignedPocket(key, id);
+      if (req.method === 'POST') return reply(pockets.checkout(id));
+      if (req.method === 'PUT') {
+        const data = JSON.parse(new TextDecoder().decode(await readBoundedBody(req, maxUploadBytes)));
+        realm.assignedPocket(key, id).checkpoint(id, data.epoch, data.rows);
+        return reply({ ok: true });
+      }
+      throw new GatewayError(405, 'method_not_allowed', 'Method not allowed');
+    }
     const actionMatch = path.match(/^\/node\/worlds\/([^/]+)\/(current|published|revision\/(.+))$/);
     if (req.method === 'GET' && actionMatch) {
       const worldId = decode(actionMatch[1], 'world ID');
@@ -64,6 +76,10 @@ export async function handleNodeRequest(
         // up to maxUploadBytes of request body.
         realm.validateNodeSave(key, worldId, authorToken);
         const bytes = await readBoundedBody(req, maxUploadBytes);
+        if (reqUrl.searchParams.get('validate') === 'pocket') {
+          await realm.validatePocketEdit(key, worldId, authorToken, bytes);
+          return reply({ ok: true });
+        }
         const bundle = await realm.nodeSaveDocument(key, worldId, authorToken, bytes);
         return reply({
           worldId: bundle.worldId,

@@ -437,7 +437,14 @@ kbd {
   height: 26px;
   padding: 0;
 }
+.realm form .field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .realm form .gateway-url {
+  margin: 0;
   color: #9ba5b5;
   font-size: 11px;
   overflow-wrap: anywhere;

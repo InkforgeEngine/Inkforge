@@ -11,7 +11,7 @@ import {
   type Ref,
 } from './catalog';
 
-const APPEARANCE_KINDS = new Set<Kind>(['model', 'texture', 'material', 'binary', 'content']);
+const APPEARANCE_KINDS = new Set<Kind>(['model', 'model-regions', 'texture', 'material', 'binary', 'content']);
 const refKey = (ref: Pick<Ref, 'id' | 'revision'>) => `${ref.id}@${ref.revision}`;
 
 /** Validate an authoritative gateway appearance snapshot before mounting or using it. */
@@ -51,6 +51,7 @@ export function validateRuntimeAppearance(
   }
   for (const locator of [
     representation.base,
+    representation.regionSet,
     ...(representation.parts ?? []).map((part) => part.mesh),
   ]) {
     if (!locator || locator.startsWith('engine:')) continue;
@@ -114,8 +115,10 @@ export function validateRuntimeAppearance(
     if (!target || target.sha256 !== dep.sha256) {
       throw Error(`Runtime appearance dependency ${dep.id}@${dep.revision} is not in its client closure`);
     }
-    if (target.kind !== 'model') {
-      throw Error(`Runtime appearance dependency ${dep.id}@${dep.revision} is not a model`);
+    const regionId = representation.regionSet ? resolveResourceId(representation.regionSet) : undefined;
+    const expectedKind = dep.id === regionId ? 'model-regions' : 'model';
+    if (target.kind !== expectedKind) {
+      throw Error(`Runtime appearance dependency ${dep.id}@${dep.revision} is not a ${expectedKind}`);
     }
   }
   return {
@@ -150,6 +153,7 @@ export function rewriteAppearanceRepresentation(
     {
       ...metadata.representation,
       ...(base ? { base } : {}),
+      ...(metadata.representation.regionSet ? { regionSet: rewrite(metadata.representation.regionSet) } : {}),
       ...(parts ? { parts } : {}),
     },
     'hydrated runtime appearance',

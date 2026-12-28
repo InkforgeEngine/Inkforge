@@ -98,52 +98,56 @@ test('movement cannot cross holes, colliders, steep slopes or map edges', () => 
   expect(advance(z, scene, p, 1, 0).x).toBe(1);
   expect(advance(z, scene, p, -3, 0).x).toBeGreaterThanOrEqual(0);
 });
-test('node lifecycle payloads carry validated bounded model representations including clearing', () => {
+test('node lifecycle packets carry only opaque appearance changes, independent of authored size', () => {
   const e = entity('represented', { x: 1, y: 2, z: 3 });
-  e.representation = {
-    base: 'engine://models/base.gltf',
-    parts: [
-      {
-        id: 'hair',
-        mesh: 'engine://models/hair.gltf',
-        visible: true,
-        offset: { x: 0.25, y: 0.5 },
-        rotation: { y: 90 },
-        scale: 1.5,
-        color: '#112233',
-        opacity: 0.8,
-      },
-    ],
-    offset: { y: 0.1 },
-    scale: 1.1,
-  };
-  const created = readNode(new Reader(nodePacket(3, e, true)));
-  expect(created.patch.representation).toEqual(e.representation);
-  expect(readNode(new Reader(nodePacket(3, e, false))).patch.representation).toEqual(
-    e.representation,
-  );
-  const updated = entity('updated');
-  updated.representation = null;
-  expect(readNode(new Reader(nodePacket(3, updated, false))).patch.representation).toBeNull();
-  delete updated.representation;
-  expect(readNode(new Reader(nodePacket(3, updated, false))).patch.representation).toBeUndefined();
-
-  const invalid = entity('invalid');
-  invalid.representation = { parts: [{ mesh: 'engine://models/hair.gltf' }] } as never;
-  expect(() => nodePacket(1, invalid, true)).toThrow(/base model/);
-  const oversized = entity('oversized');
-  oversized.representation = {
-    base: 'engine://models/base.gltf',
-    parts: Array.from({ length: 32 }, (_, i) => ({
-      id: `p${i}`,
-      mesh: `engine://${'a'.repeat(450)}${i}.gltf`,
-    })),
-  };
-  expect(() => nodePacket(1, oversized, true)).toThrow(/maximum/);
+  const token = 'a'.repeat(72);
+  e.representation = { base: 'engine://models/ship.gltf' };
+  const spawn = nodePacket(3, e, true, token);
+  const update = nodePacket(3, e, false, token);
+  e.representation.regionSet = 'engine://regions/ship.json';
+  e.representation.parts = Array.from({ length: 32 }, (_, i) => ({
+    id: `shield-${i}`,
+    mesh: 'engine://models/shield.gltf',
+    mode: 'replace' as const,
+    replaces: Array.from({ length: 32 }, (_, j) => `panel-${j}`),
+  }));
+  expect(JSON.stringify(e.representation).length).toBeGreaterThan(8192);
+  expect(nodePacket(3, e, true, token)).toEqual(spawn);
+  expect(nodePacket(3, e, false, token)).toEqual(update);
+  const created = readNode(new Reader(spawn));
+  expect(created.index).toBe(3);
+  expect(created.id).toBe(e.id);
+  expect(created.appearanceId).toBe(token);
+  expect(created.patch).not.toHaveProperty('representation');
+  expect(new TextDecoder().decode(spawn)).not.toContain('engine://');
+  const replacement = 'b'.repeat(72);
+  expect(readNode(new Reader(nodePacket(3, e, false, replacement))).appearanceId).toBe(replacement);
+  expect(readNode(new Reader(nodePacket(3, e, false, null)))).toMatchObject({
+    appearanceId: null,
+    appearanceReset: false,
+  });
+  // No appearance id without reset retains the hydrated visual.
+  expect(readNode(new Reader(nodePacket(3, e, false)))).toMatchObject({
+    appearanceId: undefined,
+    appearanceReset: false,
+  });
+  // Reset clears an earlier appearance and falls back to the entity's simple mesh.
+  expect(readNode(new Reader(nodePacket(3, e, false, token, true)))).toMatchObject({
+    appearanceId: undefined,
+    appearanceReset: true,
+  });
+  for (const invalid of ['', 'engine://models/ship.gltf', 'x'.repeat(129)]) {
+    expect(() => nodePacket(3, e, true, invalid)).toThrow();
+  }
+  const corrupted = update.slice();
+  const offset = Buffer.from(update.buffer, update.byteOffset, update.byteLength).indexOf(token);
+  expect(offset).toBeGreaterThan(0);
+  corrupted[offset] = '/'.charCodeAt(0);
+  expect(() => readNode(new Reader(corrupted))).toThrow();
 
   // Client packets cannot be Node/Destroy packets: only the server owns node replication.
   const net = new Network('server', [e], () => {});
-  const forged = nodePacket(1, e, false);
+  const forged = nodePacket(1, e, false, token);
   expect(() => net.receive(new Reader(forged), 'client', () => true)).toThrow();
 });
 

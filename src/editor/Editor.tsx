@@ -377,6 +377,15 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
               {ra.state === 'closing' ? `Closing ${formatCountdown(ra.endsAt, now)}` : ra.state}
             </span>
             {ra.editors.length > 1 && <span className="rev-badge">{ra.editors.length} editors</span>}
+            {ra.syncStatus === 'error' && (
+              <span className="rev-badge" title={ra.lastError || 'Remote authoring connection lost'}>
+                sync error
+              </span>
+            )}
+            {ra.permissions.read &&
+              !ra.permissions.edit &&
+              !ra.permissions.resources &&
+              !ra.permissions.scripts && <span className="rev-badge">read-only</span>}
             {ra.syncProgress && <span className="rev-badge">{ra.syncProgress}</span>}
             <button type="button" onClick={() => setRemoteOpen(true)}>
               Worlds

@@ -25,6 +25,7 @@ import type { Session } from '../engine/session';
 import { reference, type Descriptor } from '../resources/catalog';
 import type { ContentResourceSummary } from '../../Server/packages/shared/content';
 import { labelFromId } from './ResourcePicker';
+import { RepresentationDialog } from './RepresentationDialog';
 import { copyToSharedLibrary } from './sharedLibraryClient';
 import type { TerrainLayer } from '../engine/terrain';
 import { UploadFiles, nameFor } from './fields';
@@ -90,6 +91,7 @@ export function ProjectDock({
   const eff = effectiveZone(z);
   const sharedLibs = librariesFor(z) ?? [];
   const [projectFolder, setProjectFolder] = useState('');
+  const [editingRepresentation, setEditingRepresentation] = useState(false);
   const [catalogFolder, setCatalogFolder] = useState('');
   const [extraFolders, setExtraFolders] = useState<string[]>([]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['']));
@@ -180,8 +182,15 @@ export function ProjectDock({
   );
   const localCatalogAll = useMemo(
     () =>
-      catalogAll.filter((d) => !gatewayIds.has(d.id)),
-    [catalogAll, gatewayIds],
+      catalogAll.filter(
+        (d) =>
+          !gatewayIds.has(d.id) &&
+          (!s.remoteAuthor?.space?.pocket ||
+            (d.id.startsWith('engine:') &&
+              d.kind === 'model' &&
+              d.capabilities?.gltf?.capabilities.renderable !== false)),
+      ),
+    [catalogAll, gatewayIds, s.remoteAuthor?.space?.pocket],
   );
   const catalogTree = useMemo(
     () => buildFolderTree('', 'catalog://', localCatalogAll.map((d) => d.id)),
@@ -203,6 +212,7 @@ export function ProjectDock({
       setGatewayError('');
       void gatewaySession
         .list({
+          passive: !!s.remoteAuthor?.space?.pocket,
           ...(gatewayKind ? { kind: gatewayKind as ContentResourceSummary['kind'] } : {}),
           ...(gatewayQuery.trim() ? { q: gatewayQuery.trim() } : {}),
           includeDrafts: true,
@@ -414,7 +424,10 @@ export function ProjectDock({
       s.toast(`Placing ${labelFromId(pinned.id)} by reference (rev ${pinned.revision})`);
     } else if (pinned.kind === 'model') {
       const name = labelFromId(pinned.id);
-      beginPlacement(s, { name, nodes: [entity(name, {}, pinned.id)] });
+      beginPlacement(s, {
+        name,
+        nodes: [{ ...entity(name, {}, pinned.id), meshRef: reference(pinned) }],
+      });
       s.toast(`Placing ${name} by reference (rev ${pinned.revision})`);
     } else if (pinned.kind === 'script') {
       const entity = s.current;
@@ -429,7 +442,7 @@ export function ProjectDock({
     } else if (pinned.kind === 'material') {
       const entity = s.current;
       if (entity?.solid) {
-        s.edit({ solid: { ...entity.solid, material: pinned.id } });
+        s.edit({ solid: { ...entity.solid, material: pinned.id }, materialRef: reference(pinned) });
         s.toast(`Applied gateway material ${pinned.id} (rev ${pinned.revision})`);
       } else {
         s.toast(`Pinned material ${pinned.id} (rev ${pinned.revision})`);
@@ -676,6 +689,9 @@ export function ProjectDock({
         </button>
       </div>
 
+      {editingRepresentation && (
+        <RepresentationDialog session={s} onClose={() => setEditingRepresentation(false)} />
+      )}
       {!collapsed && tab === 'Project' && (
         <div className="dock-body">
           <div className="dock-tree">
@@ -684,6 +700,11 @@ export function ProjectDock({
           <div className="dock-content">
             <div className="dock-toolbar">
               {breadcrumbs('project://', projectFolder, setProjectFolder)}
+              {canEditEntities && (
+                <button type="button" onClick={() => setEditingRepresentation(true)}>
+                  <Plus /> Representation
+                </button>
+              )}
               <input
                 type="search"
                 placeholder="Filter project…"
@@ -928,15 +949,22 @@ export function ProjectDock({
                     'script',
                     'library',
                     'representation',
+                    'model-regions',
                     'ai',
                     'rpg',
                     'binary',
                     'content',
-                  ].map((kind) => (
-                    <option key={kind} value={kind}>
-                      {kind}
-                    </option>
-                  ))}
+                  ]
+                    .filter(
+                      (kind) =>
+                        !s.remoteAuthor?.space?.pocket ||
+                        !['ai', 'rpg', 'library', 'script'].includes(kind),
+                    )
+                    .map((kind) => (
+                      <option key={kind} value={kind}>
+                        {kind}
+                      </option>
+                    ))}
                 </select>
               )}
               {canEditEntities && (

@@ -6,7 +6,7 @@ import {
   type Kind,
   type Ref,
 } from '../../../src/resources/catalog';
-import { parseRepresentationPayload } from '../../../src/resources/authoringSchemas';
+import { parseModelRegionsPayload, parseRepresentationPayload } from '../../../src/resources/authoringSchemas';
 import {
   validateModelRepresentation,
   type ModelRepresentation,
@@ -16,7 +16,7 @@ import type { ContentActor, ContentRepository } from './content';
 import { validateModularAppearance } from './appearanceSkeleton';
 import { badRequest, forbidden, notFound } from './errors';
 
-const APPEARANCE_KINDS = new Set<Kind>(['model', 'texture', 'material', 'binary', 'content']);
+export const APPEARANCE_KINDS = new Set<Kind>(['model', 'model-regions', 'texture', 'material', 'binary', 'content']);
 const MAX_APPEARANCE_RESOURCES = 256;
 
 function text(bytes: Uint8Array<ArrayBuffer>, id: string) {
@@ -48,6 +48,7 @@ function validateRepresentationLocators(representation: ModelRepresentation, dep
   const referenced = new Set<string>();
   for (const locator of [
     representation.base,
+    representation.regionSet,
     ...(representation.parts ?? []).map((part) => part.mesh),
   ]) {
     if (!locator || locator.startsWith('engine:')) continue;
@@ -77,7 +78,7 @@ function validateRepresentationLocators(representation: ModelRepresentation, dep
   ).values()];
 }
 
-function clientClosure(
+export function clientClosure(
   content: ContentRepository,
   roots: readonly Ref[],
 ): Descriptor[] {
@@ -126,6 +127,57 @@ function clientClosure(
   return [...out.values()].sort((a, b) =>
     a.id === b.id ? a.revision.localeCompare(b.revision) : a.id.localeCompare(b.id),
   );
+}
+
+function validateAppearanceRegionSet(
+  content: ContentRepository,
+  representation: ModelRepresentation,
+  canonical: readonly Ref[],
+) {
+  if (!representation.regionSet || !representation.base) return;
+  const regionId = resolveResourceId(representation.regionSet);
+  if (regionId.startsWith('engine:')) return;
+  const regionRef = canonical.find((entry) => entry.id === regionId);
+  if (!regionRef) throw badRequest(`Appearance region set ${regionId} is not pinned`, 'missing_appearance_dependency');
+  const regionDescriptor = content.exactPublishedDescriptor(undefined, regionRef.id, regionRef.revision);
+  if (regionDescriptor.kind !== 'model-regions' || regionDescriptor.audience !== 'client') {
+    throw badRequest(`Appearance dependency ${regionId} must be a client-visible model-regions resource`);
+  }
+  const regionSet = parseModelRegionsPayload(
+    text(content.readRevisionSystem(regionRef.id, regionRef.revision).bytes, regionRef.id),
+    regionRef.id,
+  );
+  const baseId = resolveResourceId(representation.base);
+  if (resolveResourceId(regionSet.base) !== baseId) {
+    throw badRequest(
+      `Appearance region set ${regionId} belongs to ${regionSet.base}, not ${representation.base}`,
+      'region_base_mismatch',
+    );
+  }
+  if (!baseId.startsWith('engine:')) {
+    const baseRef = canonical.find((entry) => entry.id === baseId);
+    const expected = regionDescriptor.dependencies.find((entry) => entry.id === baseId);
+    if (
+      !baseRef ||
+      !expected ||
+      expected.revision !== baseRef.revision ||
+      (expected.sha256 && baseRef.sha256 !== expected.sha256) ||
+      (baseRef.sha256 && expected.sha256 !== baseRef.sha256)
+    ) {
+      throw badRequest(
+        `Appearance region set ${regionId} does not pin the same base revision as ${representation.base}`,
+        'region_base_mismatch',
+      );
+    }
+  }
+  const regionIds = new Set(regionSet.regions.map((region) => region.id));
+  for (const part of representation.parts ?? []) {
+    for (const target of part.replaces ?? []) {
+      if (!target.startsWith('mesh:') && !regionIds.has(target)) {
+        throw badRequest(`Appearance replacement target "${target}" is not defined in ${regionId}`, 'unknown_region');
+      }
+    }
+  }
 }
 
 /** Validate a gateway `representation` resource revision for character assignment. */
@@ -177,9 +229,11 @@ export function resolveRepresentationAssignment(
     } catch {
       throw badRequest(`Representation dependency ${ref.id}@${ref.revision} is not published`);
     }
-    if (dep.kind !== 'model' || dep.audience !== 'client') {
+    const expectedKind = representation.regionSet && resolveResourceId(representation.regionSet) === ref.id
+      ? 'model-regions' : 'model';
+    if (dep.kind !== expectedKind || dep.audience !== 'client') {
       throw badRequest(
-        `Representation dependency ${ref.id}@${ref.revision} must be a client-visible model`,
+        `Representation dependency ${ref.id}@${ref.revision} must be a client-visible ${expectedKind}`,
       );
     }
     canonical.push(
@@ -190,7 +244,8 @@ export function resolveRepresentationAssignment(
       }),
     );
   }
-  validateModularAppearance(content, representation, canonical);
+  validateAppearanceRegionSet(content, representation, canonical);
+  validateModularAppearance(content, representation, canonical, content.engineResources);
   return {
     representation,
     dependencies: canonical,
@@ -237,9 +292,11 @@ export function resolveInlineAppearance(
     } catch {
       throw badRequest(`Appearance dependency ${ref.id}@${ref.revision} is not published`);
     }
-    if (dep.kind !== 'model' || dep.audience !== 'client') {
+    const expectedKind = representation.regionSet && resolveResourceId(representation.regionSet) === ref.id
+      ? 'model-regions' : 'model';
+    if (dep.kind !== expectedKind || dep.audience !== 'client') {
       throw badRequest(
-        `Appearance dependency ${ref.id}@${ref.revision} must be a client-visible model`,
+        `Appearance dependency ${ref.id}@${ref.revision} must be a client-visible ${expectedKind}`,
       );
     }
     if (ref.sha256 && dep.sha256 !== ref.sha256) {
@@ -253,9 +310,10 @@ export function resolveInlineAppearance(
       }),
     );
   }
-  // Bundled defaults are supplied by the trusted node. The gateway only holds
-  // the engine index, so it can inspect bytes for gateway models only.
-  if (canonical.length) validateModularAppearance(content, representation, canonical);
+  validateAppearanceRegionSet(content, representation, canonical);
+  // Engine skeletons are validated through the bundled metadata index; gateway
+  // models use their exact payload bytes.
+  validateModularAppearance(content, representation, canonical, content.engineResources);
   return {
     representation,
     dependencies: canonical,

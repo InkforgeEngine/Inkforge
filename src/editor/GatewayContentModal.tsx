@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { GatewayModelPreview, formatBytes } from './GatewayModelPreview';
 import {
   Copy,
@@ -40,6 +40,11 @@ import {
 import { exportPortableResourcePack } from '../resources/authoringExport';
 import { prefabSourceFor } from '../engine/prefab';
 import { reference, type Ref } from '../resources/catalog';
+import { formatExportBlocker } from '../resources/restrictions';
+
+function exportPolicyRestrictions(allowExport: boolean): Array<'export'> {
+  return allowExport ? [] : ['export'];
+}
 
 function latestRevision(
   detail: ContentResourceDetail,
@@ -75,7 +80,7 @@ const projectKindLabel: Record<ProjectKind, string> = {
   ai: 'AI behaviour package',
 };
 
-const EDITABLE_KINDS = ['script', 'representation', 'rpg', 'ai', 'prefab'] as const;
+const EDITABLE_KINDS = ['script', 'representation', 'model-regions', 'rpg', 'ai', 'prefab'] as const;
 
 export function GatewayContentModal({
   s,
@@ -96,10 +101,14 @@ export function GatewayContentModal({
   const [refreshTick, setRefreshTick] = useState(0);
   const [selected, setSelected] = useState<ContentResourceDetail>();
   const [preview, setPreview] = useState<{ id: string; revision?: string }>();
+  const previewRef = useRef<HTMLDivElement>(null);
+  const duplicateHintId = useId();
   const [files, setFiles] = useState<File[]>([]);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [visibility, setVisibility] = useState<ContentVisibility>('public');
+  const [allowExport, setAllowExport] = useState(true);
+  const [policyBusy, setPolicyBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -159,6 +168,45 @@ export function GatewayContentModal({
     session.canAuthor() &&
     (Boolean(selected.publishedRevision) || canEditDetail(session, selected));
   const canShare = !!session && canShareDetail(session, selected);
+  const selectedPolicyRevision = selected
+    ? latestRevision(selected, selected.draftRevision ? 'draft' : 'published') ??
+      selected.revisions[selected.revisions.length - 1]
+    : undefined;
+  const publishedPolicy = selected ? latestRevision(selected, 'published') : undefined;
+  const selectedPolicyBlockers = selectedPolicyRevision?.restrictionBlockers ?? [];
+  const publishedPolicyBlockers = publishedPolicy?.restrictionBlockers ?? [];
+  const selectedPolicyBlocked =
+    selectedPolicyRevision?.effectiveRestrictions?.includes('export') ?? false;
+  const publishedPolicyBlocked =
+    publishedPolicy?.effectiveRestrictions?.includes('export') ?? false;
+  const selectedPolicyLocked = selectedPolicyBlockers.some(
+    (blocker) => blocker.inherited || blocker.authority !== 'creator',
+  );
+  const canChangeExportPolicy =
+    !!session &&
+    !!selected &&
+    !!selectedPolicyRevision &&
+    ((selected.owner.kind === 'account' &&
+      selected.owner.id === session.account.toLowerCase()) ||
+      session.can('content.manage')) &&
+    (selected.draftRevision ? session.canAuthor() : session.canPublish());
+  const rawDuplicateBlocked =
+    selectedPolicyBlocked &&
+    !!selected &&
+    ['model', 'texture', 'binary', 'content', 'script'].includes(selected.kind);
+  const duplicateDisabledReason = rawDuplicateBlocked
+    ? selectedPolicyBlockers.length > 0
+      ? `Cannot duplicate: ${formatExportBlocker(selectedPolicyBlockers[0])}`
+      : 'Raw export-restricted content cannot be duplicated into another independent resource.'
+    : !session?.canAuthor()
+      ? 'This account lacks content authoring permission.'
+      : undefined;
+
+  useEffect(() => {
+    if (preview) {
+      previewRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [preview]);
 
   const loadOptions = async (active: GatewayContentSession) => {
     const [textures, models] = await Promise.all([
@@ -203,6 +251,7 @@ export function GatewayContentModal({
       setListLoading(true);
       void session
         .list({
+          passive: !!s.remoteAuthor?.space?.pocket,
           ...(kindFilter ? { kind: kindFilter as ContentResourceSummary['kind'] } : {}),
           ...(search.trim() ? { q: search.trim() } : {}),
           includeDrafts: true,
@@ -398,6 +447,7 @@ export function GatewayContentModal({
         title: title.trim() || undefined,
         description: description.trim() || undefined,
         visibility,
+        restrictions: exportPolicyRestrictions(allowExport),
       });
       await refreshSelected(session, detail.id);
       setPreview(detail.kind === 'model' ? { id: detail.id } : undefined);
@@ -449,6 +499,7 @@ export function GatewayContentModal({
         ...(projectTitle.trim() ? { title: projectTitle.trim() } : {}),
         ...(description.trim() ? { description: description.trim() } : {}),
         visibility,
+        restrictions: exportPolicyRestrictions(allowExport),
         publish: false,
       };
       const nextPlan =
@@ -481,6 +532,7 @@ export function GatewayContentModal({
         ...(projectTitle.trim() ? { title: projectTitle.trim() } : {}),
         ...(description.trim() ? { description: description.trim() } : {}),
         visibility,
+        restrictions: exportPolicyRestrictions(allowExport),
         publish: false,
         textures: {
           color: materialColor,
@@ -490,6 +542,23 @@ export function GatewayContentModal({
         },
       });
       setPlan(nextPlan);
+    } catch (err) {
+      setPlanError((err as Error).message);
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+
+  const migrateAppearances = async () => {
+    if (!session || !confirm(
+      `Publish this zone’s local region sets and representations as ${visibility} resources and replace local assignments with pinned gateway revisions?`,
+    )) return;
+    setPlan(undefined);
+    setPlanBusy(true);
+    setPlanError('');
+    try {
+      await s.migrateLocalAppearances(visibility);
+      setRefreshTick((tick) => tick + 1);
     } catch (err) {
       setPlanError((err as Error).message);
     } finally {
@@ -509,10 +578,11 @@ export function GatewayContentModal({
         ...(projectTitle.trim() ? { title: projectTitle.trim() } : {}),
         ...(description.trim() ? { description: description.trim() } : {}),
         visibility,
+        restrictions: exportPolicyRestrictions(allowExport),
         publish: false,
         base: representationBase,
         parts: representationParts.map((mesh) => ({ mesh })),
-      });
+      }, zone);
       setPlan(nextPlan);
     } catch (err) {
       setPlanError((err as Error).message);
@@ -533,6 +603,7 @@ export function GatewayContentModal({
         ...(projectTitle.trim() ? { title: projectTitle.trim() } : {}),
         ...(description.trim() ? { description: description.trim() } : {}),
         visibility,
+        restrictions: exportPolicyRestrictions(allowExport),
         publish: false,
         model: prefabModel,
         ...(prefabMaterial ? { material: prefabMaterial } : {}),
@@ -755,7 +826,10 @@ export function GatewayContentModal({
         // through the canonical entity shape.
         const { entity } = await import('../engine/scene');
         s.placement = {
-          prefab: { name: pinned.id, nodes: [entity(pinned.id, {}, pinned.id)] },
+          prefab: {
+            name: pinned.id,
+            nodes: [{ ...entity(pinned.id, {}, pinned.id), meshRef: reference(pinned) }],
+          },
         };
         s.shelf = 'Scene';
         onClose();
@@ -764,7 +838,8 @@ export function GatewayContentModal({
         if (target) s.edit({ scripts: [...target.scripts, { script: pinned.id, props: {} }] });
       } else if (pinned.kind === 'material') {
         const target = s.current;
-        if (target?.solid) s.edit({ solid: { ...target.solid, material: pinned.id } });
+        if (target?.solid)
+          s.edit({ solid: { ...target.solid, material: pinned.id }, materialRef: reference(pinned) });
       }
       s.toast(`Pinned ${pinned.id} rev ${pinned.revision} in this environment`);
       s.notify();
@@ -772,6 +847,68 @@ export function GatewayContentModal({
       setError((err as Error).message);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const changeSelectedExport = async (allow: boolean) => {
+    if (!session || !selected || !selectedPolicyRevision || policyBusy || selectedPolicyLocked) return;
+    setPolicyBusy(true);
+    setError('');
+    try {
+      const blob = await session.fetchBlob(selected.id, selectedPolicyRevision.revision);
+      const uploaded = await session.uploadBlob(blob);
+      const publish = !selected.draftRevision && !!selected.publishedRevision;
+      await session.commit(
+        {
+          id: selected.id,
+          kind: selected.kind,
+          audience: selected.audience,
+          visibility: selected.visibility,
+          ...(selected.title ? { title: selected.title } : {}),
+          ...(selected.description ? { description: selected.description } : {}),
+          sha256: uploaded.sha256,
+          dependencies: selectedPolicyRevision.dependencies,
+          restrictions: allow ? [] : ['export'],
+          publish,
+        },
+        false,
+      );
+      await session.refreshCatalog().catch(() => undefined);
+      await refreshSelected(session, selected.id);
+      const refreshed = await session.detail(selected.id);
+      setSelected(refreshed);
+      s.toast(
+        allow
+          ? `Allowed portable export for ${selected.id}`
+          : `Restricted portable export for ${selected.id}`,
+      );
+      s.notify();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setPolicyBusy(false);
+    }
+  };
+
+  const changeOperatorExport = async (restricted: boolean) => {
+    if (!session || !selected || policyBusy) return;
+    setPolicyBusy(true);
+    setError('');
+    try {
+      await session.setOperatorRestrictions(selected.id, restricted ? ['export'] : []);
+      await refreshSelected(session, selected.id);
+      const refreshed = await session.detail(selected.id);
+      setSelected(refreshed);
+      s.toast(
+        restricted
+          ? `Operator export restriction applied to ${selected.id}`
+          : `Operator export restriction cleared for ${selected.id}`,
+      );
+      s.notify();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setPolicyBusy(false);
     }
   };
 
@@ -822,7 +959,7 @@ export function GatewayContentModal({
             <h3>Gateway content</h3>
             <small>
               {session
-                ? `${session.gateway.name || session.gateway.url} · ${session.account} · namespace ${session.namespace} · ${formatBytes(session.quota.usedBytes)} / ${formatBytes(session.quota.limitBytes)}`
+                ? `${session.gateway.name || session.gateway.url} · ${session.account} · namespace ${session.namespace} · ${formatBytes(session.quota.usedBytes)} committed + ${formatBytes(session.quota.pendingBytes ?? 0)} pending / ${formatBytes(session.quota.limitBytes)}`
                 : 'Connect Studio to a gateway to author, publish, discover and share reusable content'}
             </small>
           </div>
@@ -852,9 +989,9 @@ export function GatewayContentModal({
               <section className="pal-section gateway-publish-project">
                 <h4>Publish project content</h4>
                 <p className="field-hint">
-                  Publish a reusable definition from the current project. Dependencies are
-                  identified for review and existing gateway resources are referenced without
-                  uploading copies. Local project files are never modified.
+                  Publish a reusable definition from the current project. Dependencies are identified for
+                  review and existing gateway resources are referenced without uploading copies. Local
+                  project files are never modified.
                 </p>
                 <div className="row gateway-import-row">
                   <label>
@@ -871,11 +1008,17 @@ export function GatewayContentModal({
                         setPlanError('');
                       }}
                     >
-                      {(Object.keys(projectKindLabel) as ProjectKind[]).map((kind) => (
-                        <option key={kind} value={kind}>
-                          {projectKindLabel[kind]}
-                        </option>
-                      ))}
+                      {(Object.keys(projectKindLabel) as ProjectKind[])
+                        .filter(
+                          (kind) =>
+                            !s.remoteAuthor?.space?.pocket ||
+                            ['material', 'prefab', 'model'].includes(kind),
+                        )
+                        .map((kind) => (
+                          <option key={kind} value={kind}>
+                            {projectKindLabel[kind]}
+                          </option>
+                        ))}
                     </select>
                   </label>
                   {projectKind !== 'rpg' && projectKind !== 'ai' && (
@@ -906,9 +1049,7 @@ export function GatewayContentModal({
                       aria-label="Gateway resource path"
                       value={projectPath}
                       placeholder={
-                        projectKind === 'prefab'
-                          ? 'prefabs/chair.json (automatic)'
-                          : 'automatic path'
+                        projectKind === 'prefab' ? 'prefabs/chair.json (automatic)' : 'automatic path'
                       }
                       disabled={planBusy}
                       onChange={(e) => setProjectPath(e.target.value)}
@@ -950,6 +1091,15 @@ export function GatewayContentModal({
                       <option value="private">Private</option>
                     </select>
                   </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={allowExport}
+                      disabled={planBusy}
+                      onChange={(e) => setAllowExport(e.target.checked)}
+                    />{' '}
+                    Allow portable content export
+                  </label>
                   <button
                     type="button"
                     disabled={planBusy || busy || !session.canAuthor()}
@@ -957,6 +1107,15 @@ export function GatewayContentModal({
                   >
                     Review publication
                   </button>
+                  {!s.remoteAuthor && !!(zone.representationResources?.length || zone.modelRegionResources?.length) && (
+                    <button
+                      type="button"
+                      disabled={planBusy || busy || !session.canAuthor() || !session.canPublish()}
+                      onClick={() => void migrateAppearances()}
+                    >
+                      Publish local appearances and replace assignments
+                    </button>
+                  )}
                 </div>
               </section>
 
@@ -1051,6 +1210,15 @@ export function GatewayContentModal({
                       onChange={(e) => setProjectTitle(e.target.value)}
                     />
                   </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={allowExport}
+                      disabled={planBusy}
+                      onChange={(e) => setAllowExport(e.target.checked)}
+                    />{' '}
+                    Allow portable content export
+                  </label>
                   <button
                     type="button"
                     disabled={planBusy || busy || !session.canAuthor() || !materialColor}
@@ -1118,6 +1286,15 @@ export function GatewayContentModal({
                       onChange={(e) => setProjectTitle(e.target.value)}
                     />
                   </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={allowExport}
+                      disabled={planBusy}
+                      onChange={(e) => setAllowExport(e.target.checked)}
+                    />{' '}
+                    Allow portable content export
+                  </label>
                   <button
                     type="button"
                     disabled={planBusy || busy || !session.canAuthor() || !prefabModel}
@@ -1176,6 +1353,15 @@ export function GatewayContentModal({
                       onChange={(e) => setProjectPath(e.target.value)}
                     />
                   </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={allowExport}
+                      disabled={planBusy}
+                      onChange={(e) => setAllowExport(e.target.checked)}
+                    />{' '}
+                    Allow portable content export
+                  </label>
                   <button
                     type="button"
                     disabled={planBusy || busy || !session.canAuthor() || !representationBase}
@@ -1233,7 +1419,9 @@ export function GatewayContentModal({
                 <div className="row gateway-import-row">
                   <label className="gateway-file-label">
                     <Upload size={13} />
-                    <span>{files.length ? files.map((file) => file.name).join(', ') : 'Choose model files'}</span>
+                    <span>
+                      {files.length ? files.map((file) => file.name).join(', ') : 'Choose model files'}
+                    </span>
                     <input
                       type="file"
                       multiple
@@ -1253,6 +1441,15 @@ export function GatewayContentModal({
                       <option value="restricted">Restricted</option>
                       <option value="private">Private</option>
                     </select>
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={allowExport}
+                      disabled={busy}
+                      onChange={(e) => setAllowExport(e.target.checked)}
+                    />{' '}
+                    Allow portable content export
                   </label>
                 </div>
                 <div className="row gateway-import-row">
@@ -1288,9 +1485,7 @@ export function GatewayContentModal({
                   <button
                     type="button"
                     className="primary"
-                    disabled={
-                      busy || !files.length || !session.canAuthor() || !session.canPublish()
-                    }
+                    disabled={busy || !files.length || !session.canAuthor() || !session.canPublish()}
                     onClick={() => void importModel(true)}
                   >
                     Publish model
@@ -1357,13 +1552,20 @@ export function GatewayContentModal({
                         'script',
                         'library',
                         'representation',
+                        'model-regions',
                         'ai',
                         'rpg',
-                      ].map((kind) => (
-                        <option key={kind} value={kind}>
-                          {kind}
-                        </option>
-                      ))}
+                      ]
+                        .filter(
+                          (kind) =>
+                            !s.remoteAuthor?.space?.pocket ||
+                            !['ai', 'rpg', 'library', 'script'].includes(kind),
+                        )
+                        .map((kind) => (
+                          <option key={kind} value={kind}>
+                            {kind}
+                          </option>
+                        ))}
                     </select>
                     <button
                       type="button"
@@ -1384,37 +1586,34 @@ export function GatewayContentModal({
                     </button>
                   </div>
                   {listLoading && <p className="pal-empty">Loading gateway metadata…</p>}
-                  {!listLoading && items.length ? (
-                    items.map((item) => (
-                      <button
-                        key={item.id + ':' + (item.publishedRevision ?? 'draft')}
-                        type="button"
-                        className={'gateway-resource' + (selected?.id === item.id ? ' chosen' : '')}
-                        data-resource-id={item.id}
-                        data-kind={item.kind}
-                        data-published-revision={item.publishedRevision ?? ''}
-                        data-draft-revision={item.draftRevision ?? ''}
-                        disabled={busy}
-                        onClick={() => void selectItem(session, item.id)}
-                      >
-                        <strong>{item.title || item.id}</strong>
-                        <small>
-                          {item.id} · {item.kind} · {item.owner.kind}:{item.owner.id} ·{' '}
-                          {item.publishedRevision
-                            ? `published r${item.publishedRevision}`
-                            : 'draft'}
-                          {item.draftRevision ? ` · draft r${item.draftRevision}` : ''}
-                        </small>
-                      </button>
-                    ))
-                  ) : (
-                    !listLoading && (
-                      <p className="pal-empty">
-                        No gateway resources match this account and filter. Publish project content
-                        or import a model.
-                      </p>
-                    )
-                  )}
+                  {!listLoading && items.length
+                    ? items.map((item) => (
+                        <button
+                          key={item.id + ':' + (item.publishedRevision ?? 'draft')}
+                          type="button"
+                          className={'gateway-resource' + (selected?.id === item.id ? ' chosen' : '')}
+                          data-resource-id={item.id}
+                          data-kind={item.kind}
+                          data-published-revision={item.publishedRevision ?? ''}
+                          data-draft-revision={item.draftRevision ?? ''}
+                          disabled={busy}
+                          onClick={() => void selectItem(session, item.id)}
+                        >
+                          <strong>{item.title || item.id}</strong>
+                          <small>
+                            {item.title && item.title !== item.id ? `${item.id} · ` : ''}
+                            {item.kind} · {item.owner.kind}:{item.owner.id} ·{' '}
+                            {item.publishedRevision ? `published r${item.publishedRevision}` : 'draft'}
+                            {item.draftRevision ? ` · draft r${item.draftRevision}` : ''}
+                          </small>
+                        </button>
+                      ))
+                    : !listLoading && (
+                        <p className="pal-empty">
+                          No gateway resources match this account and filter. Publish project content or
+                          import a model.
+                        </p>
+                      )}
                 </section>
 
                 <section
@@ -1428,7 +1627,8 @@ export function GatewayContentModal({
                         <div>
                           <h4>{selected.title || selected.id}</h4>
                           <small>
-                            {selected.id} · {selected.kind} · owned by {selected.owner.kind}:
+                            {selected.title && selected.title !== selected.id ? `${selected.id} · ` : ''}
+                            {selected.kind} · owned by {selected.owner.kind}:
                             {selected.owner.id} · {selected.visibility}
                           </small>
                         </div>
@@ -1457,7 +1657,7 @@ export function GatewayContentModal({
                         </div>
                       </dl>
                       <div className="row gateway-detail-actions">
-                        {selected.kind === 'model' && (
+                        {(selected.kind === 'model' || selected.kind === 'representation') && (
                           <button
                             type="button"
                             disabled={busy}
@@ -1490,18 +1690,30 @@ export function GatewayContentModal({
                             Use by reference
                           </button>
                         )}
-                        {selected.publishedRevision && (
+                        {selected.publishedRevision && !publishedPolicyBlocked && (
                           <button type="button" disabled={busy} onClick={() => void exportPack()}>
                             <Download size={13} /> Export portable pack
                           </button>
                         )}
                       </div>
                       {preview && (
-                        <GatewayModelPreview
-                          session={session}
-                          id={preview.id}
-                          revision={preview.revision}
-                        />
+                        <div ref={previewRef}>
+                          <GatewayModelPreview
+                            session={session}
+                            id={preview.id}
+                            revision={preview.revision}
+                          />
+                        </div>
+                      )}
+                      {publishedPolicyBlocked && (
+                        <div className="remote-error gateway-export-blocked" role="status">
+                          <strong>Portable export unavailable for this content.</strong>
+                          <ul>
+                            {publishedPolicyBlockers.map((blocker, index) => (
+                              <li key={index}>{formatExportBlocker(blocker)}</li>
+                            ))}
+                          </ul>
+                        </div>
                       )}
 
                       {canDuplicate && (
@@ -1517,16 +1729,70 @@ export function GatewayContentModal({
                             />
                             <button
                               type="button"
-                              disabled={busy || !session.canAuthor()}
+                              disabled={busy || policyBusy || !session.canAuthor() || rawDuplicateBlocked}
+                              title={duplicateDisabledReason}
+                              aria-describedby={duplicateHintId}
                               onClick={() => void duplicateSelected()}
                             >
                               <Copy size={13} /> Duplicate resource
                             </button>
                           </div>
-                          <small>
-                            Creates a new independently editable draft; shared dependencies are
-                            referenced rather than duplicated.
+                          <small id={duplicateHintId}>
+                            {duplicateDisabledReason ??
+                              'Creates a new independently editable draft; shared dependencies are referenced rather than duplicated.'}
                           </small>
+                        </div>
+                      )}
+
+                      {selected && (
+                        <div className="gateway-sharing gateway-export-policy">
+                          <h5>Content export policy</h5>
+                          <label>
+                            <input
+                              type="checkbox"
+                              aria-label="Allow portable content export"
+                              checked={!selectedPolicyBlocked}
+                              disabled={
+                                policyBusy ||
+                                !selectedPolicyRevision ||
+                                !canChangeExportPolicy ||
+                                selectedPolicyLocked
+                              }
+                              onChange={(event) =>
+                                void changeSelectedExport(event.target.checked)
+                              }
+                            />{' '}
+                            Allow portable content export
+                          </label>
+                          <small>
+                            {selectedPolicyLocked
+                              ? 'An inherited, pack/source, or operator restriction keeps portable export disabled.'
+                              : selectedPolicyBlocked
+                                ? 'Portable and raw content exports are blocked for authorized users.'
+                                : 'Authorized users may use and export this resource and its dependency closure.'}
+                          </small>
+                          {selectedPolicyBlockers.length > 0 && (
+                            <ul className="gateway-policy-blockers">
+                              {selectedPolicyBlockers.map((blocker, index) => (
+                                <li key={index}>{formatExportBlocker(blocker)}</li>
+                              ))}
+                            </ul>
+                          )}
+                          {session.can('content.manage') && (
+                            <div className="row">
+                              <button
+                                type="button"
+                                disabled={busy || policyBusy}
+                                onClick={() =>
+                                  void changeOperatorExport(
+                                    !(selected.operatorRestrictions ?? []).includes('export'),
+                                  )
+                                }
+                              >
+                                {`${(selected.operatorRestrictions ?? []).includes('export') ? 'Clear' : 'Apply'} operator export restriction`}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
 
@@ -1540,9 +1806,7 @@ export function GatewayContentModal({
                             <select
                               aria-label="Resource visibility"
                               value={shareVisibility}
-                              onChange={(e) =>
-                                setShareVisibility(e.target.value as ContentVisibility)
-                              }
+                              onChange={(e) => setShareVisibility(e.target.value as ContentVisibility)}
                             >
                               <option value="public">Public</option>
                               <option value="restricted">Restricted</option>
@@ -1556,9 +1820,7 @@ export function GatewayContentModal({
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    setShareGrants((current) =>
-                                      current.filter((_, i) => i !== index),
-                                    )
+                                    setShareGrants((current) => current.filter((_, i) => i !== index))
                                   }
                                 >
                                   Remove
@@ -1570,9 +1832,7 @@ export function GatewayContentModal({
                             <select
                               aria-label="Grant subject kind"
                               value={grantKind}
-                              onChange={(e) =>
-                                setGrantKind(e.target.value as ContentGrantSubjectKind)
-                              }
+                              onChange={(e) => setGrantKind(e.target.value as ContentGrantSubjectKind)}
                             >
                               <option value="account">Account</option>
                               <option value="collective">Collective / role</option>

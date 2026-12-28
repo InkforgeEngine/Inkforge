@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useState, type KeyboardEvent } from 'react';
 import { account, RealmSession, type Gateway } from './client';
 import { normalizeGateway } from './gateways';
 import { gatewayList, saveGatewayList, settingsManager } from '../host';
@@ -23,6 +23,8 @@ export function RealmLogin({
   const [draftUrl, setDraftUrl] = useState('');
   const [draftError, setDraftError] = useState('');
   const [savingGw, setSavingGw] = useState(false);
+  const accountId = useId();
+  const passwordId = useId();
 
   useEffect(() => {
     gatewayList()
@@ -224,9 +226,11 @@ export function RealmLogin({
           )}
         </select>
         {currentGateway ? (
-          <small className="gateway-url">{currentGateway.url}</small>
+          <p className="gateway-url" aria-label="Gateway address">
+            {currentGateway.url}
+          </p>
         ) : (
-          <small className="gateway-url">No gateways configured — click + to add one.</small>
+          <p className="gateway-url">No gateways configured — click + to add one.</p>
         )}
       </div>
 
@@ -282,13 +286,20 @@ export function RealmLogin({
         </div>
       )}
 
-      <label>
-        Account
-        <input required name="name" pattern="[A-Za-z0-9_\-]{3,32}" autoComplete="username" />
-      </label>
-      <label>
-        Password
+      <div className="field">
+        <label htmlFor={accountId}>Account</label>
         <input
+          id={accountId}
+          required
+          name="name"
+          pattern="[A-Za-z0-9_\-]{3,32}"
+          autoComplete="username"
+        />
+      </div>
+      <div className="field">
+        <label htmlFor={passwordId}>Password</label>
+        <input
+          id={passwordId}
           required
           name="password"
           minLength={10}
@@ -296,7 +307,7 @@ export function RealmLogin({
           type="password"
           autoComplete="current-password"
         />
-      </label>
+      </div>
       {!manageOnly && (
         <small>
           Use 3–32 letters, numbers, underscores or hyphens for your account and at least 10 characters

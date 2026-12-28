@@ -2,7 +2,8 @@
 
 ## LunarRay character and animation reference assets
 
-The files under `public/content/models/characters/SuperheroBase/` and
+The files under `public/content/models/characters/SuperheroBase/`,
+`public/content/models/characters/Clothing/` and
 `public/content/animations/characters/` are copied unmodified from LunarRay:
 
 - Project: LunarRay (`https://github.com/Therosin/LunarRay`)
@@ -11,6 +12,8 @@ The files under `public/content/models/characters/SuperheroBase/` and
   character/object assets (#30)`)
 - Source locations:
   - `package/Assets/Characters/Models/SuperheroBase/`
+  - `package/Assets/Clothing/Modular Parts/` (renamed to `Modular_Parts` for resource path rules)
+  - `package/Assets/Clothing/Outfits/`
   - `package/Assets/Animations/Characters/UAL1_Standard.glb`
   - `package/Assets/Animations/Characters/UAL2_Standard.glb`
 - License: **CC0 1.0 Universal** for all bundled character, animation,

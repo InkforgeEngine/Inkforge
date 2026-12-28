@@ -49,6 +49,7 @@ Each Windows build reads `settings.yaml` and `gateways.json` beside its executab
 - [Create a zone, save it and publish a world](docs/README.md)
 - [Import models, texture atlases and relief maps](docs/assets.md)
 - [Build a ZIP pack, configure download caching and scope player edits](docs/resources.md)
+- [Prepare optional content packs and run the content demonstration](content/README.md)
 - [Write Lua behaviours and connect signals](docs/lua.md)
 - [Architecture, validation and performance](docs/implementation.md)
 
@@ -57,6 +58,8 @@ Each Windows build reads `settings.yaml` and `gateways.json` beside its executab
 | `bun run pack:assets examples/beacons build/beacons.zip` | Build the sample pack for **Library → Mount ZIP pack** |
 | `bun run build:all` | Both Windows desktop builds and Windows and Linux x64 server packages |
 | `bun run smoke:multiplayer` | Launch both packaged desktop clients in a temporary realm with ports 7310–7312 free |
+| `bun run smoke:content` | Launch packaged Studio and Player against a disposable gateway hosting the optional content packs with ports 7310–7311 free |
+| `bun run content:demo` | Regenerate `public/content-demo.inkforge` from `tools/content/demo.ts` |
 | `bun run build:studio` | Trusted local authoring host in `build/Studio x64` |
 | `bun run build:desktop` | Runtime distribution in `build/Windows x64` |
 | `bun run build` | Web output in `app/` |

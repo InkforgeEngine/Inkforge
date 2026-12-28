@@ -36,7 +36,7 @@ Server/build/
   data/
     accounts.sqlite   Accounts, sessions, characters, roles, overrides, audit log and world_lifecycle
     <world-id>/
-      properties.sqlite   World-scoped persistent ServerProperties & approved_scripts
+      properties.sqlite   World-scoped persistent ServerProperties
       blobs/              Content-addressed authoring asset & terrain blobs
 ```
 
@@ -145,7 +145,6 @@ server:
   visibilityRadius: 120
   luaTimeoutMs: 100
   backpressureLimitBytes: 2097152
-  autoloadAssets: true
 logging:
   level: info
 ```
@@ -158,7 +157,7 @@ logging:
 | `paths.realm`   | string  | `"realm.json"` | Path to the gateway's realm configuration file                          |
 | `paths.runtime` | string  | `"runtime"`    | Directory holding `glue.wasm` and `scene.lua`                           |
 | `paths.worlds`  | string  | `"worlds"`     | Base directory for relative `zone.file` paths                           |
-| `paths.assets`  | string  | `"assets"`     | Base directory for asset auto-discovery and relative `zone.packs`       |
+| `paths.assets`  | string  | `"assets"`     | Base directory for legacy pack migration, shared library files and relative `zone.packs` |
 | `paths.data`    | string  | `"data"`       | Base directory for `accounts.sqlite` and `<world-id>/properties.sqlite` |
 
 ### `gateway`
@@ -184,7 +183,8 @@ logging:
 | `visibilityRadius`       | `16..1024`        | `120`     | Spatial radius (world units) for remote player replication                   |
 | `luaTimeoutMs`           | `10..5000`        | `100`     | Per-call Wasmoon execution timeout for server Lua scripts                    |
 | `backpressureLimitBytes` | `65536..67108864` | `2097152` | Per-socket WebSocket send backpressure cap before disconnecting              |
-| `autoloadAssets`         | boolean           | `true`    | Automatically discover all `.zip` and loose packs in `paths.assets`          |
+
+Legacy `server.autoloadAssets` values are still accepted for configuration compatibility but are ignored: gateway startup imports packs from `paths.assets` into the content repository.
 
 ### `logging`
 
@@ -436,13 +436,10 @@ resources:
 
 ### Discovery and selective exposure
 
-- When `server.autoloadAssets` is `true` (default), each game server scans `paths.assets` once at startup, validates manifests/hashes, topologically orders collections by `requires`, and rejects duplicate catalog IDs, missing prerequisites, path traversal, zones, or server-audience entries inside asset packs.
-- Each zone exposes **only**:
-  - Collections explicitly listed in that zone's `packs` array (relative to `paths.assets` or absolute), **and**
-  - Auto-discovered collections actually referenced by that zone's `dependencies` graph (plus their transitive `requires`).
-- Unused packs in `assets/` are not served to clients joining a zone that doesn't depend on them.
-- Set `server.autoloadAssets: false` in `server.yaml` to disable scanning and load only explicit `zone.packs`.
-- Bytes are read lazily from disk on download and protected by each connection's zone-specific bearer token.
+- The gateway scans `paths.assets` once at startup (`.zip` archives, loose `pack.yaml` source folders and extracted `manifest.json` folders), validates manifests/hashes, topologically orders collections by `requires`, and imports definitions and resolved libraries into the content repository. Source files are never modified or deleted.
+- Each zone exposes **only** the exact resources in its environment manifest, including dependencies referenced by that zone's `dependencies` graph. Unused packs in `assets/` are not served to clients joining a zone that does not depend on them.
+- Local/offline game-server preparation without a gateway manifest still supports explicit `zone.packs` (relative to `paths.assets` or absolute) and `zone.dependencies`.
+- Bytes are read lazily on demand and protected by each connection's zone-specific bearer token.
 
 ## Local and remote game server processes
 
@@ -499,8 +496,8 @@ A running gateway polls `access_versions` every second and pushes permission cha
 | Default role | Permissions                                                                                                                   |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------- |
 | `player`     | `account.login`, `account.read`, `server.connect`, `server.move`, `server.interact`, `server.channels`, `server.travel`       |
-| `gm`         | `gm.inspect`, `gm.kick`                                                                                                       |
-| `admin`      | `account.*`, `server.*`, `gm.*`, `admin.*`, `world.*` (includes `admin.roles.read`, `admin.access.manage`, `admin.protected`) |
+| `gm`         | `gm.inspect`, `gm.kick`, `gm.message`, `gm.teleport`, `gm.summon`                                                              |
+| `admin`      | `account.*`, `server.*`, `gm.*`, `admin.*`, `world.*`, `content.*`, `developer.*` (includes `admin.roles.read`, `admin.access.manage`, `admin.protected`) |
 
 ### Custom permissions via `access apply`
 
@@ -585,7 +582,7 @@ Default protective limits are 1 subscription per observer, 16 per zone, 32 per s
 
 ## Realm Administration Console & Remote Server Management
 
-Authenticated accounts with any `admin.*` or `gm.*` permission can open the maximised **Realm Administration** modal from the pause menu (`Esc → Realm Administration`) or **Online → Admin** — both while in-game and outside gameplay.
+Authenticated accounts with permission for at least one administration section (for example `admin.gateway.read`, `admin.accounts.read`, `gm.inspect`, `world.list`, `admin.console.read` or `admin.audit.read`) can open the maximised **Realm Administration** modal from the pause menu (`Esc → Realm Administration`) or **Online → Admin** — both while in-game and outside gameplay. Only tabs permitted for the account are shown.
 
 | Tab                     | Capabilities                                                                                                                                                                                                                     |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -613,6 +610,8 @@ Fine-grained keys:
 - `admin.console.read`, `admin.console.exec`
 - `admin.audit.read`
 
+Console commands enforce the same granular permissions as the corresponding `/admin/*` routes. Gateway console examples: `status` (`admin.gateway.read`), `worlds` (`world.list`, `admin.pockets.read` or `admin.servers.read`), `players` (`gm.inspect`), `maintenance` (world maintenance for `enter`/`cancel`, publish for `online`). Node built-ins require `admin.servers.read` (`status`), `gm.inspect` (`players`), `world.list` (`worlds`), `admin.servers.announce` (`say`), `gm.kick` (`kick`), `gm.kill` (`kill`), `gm.teleport` (`tp`) and `admin.servers.manage` (`loglevel`). Lua `Admin.RegisterCommand` permissions are checked against the caller's live gateway permissions even when the caller is not connected to the target zone.
+
 ### Lua Administrative Commands
 
 Non-restricted server scripts can register game-specific RCON console commands separately from ordinary player `Chat` commands:
@@ -635,7 +634,7 @@ Commands run in the target world's authoritative simulation via `POST /admin/con
 - **Editing requires maintenance.** Studio collaborators can edit and save the server copy while players are out. Bring the zone online to validate and activate changes.
 - **Persistence has limits.** Character location, realm and world PlayerData, GameKeys, NPC minds and declared server properties have storage. Spawned objects, arbitrary transforms and Lua timers are transient. Surviving entity properties persist across edits.
 - **Single gateway per realm:** Gateways do not discover or federate with each other. Sharing account storage across multiple machines requires replacing the local SQLite adapter.
-- Geographical zones and authored Dimensions have static placement in `realm.json`. The gateway allocates player pockets on local hosts on demand. Running worlds cannot migrate between nodes.
+- Geographical zones and authored Dimensions have static placement in `realm.json`. The gateway allocates player pockets on managed or independent nodes with `pocketHost` capacity on demand. The node downloads the assigned revision and checks gameplay state out separately. See [migration and backup](../docs/dimensions.md#hosting-and-recovery). Running worlds cannot migrate between nodes.
 - **Script sandboxing:** Server zones run in separate Wasmoon VMs with `luaTimeoutMs` per-call timeouts and no GUI bindings, but there is no hard per-script memory quota or isolation against hostile Lua. Deploy only reviewed server scripts.
 - **Network transport & scale:** Reliable ordered WebSocket delivery at 20 Hz ticks (can stall under packet loss). MMO-scale concurrency and public TLS deployments have not been load-tested.
 - **Lua bootstrap timeout separation:** Server world construction now runs the shared Lua stdlib + scene bootstrap under a bounded 2-second initialization timeout and restores the configured per-gameplay-call `luaTimeoutMs` immediately after `Simulation` construction. This prevents concurrent/cold starts from failing on the default 100 ms gameplay budget; gameplay dispatch timeouts are unchanged. Native Linux hardware should still be exercised in deployment verification. WebLuaBridge does not yet expose a public dynamic execution-timeout API, so this uses its current internal Lua runtime timeout handle; proposed upstream API: `LuaBridge.setFunctionTimeout(ms)` or a scoped `withExecutionBudget(ms, fn)`.

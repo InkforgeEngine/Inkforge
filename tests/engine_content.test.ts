@@ -574,11 +574,20 @@ test('C1 engine references survive publication and serialization without copying
 
 test('C1 bundled LunarRay reference content index is complete and dependency-closed', async () => {
   const index = await readEngineContentIndexFile('public/content.index.json');
-  expect(index.catalog.resources).toHaveLength(38);
+  expect(index.catalog.resources).toHaveLength(110);
   const byId = new Map(index.catalog.resources.map((d) => [d.id, d]));
   expect(byId.get('engine:models/characters/SuperheroBase/Superhero_Male_FullBody.gltf')?.kind).toBe('model');
   expect(byId.get('engine:models/characters/SuperheroBase/Superhero_Male_FullBody.bin')?.kind).toBe('binary');
   expect(byId.get('engine:models/characters/SuperheroBase/T_Eye_Brown.png')?.kind).toBe('texture');
+  expect(
+    byId.get('engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Body.gltf')?.kind,
+  ).toBe('model');
+  expect(
+    byId.get('engine:models/characters/Clothing/Modular_Parts/Male_Peasant_Body.gltf')?.kind,
+  ).toBe('model');
+  expect(
+    byId.get('engine:models/characters/Clothing/Outfits/Female_Ranger.gltf')?.kind,
+  ).toBe('model');
   expect(byId.get('engine:animations/characters/UAL1_Standard.glb')?.kind).toBe('model');
   expect(byId.get('engine:animations/characters/UAL2_Standard.glb')?.kind).toBe('model');
   const body = byId.get('engine:models/characters/SuperheroBase/Superhero_Male_FullBody.gltf')!;

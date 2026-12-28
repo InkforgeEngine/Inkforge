@@ -1,5 +1,7 @@
+import { parse, stringify } from 'yaml';
 import { reference, type Descriptor, type Ref } from './catalog';
 import type { Resources } from './resolver';
+import { parseRepresentationPayload } from './authoringSchemas';
 import type {
   ModelRepresentation,
   RepresentationOffset,
@@ -12,6 +14,7 @@ export const runtimeRefKey = (ref: Ref) => `${ref.id}@${ref.revision}`;
 export type RuntimeBindings = {
   /** Exact resource reference -> deterministic internal runtime handle. */
   handlesByRef: Map<string, string>;
+  refsByHandle: Map<string, Ref>;
   descriptorsByRef: Map<string, Descriptor>;
   refsById: Map<string, Ref[]>;
   /** Server root identity -> derived client projection handle. */
@@ -29,6 +32,7 @@ export async function bindRuntimeDescriptors(
 ): Promise<RuntimeBindings> {
   const bindings: RuntimeBindings = {
     handlesByRef: new Map(),
+    refsByHandle: new Map(),
     descriptorsByRef: new Map(),
     refsById: new Map(),
     projectionBySourceId: new Map(),
@@ -55,7 +59,9 @@ export async function bindRuntimeDescriptors(
     refs.push(ref);
     bindings.refsById.set(descriptor.id, refs);
     if (descriptor.id.startsWith('engine:')) continue;
-    bindings.handlesByRef.set(key, await resources.bindRuntime(ref));
+    const handle = await resources.bindRuntime(ref);
+    bindings.handlesByRef.set(key, handle);
+    bindings.refsByHandle.set(handle, ref);
   }
   for (const projection of projections) {
     const source = reference(projection.source);
@@ -128,6 +134,7 @@ export function rewriteRepresentation(
       : {}),
   };
   if (next.base !== undefined) next.base = rewrite(next.base, 'base');
+  if (next.regionSet !== undefined) next.regionSet = rewrite(next.regionSet, 'regionSet');
   if (representation.parts) {
     next.parts = representation.parts.map((part) => ({
       ...part,
@@ -137,7 +144,162 @@ export function rewriteRepresentation(
   return next;
 }
 
-function rewriteOverrideValue(
+export type ResolveRepresentation = (ref: Ref) => ModelRepresentation;
+
+/** Only use bytes and dependency pins in the mounted closure, never the preferred revision. */
+export async function readRepresentations(
+  descriptors: ReadonlyMap<string, Descriptor>,
+  read: (descriptor: Descriptor) => Promise<Blob>,
+): Promise<Map<string, ModelRepresentation>> {
+  const values = new Map<string, ModelRepresentation>();
+  for (const [key, descriptor] of descriptors) {
+    if (descriptor.kind !== 'representation' || descriptor.audience !== 'client') continue;
+    values.set(key, parseRepresentationPayload(await (await read(descriptor)).text(), key));
+  }
+  return values;
+}
+
+export function representationResolver(
+  descriptors: ReadonlyMap<string, Descriptor>,
+  values: ReadonlyMap<string, ModelRepresentation> | undefined,
+  runtimeKey: (descriptor: Descriptor) => string,
+): ResolveRepresentation {
+  return (input) => {
+    const ref = reference(input);
+    const key = runtimeRefKey(ref);
+    const descriptor = descriptors.get(key);
+    const value = values?.get(key);
+    if (!value || descriptor?.kind !== 'representation' || descriptor.audience !== 'client' ||
+        (ref.sha256 && descriptor.sha256 !== ref.sha256)) {
+      throw Error(`Missing exact client representation ${key}`);
+    }
+    return rewriteRepresentation(value, (id, field) => {
+      if (id.startsWith('engine:')) return id;
+      const pin = descriptor.dependencies.find((dep) => dep.id === id);
+      const target = pin && descriptors.get(runtimeRefKey(pin));
+      if (!target || target.kind !== (field === 'regionSet' ? 'model-regions' : 'model') ||
+          target.audience !== 'client' || (pin.sha256 && target.sha256 !== pin.sha256)) {
+        throw Error(`${key}: missing exact client dependency ${id} (${field})`);
+      }
+      return runtimeKey(target);
+    })!;
+  };
+}
+
+export async function runtimeRepresentationResolver(
+  bindings: RuntimeBindings,
+  resources: Resources,
+): Promise<ResolveRepresentation> {
+  const values = await readRepresentations(bindings.descriptorsByRef, (d) => resources.read(d));
+  return representationResolver(bindings.descriptorsByRef, values, (d) => bindings.handlesByRef.get(runtimeRefKey(d))!);
+}
+
+/** Resolve after prefab synchronization, when all leaf overrides have been applied. */
+export function materializeRepresentation(node: Entity, resolve: ResolveRepresentation): void {
+  if (node.representationRef === undefined) return;
+  if (node.prefabOverrides?.some((entry) => entry.path[0] === 'representation' && !entry.remove)) {
+    delete node.representationRef;
+    return;
+  }
+  const resolved = resolve(node.representationRef);
+  // Prefab synchronization may copy both the exact reference and the already
+  // materialized runtime representation onto an instance.
+  if (node.representation === undefined) node.representation = resolved;
+}
+
+export type LogicalAppearance = {
+  representation: ModelRepresentation;
+  dependencies: Ref[];
+};
+
+/**
+ * Convert a hydrated runtime representation (runtime handles) back to logical
+ * resource IDs plus exact dependency pins for gateway appearance snapshots.
+ */
+export function logicalAppearanceFromRuntime(
+  bindings: RuntimeBindings | undefined,
+  representation: ModelRepresentation,
+): LogicalAppearance {
+  if (representation.base === undefined) throw Error('Representation base model is required');
+  const dependencies = new Map<string, Ref>();
+  const map = (locator: string | undefined, field: string): string | undefined => {
+    if (locator === undefined) return undefined;
+    if (locator.startsWith('engine:')) return locator;
+    if (bindings) {
+      const exact = bindings.refsByHandle.get(locator);
+      if (exact) {
+        dependencies.set(exact.id, exact);
+        return exact.id;
+      }
+      const direct = bindings.refsById.get(locator);
+      if (direct?.length === 1) {
+        dependencies.set(direct[0]!.id, direct[0]!);
+        return direct[0]!.id;
+      }
+      if (locator.startsWith('runtime:')) {
+        throw Error(`Unknown runtime handle ${locator} for representation ${field}`);
+      }
+    } else if (locator.startsWith('runtime:')) {
+      throw Error(`Runtime handle ${locator} cannot be resolved without bindings`);
+    }
+    // A bare namespace locator can only be pinned unambiguously.
+    if (/^[a-z][a-z0-9.-]*:/i.test(locator)) {
+      return locator;
+    }
+    throw Error(`Invalid representation ${field} "${locator}"`);
+  };
+  const logical: ModelRepresentation = {
+    ...representation,
+    base: map(representation.base, 'base')!,
+    ...(representation.regionSet !== undefined
+      ? { regionSet: map(representation.regionSet, 'regionSet')! }
+      : {}),
+    ...(representation.parts
+      ? {
+          parts: representation.parts.map((part) => ({
+            ...part,
+            mesh: map(part.mesh, `part ${part.id ?? part.mesh}`)!,
+          })),
+        }
+      : {}),
+  };
+  return {
+    representation: logical,
+    dependencies: [...dependencies.values()].sort((a, b) =>
+      a.id === b.id ? a.revision.localeCompare(b.revision) : a.id.localeCompare(b.id),
+    ),
+  };
+}
+
+/** Rewrite representation locators within a gameplay document using its resource pins. */
+export function rewriteRpgRepresentations(
+  source: string,
+  rewrite: (id: string, field: string) => string,
+  resolve: ResolveRepresentation,
+): string {
+  if (!source.trim()) return source;
+  const document: unknown = parse(source, { maxAliasCount: 30 });
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== 'object') return;
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    if (record.representation && typeof record.representation === 'object' && !Array.isArray(record.representation)) {
+      record.representation = rewriteRepresentation(record.representation as ModelRepresentation, rewrite);
+    } else if (record.representationRef !== undefined) {
+      record.representation = resolve(record.representationRef as Ref);
+    }
+    for (const [key, child] of Object.entries(record)) {
+      if (key !== 'representation') visit(child);
+    }
+  };
+  visit(document);
+  return stringify(document);
+}
+
+export function rewriteOverrideValue(
   path: readonly string[],
   raw: unknown,
   dependencies: readonly Ref[] | undefined,
@@ -177,17 +339,24 @@ function rewriteOverrideValue(
         : entry,
     );
   }
-  if (path[0] === 'representation'){
+  if (path[0] === 'representation') {
     if (path.length === 1 && value && typeof value === 'object' && !Array.isArray(value)) {
       return rewriteRepresentation(
         value as ModelRepresentation,
         (id, field) => rewrite(id, field, dependencies),
       );
     }
-    if (path.length === 2 && path[1] === 'base' && typeof value === 'string') {
-      return rewrite(value, 'base', dependencies);
+    if (path.length === 2 && (path[1] === 'base' || path[1] === 'regionSet') && typeof value === 'string') {
+      return rewrite(value, path[1], dependencies);
     }
     if (path[1] === 'parts') {
+      // Prefab diffs store an edited array as one override.
+      if (path.length === 2 && Array.isArray(value)) {
+        for (const part of value) {
+          if (typeof part?.mesh === 'string') part.mesh = rewrite(part.mesh, 'part', dependencies);
+        }
+        return value;
+      }
       if (path.length === 3 && value && typeof value === 'object' && !Array.isArray(value)) {
         const part = value as Record<string, unknown>;
         return typeof part.mesh === 'string'
@@ -208,7 +377,11 @@ export function rewriteNodeReferences(
   rewrite: (id: string, field: string, dependencies?: readonly Ref[]) => string,
 ): Entity {
   const next = structuredClone(node);
-  const dependencies = descriptor?.dependencies;
+  const dependencies = [next.meshRef, next.materialRef, ...(descriptor?.dependencies ?? [])].filter(
+    (ref): ref is Ref => !!ref,
+  );
+  delete next.meshRef;
+  delete next.materialRef;
   if (next.mesh !== undefined) next.mesh = rewrite(next.mesh, 'mesh', dependencies);
   if (next.representation !== undefined) {
     next.representation = rewriteRepresentation(

@@ -1,6 +1,7 @@
 import { support, settle, clearSight } from './surfaces';
 import { isCallbackModule } from './callbackModule';
 import {
+  normalizeSheet,
   parseCatalog,
   sourceFor,
   type Catalog,
@@ -32,7 +33,7 @@ import {
 import type { Zone, Destination } from './world';
 import type { Point } from './terrain';
 import { PlayerDataStore, type PlayerDataScope } from './gameplay/playerData';
-import { applyNpcRepresentationDefaults } from './gameplay/appearance';
+import { applyNpcRepresentationDefault, applyNpcRepresentationDefaults } from './gameplay/appearance';
 import { GameKeyStore } from './gameplay/gameKeys';
 import {
   AiSimulationManager,
@@ -239,6 +240,7 @@ export class Simulation {
   private unsubPd?: () => void;
   private keyUnsubs: (() => void)[] = [];
   private disposed = false;
+  private adminActorCheck?: { actor: string; can: (permission: string) => boolean };
   transfer?: Destination;
   luaMS = 0;
   timeMS = 0;
@@ -558,7 +560,7 @@ export class Simulation {
     if (!this.isAuthoritative || this.disposed) throw Error('Character unavailable');
     const raw = this.dispatch('character', actor, verb, id, uid, JSON.stringify(intent ?? {}));
     if (!raw) throw Error('Character module unavailable');
-    return JSON.parse(raw);
+    return normalizeSheet(JSON.parse(raw) as Sheet);
   }
 
   dialogueStart(actorId: string, conversationId: string, entityId = ''): boolean {
@@ -681,6 +683,7 @@ export class Simulation {
         }
         if (Number.isFinite(opts.yaw)) cloned.transform.yaw = opts.yaw!;
       }
+      if (this.rpgCatalog) applyNpcRepresentationDefault(cloned, this.rpgCatalog);
       if (cloned.npc && this.rpgCatalog?.npcs[cloned.npc]?.tags?.length) {
         const merged = [...(cloned.tags ?? [])];
         for (const t of this.rpgCatalog.npcs[cloned.npc].tags!) {
@@ -870,6 +873,7 @@ export class Simulation {
   execAdminCommand(
     actor: string,
     rawLine: string,
+    canActor?: (permission: string) => boolean,
   ): {
     ok: boolean;
     notFound?: boolean;
@@ -893,7 +897,16 @@ export class Simulation {
     }
     const name = (tokens.shift() ?? '').toLowerCase();
     const rawArgs = text.slice(name.length).trim();
-    const raw = this.dispatch('admin_command', name, actor, JSON.stringify(tokens), rawArgs);
+    const previous = this.adminActorCheck;
+    this.adminActorCheck = canActor
+      ? { actor: String(actor ?? '').toLowerCase(), can: canActor }
+      : undefined;
+    let raw: string | null | undefined;
+    try {
+      raw = this.dispatch('admin_command', name, actor, JSON.stringify(tokens), rawArgs);
+    } finally {
+      this.adminActorCheck = previous;
+    }
     if (!raw) return { ok: false, notFound: true, error: `Unknown admin command: ${name}` };
     try {
       return JSON.parse(raw);
@@ -992,9 +1005,17 @@ export class Simulation {
         return safeJsonParse(a);
       case 'net':
         return this.context.network?.host(id, a, b, c, ...args.slice(3));
-      case 'can':
+      case 'can': {
+        if (
+          this.adminActorCheck &&
+          typeof a === 'string' &&
+          a.toLowerCase() === this.adminActorCheck.actor
+        ) {
+          return this.adminActorCheck.can(String(b ?? ''));
+        }
         if (this.context.can) return this.context.can(a, b);
         return this.context.side === 'standalone';
+      }
       case 'role':
         if (this.context.hasRole) return this.context.hasRole(a, b);
         return this.context.side === 'standalone';
@@ -1785,7 +1806,10 @@ export class Simulation {
         const dist = Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
         return { n, q, dist };
       })
-      .filter((item) => item.dist <= interactionRadius && clearSight(this.scene, p, item.q, 1))
+      .filter(
+        (item) =>
+          item.dist <= interactionRadius && clearSight(this.scene, p, item.q, 1, item.n.id),
+      )
       .sort((a, b) => a.dist - b.dist);
 
     for (const { n, q, dist } of candidates) {
@@ -1873,7 +1897,7 @@ export class Simulation {
       actionId = interactions[0].id;
     }
     const targetPos = this.scene.position(targetEntityId);
-    if (this.scene.solidRevision && !clearSight(this.scene, actorPos, targetPos, 1)) {
+    if (this.scene.solidRevision && !clearSight(this.scene, actorPos, targetPos, 1, targetEntityId)) {
       return 'out-of-sight';
     }
     const core = this.tryCoreInteraction(actorId, targetEntityId, actionId);
@@ -2040,7 +2064,7 @@ export class Simulation {
       const q = this.scene.position(target);
       if (
         Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) > interactionRadius ||
-        !clearSight(this.scene, p, q, 1)
+        !clearSight(this.scene, p, q, 1, target)
       )
         return;
       this.transfer = this.zone.transitions[door.key];

@@ -255,6 +255,27 @@ export class GatewayNodeClient {
     return load;
   }
 
+  async checkoutPocket(id: string): Promise<import('../shared/pocketState').PocketCheckpoint> {
+    return (
+      await this.request('/node/worlds/' + encodeURIComponent(id) + '/state', { method: 'POST' })
+    ).json();
+  }
+
+  async checkpointPocket(id: string, epoch: string, rows: import('../shared/pocketState').PocketRows) {
+    await this.request('/node/worlds/' + encodeURIComponent(id) + '/state', {
+      method: 'PUT',
+      body: JSON.stringify({ epoch, rows }),
+    });
+  }
+
+  async validatePocketEdit(worldId: string, authorToken: string, body: Blob) {
+    await this.request(`/node/worlds/${encodeURIComponent(worldId)}/document?validate=pocket`, {
+      method: 'PUT',
+      headers: { 'X-Inkforge-Author-Token': authorToken },
+      body,
+    });
+  }
+
   async saveWorld(
     worldId: string,
     authorToken: string,

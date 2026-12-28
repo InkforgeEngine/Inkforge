@@ -9,6 +9,7 @@ import { payloadRequiredReferences } from '../src/resources/authoringSchemas';
 import {
   hydrateAuthoringResources,
   projectAuthoringZone,
+  referencedAuthoringResourceIds,
   type HydratedAuthoringResources,
 } from '../src/resources/authoringHydration';
 import type { Descriptor } from '../src/resources/catalog';
@@ -125,6 +126,61 @@ test('runtime override rewriting preserves exact model, material and script refe
   ).toBe('u:scripts/client.lua');
 });
 
+test('prefab composition overrides pin and resolve part resources but not geometry keys', async () => {
+  const zone = await decode(Bun.file(starter));
+  const node = entity('Console');
+  const regionSet = 'u:regions/console.json';
+  const part = {
+    mesh: 'u:models/display.gltf',
+    mode: 'replace',
+    replaces: ['dial', 'mesh:1:abcdef12'],
+  };
+  node.prefabOverrides = [
+    { path: ['representation', 'regionSet'], value: regionSet },
+    { path: ['representation', 'parts'], value: [part] },
+  ];
+  zone.entities = [node];
+  const ids = referencedAuthoringResourceIds(zone);
+  expect(ids.has(part.mesh)).toBe(true);
+  expect(ids.has(regionSet)).toBe(true);
+  expect(ids.has(part.replaces[1])).toBe(false);
+  const rewritten = rewriteNodeReferences(node, undefined, (id) => {
+    if (id === regionSet) return 'handle:regions';
+    expect(id).toBe(part.mesh);
+    return 'handle:display';
+  });
+  expect(rewritten.prefabOverrides).toEqual([
+    { path: ['representation', 'regionSet'], value: 'handle:regions' },
+    { path: ['representation', 'parts'], value: [{ ...part, mesh: 'handle:display' }] },
+  ]);
+  expect(part.mesh).toBe('u:models/display.gltf');
+});
+
+test('region sets and representations declare their resource dependencies without treating mesh keys as resources', () => {
+  const base = 'u:models/base.gltf';
+  const regionSet = 'u:regions/body.json';
+  const mesh = 'mesh:0:010a020b';
+  const regions = { base, regions: [{ id: 'torso', mesh, triangles: '0-7,10' }] };
+  const requiredRegions = payloadRequiredReferences('model-regions', regionSet, new TextEncoder().encode(JSON.stringify(regions)) as Uint8Array<ArrayBuffer>);
+  expect(requiredRegions.map(({ id, kind }) => `${id}:${kind}`)).toEqual([`${base}:model`]);
+
+  const representation = {
+    base,
+    regionSet,
+    parts: [{ mesh: 'u:models/armor.gltf', mode: 'replace', replaces: ['torso', mesh] }],
+  };
+  const requiredRepresentation = payloadRequiredReferences(
+    'representation',
+    'u:representations/armor.json',
+    new TextEncoder().encode(JSON.stringify(representation)) as Uint8Array<ArrayBuffer>,
+  );
+  expect(requiredRepresentation.map(({ id, kind }) => `${id}:${kind}`).sort()).toEqual([
+    'u:models/armor.gltf:model',
+    `${base}:model`,
+    `${regionSet}:model-regions`,
+  ].sort());
+});
+
 test('payload dependency derivation deduplicates repeated references across prefab nodes', () => {
   const prefab = {
     name: 'Two Panels',
@@ -211,9 +267,15 @@ test('Studio projection rewrites distinct prefab dependencies to their exact mod
       },
     ],
   };
+  const part = { mesh: 'test:models/shared', mode: 'replace', replaces: ['mesh:2:abcd1234'] };
+  for (const node of zone.entities) {
+    node.prefabOverrides = [{ path: ['representation', 'parts'], value: [part] }];
+  }
   const projected = projectAuthoringZone(zone, hydrated);
   expect(projected.entities[0]?.mesh).toBe(handle1);
   expect(projected.entities[1]?.mesh).toBe(handle2);
+  expect(projected.entities[0]?.prefabOverrides?.[0]?.value).toEqual([{ ...part, mesh: handle1 }]);
+  expect(projected.entities[1]?.prefabOverrides?.[0]?.value).toEqual([{ ...part, mesh: handle2 }]);
   expect(JSON.stringify(zone)).not.toContain('runtime:');
 });
 
@@ -284,9 +346,10 @@ test('one prefab at two revisions survives save, synchronization and Studio proj
   expect(prefabSourceFor(reopened, id, pins[1])?.prefab.name).toBe('2');
   const models: Descriptor[] = pins.map(p => ({ ...p, id: 'test:models/shared', kind: 'model', audience: 'client', dependencies: [] }));
   const prefabs: Descriptor[] = pins.map((p, i) => ({ ...p, kind: 'prefab', audience: 'client', dependencies: [models[i]] }));
-  const entries = [...models, ...prefabs].map(d => [d.id + '@' + d.revision, d] as const);
+  const materials: Descriptor[] = models.map(m => ({ ...m, id: 'test:materials/shared', kind: 'material' }));
+  const entries = [...models, ...prefabs, ...materials].map(d => [d.id + '@' + d.revision, d] as const);
   const hydrated: HydratedAuthoringResources = {
-    descriptors: new Map(entries), descriptorsByLogical: new Map([[id, prefabs], [models[0].id, models]]),
+    descriptors: new Map(entries), descriptorsByLogical: new Map([[id, prefabs], [models[0].id, models], [materials[0].id, materials]]),
     handlesByRef: new Map(entries.map(([key], i) => [key, 'runtime:' + String(i).repeat(64)])),
     refsById: new Map(), refsByHandle: new Map(), renderLibraries: [],
   };
@@ -294,6 +357,28 @@ test('one prefab at two revisions survives save, synchronization and Studio proj
   expect(projected.entities.map(e => e.mesh)).toEqual(['runtime:' + '0'.repeat(64), 'runtime:' + '1'.repeat(64)]);
   expect(projected.entities[0].prefab).not.toBe(projected.entities[1].prefab);
   expect(JSON.stringify(reopened.entities)).not.toContain('runtime:');
+  const direct = {
+    ...reopened,
+    resourceRefs: [...models, ...materials].map((m) => reference(m)),
+    entities: models.map((m, i) => ({
+      ...entity('standalone', {}, m.id),
+      meshRef: reference(m),
+      solid: { width: 1, depth: 1, height: 1, color: '#ffffff', material: materials[i].id },
+      materialRef: reference(materials[i]),
+    })),
+  };
+  const directProjection = projectAuthoringZone(await decode(encode(direct)), hydrated);
+  expect(directProjection.entities.map((e) => e.solid?.material)).toEqual([
+    'runtime:' + '4'.repeat(64), 'runtime:' + '5'.repeat(64),
+  ]);
+  expect(directProjection.entities.map((e) => e.mesh)).toEqual(projected.entities.map((e) => e.mesh));
+  expect(
+    rewriteNodeReferences(
+      direct.entities[0],
+      undefined,
+      (id, _field, deps) => deps?.find((d) => d.id === id)?.revision ?? 'missing',
+    ).mesh,
+  ).toBe('1');
   delete reopened.entities[0].prefabRef;
   expect(() => projectAuthoringZone(reopened, hydrated)).toThrow(/ambiguous/i);
   await expect(decode(encode(reopened))).rejects.toThrow(/ambiguous/i);

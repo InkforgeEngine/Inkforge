@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { AccessStore } from '../packages/gateway/access';
-import { can, combine, permissions } from '../packages/shared/permissions';
+import { can, combine, permissions, pocketRights } from '../packages/shared/permissions';
 
 test('role order, account overrides, exact keys, nested wildcards and default deny', () => {
   const roles = {
@@ -22,6 +22,24 @@ test('role order, account overrides, exact keys, nested wildcards and default de
   expect(can(combine(roles, ['guest', 'builder'], {}), 'world.build.wall')).toBe(true);
   expect(can(combine(roles, ['builder'], { 'world.*': false }), 'world.build.wall')).toBe(false);
   expect(can(combine(roles, [], { '*': true, 'gm.*': false }), 'gm.inspect')).toBe(false);
+});
+test('pocket rights compare owner and grant accounts case-insensitively', () => {
+  const space = {
+    owner: 'Alice',
+    limits: { entities: 10, scripts: 0, scale: 1 },
+    pocket: {
+      template: 'cottage',
+      name: 'Cottage',
+      grants: { Bob: ['visit'] as ('visit' | 'edit' | 'publish' | 'manage')[] },
+      sections: 0,
+      allowGeometry: true,
+      extent: 16,
+    },
+  };
+  const access = combine({ player: { 'server.connect': true } }, [], {});
+  expect(pocketRights(space, 'alice', access)).toEqual(['manage', 'visit', 'edit', 'publish']);
+  expect(pocketRights(space, 'bob', access)).toEqual(['visit']);
+  expect(pocketRights(space, 'carol', access)).toEqual([]);
 });
 test('reject malformed and non-boolean permission maps', () => {
   for (const input of [

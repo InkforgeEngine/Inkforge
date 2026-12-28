@@ -20,7 +20,7 @@ export function Dimensions({
   const [data, set] = useState<Directory>(),
     [busy, wait] = useState(false),
     [error, report] = useState('');
-  const [selected, select] = useState(''),
+  const [selected, select] = useState(s.remoteAuthor?.space?.pocket ? s.remoteAuthor.zoneId : ''),
     [name, title] = useState(''),
     [org, group] = useState('');
   const [account, user] = useState(''),

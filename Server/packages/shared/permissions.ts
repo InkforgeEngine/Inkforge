@@ -57,7 +57,14 @@ export type WorldSpaceConfig = {
   collaborators?: string[];
   /** Omit bounds for the entire finite zone. */
   bounds?: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } };
-  limits: { entities: number; scripts: number; scale: number; maxAssetBytes?: number };
+  limits: {
+    entities: number;
+    scripts: number;
+    scale: number;
+    maxAssetBytes?: number;
+    maxDocumentBytes?: number;
+    prefabInstances?: number;
+  };
   prefabs?: string[];
   allowTerrain?: boolean;
   allowScripts?: boolean;
@@ -146,6 +153,8 @@ const standardKeys = [
   'world.save',
   'world.publish',
   'content.read',
+  'content.passive.create',
+  'content.passive.publish',
   'content.create',
   'content.edit',
   'content.publish',
@@ -160,6 +169,9 @@ const standardKeys = [
 }
 /** Authoring permission for gateway-managed content (create drafts and edit owned/granted resources). */
 export function canAuthorContent(access: Pick<Access, 'effective'>): boolean {
+  return can(access, 'content.passive.create') || canAuthorAllKinds(access);
+}
+export function canAuthorAllKinds(access: Pick<Access, 'effective'>): boolean {
   return (
     can(access, 'content.create') ||
     can(access, 'content.edit') ||
@@ -170,6 +182,9 @@ export function canAuthorContent(access: Pick<Access, 'effective'>): boolean {
 }
 /** Publication/access-management permission for gateway-managed content. */
 export function canPublishContent(access: Pick<Access, 'effective'>): boolean {
+  return can(access, 'content.passive.publish') || canPublishAllKinds(access);
+}
+export function canPublishAllKinds(access: Pick<Access, 'effective'>): boolean {
   return (
     can(access, 'content.publish') ||
     can(access, 'content.manage') ||
@@ -294,9 +309,17 @@ export function pocketRights(
   access: Pick<Access, 'effective'> & Partial<Pick<Access, 'roles'>>,
 ): PocketAccess[] {
   const p = space.pocket!;
-  if (p.collective ? can(access, 'collective.' + p.collective + '.manage') : account === space.owner)
+  const ownerMatch =
+    String(account ?? '').toLowerCase() === String(space.owner ?? '').toLowerCase();
+  if (p.collective ? can(access, 'collective.' + p.collective + '.manage') : ownerMatch)
     return ['manage', 'visit', 'edit', 'publish'];
-  const rights = Object.hasOwn(p.grants, account) ? [...p.grants[account]] : [];
+  const normalized = String(account ?? '').toLowerCase();
+  const grantKey = Object.hasOwn(p.grants, account)
+    ? account
+    : Object.hasOwn(p.grants, normalized)
+      ? normalized
+      : Object.keys(p.grants).find((key) => key.toLowerCase() === normalized);
+  const rights = grantKey ? [...p.grants[grantKey]] : [];
   if (p.collective && access.roles?.includes(p.collective)) rights.push('visit');
   return rights;
 }

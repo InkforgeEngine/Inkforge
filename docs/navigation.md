@@ -192,9 +192,10 @@ located via `INK_RUNTIME_DIR`.
   deferred to `tick`. This is the supported mode for production callers that must never
   generate tiles synchronously.
 - `nav.pending()` reports un-integrated work (queued + in-flight); `stats()` reports
-  `mode`, `inFlight`, `workerError` and `workerTileErrors`. Studio's overlay drains via
-  `tick` each frame with `generation: 'auto'`; the authoritative server simulation will do
-  the same in Phase 3.
+  tile/span totals, `hierarchyBytes`, `mode`, `inFlight`, `workerError` and
+  `workerTileErrors`. Studio's overlay drains via `tick` each frame with
+  `generation: 'auto'`; the authoritative server simulation uses `generation: 'auto'`
+  with `maxBuildMsPerQuery: 0` and drains through its fixed tick.
 
 **Worker lifecycle.** A constructed Worker object is not a functioning worker, so the Nav
 runs a small state machine: `starting` until the snapshot acknowledgement arrives, `ready`
@@ -302,7 +303,7 @@ identically in both. Non-authoritative clients never tick it.
 - **Lua API** (see [docs/lua/world.md](lua/world.md#navigation)):
   `entity:NavigateTo(x, y, z)`, `entity:NavigateToEntity(id)`, `entity:StopNavigation()`,
   `entity:GetNavigationState()`, `World.FindReachableNear(x, z, radius)` (a **proven
-  reachable** point from the NPC's current position, or `nil` while navigation data is
+  reachable** point near `(x, z)` reachable from `(x, z)`, or `nil` while navigation data is
   pending or inconclusive), plus `navigation.arrived` (carries the entity's **actual
   arrival position**) / `navigation.failed` (reason, including `budget`) /
   `navigation.interrupted` entity signals. All navigation requests go through the

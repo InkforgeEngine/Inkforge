@@ -36,6 +36,7 @@ import { DialogueTab, EncountersTab, NarrativeTab } from './NarrativeTabs';
 import { groupFromId, labelFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
 import { useModelPicker } from './modelPicker';
 import { ModelRepresentationEditor } from './ModelRepresentationEditor';
+import { RepresentationPicker } from './RepresentationResources';
 import { formatSlot, LoadoutTable } from './RpgTable';
 import { AssignedList, RecordPreviewPane } from './RpgPreviews';
 import { DescriptionField, Entry } from './fields';
@@ -1156,13 +1157,21 @@ export function RpgEditor({
               spec={catalog.player}
               baseSource="player"
             />
-            <ModelRepresentationEditor
-              value={catalog.player.representation}
-              showBasePicker
-              modelPicker={modelPicker}
-              resources={s.resources}
-              onChange={(representation) => updateRecord({ representation })}
+            <RepresentationPicker
+              session={s}
+              pinned={catalog.player.representationRef}
+              onSelect={(representation, representationRef) => updateRecord({ representation, representationRef })}
             />
+            {!catalog.player.representationRef && (
+              <ModelRepresentationEditor
+                value={catalog.player.representation}
+                showBasePicker
+                modelPicker={modelPicker}
+                resources={s.resources}
+                session={s}
+                onChange={(representation) => updateRecord({ representation })}
+              />
+            )}
             <LoadoutTable
               title="Starting inventory"
               itemsCatalog={catalog.items}
@@ -1424,13 +1433,23 @@ export function RpgEditor({
                           />
                         </div>
 
-                        <ModelRepresentationEditor
-                          value={d.representation}
-                          showBasePicker
-                          modelPicker={modelPicker}
-                          resources={s.resources}
-                          onChange={(representation) => updateRecord({ representation })}
+                        <RepresentationPicker
+                          key={editingId}
+                          session={s}
+                          pinned={d.representationRef}
+                          onSelect={(representation, representationRef) => updateRecord({ representation, representationRef })}
                         />
+                        {!d.representationRef && (
+                          <ModelRepresentationEditor
+                            key={editingId}
+                            value={d.representation}
+                            showBasePicker
+                            modelPicker={modelPicker}
+                            resources={s.resources}
+                            session={s}
+                            onChange={(representation) => updateRecord({ representation })}
+                          />
+                        )}
 
                         <div className="rpg-tags-inline">
                           <span className="obj-picker-label">Default tags</span>

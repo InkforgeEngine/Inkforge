@@ -161,6 +161,7 @@ registerMethod('ready', (payload) => {
           m4Studio: process.env.INKFORGE_VERIFY_M4_STUDIO === '1',
           m5Port: Number(process.env.INKFORGE_VERIFY_M5_PORT),
           m5Join: process.env.INKFORGE_VERIFY_M5 === '1',
+          contentSlice: process.env.INKFORGE_VERIFY_CONTENT_SLICE === '1',
         },
       };
     setTimeout(() => void exit('main'), 100);

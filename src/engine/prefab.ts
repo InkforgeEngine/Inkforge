@@ -49,6 +49,21 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 export const exactPrefabs = new WeakMap<GameLibrary, Map<string, Prefab>>();
 
 export function validatePrefabPin(entity: Entity, refs: readonly Ref[] = []) {
+  for (const key of ['meshRef', 'materialRef'] as const) {
+    if (entity[key] === undefined) continue;
+    const pin = reference(entity[key]);
+    if (
+      (key === 'meshRef' ? entity.mesh : entity.solid?.material) !== pin.id ||
+      !refs.some(
+        (r) =>
+          r.id === pin.id &&
+          r.revision === pin.revision &&
+          (!pin.sha256 || !r.sha256 || r.sha256 === pin.sha256),
+      )
+    )
+      throw Error('Invalid direct resource pin for ' + entity.id);
+    entity[key] = pin;
+  }
   if (entity.prefabRef !== undefined) {
     const ref = reference(entity.prefabRef);
     if (entity.prefab !== ref.id || !entity.template ||

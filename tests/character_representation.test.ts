@@ -9,9 +9,9 @@ import {
   playerRepresentationForZone,
 } from '../src/engine/gameplay/appearance';
 import {
-  MAX_REPRESENTATION_BYTES,
   resolveEntityRepresentation,
   validateModelRepresentation,
+  validateModelRegionSet,
   type ModelRepresentation,
 } from '../src/engine/representation';
 import { validatePrefab } from '../src/resources/project';
@@ -75,13 +75,75 @@ function signature(
   };
 }
 
+const hatch = { id: 'cargo_hatch-2', mesh: 'mesh:0:1234abcd', triangles: '0-7,10,13-20' };
+const hatchCover = {
+  id: 'cover',
+  mesh: 'engine://models/cover.gltf',
+  mode: 'replace' as const,
+  replaces: [hatch.id, 'mesh:1:abcdef01'],
+};
+
+test('only explicit replacement parts may select authored regions and fingerprinted meshes', () => {
+  const base = 'engine://models/carrier.gltf';
+  const mesh = hatchCover.mesh;
+  const overlay: ModelRepresentation = { base, parts: [{ mesh, mode: 'overlay' }] };
+  expect(validateModelRepresentation(overlay)).toEqual(overlay);
+  const whole: ModelRepresentation = {
+    base,
+    parts: [{ mesh, mode: 'replace', replaces: ['mesh:0:abcd0012'] }],
+  };
+  expect(validateModelRepresentation(whole)).toEqual(whole);
+  for (const part of [
+    { mesh, replaces: [hatch.id] },
+    { mesh, mode: 'overlay', replaces: [hatch.id] },
+    { mesh, mode: 'replace' },
+    { ...hatchCover, replaces: [] },
+    { ...hatchCover, replaces: ['bad id'] },
+    { ...hatchCover, replaces: ['mesh:1'] },
+    { ...hatchCover, replaces: ['mesh:1:ABCD0123'] },
+    { ...hatchCover, mode: 'automatic' },
+  ]) {
+    expect(() => validateModelRepresentation({ base, regionSet: 'engine://regions/carrier.json', parts: [part] })).toThrow();
+  }
+  expect(validateModelRepresentation({
+    base,
+    regionSet: 'engine://regions/carrier.json',
+    parts: [{ ...hatchCover, replaces: ['missing'] }],
+  })).toBeDefined();
+  for (const regions of [
+    [hatch, hatch],
+    [{ ...hatch, id: 'cargo hatch' }],
+    [{ ...hatch, mesh: 'engine://models/carrier.gltf' }],
+    ...['', '-1', '5-2', '0-5,5', '3,2', '0,0', '1.5', '2,'].map((triangles) => [{ ...hatch, triangles }]),
+  ]) {
+    expect(() => validateModelRegionSet({ base, regions })).toThrow();
+  }
+  expect(() => validateModelRepresentation({ base, regions: [hatch] })).toThrow();
+  expect(() => validateModelRepresentation({ base, regionSet: '../escape.json' })).toThrow();
+});
+
+test('region resources validate detailed selections independently of named region counts', () => {
+  const base = 'engine://models/carrier.gltf';
+  const triangles = Array.from({ length: 4000 }, (_, i) => String(i * 2)).join(',');
+  const regionSet = { base, regions: [{ ...hatch, triangles }] };
+  expect(triangles.length).toBeGreaterThan(8192);
+  expect(validateModelRegionSet(regionSet)).toEqual(regionSet);
+  for (const invalid of [
+    null,
+    {},
+    { base: '../escape.gltf', regions: [hatch] },
+    { base, regions: 'invalid' },
+    { base, regions: [hatch], extra: true },
+  ]) expect(() => validateModelRegionSet(invalid)).toThrow();
+});
+
 test('representation schema validates bounded authored fields and survives entity/prefab serialization', () => {
   const valid: ModelRepresentation = {
     base: 'engine://models/characters/SuperheroBase/Superhero_Male_FullBody.gltf',
+    regionSet: 'engine://regions/carrier.json',
     parts: [
       {
-        id: 'hair',
-        mesh: 'engine://models/characters/SuperheroBase/Hair_Buns.gltf',
+        ...hatchCover,
         visible: true,
         offset: { y: 0.01 },
         rotation: { y: 15 },
@@ -96,6 +158,12 @@ test('representation schema validates bounded authored fields and survives entit
   };
   expect(validateModelRepresentation(valid)).toEqual(valid);
   expect(validateModelRepresentation(null)).toBeNull();
+  expect(validateModelRepresentation({ base: 'engine://base.gltf' })).toEqual({
+    base: 'engine://base.gltf',
+  });
+  expect(() =>
+    validateModelRepresentation({ base: 'engine://base.gltf', bodyMode: 'replace' }),
+  ).toThrow(/field/);
   expect(() => validateModelRepresentation({ base: '../escape.gltf' })).toThrow(/Invalid/);
   expect(() => validateModelRepresentation({ base: 'engine://x.gltf?x=1' })).toThrow(/Invalid/);
   expect(() =>
@@ -129,26 +197,17 @@ test('representation schema validates bounded authored fields and survives entit
   ).toThrow(/Duplicate/);
   expect(() =>
     validateModelRepresentation({
+      base: valid.base,
       parts: Array.from({ length: 33 }, (_, i) => ({ mesh: `engine://m${i}.gltf` })),
     }),
-  ).toThrow(/Invalid/);
-  const nearLimit = validateModelRepresentation({
-    base: 'engine://base.gltf',
-    parts: Array.from({ length: 12 }, (_, i) => ({
-      id: `p${i}`,
-      mesh: `engine://${'a'.repeat(450)}${i}.gltf`,
-    })),
-  });
-  expect(JSON.stringify(nearLimit).length).toBeLessThanOrEqual(MAX_REPRESENTATION_BYTES);
-  expect(() =>
-    validateModelRepresentation({
-      base: 'engine://base.gltf',
-    parts: Array.from({ length: 32 }, (_, i) => ({
-      id: `p${i}`,
-      mesh: `engine://${'a'.repeat(450)}${i}.gltf`,
-    })),
-    }),
-  ).toThrow(/exceeds maximum/);
+  ).toThrow(/parts/);
+  const regions = Array.from({ length: 129 }, (_, i) => ({ ...hatch, id: `panel-${i}` }));
+  expect(() => validateModelRegionSet({ base: valid.base, regions })).toThrow(/regions/);
+  expect(() => validateModelRepresentation({
+    ...valid,
+    parts: [{ ...hatchCover, replaces: regions.map(({ id }) => id) }],
+  })).toThrow(/replaces/);
+  expect(() => validateModelRepresentation({ base: 'a'.repeat(513) })).toThrow(/reference/);
 
   const hero = entity('Hero', { x: 2, z: 3 }, 'waypost');
   hero.representation = valid;
@@ -225,12 +284,18 @@ test('representation references are preserved through zone serialization without
   const hero = entity('Hero', { x: 3, z: 4 }, 'waypost');
   hero.representation = {
     base: 'engine://models/characters/SuperheroBase/Superhero_Female_FullBody.gltf',
-    parts: [{ id: 'hair', mesh: 'engine://models/characters/SuperheroBase/Hair_Buns.gltf' }],
+    regionSet: 'engine://regions/carrier.json',
+    parts: [hatchCover, { id: 'hair', mesh: 'engine://models/characters/SuperheroBase/Hair_Buns.gltf' }],
   };
   zone.entities.push(hero);
+  zone.prefabs.carrier = {
+    name: 'Carrier',
+    nodes: [{ ...entity('Carrier'), id: 'root', representation: hero.representation }],
+  };
   const restored = await decode(await encode(zone));
   const saved = restored.entities.find((item) => item.name === 'Hero');
   expect(saved?.representation).toEqual(hero.representation);
+  expect(restored.prefabs.carrier.nodes[0]?.representation).toEqual(hero.representation);
   expect(Object.keys(restored.assets).some((id) => /Superhero|Hair_Buns/.test(id))).toBe(false);
 });
 
@@ -571,7 +636,9 @@ npcs:
     representation:
       base: engine://models/guard.gltf
       parts:
-        - mesh: engine://models/hair.gltf
+        - mesh: engine://models/visor.gltf
+          mode: replace
+          replaces: ['mesh:2:abcdef12']
 `);
   const zone = {
     id: 'zone',
@@ -593,7 +660,10 @@ npcs:
     assets: {},
   };
   applyNpcRepresentationDefaults(zone as never, catalog);
-  expect(zone.entities[0]!.representation).toMatchObject({ base: 'engine://models/guard.gltf' });
+  expect(zone.entities[0]!.representation).toMatchObject({
+    base: 'engine://models/guard.gltf',
+    parts: [{ mode: 'replace', replaces: ['mesh:2:abcdef12'] }],
+  });
   expect(zone.entities[1]!.representation).toBeNull();
   expect(zone.entities[2]!.representation).toBeUndefined();
 });
@@ -611,9 +681,31 @@ test('sample player/NPC representations parse and resolve through zone and share
   expect(lib.npcs.warden_mira?.representation?.parts?.map((p) => p.mesh)).toContain(
     'engine://models/characters/SuperheroBase/Hair_Long.gltf',
   );
+  expect(lib.player.representation?.parts?.map((p) => p.mesh)).toContain(
+    'engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Body.gltf',
+  );
+  expect(lib.npcs.warden_mira?.representation?.parts?.map((p) => p.mesh)).toContain(
+    'engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Head_Hood.gltf',
+  );
+  expect(lib.player.representation?.regionSet).toBe('vale:shared/female-body-regions');
+  expect(lib.npcs.warden_mira?.representation?.regionSet).toBe('vale:shared/female-body-regions');
+  expect(lib.npcs.old_miller?.representation?.regionSet).toBe('vale:shared/male-body-regions');
+  for (const representation of [
+    lib.player.representation,
+    lib.npcs.warden_mira?.representation,
+    lib.npcs.old_miller?.representation,
+  ]) {
+    expect(representation?.parts?.find(({ id }) => id === 'body')).toMatchObject({
+      mode: 'replace',
+      replaces: ['torso'],
+    });
+  }
   expect(lib.npcs.old_miller?.representation?.base).toContain('Superhero_Male_FullBody');
+  expect(lib.npcs.old_miller?.representation?.parts?.map((p) => p.mesh)).toContain(
+    'engine://models/characters/Clothing/Modular_Parts/Male_Peasant_Body.gltf',
+  );
   zone.rpg = rpg;
-  expect(playerRepresentationForZone(zone)?.base).toContain('Superhero_Female_FullBody');
+  expect(playerRepresentationForZone(zone)).toEqual(lib.player.representation ?? null);
   expect(sourceFor(zone).length).toBeGreaterThan(100);
 });
 

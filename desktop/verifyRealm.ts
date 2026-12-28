@@ -376,6 +376,11 @@ export async function exerciseRealm(
     },
     30000,
   );
+  if (s.modelState?.(npcId)?.parts !== (npcNode?.representation?.parts?.length ?? 0)) {
+    throw Error(
+      `Packaged modular clothing did not attach: ${s.modelState?.(npcId)?.parts} / ${npcNode?.representation?.parts?.length}`,
+    );
+  }
   const modelStates = {
     local: s.modelState?.('local')?.state,
     npc: s.modelState?.(npcId)?.state,

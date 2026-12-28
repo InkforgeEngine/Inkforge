@@ -144,7 +144,6 @@ export class EngineViewport {
   private terrain?: Zone['terrain'];
   private assets?: Zone['assets'];
   private library?: Zone['library'];
-  private renderProjection?: Zone;
   private editZone?: Zone;
   private lastPlayer = new T.Vector3();
   private report: (s: string) => void;
@@ -2135,14 +2134,12 @@ export class EngineViewport {
     const renderZone = s.sim ? a : s.authoringRenderZone();
     if (
       this.zone !== a ||
-      this.renderProjection !== renderZone ||
       this.terrain !== a.terrain ||
       this.library !== renderZone.library ||
       this.assets !== renderZone.assets
     ) {
       this.release();
       this.zone = a;
-      this.renderProjection = renderZone;
       this.terrain = a.terrain;
       this.library = renderZone.library;
       this.assets = renderZone.assets;

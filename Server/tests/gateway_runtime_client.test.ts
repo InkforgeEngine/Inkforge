@@ -105,7 +105,7 @@ async function buildModelFixture(content: import('../packages/gateway/content').
   }
   const bin = await content.importLegacyResource({
     sourceKey: 'm3-model:bin',
-    id: 'm3:models/hero.bin',
+    id: 'm3:models/Superhero_Male_FullBody.bin',
     kind: 'binary',
     audience: 'client',
     bytes: bytes(await readFile(join(modelDir, 'Superhero_Male_FullBody.bin'))),

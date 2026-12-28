@@ -217,6 +217,7 @@ export async function runGatewayConsole(
         return { ok: true, target: 'gateway', output: lines.join('\n'), lines };
       }
       case 'status': {
+        require('admin.gateway.read');
         const info = buildGatewayInfo(ctx);
         const lines = [
           `Realm: ${info.realm} (v${info.version}) | Uptime: ${Math.round(info.uptimeMs / 1000)}s`,
@@ -236,6 +237,12 @@ export async function runGatewayConsole(
         return { ok: true, target: 'gateway', output: lines.join('\n') || 'No nodes.', lines };
       }
       case 'worlds': {
+        check(
+          can(access, 'world.list') ||
+            can(access, 'admin.pockets.read') ||
+            can(access, 'admin.servers.read'),
+          'Missing permission: world.list',
+        );
         const list = ctx.realm.listAllWorldsAdmin(actor, access);
         const lines = list.map(
           (w) => `${w.id} [${w.kind}/${w.state}] node=${w.node || 'unloaded'} players=${w.players} r${w.revision}`,
@@ -311,11 +318,20 @@ export async function runGatewayConsole(
       }
       case 'maintenance': {
         const [zoneId, op, ...rest] = tokens;
-        check(zoneId && (op === 'enter' || op === 'online' || op === 'cancel'), 'Usage: maintenance <zone> <enter|online|cancel> [reason]');
-        const fakeSession = '';
-        void fakeSession;
-        // Perform via gateway using the caller's session token passed separately if needed
-        return { ok: false, target: 'gateway', output: '', error: 'Use the Worlds tab or POST /worlds/:id/maintenance for lifecycle transitions.' };
+        check(
+          zoneId && (op === 'enter' || op === 'online' || op === 'cancel'),
+          'Usage: maintenance <zone> <enter|online|cancel> [reason]',
+        );
+        const reason = rest.join(' ').trim() || undefined;
+        const summary = await ctx.realm.maintenanceActionFor(actor, access, zoneId, {
+          op,
+          ...(reason ? { reason } : {}),
+        });
+        return {
+          ok: true,
+          target: 'gateway',
+          output: `World ${summary.id} is now ${summary.state}.`,
+        };
       }
       case 'loglevel': {
         require('admin.gateway.manage');
@@ -739,14 +755,71 @@ export async function handleAdminRequest(req: Request, url: URL, ctx: AdminConte
     if (req.method === 'POST' && path === '/admin/servers') {
       need('admin.servers.manage');
       const body = (await req.json()) as NodeConfig;
-      check(body?.id && /^[A-Za-z0-9_-]{1,64}$/.test(body.id), 'Invalid node id');
-      check(!ctx.config.nodes.some((n) => n.id === body.id), 'Node id already exists');
-      check(body.endpoint && /^https?:$/.test(new URL(body.endpoint).protocol), 'Invalid endpoint URL');
+      check(body && typeof body === 'object' && !Array.isArray(body), 'Invalid server configuration');
+      check(
+        Array.isArray(body.zones ?? []) && Array.isArray(body.spaces ?? []),
+        'Invalid zones',
+      );
       expandLocations(body);
-      body.zones = body.zones ?? [];
-      ctx.config.nodes.push(body);
+      check(typeof body.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.id), 'Invalid node id');
+      check(!ctx.config.nodes.some((n) => n.id === body.id), 'Node id already exists');
+      check(typeof body.host === 'string' && body.host.trim().length > 0, 'Invalid host');
+      check(
+        Number.isInteger(body.port) && body.port >= 1 && body.port <= 65535,
+        'Invalid port',
+      );
+      let endpoint: URL | undefined;
+      if (typeof body.endpoint === 'string') {
+        try {
+          endpoint = new URL(body.endpoint);
+        } catch {
+          endpoint = undefined;
+        }
+      }
+      check(endpoint && /^https?:$/.test(endpoint.protocol), 'Invalid endpoint URL');
+      check(
+        body.zones.length > 0 || body.pocketHost !== undefined,
+        'Node must define zones or pocketHost',
+      );
+      if (body.pocketHost !== undefined) {
+        check(
+          body.pocketHost === null ||
+            (typeof body.pocketHost === 'object' &&
+              Number.isInteger(body.pocketHost.capacity) &&
+              body.pocketHost.capacity >= 1 &&
+              body.pocketHost.capacity <= 128 &&
+              body.pocketHost.idleSeconds >= 1),
+          'Invalid pocket host policy',
+        );
+        if (body.pocketHost === null) delete body.pocketHost;
+      }
+      for (const z of body.zones) {
+        check(z && typeof z === 'object' && !Array.isArray(z), 'Invalid zone');
+        check(
+          typeof z.id === 'string' &&
+            /^[A-Za-z0-9_-]{1,64}$/.test(z.id) &&
+            !z.id.startsWith('pd_'),
+          `Invalid zone id: ${String(z?.id ?? '')}`,
+        );
+        check(typeof z.file === 'string' && z.file.trim().length > 0, `Invalid zone file for ${z.id}`);
+        check(!ctx.realm.zoneConfigs.has(z.id), `Zone already exists: ${z.id}`);
+      }
+      check(
+        new Set(body.zones.map((z) => z.id)).size === body.zones.length,
+        'Duplicate zone id',
+      );
+      if (body.remoteKeyEnv !== undefined) {
+        check(
+          typeof body.remoteKeyEnv === 'string' &&
+            /^[A-Za-z_][A-Za-z0-9_]*$/.test(body.remoteKeyEnv),
+          'Invalid remote key environment variable',
+        );
+      }
       const key = body.remoteKeyEnv ? process.env[body.remoteKeyEnv] : token();
-      if (key) ctx.keys.set(key, body);
+      check(key && /^[\w.-]{32,256}$/.test(key), 'Missing or invalid node key');
+      check(!ctx.keys.has(key), 'Duplicate node key');
+      ctx.config.nodes.push(body);
+      ctx.keys.set(key, body);
       ctx.nodeStates.set(body.id, {
         id: body.id,
         managed: !body.remoteKeyEnv,
@@ -784,13 +857,28 @@ export async function handleAdminRequest(req: Request, url: URL, ctx: AdminConte
         if (typeof body.port === 'number' && Number.isInteger(body.port) && body.port >= 1 && body.port <= 65535) {
           node.port = body.port;
         }
-        if (typeof body.endpoint === 'string' && /^https?:$/.test(new URL(body.endpoint).protocol)) {
+        if (body.endpoint !== undefined) {
+          let endpoint: URL | undefined;
+          if (typeof body.endpoint === 'string') {
+            try {
+              endpoint = new URL(body.endpoint);
+            } catch {
+              endpoint = undefined;
+            }
+          }
+          check(endpoint && /^https?:$/.test(endpoint.protocol), 'Invalid endpoint URL');
           node.endpoint = body.endpoint;
+        }
+        if (body.pocketHost !== undefined) {
+          const loaded = ctx.realm.listPocketHosts().find((h) => h.id === nodeId)?.loaded ?? 0;
+          check(
+            loaded <= (body.pocketHost?.capacity ?? 0),
+            'Unload hosted pockets before reducing capacity',
+          );
         }
         if (body.pocketHost === null) {
           delete node.pocketHost;
         } else if (body.pocketHost) {
-          check(!node.remoteKeyEnv, 'Remote nodes cannot host pocket dimensions');
           check(
             Number.isInteger(body.pocketHost.capacity) &&
               body.pocketHost.capacity >= 1 &&
@@ -815,6 +903,10 @@ export async function handleAdminRequest(req: Request, url: URL, ctx: AdminConte
       if (!action && req.method === 'DELETE') {
         need('admin.servers.manage');
         check(!ctx.realm.nodes.has(nodeId), 'Stop the node before removing its configuration');
+        for (const z of node.zones) {
+          const meta = ctx.realm.zoneConfigs.get(z.id);
+          if (meta?.nodeId === nodeId) ctx.realm.zoneConfigs.delete(z.id);
+        }
         ctx.config.nodes = ctx.config.nodes.filter((n) => n.id !== nodeId);
         for (const [k, v] of ctx.keys) if (v.id === nodeId) ctx.keys.delete(k);
         ctx.nodeStates.delete(nodeId);
