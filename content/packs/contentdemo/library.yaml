@@ -1,0 +1,135 @@
+version: 1
+id: contentdemo:shared/library
+name: Content Demonstration Shared Library
+scriptFiles:
+  contentdemo:scripts/init:
+    file: scripts/init.lua
+    kind: init
+    audience: server
+  contentdemo:scripts/container:
+    file: scripts/container.lua
+    kind: behaviour
+    audience: server
+  contentdemo:scripts/pickup:
+    file: scripts/pickup.lua
+    kind: behaviour
+    audience: server
+  contentdemo:scripts/interact:
+    file: scripts/interact.lua
+    kind: behaviour
+    audience: server
+rpg: |
+  player: {}
+  effects:
+    fp_fortified:
+      name: Fortified
+      description: Guard is increased for a short time.
+      stats:
+        Guard: 2
+    fp_greater_fortified:
+      name: Greater Fortified
+      description: Guard is increased substantially for a short time.
+      stats:
+        Guard: 4
+  items:
+    fp_coin:
+      name: Gold Coins
+      description: Common trade coins.
+      icon: engine:icons/shard
+      maxStack: 999
+      tags: [currency]
+    fp_gold_key:
+      name: Brass Key
+      description: A small brass key used by the yard's strongbox.
+      icon: engine:icons/pendant
+      maxStack: 1
+      tags: [key]
+    fp_scroll:
+      name: Sealed Scroll
+      description: A sealed appraisal scroll.
+      icon: engine:icons/tome
+      maxStack: 10
+      tags: [appraisal]
+    fp_fortifying_tonic:
+      name: Fortifying Tonic
+      description: Temporarily raises Guard.
+      icon: engine:icons/potion
+      maxStack: 10
+      effect: fp_fortified
+      duration: 30
+      consume: true
+      tags: [consumable]
+    fp_greater_tonic:
+      name: Greater Fortifying Tonic
+      description: Temporarily raises Guard substantially.
+      icon: engine:icons/potion
+      maxStack: 5
+      effect: fp_greater_fortified
+      duration: 45
+      consume: true
+      tags: [consumable]
+    mv_village_charter:
+      name: Village Charter
+      description: The seal of a village building charter.
+      icon: engine:icons/tome
+      maxStack: 1
+      tags: [document]
+    mv_timber:
+      name: Timber
+      description: Prepared wooden building stock.
+      icon: engine:icons/shard
+      maxStack: 99
+      tags: [material]
+    mv_roof_tile:
+      name: Roof Tile
+      description: A fired clay roof tile.
+      icon: engine:icons/shield
+      maxStack: 99
+      tags: [material]
+    slv_brass_compass:
+      name: Brass Compass
+      description: A working brass compass recovered from the yard.
+      icon: engine:icons/pendant
+      maxStack: 1
+      tags: [salvage, family:brass_compass, condition:intact]
+    slv_antique_mantel_clock_intact:
+      name: Antique Mantel Clock (Intact)
+      description: An intact antique mantel clock.
+      icon: engine:icons/figure
+      maxStack: 1
+      tags: [salvage, family:antique_mantel_clock, condition:intact]
+    slv_antique_mantel_clock_cracked:
+      name: Antique Mantel Clock (Cracked)
+      description: An antique mantel clock with a cracked case.
+      icon: engine:icons/figure
+      maxStack: 1
+      tags: [salvage, family:antique_mantel_clock, condition:cracked]
+    slv_antique_mantel_clock_broken:
+      name: Antique Mantel Clock (Broken)
+      description: A broken antique mantel clock.
+      icon: engine:icons/figure
+      maxStack: 1
+      tags: [salvage, family:antique_mantel_clock, condition:broken]
+    slv_ceramic_shard:
+      name: Ceramic Shard
+      description: A fragment of glazed ceramic.
+      icon: engine:icons/shard
+      maxStack: 99
+      tags: [salvage, debris]
+narrative:
+  entries:
+    appraisal_ledger:
+      title: The Appraiser's Ledger
+      description: Recover the yard's sealed appraisal and present it at the appraiser's ledger.
+      journal: true
+      repeatable: false
+      objectives:
+        - id: find_key
+          text: Pick up the brass key
+          loreKey: demo.quest.key_found
+        - id: open_strongbox
+          text: Unlock the strongbox with the brass key
+          loreKey: demo.quest.strongbox_opened
+        - id: present_ledger
+          text: Present the sealed scroll at the appraiser's ledger
+          loreKey: demo.quest.appraised

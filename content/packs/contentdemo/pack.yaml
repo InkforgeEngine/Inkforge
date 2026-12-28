@@ -1,0 +1,15 @@
+format: 1
+id: contentdemo:shared
+revision: "1"
+title: Content Demonstration Shared Library
+description: Generic container/pickup/interaction behaviours, sample RPG definitions and narrative for the content demonstration zone.
+requires:
+  - id: engine:foundation
+    revision: "1"
+resources:
+  - id: contentdemo:shared/library
+    revision: "1"
+    kind: library
+    audience: client
+    file: library.yaml
+    dependencies: []
