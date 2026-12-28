@@ -67,6 +67,7 @@ Run `bun run build:all` and `bun run smoke:multiplayer` on Windows to check the 
 ## Scope and limits
 
 - Walking combines terrain and water with transformed structural surfaces, clearance tests and obstacle sliding. NPCs can search locally around obstacles. Transfer points support direct travel. Scripts remain responsible for project-specific rules.
+- Interaction checks require the target to be within range and visible. When testing sight to a target, solids belonging to the target entity and its descendants are ignored so solid interactive props can be used from outside; unrelated solids still block, and generic `clearSight` calls without a target retain full occlusion.
 - [Dimensions and the world format](dimensions.md) cover empty grids, overlapping floors, dungeon geometry and restricted instances. Heightfields have one water elevation per zone and no hydrology, terrain LOD or disk paging.
 - Generation and zone bounds are finite, up to 4096 cells per axis. The format uses whole-zone containers. Imported images and full terrain buffers can consume significant memory. Large histories of regenerations are more expensive than brush deltas.
 - Local playtest runs a private project copy. Connected sessions use the [authoritative zone runtime](../Server/README.md). Editor capabilities remain local policy. Only reviewed scripts should run with project privileges.

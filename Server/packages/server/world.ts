@@ -903,7 +903,7 @@ export class World {
     const q = this.sim.scene.position(id);
     return (
       Math.hypot(p.avatar.x - q.x, p.avatar.z - q.z, p.avatar.y - q.y) <= interactionRadius &&
-      clearSight(this.sim.scene, p.avatar, q, 1)
+      clearSight(this.sim.scene, p.avatar, q, 1, id)
     );
   }
   updateAppearance(p: Participant, appearance: string | null) {

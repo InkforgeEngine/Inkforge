@@ -4,7 +4,7 @@ import type { SceneData } from './scene';
 import type { Point } from './terrain';
 import type { Zone } from './world';
 
-type Face = { tri: Triangle; normal: V; box: Box3 };
+type Face = { tri: Triangle; normal: V; box: Box3; owner?: string };
 type Branch = { box: Box3; left?: Branch; right?: Branch; faces?: Face[] };
 function tree(faces: Face[]): Branch {
   const box = new Box3();
@@ -21,7 +21,7 @@ export class Surfaces {
   faces: Face[] = [];
   /** World-space bounds of every face added so far (empty when no faces). */
   readonly bounds = new Box3();
-  add(geometry: BufferGeometry) {
+  add(geometry: BufferGeometry, owner?: string) {
     this.root = undefined;
     const p = geometry.getAttribute('position'),
       idx = geometry.index;
@@ -33,11 +33,20 @@ export class Surfaces {
         tri,
         normal: tri.getNormal(new V()),
         box,
+        owner,
       });
       this.bounds.union(box);
     }
   }
-  hit(o: Point, d: Point, limit = Infinity, minY = -2, backfaceCulling = false, out?: { normal?: V }) {
+  hit(
+    o: Point,
+    d: Point,
+    limit = Infinity,
+    minY = -2,
+    backfaceCulling = false,
+    out?: { normal?: V },
+    ignoreOwners?: ReadonlySet<string>,
+  ) {
     if (!this.faces.length) return;
     const ray = new Ray(new V().copy(o), new V().copy(d).normalize()),
       tmp = new V();
@@ -50,7 +59,8 @@ export class Surfaces {
         visit(branch.right!);
         return;
       }
-      for (const { tri, normal, box } of branch.faces) {
+      for (const { tri, normal, box, owner } of branch.faces) {
+        if (owner !== undefined && ignoreOwners?.has(owner)) continue;
         if (normal.y < minY || !ray.intersectsBox(box)) continue;
         if (ray.intersectTriangle(tri.a, tri.b, tri.c, backfaceCulling, tmp)) {
           const dist = tmp.distanceTo(ray.origin);
@@ -131,7 +141,7 @@ export function surfaces(s: SceneData) {
     const d = s.nodes.get(id)?.dungeon;
     if (d) {
       const mesh = carve(d).applyMatrix4(s.world.get(id)!);
-      value.add(mesh);
+      value.add(mesh, id);
       mesh.dispose();
     }
     const shape = s.nodes.get(id)?.solid;
@@ -140,15 +150,40 @@ export function surfaces(s: SceneData) {
     const geometry = new BoxGeometry(width, height, depth)
       .translate(0, -height / 2, 0)
       .applyMatrix4(s.world.get(id)!);
-    value.add(geometry);
+    value.add(geometry, id);
     geometry.dispose();
   }
   cache.set(s, { revision: s.solidRevision, value });
   return value;
 }
-export function clearSight(s: SceneData, a: Point, b: Point, lift = 0) {
+/** The entity and all of its descendants; safe against missing parents and cycles. */
+export function entitySubtree(s: SceneData, id: string): ReadonlySet<string> {
+  const out = new Set<string>();
+  const stack = [id];
+  while (stack.length) {
+    const current = stack.pop()!;
+    if (out.has(current) || !s.nodes.has(current)) continue;
+    out.add(current);
+    for (const child of s.children.get(current) ?? []) stack.push(child);
+  }
+  return out;
+}
+/**
+ * Whether the segment from `a` (eye lifted by `lift`) to `b` is unobstructed.
+ * When `ignoreEntity` is supplied, solids owned by that entity or its
+ * descendants are ignored (e.g. a target's own solid child at its own root).
+ */
+export function clearSight(s: SceneData, a: Point, b: Point, lift = 0, ignoreEntity?: string) {
   const delta = new V().subVectors(b, a);
-  return !surfaces(s).hit({ ...a, y: a.y + lift }, delta, delta.length() - 0.01);
+  return !surfaces(s).hit(
+    { ...a, y: a.y + lift },
+    delta,
+    delta.length() - 0.01,
+    -2,
+    false,
+    undefined,
+    ignoreEntity === undefined ? undefined : entitySubtree(s, ignoreEntity),
+  );
 }
 export function support(z: Zone, s: SceneData, p: Point, slope = 46) {
   const land = z.terrain.sample(p.x, p.z);

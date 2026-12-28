@@ -1811,7 +1811,10 @@ export class Simulation {
         const dist = Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
         return { n, q, dist };
       })
-      .filter((item) => item.dist <= interactionRadius && clearSight(this.scene, p, item.q, 1))
+      .filter(
+        (item) =>
+          item.dist <= interactionRadius && clearSight(this.scene, p, item.q, 1, item.n.id),
+      )
       .sort((a, b) => a.dist - b.dist);
 
     for (const { n, q, dist } of candidates) {
@@ -1899,7 +1902,7 @@ export class Simulation {
       actionId = interactions[0].id;
     }
     const targetPos = this.scene.position(targetEntityId);
-    if (this.scene.solidRevision && !clearSight(this.scene, actorPos, targetPos, 1)) {
+    if (this.scene.solidRevision && !clearSight(this.scene, actorPos, targetPos, 1, targetEntityId)) {
       return 'out-of-sight';
     }
     const core = this.tryCoreInteraction(actorId, targetEntityId, actionId);
@@ -2066,7 +2069,7 @@ export class Simulation {
       const q = this.scene.position(target);
       if (
         Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) > interactionRadius ||
-        !clearSight(this.scene, p, q, 1)
+        !clearSight(this.scene, p, q, 1, target)
       )
         return;
       this.transfer = this.zone.transitions[door.key];
