@@ -510,6 +510,7 @@ export class Realm {
     for (const node of config.nodes) {
       for (const z of node.zones) {
         check(!z.id.startsWith('pd_'), 'Reserved pocket ID prefix');
+        check(!this.zoneConfigs.has(z.id), `Duplicate zone id: ${z.id}`);
         this.zoneConfigs.set(z.id, { nodeId: node.id, zone: z });
         this.db.run('INSERT OR IGNORE INTO world_lifecycle VALUES (?,?,?,?,?,?,?,?,?)', [
           config.realm,

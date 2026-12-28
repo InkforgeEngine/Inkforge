@@ -103,6 +103,11 @@ if (process.env.INK_NODE) {
 }
 expandLocations(config);
 check(/^[A-Za-z0-9_-]{1,64}$/.test(config.id), 'Invalid node ID');
+const zoneIds = new Set<string>();
+for (const zone of config.zones) {
+  check(!zoneIds.has(zone.id), `Duplicate zone id: ${zone.id}`);
+  zoneIds.add(zone.id);
+}
 log = createLogger(settings.logging.level, {
   source: `node:${config.id}`,
   bufferSize: 1000,

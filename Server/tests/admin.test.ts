@@ -814,6 +814,13 @@ return M
       const delRemote2 = await reqJson(gwUrl, '/admin/servers/remote2', adminAuth.session, { method: 'DELETE' });
       expect(delRemote2.status).toBe(200);
 
+      const invalidEndpoint = await reqJson<{ error?: string }>(gwUrl, '/admin/servers/east', adminAuth.session, {
+        method: 'PATCH',
+        body: JSON.stringify({ endpoint: 'not-a-url' }),
+      });
+      expect(invalidEndpoint.status).toBe(400);
+      expect(invalidEndpoint.data.error).toContain('Invalid endpoint URL');
+
       // CORS preflight must permit PATCH and DELETE for remote admin clients
       const preflight = await fetch(`${gwUrl}/admin/gateway`, { method: 'OPTIONS' });
       const allowMethods = preflight.headers.get('access-control-allow-methods') ?? '';

@@ -857,7 +857,16 @@ export async function handleAdminRequest(req: Request, url: URL, ctx: AdminConte
         if (typeof body.port === 'number' && Number.isInteger(body.port) && body.port >= 1 && body.port <= 65535) {
           node.port = body.port;
         }
-        if (typeof body.endpoint === 'string' && /^https?:$/.test(new URL(body.endpoint).protocol)) {
+        if (body.endpoint !== undefined) {
+          let endpoint: URL | undefined;
+          if (typeof body.endpoint === 'string') {
+            try {
+              endpoint = new URL(body.endpoint);
+            } catch {
+              endpoint = undefined;
+            }
+          }
+          check(endpoint && /^https?:$/.test(endpoint.protocol), 'Invalid endpoint URL');
           node.endpoint = body.endpoint;
         }
         if (body.pocketHost !== undefined) {
