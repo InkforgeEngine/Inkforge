@@ -426,6 +426,16 @@ function collectNodeDependencies(
       throw new UiCompilerError(`${node.location}: unsafe image src '${src}'.`);
     }
   }
+  // Scan component args for resource IDs / unsafe URLs when imports prevent full expansion.
+  for (const argVal of Object.values(node.args)) {
+    if (typeof argVal === 'string') {
+      const trimmed = argVal.trim();
+      if (RESOURCE_ID_PATTERN.test(trimmed)) textures.add(trimmed);
+      if (/^(javascript:|vbscript:|data:text\/html)/i.test(trimmed)) {
+        throw new UiCompilerError(`${node.location}: unsafe URL in component arg '${trimmed}'.`);
+      }
+    }
+  }
   if (hasDeclaredActions && typeof node.props.action === 'string') {
     const actionId = node.props.action.trim();
     if (!Object.hasOwn(actions, actionId)) {
@@ -996,15 +1006,20 @@ export function extractUiDocumentDependencies(
     }
   }
   const textures = new Set<string>();
+  const parsedComponents: Record<string, RawPanel> = {};
   if (parsed.components !== undefined && parsed.components !== null) {
     if (!isPlainObject(parsed.components)) {
       throw new UiCompilerError(`${sourceId}: 'components' must be a mapping.`);
+    }
+    if (Object.keys(parsed.components).length > UI_LIMITS.MAX_COMPONENTS) {
+      throw new UiCompilerError(`${sourceId}: too many components (max ${UI_LIMITS.MAX_COMPONENTS}).`);
     }
     for (const [name, rawComp] of Object.entries(parsed.components)) {
       if (!NAME_PATTERN.test(name)) {
         throw new UiCompilerError(`${sourceId}: component name '${name}' is not valid.`);
       }
       const comp = parsePanel(rawComp, `${sourceId}/components/${name}`, false);
+      parsedComponents[name] = comp;
       collectNodeDependencies(comp, textures, actions, hasDeclaredActions);
     }
   }
@@ -1012,6 +1027,15 @@ export function extractUiDocumentDependencies(
   if (hasPanel) {
     const root = parsePanel(parsed.panel, `${sourceId}/panel`, false);
     collectNodeDependencies(root, textures, actions, hasDeclaredActions);
+    // When there are no external imports, run the full Expander to enforce component cycles,
+    // missing params/slots, expanded node/depth budgets, and param-forwarded texture/URL checks.
+    if (imports.size === 0) {
+      const maxNodes =
+        meta.mode === 'hud' ? UI_BUDGETS.MAX_HUD_NODES : UI_BUDGETS.MAX_MODAL_NODES;
+      const expander = new Expander(parsedComponents, sourceId, maxNodes);
+      const expanded = expander.expandRoot(root);
+      collectCompiledDependencies(expanded, textures, actions, hasDeclaredActions);
+    }
   }
   return {
     textures: [...textures].sort(),

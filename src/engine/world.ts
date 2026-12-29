@@ -183,7 +183,7 @@ async function validateLocalResources(data: Zone) {
     for (const record of records) {
       const ref = reference(record);
       if (!ref.id.startsWith(`project:${kind}/`) || seen.has(ref.id) || !ref.sha256 ||
-          ref.revision !== ref.sha256) throw Error('Invalid local resource ' + ref.id);
+          (kind !== 'ui' && ref.revision !== ref.sha256)) throw Error('Invalid local resource ' + ref.id);
       seen.add(ref.id);
       if ('baseRef' in record && kind === 'model-regions') {
         record.baseRef = reference(record.baseRef);
@@ -228,12 +228,16 @@ async function validateLocalResources(data: Zone) {
       );
       if (provenance?.length) record.restrictionProvenance = provenance;
       else delete record.restrictionProvenance;
-      const expectedDigest =
-        kind === 'ui' && !restrictions?.length
-          ? await sha256(new Blob([String(record.value)], { type: 'text/yaml' }))
-          : await localAppearanceDigest(record.value, restrictions, provenance);
-      if (expectedDigest !== ref.sha256)
+      if (kind === 'ui') {
+        const expectedRevision = restrictions?.length
+          ? await localAppearanceDigest(record.value, restrictions, provenance)
+          : await sha256(new Blob([String(record.value)], { type: 'text/yaml' }));
+        const expectedBlobSha = await sha256(new Blob([String(record.value)], { type: 'text/yaml' }));
+        if (expectedRevision !== ref.revision || expectedBlobSha !== ref.sha256)
+          throw Error('Hash mismatch ' + ref.id);
+      } else if (await localAppearanceDigest(record.value, restrictions, provenance) !== ref.sha256) {
         throw Error('Hash mismatch ' + ref.id);
+      }
     }
   }
 }

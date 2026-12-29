@@ -320,7 +320,25 @@ export class Simulation {
     this.ui = new UiManager({
       onControl: (target, message) => {
         if (this.context.side === 'client') {
-          this.context.onLocalUiControl?.(message);
+          const handlers =
+            message.op === 'open'
+              ? {
+                  onAction: (action: string, payload?: Record<string, unknown>) => {
+                    this.handleUiAction(
+                      this.context.localActorId ?? 'player:local',
+                      { instanceId: message.instanceId, generation: message.generation, action, payload },
+                    );
+                  },
+                  onClose: () => {
+                    this.handleUiClientClose(
+                      this.context.localActorId ?? 'player:local',
+                      message.instanceId,
+                      message.generation,
+                    );
+                  },
+                }
+              : undefined;
+          this.context.onLocalUiControl?.(message, handlers);
         } else {
           this.context.onUiControl?.(target, message);
         }
@@ -2388,7 +2406,10 @@ export class Simulation {
       if (now !== this.enabled.has(id)) {
         this.dispatch('enable', id, now);
         if (now) this.enabled.add(id);
-        else this.enabled.delete(id);
+        else {
+          this.enabled.delete(id);
+          this.ui.closeOwnedByEntity(id);
+        }
       }
     }
   }

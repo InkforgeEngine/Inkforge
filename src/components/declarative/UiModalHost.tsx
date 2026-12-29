@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { uiStore } from '../../ui/declarative/store';
 import { inputArbiter } from '../../ui/inputArbiter';
 import { UiPanelRoot } from './UiRenderer';
@@ -7,22 +7,41 @@ export function UiModalHost() {
   useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot);
   const modals = uiStore.getModals();
   const modalKey = modals.map((m) => `${m.id}:${m.dismissible ? 1 : 0}`).join('|');
+  const registeredRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    const activeIds = new Set(modals.map((m) => `ui-modal:${m.id}`));
-    for (const instance of modals) {
-      inputArbiter.push({
-        id: `ui-modal:${instance.id}`,
-        kind: 'modal',
-        dismissible: instance.dismissible,
-        restoreFocus: true,
-        onDismiss: () => uiStore.close(instance.id),
-      });
+    const nextIds = new Set(modals.map((m) => `ui-modal:${m.id}`));
+    // Pop only modals that were actually closed so surviving modals keep their previousFocus.
+    for (const prevId of [...registeredRef.current]) {
+      if (!nextIds.has(prevId)) {
+        inputArbiter.pop(prevId);
+        registeredRef.current.delete(prevId);
+      }
     }
-    return () => {
-      for (const id of activeIds) inputArbiter.pop(id);
-    };
+    // Push only newly opened modals or updated specs without double-popping existing ones.
+    for (const instance of modals) {
+      const arbiterId = `ui-modal:${instance.id}`;
+      if (!registeredRef.current.has(arbiterId)) {
+        inputArbiter.push({
+          id: arbiterId,
+          kind: 'modal',
+          dismissible: instance.dismissible,
+          restoreFocus: true,
+          onDismiss: () => uiStore.close(instance.id),
+        });
+        registeredRef.current.add(arbiterId);
+      }
+    }
   }, [modalKey]);
+
+  useEffect(() => {
+    return () => {
+      for (const id of [...registeredRef.current]) {
+        inputArbiter.pop(id);
+      }
+      registeredRef.current.clear();
+    };
+  }, []);
 
   if (modals.length === 0) return null;
 

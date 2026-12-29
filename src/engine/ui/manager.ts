@@ -116,16 +116,35 @@ export class UiManager {
     this.callbacks.onControl?.(target, message);
   }
 
-  private countForRecipient(target: 'all' | string): number {
+  private countForRecipient(target: string, excludeInstanceId?: string): number {
     let count = 0;
     for (const inst of this.instances.values()) {
-      if (target === 'all') {
-        if (inst.target === 'all') count += 1;
-      } else if (inst.target === 'all' || inst.recipients.has(target)) {
+      if (excludeInstanceId && inst.instanceId === excludeInstanceId) continue;
+      if (inst.target === 'all' || inst.recipients.has(target)) {
         count += 1;
       }
     }
     return count;
+  }
+
+  private wouldExceedBudget(target: 'all' | string, excludeInstanceId?: string): boolean {
+    if (target !== 'all') {
+      return this.countForRecipient(target, excludeInstanceId) >= UI_BUDGETS.MAX_INSTANCES_PER_PLAYER;
+    }
+    let broadcastCount = 0;
+    const actors = new Set<string>();
+    for (const inst of this.instances.values()) {
+      if (excludeInstanceId && inst.instanceId === excludeInstanceId) continue;
+      if (inst.target === 'all') broadcastCount += 1;
+      else for (const actor of inst.recipients) actors.add(actor);
+    }
+    if (broadcastCount >= UI_BUDGETS.MAX_INSTANCES_PER_PLAYER) return true;
+    for (const actor of actors) {
+      if (this.countForRecipient(actor, excludeInstanceId) >= UI_BUDGETS.MAX_INSTANCES_PER_PLAYER) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private resolveInstanceId(params: UiOpenParams): string {
@@ -166,6 +185,13 @@ export class UiManager {
 
     const instanceId = this.resolveInstanceId(params);
     const existing = this.instances.get(instanceId);
+    const needsBudgetCheck = !existing || existing.target !== params.target;
+    if (needsBudgetCheck && this.wouldExceedBudget(params.target, existing?.instanceId)) {
+      return {
+        ok: false,
+        error: `Recipient exceeded max active UI instances (${UI_BUDGETS.MAX_INSTANCES_PER_PLAYER})`,
+      };
+    }
     if (existing) {
       // Drop any pending patch for the old generation and emit close before reopening.
       existing.pendingPatch = undefined;
@@ -175,11 +201,6 @@ export class UiManager {
         instanceId: existing.instanceId,
         generation: existing.generation,
       });
-    } else if (this.countForRecipient(params.target) >= UI_BUDGETS.MAX_INSTANCES_PER_PLAYER) {
-      return {
-        ok: false,
-        error: `Recipient exceeded max active UI instances (${UI_BUDGETS.MAX_INSTANCES_PER_PLAYER})`,
-      };
     }
 
     this.generationSeq += 1;
@@ -258,7 +279,10 @@ export class UiManager {
     if (!sanitized.ok) return sanitized;
     if (Object.keys(sanitized.value).length === 0) return { ok: true };
 
-    Object.assign(inst.state, sanitized.value);
+    const nextState = { ...inst.state, ...sanitized.value };
+    const stateCheck = sanitizeStateObject(nextState, UI_BUDGETS.MAX_STATE_BYTES, 'UI state');
+    if (!stateCheck.ok) return stateCheck;
+    inst.state = stateCheck.value;
     const mergedPending = inst.pendingPatch
       ? { ...inst.pendingPatch, ...sanitized.value }
       : { ...sanitized.value };

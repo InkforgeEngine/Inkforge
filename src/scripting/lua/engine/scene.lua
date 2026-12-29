@@ -2135,7 +2135,7 @@ local commands = {
     end,
     gui_action = function(ownerKey, handle, actorId, action, payloadJson)
         local bucket = guiOwners[ownerKey]
-        if not bucket or not bucket.owner or bucket.owner.dead then return end
+        if not bucket or not bucket.owner or bucket.owner.dead or not bucket.owner.enabled then return end
         local fn = bucket.actions[handle]
         if type(fn) ~= "function" then return end
         local payload = jsonDecode(payloadJson) or {}

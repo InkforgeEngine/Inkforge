@@ -361,12 +361,14 @@ export class World {
     } finally {
       this.reloading = false;
     }
+    // Dispose old simulation BEFORE notifying players on newSim so old close packets
+    // cannot collide with newSim's freshly opened instances at generation 1.
+    oldSim?.dispose();
+    oldBridge?.close();
     for (const [account, data] of preservedRealm) {
       this.playerData.hydrateActor(account, data, 'realm');
       this.sim.playerJoined(account);
     }
-    oldSim?.dispose();
-    oldBridge?.close();
   }
 
   private saveNpcState() {
@@ -678,6 +680,8 @@ export class World {
         return Boolean(peer && this.nearby(peer, entityId));
       },
       resolveUiActions: (docRef) => {
+        const indexed = this.content.uiActions?.get(docRef);
+        if (indexed) return indexed;
         const local = zone.uiResources?.find((entry) => entry.id === docRef);
         if (!local) return undefined;
         try {

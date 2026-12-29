@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowDown,
@@ -18,7 +18,7 @@ import {
   type UiPanelType,
 } from '../ui/declarative/compiler';
 import { UI_BUDGETS } from '../ui/declarative/contracts';
-import type { UiPanelInstance } from '../ui/declarative/store';
+import { UiStore } from '../ui/declarative/store';
 import { ResourceVisibility } from './RepresentationResources';
 import {
   addChildNode,
@@ -38,6 +38,7 @@ import {
 import {
   DEFAULT_UI_HUD_YAML,
   DEFAULT_UI_MODAL_YAML,
+  loadUiLayoutMetadata,
   loadUiLayoutResource,
   saveUiLayoutResource,
 } from './uiLayoutResources';
@@ -188,6 +189,9 @@ export function UiLayoutDialog({
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const previewStore = useMemo(() => new UiStore(), []);
+  useSyncExternalStore(previewStore.subscribe, previewStore.getSnapshot, previewStore.getSnapshot);
+  const [importYamlMap, setImportYamlMap] = useState<Record<string, string>>({});
   const [tab, setTab] = useState<'structured' | 'yaml'>('structured');
   const [yamlText, setYamlText] = useState(DEFAULT_UI_HUD_YAML);
   const [title, setTitle] = useState('Custom UI Layout');
@@ -213,15 +217,35 @@ export function UiLayoutDialog({
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    const loadImports = async () => {
+      const map: Record<string, string> = {};
+      for (const desc of session.resources.listAll('ui')) {
+        try {
+          map[desc.id] = await (await session.resources.read(desc)).text();
+        } catch {
+          // Ignore unreadable optional imports in preview map.
+        }
+      }
+      if (!cancelled) setImportYamlMap(map);
+    };
+    void loadImports();
+    return () => {
+      cancelled = true;
+    };
+  }, [session]);
+
+  useEffect(() => {
     if (!initialId) return;
     let cancelled = false;
     setBusy(true);
-    loadUiLayoutResource(session, initialId)
-      .then((loaded) => {
+    Promise.all([loadUiLayoutResource(session, initialId), loadUiLayoutMetadata(session, initialId)])
+      .then(([loaded, meta]) => {
         if (cancelled) return;
         setYamlText(loaded);
-        const rec = session.zone.uiResources?.find((r) => r.id === initialId);
-        if (rec?.title) setTitle(rec.title);
+        if (meta.title) setTitle(meta.title);
+        if (meta.visibility) setVisibility(meta.visibility);
+        if (meta.allowExport !== undefined) setAllowExport(meta.allowExport);
       })
       .catch((err) => {
         if (!cancelled) setError((err as Error).message);
@@ -239,7 +263,11 @@ export function UiLayoutDialog({
   const diagnostics = useMemo(() => {
     try {
       const deps = extractUiDocumentDependencies(yamlText, initialId ?? 'preview:ui');
-      const compiled = compileUiDocument(yamlText, { source: initialId ?? 'preview:ui' });
+      const compiled = compileUiDocument(yamlText, {
+        source: initialId ?? 'preview:ui',
+        imports: (_alias, path) =>
+          importYamlMap[path] ? { source: path, yaml: importYamlMap[path] } : undefined,
+      });
       const missingDeps: string[] = [];
       for (const tex of deps.textures) {
         if (tex.startsWith('engine:')) continue;
@@ -288,7 +316,7 @@ export function UiLayoutDialog({
         error: err instanceof Error ? err.message : String(err),
       };
     }
-  }, [yamlText, initialId, session]);
+  }, [yamlText, initialId, session, importYamlMap]);
 
   const mockState = useMemo(() => {
     try {
@@ -301,24 +329,18 @@ export function UiLayoutDialog({
     }
   }, [mockStateText]);
 
-  const previewInstance = useMemo<UiPanelInstance | undefined>(() => {
+  const previewPanelId = useMemo(() => {
+    previewStore.reset();
     if (!diagnostics.ok) return undefined;
-    const doc: UiDocument = diagnostics.compiled;
-    return {
-      id: '__preview__',
-      docId: '__preview__',
-      document: doc,
+    const doc = diagnostics.compiled;
+    const docId = previewStore.defineCompiled(doc);
+    return previewStore.open(docId, {
       mode: doc.meta.mode === 'modal' ? 'modal' : 'anchor',
       anchor: doc.meta.anchor ?? 'viewport-top',
-      modal: doc.meta.mode === 'modal',
       dismissible: doc.meta.dismissible ?? true,
       passive: doc.meta.passive ?? false,
-      order: 0,
-      generation: 1,
       authoritative: false,
-      replicatedState: mockState,
-      localState: new Map(),
-      focusedPaths: new Set(),
+      initialState: mockState,
       onAction: (action, payload) => {
         setActionLog((prev) => [
           `${new Date().toLocaleTimeString()} · ${action} ${JSON.stringify(payload ?? {})}`,
@@ -335,8 +357,14 @@ export function UiLayoutDialog({
           ]);
         }
       },
-    };
-  }, [diagnostics, mockState]);
+    });
+  }, [previewStore, diagnostics]);
+
+  useEffect(() => {
+    if (previewPanelId) previewStore.setState(previewPanelId, mockState);
+  }, [previewStore, previewPanelId, mockState]);
+
+  const previewInstance = previewPanelId ? previewStore.getInstance(previewPanelId) : undefined;
 
   const applyDoc = (next: ReturnType<typeof parseStructuredUiDocument>) => {
     if (!next.ok) return;
@@ -398,6 +426,11 @@ export function UiLayoutDialog({
   const previewScale = Math.min(440 / res.width, 280 / res.height);
   const selectedNode = structured.ok ? getNodeAtPath(structured.doc, selectedPath) : undefined;
   const hierarchy = structured.ok ? listHierarchy(structured.doc) : [];
+  const selectedHierarchy = hierarchy.find(
+    (entry) => entry.key === (selectedPath.length ? selectedPath.join('.') : 'root'),
+  );
+  const canAddChild = selectedHierarchy ? selectedHierarchy.canHaveChildren : false;
+  const isUseNode = selectedHierarchy ? selectedHierarchy.isComponentUse : false;
   const declaredActions = structured.ok ? listDeclaredActions(structured.doc) : [];
   const nodeType = selectedNode && typeof selectedNode.type === 'string' ? selectedNode.type : '';
   const nodeProps =
@@ -519,7 +552,24 @@ export function UiLayoutDialog({
               )}
 
               {/* Metadata */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr 1fr auto auto', gap: 6, alignItems: 'end' }}>
+                <label style={{ fontSize: 11, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  Document title (YAML)
+                  <input
+                    type="text"
+                    value={String(structured.doc.raw.title ?? '')}
+                    placeholder="Optional YAML title"
+                    onChange={(e) =>
+                      applyDoc({
+                        ok: true,
+                        doc: updateDocumentMeta(structured.doc, {
+                          title: e.target.value || undefined,
+                        }),
+                      })
+                    }
+                    style={{ fontSize: 11 }}
+                  />
+                </label>
                 <label style={{ fontSize: 11, display: 'flex', flexDirection: 'column', gap: 2 }}>
                   Mode
                   <select
@@ -603,8 +653,10 @@ export function UiLayoutDialog({
                     </select>
                     <button
                       type="button"
-                      title="Add child element"
+                      disabled={!canAddChild}
+                      title={canAddChild ? 'Add child element' : 'Select a container element to add children'}
                       onClick={() => {
+                        if (!canAddChild) return;
                         const resAdd = addChildNode(structured.doc, selectedPath, addType);
                         applyDoc({ ok: true, doc: resAdd.doc });
                         setSelectedPath(resAdd.newPath);
@@ -676,13 +728,19 @@ export function UiLayoutDialog({
 
                 {/* Typed Property Inspector */}
                 <div style={{ border: '1px solid rgba(255,255,255,0.1)', borderRadius: 6, padding: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <strong style={{ fontSize: 12 }}>{nodeType || 'Element'} properties</strong>
-                  <PropEditorRow
-                    label="visible"
-                    value={nodeProps.visible}
-                    valueType="boolean"
-                    onChange={(v) => applyDoc({ ok: true, doc: setNodeProp(structured.doc, selectedPath, 'visible', v) })}
-                  />
+                  <strong style={{ fontSize: 12 }}>{isUseNode ? 'Component use' : (nodeType || 'Element')} properties</strong>
+                  {isUseNode ? (
+                    <small style={{ color: '#9fb0c3' }}>
+                      Component instance arguments are preserved; edit them in YAML Source.
+                    </small>
+                  ) : (
+                    <PropEditorRow
+                      label="visible"
+                      value={nodeProps.visible === undefined ? true : nodeProps.visible}
+                      valueType="boolean"
+                      onChange={(v) => applyDoc({ ok: true, doc: setNodeProp(structured.doc, selectedPath, 'visible', v === true ? undefined : v) })}
+                    />
+                  )}
                   {(nodeType === 'text' || nodeType === 'badge') && (
                     <PropEditorRow
                       label="text"
@@ -898,7 +956,7 @@ export function UiLayoutDialog({
               }}
             >
               {previewInstance ? (
-                <UiPanelRoot instance={previewInstance} />
+                <UiPanelRoot instance={previewInstance} store={previewStore} />
               ) : (
                 <span style={{ color: '#ff9f92', fontSize: 28 }}>Fix YAML to preview</span>
               )}
@@ -927,8 +985,8 @@ export function UiLayoutDialog({
 
       <footer style={{ display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: 10 }}>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
-            Title
+          <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }} title="Catalog / Project dock name (separate from the YAML document title)">
+            Resource name
             <input value={title} onChange={(e) => setTitle(e.target.value)} />
           </label>
           <ResourceVisibility

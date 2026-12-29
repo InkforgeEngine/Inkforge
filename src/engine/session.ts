@@ -74,6 +74,8 @@ import {
 import { extractUiDocumentDependencies } from '../ui/declarative/compiler';
 import { ClientUiRuntime } from '../ui/declarative/runtime';
 import type { UiActionContract, UiControlMessage } from '../ui/declarative/contracts';
+import { clearSight } from './surfaces';
+import { interactionRadius } from '../../Server/packages/shared/protocol';
 import {
   parseResourceRestrictions,
   reference,
@@ -471,6 +473,7 @@ export class Session extends EventTarget {
   private chatMessageSeq = 0;
   private feedbackTimers: ReturnType<typeof setTimeout>[] = [];
   readonly uiRuntime: ClientUiRuntime;
+  private readonly uiActionsCache = new Map<string, Readonly<Record<string, UiActionContract>>>();
   get characterSheet(): Sheet | undefined {
     return this.remote ? this.remote.sheet : this.localSheet;
   }
@@ -560,8 +563,23 @@ export class Session extends EventTarget {
   handleUiControl(msg: UiControlMessage) {
     this.uiRuntime.handleControl(msg);
   }
+  private preloadUiActions() {
+    this.uiActionsCache.clear();
+    for (const desc of this.resources.listAll('ui')) {
+      void this.resources
+        .read(desc)
+        .then(async (blob) => {
+          const parsed = extractUiDocumentDependencies(await blob.text(), desc.id);
+          this.uiActionsCache.set(`${desc.id}@${desc.revision}`, parsed.actions);
+          if (!this.uiActionsCache.has(desc.id)) this.uiActionsCache.set(desc.id, parsed.actions);
+        })
+        .catch(() => undefined);
+    }
+  }
   private resolveUiActionsFromZone(docRef: string): Readonly<Record<string, UiActionContract>> | undefined {
-    const local = this.zone.uiResources?.find((entry) => entry.id === docRef);
+    const cached = this.uiActionsCache.get(docRef);
+    if (cached) return cached;
+    const local = this.active.uiResources?.find((entry) => entry.id === docRef);
     if (!local) return undefined;
     try {
       return extractUiDocumentDependencies(local.value, local.id).actions;
@@ -793,6 +811,7 @@ export class Session extends EventTarget {
         })
         .catch(() => undefined);
     }
+    this.preloadUiActions();
     this.sim = new Simulation(instance(runtimeZone), this.bridge, this.bootstrap, this.log, spawn, {
       side: 'standalone',
       playerData: store,
@@ -810,6 +829,21 @@ export class Session extends EventTarget {
       onUiControl: (_target, msg) => this.uiRuntime.handleControl(msg),
       onLocalUiControl: (msg, handlers) => this.uiRuntime.handleLocalControl(msg, handlers),
       resolveUiActions: (docRef) => this.resolveUiActionsFromZone(docRef),
+      checkUiProximity: (_actorId, entityId) => {
+        if (!this.sim || !this.sim.scene.nodes.has(entityId)) return false;
+        const pos = this.sim.scene.position(entityId);
+        const p = this.sim.player;
+        return (
+          Math.hypot(pos.x - p.x, pos.z - p.z) <= interactionRadius &&
+          clearSight(
+            this.sim.scene,
+            { x: p.x, y: p.y + 1.4, z: p.z },
+            { x: pos.x, y: pos.y + 1, z: pos.z },
+            0,
+            entityId,
+          )
+        );
+      },
       onChat: (msg) => this.handleChatMessage(msg),
       allowRestricted: (id, script) =>
         zone === this.zone &&
@@ -2036,13 +2070,14 @@ export class Session extends EventTarget {
     }
     const previous = this.localUiRecords.get(id);
     const policy = this.localDeclaredPolicy(previous, options.restrictions);
-    const digest = policy.restrictions?.length
+    const blobSha = await sha256(new Blob([source], { type: 'text/yaml' }));
+    const revisionDigest = policy.restrictions?.length
       ? await localAppearanceDigest(source, policy.restrictions, policy.restrictionProvenance)
-      : await sha256(new Blob([source], { type: 'text/yaml' }));
+      : blobSha;
     const record: LocalUiResource = {
       id,
-      revision: digest,
-      sha256: digest,
+      revision: revisionDigest,
+      sha256: blobSha,
       title,
       dependencies: [...dependencies.values()],
       value: source,
@@ -2057,6 +2092,8 @@ export class Session extends EventTarget {
       throw error;
     }
     this.localUiRecords.set(id, record);
+    this.uiActionsCache.set(id, parsed.actions);
+    this.uiActionsCache.set(`${id}@${record.revision}`, parsed.actions);
     this.persistLocalResources(zone);
     this.notify();
     return id;

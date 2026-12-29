@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -19,8 +19,14 @@ import {
 } from 'lucide-react';
 import type { UiPanelNode } from '../../ui/declarative/compiler';
 import { isSafeUiImageUrl, isPlainRecord } from '../../ui/declarative/contracts';
-import { uiStore, type UiPanelInstance } from '../../ui/declarative/store';
+import { uiStore, type UiPanelInstance, type UiStore } from '../../ui/declarative/store';
 import { LuaCodeEditor } from './LuaCodeEditor';
+
+export const UiStoreContext = createContext<UiStore>(uiStore);
+
+function useUiStore(): UiStore {
+  return useContext(UiStoreContext);
+}
 
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   settings: Settings,
@@ -96,44 +102,45 @@ interface NodeProps {
 }
 
 function DeclarativeInput({ instance, node }: NodeProps) {
-  const resolved = asString(uiStore.resolveProp(instance, node, 'value'), '');
-  const placeholder = asString(uiStore.resolveProp(instance, node, 'placeholder'), '');
-  const disabled = asBoolean(uiStore.resolveProp(instance, node, 'disabled'), false);
+  const store = useUiStore();
+  const resolved = asString(store.resolveProp(instance, node, 'value'), '');
+  const placeholder = asString(store.resolveProp(instance, node, 'placeholder'), '');
+  const disabled = asBoolean(store.resolveProp(instance, node, 'disabled'), false);
   const [draft, setDraft] = useState(resolved);
 
   useEffect(() => {
-    if (!uiStore.isFocused(instance, node.path)) {
+    if (!store.isFocused(instance, node.path)) {
       setDraft(resolved);
     }
   }, [instance, node.path, resolved]);
 
   const commit = (val: string) => {
-    uiStore.setProp(instance, node, 'value', val);
-    uiStore.emitEvent(instance, node.path, 'change', val);
+    store.setProp(instance, node, 'value', val);
+    store.emitEvent(instance, node.path, 'change', val);
   };
 
   return (
     <input
       type="text"
-      value={uiStore.isFocused(instance, node.path) ? draft : resolved}
+      value={store.isFocused(instance, node.path) ? draft : resolved}
       placeholder={placeholder}
       disabled={disabled}
       onFocus={() => {
         setDraft(resolved);
-        uiStore.setFocused(instance, node.path, true);
+        store.setFocused(instance, node.path, true);
       }}
       onChange={(e) => {
         setDraft(e.target.value);
       }}
       onBlur={() => {
-        uiStore.setFocused(instance, node.path, false);
+        store.setFocused(instance, node.path, false);
         commit(draft);
       }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
           commit(draft);
-          uiStore.emitEvent(instance, node.path, 'submit', draft);
+          store.emitEvent(instance, node.path, 'submit', draft);
         }
       }}
       className="w-full min-w-[140px] bg-[#0e131e] border border-white/[0.12] focus:border-[#e8a838] rounded px-2.5 py-1.5 text-xs text-[#eef1f6] placeholder:text-[#68748a] outline-none disabled:opacity-50"
@@ -142,23 +149,24 @@ function DeclarativeInput({ instance, node }: NodeProps) {
 }
 
 function DeclarativeTextArea({ instance, node, isCode }: NodeProps & { isCode: boolean }) {
-  const resolved = asString(uiStore.resolveProp(instance, node, 'value'), '');
-  const placeholder = asString(uiStore.resolveProp(instance, node, 'placeholder'), '');
-  const disabled = asBoolean(uiStore.resolveProp(instance, node, 'disabled'), false);
-  const readOnly = asBoolean(uiStore.resolveProp(instance, node, 'readOnly'), false);
-  const rows = Math.max(2, Math.min(30, asNumber(uiStore.resolveProp(instance, node, 'rows')) ?? (isCode ? 10 : 4)));
-  const language = uiStore.resolveProp<string>(instance, node, 'language');
+  const store = useUiStore();
+  const resolved = asString(store.resolveProp(instance, node, 'value'), '');
+  const placeholder = asString(store.resolveProp(instance, node, 'placeholder'), '');
+  const disabled = asBoolean(store.resolveProp(instance, node, 'disabled'), false);
+  const readOnly = asBoolean(store.resolveProp(instance, node, 'readOnly'), false);
+  const rows = Math.max(2, Math.min(30, asNumber(store.resolveProp(instance, node, 'rows')) ?? (isCode ? 10 : 4)));
+  const language = store.resolveProp<string>(instance, node, 'language');
   const [draft, setDraft] = useState(resolved);
 
   useEffect(() => {
-    if (!uiStore.isFocused(instance, node.path)) {
+    if (!store.isFocused(instance, node.path)) {
       setDraft(resolved);
     }
   }, [instance, node.path, resolved]);
 
   const commit = (val: string) => {
-    uiStore.setProp(instance, node, 'value', val);
-    uiStore.emitEvent(instance, node.path, 'change', val);
+    store.setProp(instance, node, 'value', val);
+    store.emitEvent(instance, node.path, 'change', val);
   };
 
   return (
@@ -170,7 +178,7 @@ function DeclarativeTextArea({ instance, node, isCode }: NodeProps & { isCode: b
       ) : null}
       <textarea
         rows={rows}
-        value={uiStore.isFocused(instance, node.path) ? draft : resolved}
+        value={store.isFocused(instance, node.path) ? draft : resolved}
         placeholder={placeholder}
         disabled={disabled}
         readOnly={readOnly}
@@ -178,20 +186,20 @@ function DeclarativeTextArea({ instance, node, isCode }: NodeProps & { isCode: b
         style={sizeStyle(node.props)}
         onFocus={() => {
           setDraft(resolved);
-          uiStore.setFocused(instance, node.path, true);
+          store.setFocused(instance, node.path, true);
         }}
         onChange={(e) => {
           setDraft(e.target.value);
         }}
         onBlur={() => {
-          uiStore.setFocused(instance, node.path, false);
+          store.setFocused(instance, node.path, false);
           commit(draft);
         }}
         onKeyDown={(e) => {
           if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
             e.preventDefault();
             commit(draft);
-            uiStore.emitEvent(instance, node.path, 'submit', draft);
+            store.emitEvent(instance, node.path, 'submit', draft);
             return;
           }
           if (isCode && e.key === 'Tab' && !readOnly && !disabled) {
@@ -218,13 +226,14 @@ function DeclarativeTextArea({ instance, node, isCode }: NodeProps & { isCode: b
 }
 
 function DeclarativeCodeEditor({ instance, node }: NodeProps) {
-  const resolved = asString(uiStore.resolveProp(instance, node, 'value'), '');
-  const disabled = asBoolean(uiStore.resolveProp(instance, node, 'disabled'), false);
-  const readOnly = asBoolean(uiStore.resolveProp(instance, node, 'readOnly'), false);
-  const rawLang = uiStore.resolveProp<string>(instance, node, 'language');
+  const store = useUiStore();
+  const resolved = asString(store.resolveProp(instance, node, 'value'), '');
+  const disabled = asBoolean(store.resolveProp(instance, node, 'disabled'), false);
+  const readOnly = asBoolean(store.resolveProp(instance, node, 'readOnly'), false);
+  const rawLang = store.resolveProp<string>(instance, node, 'language');
   const language = rawLang === undefined || rawLang === null ? 'lua' : String(rawLang).toLowerCase();
-  const rows = Math.max(4, Math.min(30, asNumber(uiStore.resolveProp(instance, node, 'rows')) ?? 12));
-  const explicitHeight = asNumber(uiStore.resolveProp(instance, node, 'height')) ?? rows * 20;
+  const rows = Math.max(4, Math.min(30, asNumber(store.resolveProp(instance, node, 'rows')) ?? 12));
+  const explicitHeight = asNumber(store.resolveProp(instance, node, 'height')) ?? rows * 20;
 
   if (language !== 'lua') {
     return <DeclarativeTextArea instance={instance} node={node} isCode={true} />;
@@ -241,14 +250,14 @@ function DeclarativeCodeEditor({ instance, node }: NodeProps) {
         readOnly={readOnly}
         disabled={disabled}
         height={explicitHeight}
-        onFocusChange={(focused) => uiStore.setFocused(instance, node.path, focused)}
+        onFocusChange={(focused) => store.setFocused(instance, node.path, focused)}
         onChange={(nextVal) => {
-          uiStore.setProp(instance, node, 'value', nextVal);
-          uiStore.emitEvent(instance, node.path, 'change', nextVal);
+          store.setProp(instance, node, 'value', nextVal);
+          store.emitEvent(instance, node.path, 'change', nextVal);
         }}
         onSubmit={(nextVal) => {
-          uiStore.setProp(instance, node, 'value', nextVal);
-          uiStore.emitEvent(instance, node.path, 'submit', nextVal);
+          store.setProp(instance, node, 'value', nextVal);
+          store.emitEvent(instance, node.path, 'submit', nextVal);
         }}
       />
     </div>
@@ -256,15 +265,20 @@ function DeclarativeCodeEditor({ instance, node }: NodeProps) {
 }
 
 function DeclarativeWindow({ instance, node }: NodeProps) {
-  const title = asString(uiStore.resolveProp(instance, node, 'title'), 'Panel');
-  const subtitle = uiStore.resolveProp<string>(instance, node, 'subtitle');
-  const icon = uiStore.resolveProp(instance, node, 'icon');
-  const collapsible = asBoolean(uiStore.resolveProp(instance, node, 'collapsible'), false);
-  const closable = asBoolean(uiStore.resolveProp(instance, node, 'closable'), true);
+  const store = useUiStore();
+  const title = asString(store.resolveProp(instance, node, 'title'), 'Panel');
+  const subtitle = store.resolveProp<string>(instance, node, 'subtitle');
+  const icon = store.resolveProp(instance, node, 'icon');
+  const collapsible = asBoolean(store.resolveProp(instance, node, 'collapsible'), false);
+  const closableProp = store.resolveProp(instance, node, 'closable');
+  const closable =
+    instance.authoritative && !instance.dismissible
+      ? false
+      : asBoolean(closableProp, instance.dismissible);
   const [collapsed, setCollapsed] = useState(false);
 
-  const width = asNumber(uiStore.resolveProp(instance, node, 'width'));
-  const height = asNumber(uiStore.resolveProp(instance, node, 'height'));
+  const width = asNumber(store.resolveProp(instance, node, 'width'));
+  const height = asNumber(store.resolveProp(instance, node, 'height'));
   const style: React.CSSProperties = {};
   if (width !== undefined) {
     style.width = `${width}px`;
@@ -302,7 +316,7 @@ function DeclarativeWindow({ instance, node }: NodeProps) {
           {closable && (
             <button
               type="button"
-              onClick={() => uiStore.emitEvent(instance, node.path, 'close')}
+              onClick={() => store.emitEvent(instance, node.path, 'close')}
               className="p-1 rounded text-[#8e99ae] hover:text-white hover:bg-white/[0.06]"
               aria-label="Close panel"
             >
@@ -323,8 +337,9 @@ function DeclarativeWindow({ instance, node }: NodeProps) {
 }
 
 function DeclarativeTabs({ instance, node }: NodeProps) {
+  const store = useUiStore();
   const [fallbackActive, setFallbackActive] = useState(0);
-  const resolvedActive = uiStore.resolveProp(instance, node, 'active');
+  const resolvedActive = store.resolveProp(instance, node, 'active');
   const tabs = node.children.filter((c) => c.type === 'tab');
 
   let activeIdx = fallbackActive;
@@ -332,19 +347,19 @@ function DeclarativeTabs({ instance, node }: NodeProps) {
     activeIdx = resolvedActive;
   } else if (typeof resolvedActive === 'string') {
     const byId = tabs.findIndex(
-      (t) => t.id === resolvedActive || uiStore.resolveProp(instance, t, 'id') === resolvedActive,
+      (t) => t.id === resolvedActive || store.resolveProp(instance, t, 'id') === resolvedActive,
     );
     if (byId >= 0) activeIdx = byId;
   }
   activeIdx = Math.max(0, Math.min(tabs.length - 1, activeIdx));
 
   const selectTab = (idx: number, tabNode: UiPanelNode) => {
-    const tabId = tabNode.id ?? uiStore.resolveProp(instance, tabNode, 'id');
+    const tabId = tabNode.id ?? store.resolveProp(instance, tabNode, 'id');
     const nextVal = typeof resolvedActive === 'string' && tabId ? String(tabId) : idx;
-    if (!uiStore.setProp(instance, node, 'active', nextVal)) {
+    if (!store.setProp(instance, node, 'active', nextVal)) {
       setFallbackActive(idx);
     }
-    uiStore.emitEvent(instance, node.path, 'tab', nextVal);
+    store.emitEvent(instance, node.path, 'tab', nextVal);
   };
 
   const activeTab = tabs[activeIdx];
@@ -353,7 +368,7 @@ function DeclarativeTabs({ instance, node }: NodeProps) {
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-1 border-b border-white/[0.08] pb-1.5 overflow-x-auto">
         {tabs.map((tab, idx) => {
-          const label = asString(uiStore.resolveProp(instance, tab, 'label'), `Tab ${idx + 1}`);
+          const label = asString(store.resolveProp(instance, tab, 'label'), `Tab ${idx + 1}`);
           const active = idx === activeIdx;
           return (
             <button
@@ -394,11 +409,12 @@ function formatTimerSeconds(remainingSec: number, precision: 'seconds' | 'tenths
 }
 
 function DeclarativeTimer({ instance, node }: NodeProps) {
-  const endsAtMs = asNumber(uiStore.resolveProp(instance, node, 'endsAtMs'));
-  const remainingProp = asNumber(uiStore.resolveProp(instance, node, 'remainingSec'));
-  const label = uiStore.resolveProp<string>(instance, node, 'label');
-  const warnAtSec = asNumber(uiStore.resolveProp(instance, node, 'warnAtSec'));
-  const precision = asString(uiStore.resolveProp(instance, node, 'precision'), 'seconds') === 'tenths'
+  const store = useUiStore();
+  const endsAtMs = asNumber(store.resolveProp(instance, node, 'endsAtMs'));
+  const remainingProp = asNumber(store.resolveProp(instance, node, 'remainingSec'));
+  const label = store.resolveProp<string>(instance, node, 'label');
+  const warnAtSec = asNumber(store.resolveProp(instance, node, 'warnAtSec'));
+  const precision = asString(store.resolveProp(instance, node, 'precision'), 'seconds') === 'tenths'
     ? 'tenths'
     : 'seconds';
   const [, setTick] = useState(0);
@@ -412,7 +428,7 @@ function DeclarativeTimer({ instance, node }: NodeProps) {
 
   const remaining =
     endsAtMs !== undefined
-      ? Math.max(0, (endsAtMs - uiStore.getServerNowMs()) / 1000)
+      ? Math.max(0, (endsAtMs - store.getServerNowMs()) / 1000)
       : Math.max(0, remainingProp ?? 0);
   const warning = warnAtSec !== undefined && remaining <= warnAtSec && remaining > 0;
 
@@ -433,7 +449,8 @@ function DeclarativeTimer({ instance, node }: NodeProps) {
 }
 
 export function UiPanelNodeView({ instance, node }: NodeProps) {
-  const visible = uiStore.resolveProp(instance, node, 'visible');
+  const store = useUiStore();
+  const visible = store.resolveProp(instance, node, 'visible');
   if (visible === false) return null;
 
   const props = node.props;
@@ -458,7 +475,7 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
       return (
         <div
           style={sizeStyle(props)}
-          className={`flex flex-row gap-2.5 ${alignClass(uiStore.resolveProp(instance, node, 'align'))}`}
+          className={`flex flex-row gap-2.5 ${alignClass(store.resolveProp(instance, node, 'align'))}`}
         >
           {node.children.map((child) => (
             <UiPanelNodeView key={child.path} instance={instance} node={child} />
@@ -471,7 +488,7 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
       return (
         <div
           style={sizeStyle(props)}
-          className={`flex flex-col gap-2.5 ${alignClass(uiStore.resolveProp(instance, node, 'align'))}`}
+          className={`flex flex-col gap-2.5 ${alignClass(store.resolveProp(instance, node, 'align'))}`}
         >
           {node.children.map((child) => (
             <UiPanelNodeView key={child.path} instance={instance} node={child} />
@@ -480,7 +497,7 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
       );
 
     case 'grid': {
-      const cols = Math.max(1, asNumber(uiStore.resolveProp(instance, node, 'columns')) ?? 2);
+      const cols = Math.max(1, asNumber(store.resolveProp(instance, node, 'columns')) ?? 2);
       return (
         <div
           style={{
@@ -506,7 +523,7 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
       );
 
     case 'spacer': {
-      const size = asNumber(uiStore.resolveProp(instance, node, 'size'));
+      const size = asNumber(store.resolveProp(instance, node, 'size'));
       return <div className="flex-1" style={size !== undefined ? { minHeight: size, minWidth: size } : undefined} />;
     }
 
@@ -514,10 +531,10 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
       return <hr className="border-t border-white/[0.08] my-1" />;
 
     case 'text': {
-      const text = asString(uiStore.resolveProp(instance, node, 'text'), '');
-      const size = asString(uiStore.resolveProp(instance, node, 'size'), 'md');
-      const tone = asString(uiStore.resolveProp(instance, node, 'tone'), 'normal');
-      const bold = asBoolean(uiStore.resolveProp(instance, node, 'bold'), false);
+      const text = asString(store.resolveProp(instance, node, 'text'), '');
+      const size = asString(store.resolveProp(instance, node, 'size'), 'md');
+      const tone = asString(store.resolveProp(instance, node, 'tone'), 'normal');
+      const bold = asBoolean(store.resolveProp(instance, node, 'bold'), false);
       const sizeCls =
         size === 'title'
           ? 'text-base font-semibold'
@@ -544,24 +561,24 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
     }
 
     case 'image': {
-      const resource = asString(uiStore.resolveProp(instance, node, 'resource'), '');
-      const rawSrc = resource ? uiStore.resolveResourceUrl(resource) ?? '' : asString(uiStore.resolveProp(instance, node, 'src'), '');
+      const resource = asString(store.resolveProp(instance, node, 'resource'), '');
+      const rawSrc = resource ? store.resolveResourceUrl(resource) ?? '' : asString(store.resolveProp(instance, node, 'src'), '');
       const safeSrc = rawSrc && isSafeUiImageUrl(rawSrc) ? rawSrc : '';
-      const alt = asString(uiStore.resolveProp(instance, node, 'alt'), '');
+      const alt = asString(store.resolveProp(instance, node, 'alt'), '');
       return safeSrc ? (
         <img src={safeSrc} alt={alt} style={sizeStyle(props)} className="rounded object-contain" />
       ) : null;
     }
 
     case 'icon': {
-      const name = uiStore.resolveProp(instance, node, 'name') ?? uiStore.resolveProp(instance, node, 'icon');
+      const name = store.resolveProp(instance, node, 'name') ?? store.resolveProp(instance, node, 'icon');
       return <span className="inline-flex items-center text-[#f3b649]">{renderUiIcon(name, 'w-4 h-4')}</span>;
     }
 
     case 'badge': {
-      const text = asString(uiStore.resolveProp(instance, node, 'text'), '');
-      const icon = uiStore.resolveProp(instance, node, 'icon');
-      const variant = asString(uiStore.resolveProp(instance, node, 'variant'), 'neutral');
+      const text = asString(store.resolveProp(instance, node, 'text'), '');
+      const icon = store.resolveProp(instance, node, 'icon');
+      const variant = asString(store.resolveProp(instance, node, 'variant'), 'neutral');
       const variantCls =
         variant === 'gold' || variant === 'accent'
           ? 'bg-[#ffc676]/15 border-[#ffc676]/45 text-[#ffd592]'
@@ -579,11 +596,11 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
     }
 
     case 'progress': {
-      const label = uiStore.resolveProp<string>(instance, node, 'label');
-      const value = asNumber(uiStore.resolveProp(instance, node, 'value')) ?? 0;
-      const max = Math.max(0.0001, asNumber(uiStore.resolveProp(instance, node, 'max')) ?? 100);
-      const warnAt = asNumber(uiStore.resolveProp(instance, node, 'warnAt'));
-      const variant = asString(uiStore.resolveProp(instance, node, 'variant'), 'accent');
+      const label = store.resolveProp<string>(instance, node, 'label');
+      const value = asNumber(store.resolveProp(instance, node, 'value')) ?? 0;
+      const max = Math.max(0.0001, asNumber(store.resolveProp(instance, node, 'max')) ?? 100);
+      const warnAt = asNumber(store.resolveProp(instance, node, 'warnAt'));
+      const variant = asString(store.resolveProp(instance, node, 'variant'), 'accent');
       const pct = Math.max(0, Math.min(100, (value / max) * 100));
       const isWarning = warnAt !== undefined && value >= warnAt;
       const barCls = isWarning || variant === 'danger'
@@ -613,12 +630,12 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
       return <DeclarativeTimer instance={instance} node={node} />;
 
     case 'button': {
-      const label = asString(uiStore.resolveProp(instance, node, 'label'), 'Button');
-      const variant = asString(uiStore.resolveProp(instance, node, 'variant'), 'secondary');
-      const disabled = asBoolean(uiStore.resolveProp(instance, node, 'disabled'), false);
-      const onPress = asString(uiStore.resolveProp(instance, node, 'onPress'), 'press');
-      const action = uiStore.resolveProp<string>(instance, node, 'action');
-      const rawPayload = uiStore.resolveProp(instance, node, 'payload');
+      const label = asString(store.resolveProp(instance, node, 'label'), 'Button');
+      const variant = asString(store.resolveProp(instance, node, 'variant'), 'secondary');
+      const disabled = asBoolean(store.resolveProp(instance, node, 'disabled'), false);
+      const onPress = asString(store.resolveProp(instance, node, 'onPress'), 'press');
+      const action = store.resolveProp<string>(instance, node, 'action');
+      const rawPayload = store.resolveProp(instance, node, 'payload');
       const payload = isPlainRecord(rawPayload) ? rawPayload : undefined;
       const variantCls =
         variant === 'primary'
@@ -634,9 +651,9 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
           disabled={disabled}
           onClick={() => {
             if (typeof action === 'string' && action.trim()) {
-              uiStore.emitAction(instance, action.trim(), payload);
+              store.emitAction(instance, action.trim(), payload);
             }
-            uiStore.emitEvent(instance, node.path, onPress, payload);
+            store.emitEvent(instance, node.path, onPress, payload);
           }}
           className={`px-3 py-1.5 rounded text-xs transition-colors disabled:opacity-50 ${variantCls}`}
         >
@@ -655,9 +672,9 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
       return <DeclarativeCodeEditor instance={instance} node={node} />;
 
     case 'toggle': {
-      const checked = asBoolean(uiStore.resolveProp(instance, node, 'value'), false);
-      const label = uiStore.resolveProp<string>(instance, node, 'label');
-      const disabled = asBoolean(uiStore.resolveProp(instance, node, 'disabled'), false);
+      const checked = asBoolean(store.resolveProp(instance, node, 'value'), false);
+      const label = store.resolveProp<string>(instance, node, 'label');
+      const disabled = asBoolean(store.resolveProp(instance, node, 'disabled'), false);
       return (
         <label className="inline-flex items-center gap-2 cursor-pointer select-none">
           <input
@@ -666,8 +683,8 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
             disabled={disabled}
             onChange={(e) => {
               const next = e.target.checked;
-              uiStore.setProp(instance, node, 'value', next);
-              uiStore.emitEvent(instance, node.path, 'change', next);
+              store.setProp(instance, node, 'value', next);
+              store.emitEvent(instance, node.path, 'change', next);
             }}
             className="w-4 h-4 accent-[#e8a838] rounded"
           />
@@ -677,11 +694,11 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
     }
 
     case 'slider': {
-      const value = asNumber(uiStore.resolveProp(instance, node, 'value')) ?? 0;
-      const min = asNumber(uiStore.resolveProp(instance, node, 'min')) ?? 0;
-      const max = asNumber(uiStore.resolveProp(instance, node, 'max')) ?? 100;
-      const whole = asBoolean(uiStore.resolveProp(instance, node, 'whole'), false);
-      const step = asNumber(uiStore.resolveProp(instance, node, 'step')) ?? (whole ? 1 : (max - min) / 100 || 0.1);
+      const value = asNumber(store.resolveProp(instance, node, 'value')) ?? 0;
+      const min = asNumber(store.resolveProp(instance, node, 'min')) ?? 0;
+      const max = asNumber(store.resolveProp(instance, node, 'max')) ?? 100;
+      const whole = asBoolean(store.resolveProp(instance, node, 'whole'), false);
+      const step = asNumber(store.resolveProp(instance, node, 'step')) ?? (whole ? 1 : (max - min) / 100 || 0.1);
       return (
         <div className="flex items-center gap-2.5 min-w-[160px]">
           <input
@@ -693,8 +710,8 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
             onChange={(e) => {
               const rawNum = Number(e.target.value);
               const next = whole ? Math.round(rawNum) : Number(rawNum.toFixed(3));
-              uiStore.setProp(instance, node, 'value', next);
-              uiStore.emitEvent(instance, node.path, 'change', next);
+              store.setProp(instance, node, 'value', next);
+              store.emitEvent(instance, node.path, 'change', next);
             }}
             className="flex-1 accent-[#e8a838]"
           />
@@ -704,16 +721,16 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
     }
 
     case 'select': {
-      const value = asString(uiStore.resolveProp(instance, node, 'value'), '');
-      const rawOptions = uiStore.resolveProp(instance, node, 'options');
+      const value = asString(store.resolveProp(instance, node, 'value'), '');
+      const rawOptions = store.resolveProp(instance, node, 'options');
       const options = Array.isArray(rawOptions) ? rawOptions.map((o) => String(o)) : [];
       return (
         <select
           value={value}
           onChange={(e) => {
             const next = e.target.value;
-            uiStore.setProp(instance, node, 'value', next);
-            uiStore.emitEvent(instance, node.path, 'change', next);
+            store.setProp(instance, node, 'value', next);
+            store.emitEvent(instance, node.path, 'change', next);
           }}
           className="bg-[#0e131e] border border-white/[0.12] focus:border-[#e8a838] rounded px-2.5 py-1.5 text-xs text-[#eef1f6] outline-none"
         >
@@ -730,8 +747,8 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
       return <DeclarativeTabs instance={instance} node={node} />;
 
     case 'section': {
-      const title = uiStore.resolveProp<string>(instance, node, 'title');
-      const description = uiStore.resolveProp<string>(instance, node, 'description');
+      const title = store.resolveProp<string>(instance, node, 'title');
+      const description = store.resolveProp<string>(instance, node, 'description');
       return (
         <div className="bg-[#101521]/80 border border-white/[0.07] rounded-md p-3 flex flex-col gap-2">
           {(title || description) && (
@@ -750,8 +767,8 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
     }
 
     case 'setting-row': {
-      const label = asString(uiStore.resolveProp(instance, node, 'label'), '');
-      const hint = uiStore.resolveProp<string>(instance, node, 'hint');
+      const label = asString(store.resolveProp(instance, node, 'label'), '');
+      const hint = store.resolveProp<string>(instance, node, 'hint');
       return (
         <div className="flex items-center justify-between gap-4 py-1">
           <div className="min-w-0">
@@ -768,9 +785,9 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
     }
 
     case 'list-row': {
-      const label = asString(uiStore.resolveProp(instance, node, 'label'), '');
-      const secondary = uiStore.resolveProp<string>(instance, node, 'secondary');
-      const icon = uiStore.resolveProp(instance, node, 'icon');
+      const label = asString(store.resolveProp(instance, node, 'label'), '');
+      const secondary = store.resolveProp<string>(instance, node, 'secondary');
+      const icon = store.resolveProp(instance, node, 'icon');
       return (
         <div className="flex items-center justify-between gap-3 px-2.5 py-1.5 rounded bg-[#182032]/70 border border-white/[0.06]">
           <div className="flex items-center gap-2 min-w-0">
@@ -793,9 +810,9 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
   }
 }
 
-export function UiPanelRoot({ instance }: { instance: UiPanelInstance }) {
+export function UiPanelRoot({ instance, store: customStore }: { instance: UiPanelInstance; store?: UiStore }) {
   const passive = instance.passive || instance.document.root.props.passive === true;
-  return (
+  const content = (
     <div
       data-ui-panel={instance.id}
       data-ui-passive={passive ? 'true' : 'false'}
@@ -803,5 +820,10 @@ export function UiPanelRoot({ instance }: { instance: UiPanelInstance }) {
     >
       <UiPanelNodeView instance={instance} node={instance.document.root} />
     </div>
+  );
+  return customStore ? (
+    <UiStoreContext.Provider value={customStore}>{content}</UiStoreContext.Provider>
+  ) : (
+    content
   );
 }

@@ -413,7 +413,7 @@ export class UiStore {
         console.error(`[GUI] onEvent('${path}', '${event}') failed on '${instance.id}':`, err);
       }
     }
-    if (event === 'close' && this.instances.has(instance.id)) {
+    if (event === 'close' && this.instances.has(instance.id) && (!instance.authoritative || instance.dismissible)) {
       this.close(instance.id);
     }
   }
@@ -442,7 +442,7 @@ export class UiStore {
         return false;
       }
     }
-    if (action === 'close' && this.instances.has(instance.id)) {
+    if (action === 'close' && this.instances.has(instance.id) && (!instance.authoritative || instance.dismissible)) {
       this.close(instance.id);
     }
     return true;

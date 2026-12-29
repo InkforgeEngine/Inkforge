@@ -9,18 +9,23 @@ import { decode, encode } from '../src/engine/world';
 
 const root = resolve(import.meta.dir, '..');
 const procList: Bun.Subprocess[] = [];
+const drainList: Promise<void>[] = [];
 const dirs: string[] = [];
 
 async function drain(stream: ReadableStream<Uint8Array> | undefined, output: string[], logFile: string) {
   if (!stream) return;
   const reader = stream.getReader();
   const decoder = new TextDecoder();
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    const chunk = decoder.decode(value, { stream: true });
-    output.push(chunk);
-    await appendFile(logFile, chunk);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = decoder.decode(value, { stream: true });
+      output.push(chunk);
+      await appendFile(logFile, chunk).catch(() => {});
+    }
+  } catch {
+    // Process exited and closed stdout/stderr.
   }
 }
 
@@ -35,7 +40,8 @@ afterEach(async () => {
     if (proc.exitCode === null) proc.kill('SIGTERM');
     await proc.exited.catch(() => {});
   }
-  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 10 });
+  await Promise.allSettled(drainList.splice(0));
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 async function untilHealthy(port: number, proc: Bun.Subprocess, output: string[]) {
@@ -76,8 +82,8 @@ test('host scaffolds loopback source services and preserves staged world edits o
     );
     procList.push(proc);
     const output: string[] = [];
-    void drain(proc.stdout, output, logFile);
-    void drain(proc.stderr, output, logFile);
+    drainList.push(drain(proc.stdout, output, logFile));
+    drainList.push(drain(proc.stderr, output, logFile));
     return { proc, output };
   };
 
@@ -274,8 +280,8 @@ test('separate host directories keep different worlds and account stores isolate
     );
     procList.push(proc);
     const output: string[] = [];
-    void drain(proc.stdout, output, logFile);
-    void drain(proc.stderr, output, logFile);
+    drainList.push(drain(proc.stdout, output, logFile));
+    drainList.push(drain(proc.stderr, output, logFile));
     return { proc, output };
   });
   const zones = await Promise.all(

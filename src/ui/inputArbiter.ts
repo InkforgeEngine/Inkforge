@@ -127,7 +127,25 @@ export class InputArbiter {
 
   isTypingTarget(target?: EventTarget | null): boolean {
     if (!target || typeof (target as HTMLElement).closest !== 'function') return false;
-    return Boolean((target as HTMLElement).closest('input,select,textarea,[contenteditable=true]'));
+    const el = (target as HTMLElement).closest('input,select,textarea,[contenteditable=true]');
+    if (!el) return false;
+    if (el.tagName === 'INPUT') {
+      const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+      if (
+        type === 'checkbox' ||
+        type === 'radio' ||
+        type === 'range' ||
+        type === 'button' ||
+        type === 'submit' ||
+        type === 'reset' ||
+        type === 'color' ||
+        type === 'file' ||
+        type === 'image'
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   push(spec: InputContextSpec) {

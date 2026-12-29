@@ -98,13 +98,62 @@ export type UiLayoutSaveOptions = {
 };
 
 export async function loadUiLayoutResource(s: Session, id: string): Promise<string> {
-  const descriptor = s.resources.describe(id);
-  if (descriptor.kind !== 'ui') {
-    throw Error('The selected resource is not a UI layout.');
+  try {
+    const descriptor = s.resources.describe(id);
+    if (descriptor.kind !== 'ui') {
+      throw Error('The selected resource is not a UI layout.');
+    }
+    const text = await (await s.resources.read(descriptor)).text();
+    extractUiDocumentDependencies(text, descriptor.id);
+    return text;
+  } catch (err) {
+    if (!s.gatewayContent || id.startsWith('project:')) throw err;
+    const detail = await s.gatewayContent.detail(id);
+    if (detail.kind !== 'ui') {
+      throw Error('The selected resource is not a UI layout.');
+    }
+    const rev =
+      detail.revisions.find((r) => r.revision === (detail.publishedRevision ?? detail.draftRevision)) ??
+      detail.revisions[detail.revisions.length - 1];
+    if (!rev) throw Error(`UI resource "${id}" has no readable revision.`);
+    const blob = await s.gatewayContent.fetchBlob(id, rev.revision);
+    const text = await blob.text();
+    extractUiDocumentDependencies(text, id);
+    return text;
   }
-  const text = await (await s.resources.read(descriptor)).text();
-  extractUiDocumentDependencies(text, descriptor.id);
-  return text;
+}
+
+export async function loadUiLayoutMetadata(
+  s: Session,
+  id: string,
+): Promise<{
+  title?: string;
+  visibility?: ContentVisibility;
+  allowExport?: boolean;
+}> {
+  if (id.startsWith('project:')) {
+    const rec = s.zone.uiResources?.find((r) => r.id === id);
+    return {
+      title: rec?.title,
+      allowExport: !rec?.restrictions?.includes('export'),
+    };
+  }
+  if (s.gatewayContent) {
+    try {
+      const detail = await s.gatewayContent.detail(id);
+      const rev =
+        detail.revisions.find((r) => r.revision === (detail.publishedRevision ?? detail.draftRevision)) ??
+        detail.revisions[detail.revisions.length - 1];
+      return {
+        title: detail.title,
+        visibility: detail.visibility,
+        allowExport: !rev?.restrictions?.includes('export'),
+      };
+    } catch {
+      return {};
+    }
+  }
+  return {};
 }
 
 /**

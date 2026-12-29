@@ -1,5 +1,6 @@
+import type { Ref } from '../../resources/catalog';
 import type { Resources } from '../../resources/resolver';
-import { compileUiDocument, type UiDocument } from './compiler';
+import { compileUiDocument, extractUiDocumentDependencies, type UiDocument } from './compiler';
 import type { UiActionRequest, UiControlMessage } from './contracts';
 import { uiStore } from './store';
 
@@ -31,39 +32,62 @@ export class ClientUiRuntime {
     uiStore.setResourceUrlResolver((id) => this.textureUrls.get(id));
   }
 
-  private async loadCompiled(docRef: string, seen = new Set<string>()): Promise<UiDocument> {
-    if (seen.has(docRef)) {
-      throw new Error(`Circular UI import '${docRef}'`);
-    }
-    seen.add(docRef);
-    const desc = this.options.resources.describe(docRef);
-    const blob = await this.options.resources.read(desc);
-    const yaml = await blob.text();
-
-    // Resolve declared imports recursively so compileUiDocument runs synchronously.
+  private async loadCompiled(docRef: string): Promise<UiDocument> {
     const importMap: Record<string, { source: string; yaml: string }> = {};
-    const { extractUiDocumentDependencies } = await import('./compiler');
-    const deps = extractUiDocumentDependencies(yaml, docRef);
-    for (const impId of deps.imports) {
-      if (seen.has(impId)) {
-        throw new Error(`Circular UI import '${impId}'`);
-      }
-      const impDesc = this.options.resources.describe(impId);
-      const impBlob = await this.options.resources.read(impDesc);
-      importMap[impId] = { source: impId, yaml: await impBlob.text() };
-    }
+    const visited = new Set<string>();
+    const activeStack = new Set<string>();
+    const textureRefs = new Map<string, Ref>();
 
-    const compiled = compileUiDocument(yaml, {
-      source: docRef,
+    const loadRecursive = async (
+      refOrId: string | Ref,
+    ): Promise<{ desc: ReturnType<Resources['describe']>; yaml: string }> => {
+      const desc = this.options.resources.describe(refOrId);
+      const key = `${desc.id}@${desc.revision}`;
+      if (activeStack.has(desc.id)) {
+        throw new Error(`Circular UI import '${desc.id}'`);
+      }
+      if (visited.has(key)) {
+        const existing = importMap[desc.id];
+        return { desc, yaml: existing?.yaml ?? '' };
+      }
+      activeStack.add(desc.id);
+      try {
+        const blob = await this.options.resources.read(desc);
+        const yaml = await blob.text();
+        const deps = extractUiDocumentDependencies(yaml, desc.id);
+        for (const texId of deps.textures) {
+          const pinned = desc.dependencies.find((d) => d.id === texId);
+          if (pinned) textureRefs.set(texId, pinned);
+        }
+        for (const impId of deps.imports) {
+          const pinned = desc.dependencies.find((d) => d.id === impId);
+          const child = await loadRecursive(pinned ?? impId);
+          importMap[impId] = { source: impId, yaml: child.yaml };
+          importMap[child.desc.id] = { source: child.desc.id, yaml: child.yaml };
+        }
+        visited.add(key);
+        importMap[desc.id] = { source: desc.id, yaml };
+        return { desc, yaml };
+      } finally {
+        activeStack.delete(desc.id);
+      }
+    };
+
+    const root = await loadRecursive(docRef);
+    const compiled = compileUiDocument(root.yaml, {
+      source: root.desc.id,
       imports: (_alias, path) => importMap[path],
     });
 
-    // Preload texture dependencies into object URLs when running in a browser environment.
+    // Preload texture dependencies into object URLs using exact pinned refs when available.
     if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
       for (const texId of compiled.dependencies.textures) {
         if (this.textureUrls.has(texId)) continue;
         try {
-          const texDesc = this.options.resources.describe(texId);
+          const pinned = textureRefs.get(texId);
+          const texDesc = this.options.resources.describe(
+            pinned && pinned.revision ? pinned : texId,
+          );
           const texBlob = await this.options.resources.read(texDesc);
           this.textureUrls.set(texId, URL.createObjectURL(texBlob));
         } catch {
@@ -255,6 +279,10 @@ export class ClientUiRuntime {
       })
       .catch((error) => {
         if (loadEpoch !== this.epoch || entry.closed) return;
+        entry.closed = true;
+        if (this.entries.get(msg.instanceId) === entry) {
+          this.entries.delete(msg.instanceId);
+        }
         this.options.onError?.(
           `Failed to load UI '${msg.docRef}': ${(error as Error).message}`,
         );

@@ -157,7 +157,7 @@ export function ProjectDock({
       out.push(`Materials/${label}/${m.name}`);
     }
     return out;
-  }, [eff.prefabs, eff.assets, eff.scripts, eff.library.palette, eff.library.surfaces]);
+  }, [eff.prefabs, eff.assets, eff.scripts, z.uiResources, eff.library.palette, eff.library.surfaces]);
 
   const projectTree = useMemo(
     () =>
@@ -464,6 +464,8 @@ export function ProjectDock({
       } else {
         s.toast(`Pinned material ${pinned.id} (rev ${pinned.revision})`);
       }
+    } else if (pinned.kind === 'ui') {
+      setEditingUi(pinned.id);
     } else {
       s.toast(`Attached ${pinned.kind} ${pinned.id} by reference (rev ${pinned.revision})`);
     }
@@ -473,6 +475,10 @@ export function ProjectDock({
   const placeGatewayItem = async (item: ContentResourceSummary) => {
     const session = s.gatewayContent;
     if (!session) return;
+    if (item.kind === 'ui') {
+      setEditingUi(item.id);
+      return;
+    }
     if (!item.publishedRevision) {
       s.toast(`Publish ${item.id} before placing it in an environment.`);
       return;
