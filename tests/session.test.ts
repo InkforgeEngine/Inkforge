@@ -4,6 +4,7 @@ import type { EngineBridge } from '../src/scripting/runtime';
 import { Modes, grants } from '../src/engine/access';
 import { decode, encode, makeZone, type Zone } from '../src/engine/world';
 import { Session } from '../src/engine/session';
+import type { ChatMessage } from '../src/engine/simulation';
 import { entity } from '../src/engine/scene';
 import { defaults } from '../src/engine/terrain';
 import { settings } from '../src/engine/generator';
@@ -37,6 +38,34 @@ async function host() {
   });
   return b;
 }
+
+test('keeps chat message ids unique when a replacement simulation reuses its sequence', async () => {
+  const bridge = await host();
+  const session = new Session(
+    blank(),
+    new Modes(grants),
+    bridge,
+    bootstrap,
+    { async save() {}, async load() { throw Error('Missing'); } },
+    () => {},
+  );
+  const message: ChatMessage = {
+    id: 'chat_1',
+    channel: 'zone',
+    sender: 'alice',
+    text: 'Hello',
+    timestamp: 1,
+  };
+  try {
+    session.handleChatMessage(message);
+    session.handleChatMessage(message);
+    expect(session.chatMessages.map((entry) => entry.id)).toEqual(['chat_1', 'chat_1_1']);
+  } finally {
+    session.dispose();
+    bridge.close();
+  }
+});
+
 test('editing, history, save, isolation and asynchronous zone transfer', async () => {
   const bridge = await host();
   let saved: Blob | undefined;

@@ -1851,7 +1851,10 @@ export class Simulation {
         (item) =>
           item.dist <= interactionRadius && clearSight(this.scene, p, item.q, 1, item.n.id),
       )
-      .sort((a, b) => a.dist - b.dist);
+      // Spatial-query order can vary when entities are inserted or rebuilt. Use
+      // entity id as a deterministic tie-breaker so equally close options do not
+      // shuffle the interaction menu between polls.
+      .sort((a, b) => a.dist - b.dist || a.n.id.localeCompare(b.n.id));
 
     for (const { n, q, dist } of candidates) {
       let actions: InteractionAction[];

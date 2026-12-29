@@ -434,6 +434,7 @@ export class Session extends EventTarget {
     z: number,
   ) => { x: number; y: number; visible: boolean } | undefined;
   private feedbackSeq = 0;
+  private chatMessageSeq = 0;
   private feedbackTimers: ReturnType<typeof setTimeout>[] = [];
   get characterSheet(): Sheet | undefined {
     return this.remote ? this.remote.sheet : this.localSheet;
@@ -597,20 +598,35 @@ export class Session extends EventTarget {
     }
   }
   handleChatMessage(msg: ChatMessage) {
-    this.chatMessages = [...this.chatMessages.slice(-99), msg];
+    // A new Simulation starts its chat_ sequence at zero, while the session's
+    // chat log survives simulation replacement. Keep retained UI ids unique so
+    // React can reconcile the log and bubble refs correctly across restarts.
+    const usedIds = new Set([
+      ...this.chatMessages.map((message) => message.id),
+      ...this.chatBubbles.map((bubble) => bubble.id),
+    ]);
+    let storedMessage = msg;
+    if (usedIds.has(msg.id)) {
+      let id: string;
+      do {
+        id = `${msg.id}_${++this.chatMessageSeq}`;
+      } while (usedIds.has(id));
+      storedMessage = { ...msg, id };
+    }
+    this.chatMessages = [...this.chatMessages.slice(-99), storedMessage];
     this.lastChatAt = Date.now();
-    if (msg.sender && msg.channel === 'zone') {
+    if (storedMessage.sender && storedMessage.channel === 'zone') {
       const now = Date.now();
       this.chatBubbles = [
-        ...this.chatBubbles.filter((b) => b.expiresAt > now && b.sender !== msg.sender),
+        ...this.chatBubbles.filter((b) => b.expiresAt > now && b.sender !== storedMessage.sender),
         {
-          id: msg.id,
-          sender: msg.sender,
-          text: msg.text,
+          id: storedMessage.id,
+          sender: storedMessage.sender,
+          text: storedMessage.text,
           expiresAt: now + 5000,
-          x: msg.x,
-          y: msg.y,
-          z: msg.z,
+          x: storedMessage.x,
+          y: storedMessage.y,
+          z: storedMessage.z,
         },
       ];
     }
