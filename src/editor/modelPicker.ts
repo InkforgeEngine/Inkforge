@@ -7,12 +7,14 @@ import { assetPickerItems, type PickerItem } from './ResourcePicker';
 import {
   modelEntriesFromDescriptors,
   modelEntriesFromEngineIndex,
+  normalizeModelPickerId,
   type ModelPickerInfo,
 } from './modelPickerData';
 
 export {
   modelEntriesFromDescriptors,
   modelEntriesFromEngineIndex,
+  normalizeModelPickerId,
   partCompatibility,
   type ModelPickerInfo,
 } from './modelPickerData';
@@ -90,6 +92,9 @@ export function useModelPicker(
   }, [zoneAssets, source]);
   return {
     items,
-    info: (id) => (id ? source?.info.get(id) : undefined),
+    info: (id) => {
+      if (!id) return undefined;
+      return source?.info.get(id) ?? source?.info.get(normalizeModelPickerId(id) ?? id);
+    },
   };
 }

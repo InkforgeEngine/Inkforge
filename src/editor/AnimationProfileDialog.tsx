@@ -156,7 +156,7 @@ export function AnimationProfileDialog({
     const run = async () => {
       renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true });
       renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-      renderer.setSize(380, 200, false);
+      renderer.setSize(480, 260, false);
       renderer.setClearColor(0x11151d, 1);
       const scene = new T.Scene();
       scene.add(new T.HemisphereLight(0xffffff, 0x3a4352, 2.2));
@@ -181,7 +181,7 @@ export function AnimationProfileDialog({
       const center = bounds.getCenter(new T.Vector3());
       const size = bounds.getSize(new T.Vector3());
       const radius = Math.max(0.5, size.length() * 0.5);
-      const camera = new T.PerspectiveCamera(42, 380 / 200, 0.01, Math.max(100, radius * 20));
+      const camera = new T.PerspectiveCamera(42, 480 / 260, 0.01, Math.max(100, radius * 20));
       camera.position.set(center.x + radius * 1.6, center.y + radius * 0.8, center.z + radius * 2.1);
       camera.lookAt(center);
       const tick = (time: number) => {
@@ -193,7 +193,14 @@ export function AnimationProfileDialog({
         }
         if (playingRef.current && !stoppedRef.current && dt > 0) {
           visual?.update(dt);
-          elapsedRef.current += dt;
+          const diag = visual?.animationDiagnostics;
+          if (diag && diag.duration && diag.duration > 0) {
+            elapsedRef.current = diag.loop
+              ? diag.elapsed % diag.duration
+              : Math.min(diag.elapsed, diag.duration);
+          } else {
+            elapsedRef.current = diag ? diag.elapsed : elapsedRef.current + dt;
+          }
           if (++uiTick % 3 === 0) setElapsed(elapsedRef.current);
         }
         renderer?.render(scene, camera);
@@ -366,8 +373,8 @@ export function AnimationProfileDialog({
         <div className="gateway-preview" data-state={previewStatus}>
           <canvas
             ref={canvasRef}
-            width={380}
-            height={200}
+            width={480}
+            height={260}
             style={{ maxWidth: '100%', height: 'auto' }}
             aria-label="Animation profile preview"
           />

@@ -5,6 +5,22 @@ import {
 } from '../resources/catalog';
 import type { PickerItem } from './ResourcePicker';
 
+/**
+ * Normalize an `engine:<path>` catalog ID to the `engine://<path>` virtual path
+ * used by Studio model picker items and info maps. Other locators pass through.
+ */
+export function normalizeModelPickerId(id: string | undefined): string | undefined {
+  if (!id) return id;
+  if (id.startsWith('engine:') && !id.startsWith('engine://')) {
+    try {
+      return contentPath(id);
+    } catch {
+      return id;
+    }
+  }
+  return id;
+}
+
 export interface ModelPickerInfo {
   readonly id: string;
   readonly resourceId: Descriptor['id'];

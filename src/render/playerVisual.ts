@@ -54,6 +54,10 @@ export class PlayerAvatarView {
     });
   }
 
+  get canPlayLocomotion(): boolean {
+    return Boolean(this.visual?.hasAnimationProfile || (this.visual?.baseAsset?.clips.size ?? 0) > 0);
+  }
+
   applyAnimation(request: CharacterAnimationRequest | undefined): void {
     if (!request) {
       this.visual?.clearAnimation(true);

@@ -901,12 +901,14 @@ export class EngineViewport {
         s.playerYaw = this.avatar.rotation.y;
       }
       const localSpeed = dt > 0 ? Math.sqrt(movedDistSq) / dt : 0;
-      if (localSpeed > 4.2) {
-        this.avatarView.applyAnimation({ state: 'run', loop: true, restart: false });
-      } else if (localSpeed > 0.15) {
-        this.avatarView.applyAnimation({ state: 'walk', loop: true, restart: false });
-      } else {
-        this.avatarView.applyAnimation({ state: 'idle', loop: true, restart: false });
+      if (this.avatarView.canPlayLocomotion) {
+        if (localSpeed > 4.2) {
+          this.avatarView.applyAnimation({ state: 'run', loop: true, restart: false });
+        } else if (localSpeed > 0.15) {
+          this.avatarView.applyAnimation({ state: 'walk', loop: true, restart: false });
+        } else {
+          this.avatarView.applyAnimation({ state: 'idle', loop: true, restart: false });
+        }
       }
       this.lastPlayer.copy(p);
       if (s.remote && Math.hypot(this.avatar.position.x - p.x, this.avatar.position.z - p.z) < 2)
@@ -942,12 +944,14 @@ export class EngineViewport {
           prevPos && dt > 0 ? Math.hypot(p.x - prevPos.x, p.z - prevPos.z) / dt : 0;
         prevPos?.set(p.x, p.y, p.z);
         view.setRepresentation(s.remote?.appearances.get(id) ?? null);
-        if (replicaSpeed > 4.2) {
-          view.applyAnimation({ state: 'run', loop: true, restart: false });
-        } else if (replicaSpeed > 0.15) {
-          view.applyAnimation({ state: 'walk', loop: true, restart: false });
-        } else {
-          view.applyAnimation({ state: 'idle', loop: true, restart: false });
+        if (view.canPlayLocomotion) {
+          if (replicaSpeed > 4.2) {
+            view.applyAnimation({ state: 'run', loop: true, restart: false });
+          } else if (replicaSpeed > 0.15) {
+            view.applyAnimation({ state: 'walk', loop: true, restart: false });
+          } else {
+            view.applyAnimation({ state: 'idle', loop: true, restart: false });
+          }
         }
         view.update(dt);
         view.root.position.lerp(

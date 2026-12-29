@@ -36,7 +36,7 @@ import type { EngineViewport } from '../engine/viewport';
 import { uniqueKey } from './Markers';
 import { endDrag, getDrag, readDrag, startDrag } from './dnd';
 import { groupFromId, labelFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
-import { useModelPicker } from './modelPicker';
+import { normalizeModelPickerId, useModelPicker } from './modelPicker';
 import { changeRepresentationBase, ModelRepresentationEditor } from './ModelRepresentationEditor';
 import { RepresentationPicker } from './RepresentationResources';
 import { attachScriptToEntity, baseName } from './vfs';
@@ -1244,7 +1244,7 @@ export function Inspector({
         <ResourcePicker
           compact
           label="Mesh"
-          value={selectedModelId}
+          value={normalizeModelPickerId(selectedModelId)}
           placeholder="None"
           clearable={!shownRepresentation?.parts?.length}
           missingLabel={(id) =>

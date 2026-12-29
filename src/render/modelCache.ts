@@ -540,7 +540,19 @@ export async function loadGltfModel(
   try {
     const loader = new GLTFLoader(manager);
     const input = bundle.format === 'gltf' ? (bundle.jsonText ?? '') : bundle.bytes.slice().buffer;
-    const gltf = await loader.parseAsync(input, RESOURCE_MODEL_BASE);
+    const parseTimeoutMs = 30000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const gltf = await Promise.race([
+      loader.parseAsync(input, RESOURCE_MODEL_BASE),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(Error(`Model ${descriptor.id} timed out while parsing glTF`)),
+          parseTimeoutMs,
+        );
+      }),
+    ]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
     if (rejected) throw rejected;
     scene = gltf.scene;
     animations = gltf.animations ?? [];

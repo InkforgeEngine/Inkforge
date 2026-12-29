@@ -359,6 +359,10 @@ export class CharacterVisual {
     return this.base?.instance.asset;
   }
 
+  get hasAnimationProfile(): boolean {
+    return this.animationProfile !== undefined;
+  }
+
   get partCount(): number {
     return this.parts.size;
   }

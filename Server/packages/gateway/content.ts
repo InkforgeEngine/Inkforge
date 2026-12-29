@@ -659,8 +659,21 @@ export class ContentRepository {
     mkdirSync(join(this.blobsDir, sha256.slice(0, 2)), { recursive: true });
     const tmp = path + '.' + crypto.randomUUID() + '.tmp';
     writeFileSync(tmp, bytes);
-    renameSync(tmp, path);
-    return true;
+    try {
+      renameSync(tmp, path);
+      return true;
+    } catch (error) {
+      try {
+        unlinkSync(tmp);
+      } catch (cleanupError) {
+        if ((cleanupError as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          // Preserve the original write error.
+        }
+      }
+      // Content-addressed blobs are immutable: another concurrent writer winning the rename is safe.
+      if (existsSync(path)) return false;
+      throw error;
+    }
   }
 
   private readStoredBlob(sha256: string): Uint8Array<ArrayBuffer> {
@@ -1860,12 +1873,13 @@ export class ContentRepository {
     if (!preparedItems.length) return results;
 
     // Write immutable content-addressed blobs before opening the atomic DB transaction.
-    // Track newly created files so a failed transaction cannot leave orphaned blobs behind.
-    const newlyWrittenPaths: string[] = [];
+    // Track newly created blobs so a failed transaction cleans unreferenced files without
+    // deleting a digest committed concurrently by another process/writer.
+    const newlyWrittenBlobs: Array<{ sha: string; path: string }> = [];
     try {
       for (const blob of pendingBlobs) {
         if (this.writeBlob(blob.sha, blob.bytes)) {
-          newlyWrittenPaths.push(this.blobPath(blob.sha));
+          newlyWrittenBlobs.push({ sha: blob.sha, path: this.blobPath(blob.sha) });
         }
       }
 
@@ -1916,9 +1930,20 @@ export class ContentRepository {
         }
       }).immediate();
     } catch (error) {
-      for (const path of newlyWrittenPaths) {
+      for (const entry of newlyWrittenBlobs) {
         try {
-          unlinkSync(path);
+          const inRevisions = this.db
+            .query<{ ok: number }, [string]>(
+              'SELECT 1 AS ok FROM content_revisions WHERE sha256=? LIMIT 1',
+            )
+            .get(entry.sha);
+          const inUploads = this.db
+            .query<{ ok: number }, [string]>(
+              'SELECT 1 AS ok FROM content_uploads WHERE sha256=? LIMIT 1',
+            )
+            .get(entry.sha);
+          if (inRevisions || inUploads) continue;
+          unlinkSync(entry.path);
         } catch (cleanupError) {
           if ((cleanupError as NodeJS.ErrnoException)?.code !== 'ENOENT') {
             // Preserve the original import error.

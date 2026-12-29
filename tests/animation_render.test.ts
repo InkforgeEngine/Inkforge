@@ -359,4 +359,43 @@ describe('C4 animation retargeting, playback & instance isolation', () => {
     expect(lid.quaternion.angleTo(closedQuat)).toBeGreaterThan(0.5);
     visual.dispose();
   });
+
+  test('PlayerAvatarView reports canPlayLocomotion false for unprofiled 0-clip base models', async () => {
+    const { PlayerAvatarView } = await import('../src/render/playerVisual');
+    const template = new T.Group();
+    const asset: LoadedModelAsset = {
+      ref: { id: 'engine:models/static_avatar.gltf', revision: '1' },
+      key: 'static-avatar-1',
+      format: 'gltf',
+      template,
+      animations: [],
+      clips: new Map(),
+      bounds: new T.Box3(new T.Vector3(-0.5, 0, -0.5), new T.Vector3(0.5, 1.8, 0.5)),
+      skeletonCount: 0,
+      skeletons: [],
+      skinned: false,
+      disposed: false,
+      dispose() {},
+    };
+    const fakeCache = {
+      async acquire() {
+        return { asset, release() {} };
+      },
+      loadAnimationProfile: async () => {
+        throw Error('unexpected profile load');
+      },
+      getAdaptedClip: () => {
+        throw Error('unexpected retarget');
+      },
+    } as unknown as ModelAssetCache;
+    const logs: string[] = [];
+    const view = new PlayerAvatarView(fakeCache, new T.Group(), (m) => logs.push(m));
+    expect(view.canPlayLocomotion).toBe(false);
+    view.setRepresentation({ base: 'engine:models/static_avatar.gltf' });
+    for (let i = 0; i < 20 && view.modelState?.state !== 'ready'; i++) await Bun.sleep(5);
+    expect(view.modelState?.state).toBe('ready');
+    expect(view.canPlayLocomotion).toBe(false);
+    expect(logs).toEqual([]);
+    view.dispose();
+  });
 });

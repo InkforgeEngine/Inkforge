@@ -11,7 +11,7 @@ import type { Resources } from '../resources/resolver';
 import type { Session } from '../engine/session';
 import { Num } from './fields';
 import { labelFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
-import { partCompatibility, type ModelPickerInfo } from './modelPicker';
+import { normalizeModelPickerId, partCompatibility, type ModelPickerInfo } from './modelPicker';
 import {
   checkResourcePartCompatibility,
   checkResourcePartsCompatibility,
@@ -404,7 +404,7 @@ function RepresentationForm({
         <ResourcePicker
           compact
           label="Base model"
-          value={value?.base}
+          value={normalizeModelPickerId(value?.base)}
           placeholder="Use simple mesh"
           items={representationItems}
           onChange={(nextBase) => {

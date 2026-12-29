@@ -422,4 +422,18 @@ describe('animation-profile schema & resolution', () => {
     expect(hydrated.descriptors.has('contentdemo:animations/character_ual.json@1')).toBe(true);
     expect(zone.resourceRefs).toBeUndefined();
   });
+
+  test('normalizeModelPickerId converts engine: IDs to engine:// virtual paths', async () => {
+    const { normalizeModelPickerId } = await import('../src/editor/modelPickerData');
+    expect(
+      normalizeModelPickerId('engine:models/characters/SuperheroBase/Superhero_Male_FullBody.gltf'),
+    ).toBe('engine://models/characters/SuperheroBase/Superhero_Male_FullBody.gltf');
+    expect(
+      normalizeModelPickerId('engine://models/characters/SuperheroBase/Superhero_Male_FullBody.gltf'),
+    ).toBe('engine://models/characters/SuperheroBase/Superhero_Male_FullBody.gltf');
+    expect(normalizeModelPickerId('fantasyprops:models/Chest_Wood.gltf')).toBe(
+      'fantasyprops:models/Chest_Wood.gltf',
+    );
+    expect(normalizeModelPickerId(undefined)).toBeUndefined();
+  });
 });
