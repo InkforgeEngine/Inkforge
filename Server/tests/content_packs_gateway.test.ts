@@ -109,6 +109,12 @@ test.skipIf(!packsAvailable)(
       expect(bundle.manifest.client.some((d) => d.id === 'contentdemo:shared/library.client')).toBe(
         true,
       );
+      expect(bundle.manifest.server.some((d) => d.id === 'contentdemo:animations/character_ual.json')).toBe(
+        true,
+      );
+      expect(bundle.manifest.client.some((d) => d.id === 'contentdemo:animations/character_ual.json')).toBe(
+        true,
+      );
       const ualProfile = realm.content.detail(operator, 'contentdemo:animations/character_ual.json');
       expect(ualProfile.kind).toBe('animation-profile');
       expect(ualProfile.revisions[0]!.dependencies.map((d) => d.id).sort()).toEqual([
