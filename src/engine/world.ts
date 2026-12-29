@@ -228,7 +228,11 @@ async function validateLocalResources(data: Zone) {
       );
       if (provenance?.length) record.restrictionProvenance = provenance;
       else delete record.restrictionProvenance;
-      if (await localAppearanceDigest(record.value, restrictions, provenance) !== ref.sha256)
+      const expectedDigest =
+        kind === 'ui' && !restrictions?.length
+          ? await sha256(new Blob([String(record.value)], { type: 'text/yaml' }))
+          : await localAppearanceDigest(record.value, restrictions, provenance);
+      if (expectedDigest !== ref.sha256)
         throw Error('Hash mismatch ' + ref.id);
     }
   }

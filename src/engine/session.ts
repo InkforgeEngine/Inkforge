@@ -2036,11 +2036,9 @@ export class Session extends EventTarget {
     }
     const previous = this.localUiRecords.get(id);
     const policy = this.localDeclaredPolicy(previous, options.restrictions);
-    const digest = await localAppearanceDigest(
-      source,
-      policy.restrictions,
-      policy.restrictionProvenance,
-    );
+    const digest = policy.restrictions?.length
+      ? await localAppearanceDigest(source, policy.restrictions, policy.restrictionProvenance)
+      : await sha256(new Blob([source], { type: 'text/yaml' }));
     const record: LocalUiResource = {
       id,
       revision: digest,
