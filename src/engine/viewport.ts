@@ -2180,6 +2180,39 @@ export class EngineViewport {
       }
     }
     this.visuals.setDungeonView(s.sim ? 'interior' : s.dungeonView);
+    if (s.remote) {
+      for (const [entityId, anim] of s.remote.entityAnimations) {
+        this.visuals.setEntityAnimation(
+          entityId,
+          anim.active && anim.clip
+            ? {
+                state: anim.clip,
+                revision: anim.revision,
+                loop: anim.loop,
+                playing: anim.playing,
+                hold: anim.hold,
+                speed: anim.speed,
+                phase: anim.phase,
+                fadeIn: anim.fade,
+              }
+            : undefined,
+        );
+      }
+    } else if (s.sim?.isAuthoritative) {
+      for (const snap of s.sim.getActiveAnimations()) {
+        if (!snap.active || !snap.stateId) continue;
+        this.visuals.setEntityAnimation(snap.entityId, {
+          state: snap.stateId,
+          revision: snap.revision,
+          loop: snap.loop,
+          playing: snap.playing,
+          hold: snap.hold,
+          speed: snap.speed,
+          phase: snap.phase,
+          fadeIn: snap.fadeIn,
+        });
+      }
+    }
     this.visuals.sync(s.graph, this.time);
     this.overlays();
     if (!s.sim) this.drawMarkers?.();

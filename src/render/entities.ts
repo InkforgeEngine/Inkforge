@@ -9,7 +9,11 @@ import { Yam, disposeMeshes } from './mesh';
 import type { Asset as YamAsset } from '../vendor/yam';
 import type { Atlas } from './atlas';
 import { type ModelAssetCache } from './modelCache';
-import { CharacterVisual } from './characterVisual';
+import {
+  CharacterVisual,
+  type CharacterAnimationDiagnostics,
+  type CharacterAnimationRequest,
+} from './characterVisual';
 import {
   representationKey,
   resolveEntityRepresentation,
@@ -171,6 +175,7 @@ export class Visuals {
         meshes?: number;
         materials?: number;
         textureFingerprints?: readonly string[];
+        animation?: CharacterAnimationDiagnostics;
         error?: string;
       }
     | undefined {
@@ -180,6 +185,7 @@ export class Visuals {
     return {
       ref: record.ref,
       state: record.state,
+      ...(record.visual ? { animation: record.visual.animationDiagnostics } : {}),
       ...(base
         ? {
             key: base.key,
@@ -233,6 +239,19 @@ export class Visuals {
     record.root.add(record.placeholder);
     this.log(`${e.name} · model ${record.ref} · ${error.message}`);
   }
+  private lastSyncTime?: number;
+  private animRequests = new Map<string, CharacterAnimationRequest>();
+
+  setEntityAnimation(id: string, request: CharacterAnimationRequest | undefined): void {
+    if (!request) {
+      this.animRequests.delete(id);
+      this.resourceObjects.get(id)?.visual?.clearAnimation();
+      return;
+    }
+    this.animRequests.set(id, request);
+    this.resourceObjects.get(id)?.visual?.applyAnimation(request);
+  }
+
   private entityRepresentation(e: Entity): ModelRepresentation | undefined {
     const representation = resolveEntityRepresentation(e);
     if (!representation?.base) return undefined;
@@ -290,6 +309,9 @@ export class Visuals {
           record.root.userData.modelKey = base.key;
           record.root.userData.modelFormat = base.format;
         }
+        const pendingAnim =
+          this.animRequests.get(entityId) ?? (e.clip ? { state: e.clip, loop: true } : undefined);
+        if (pendingAnim) record.visual?.applyAnimation(pendingAnim);
       } else if (result.state === 'failed') {
         this.markResourceFailed(record, e, Error(result.error ?? 'model load failed'));
       }
@@ -340,6 +362,14 @@ export class Visuals {
     record.root.visible = s.enabled.has(e.id);
     record.root.matrix.copy(s.world.get(e.id)!);
     record.root.matrixWorldNeedsUpdate = true;
+    const explicitAnim = this.animRequests.get(e.id);
+    if (explicitAnim) {
+      record.visual?.applyAnimation(explicitAnim);
+    } else if (e.clip && record.visual?.animationDiagnostics.activeState !== e.clip) {
+      record.visual?.applyAnimation({ state: e.clip, loop: true, restart: false });
+    } else if (!e.clip && record.visual?.animationDiagnostics.activeState) {
+      record.visual?.clearAnimation();
+    }
   }
   private removeResourceVisual(id: string): void {
     const record = this.resourceObjects.get(id);
@@ -481,6 +511,14 @@ export class Visuals {
         }
       }
     s.changed.clear();
+    const dt =
+      this.lastSyncTime === undefined ? 0 : Math.min(0.25, Math.max(0, time - this.lastSyncTime));
+    this.lastSyncTime = time;
+    if (dt > 0) {
+      for (const record of this.resourceObjects.values()) {
+        if (!record.disposed && record.state === 'ready') record.visual?.update(dt);
+      }
+    }
     for (const o of this.animated) {
       const proto = this.prototypes.get(o.userData.signature)!;
       proto.userData.animate(time);

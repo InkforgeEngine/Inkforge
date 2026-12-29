@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import * as T from 'three';
 import { CharacterVisual } from '../render/characterVisual';
-import { ModelAssetCache } from '../render/modelCache';
+import {
+  createModelInstance,
+  ModelAssetCache,
+  type ModelInstance,
+} from '../render/modelCache';
 import { parseRepresentationPayload } from '../resources/authoringSchemas';
 import type { GatewayContentSession } from '../resources/gatewayContent';
 import type { ContentRevisionSummary } from '../../Server/packages/shared/content';
@@ -22,6 +26,14 @@ export function GatewayModelPreview({
   revision?: string;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const instanceRef = useRef<ModelInstance | undefined>(undefined);
+  const visualRef = useRef<CharacterVisual | undefined>(undefined);
+  const playingRef = useRef(true);
+  const [clips, setClips] = useState<Array<{ name: string; duration: number }>>([]);
+  const [selectedClip, setSelectedClip] = useState('');
+  const [playing, setPlaying] = useState(true);
+  const [elapsed, setElapsed] = useState(0);
+  const [clipDuration, setClipDuration] = useState(0);
   const [state, setState] = useState<{
     status: 'loading' | 'ready' | 'error';
     error?: string;
@@ -29,13 +41,26 @@ export function GatewayModelPreview({
   }>({ status: 'loading' });
 
   useEffect(() => {
+    playingRef.current = playing;
+  }, [playing]);
+
+  useEffect(() => {
     let disposed = false;
     let renderer: T.WebGLRenderer | undefined;
     let cache: ModelAssetCache | undefined;
     let lease: Awaited<ReturnType<ModelAssetCache['acquire']>> | undefined;
+    let instance: ModelInstance | undefined;
     let visual: CharacterVisual | undefined;
     let frame = 0;
+    let lastTime: number | undefined;
+    let accumElapsed = 0;
+    let uiTick = 0;
     setState({ status: 'loading' });
+    setClips([]);
+    setSelectedClip('');
+    setElapsed(0);
+    setClipDuration(0);
+    setPlaying(true);
     const run = async () => {
       const preview = await session.previewResolver(id, revision);
       if (disposed) return;
@@ -51,8 +76,11 @@ export function GatewayModelPreview({
       sun.position.set(4, 6, 5);
       scene.add(sun);
       cache = new ModelAssetCache(preview.resources);
-      let model: T.Object3D;
+      // Always wrap an independently owned instance inside a local pivot so
+      // cached templates and shared immutable resources are never mutated.
+      const pivot = new T.Group();
       let bounds: T.Box3;
+      let clipList: Array<{ name: string; duration: number }> = [];
       if (preview.revision.kind === 'representation') {
         const text = await (await preview.resources.read(preview.root)).text();
         if (disposed) return;
@@ -63,18 +91,29 @@ export function GatewayModelPreview({
         const result = await visual.setRepresentation(representation);
         if (disposed) return;
         if (result.state !== 'ready') throw Error(result.error ?? 'Could not preview representation');
-        model = visual.root;
+        visualRef.current = visual;
+        pivot.add(visual.root);
         bounds = visual.bounds() ?? new T.Box3();
+        clipList = [...(visual.baseAsset?.clips.values() ?? [])].map((c) => ({
+          name: c.name,
+          duration: c.duration,
+        }));
       } else {
         lease = await cache.acquire(preview.root);
         if (disposed) {
           lease.release();
           return;
         }
-        model = lease.asset.template;
+        instance = createModelInstance(lease.asset);
+        instanceRef.current = instance;
+        pivot.add(instance.root);
         bounds = lease.asset.bounds;
+        clipList = [...instance.clips.values()].map((c) => ({
+          name: c.name,
+          duration: c.duration,
+        }));
       }
-      scene.add(model);
+      scene.add(pivot);
       if (bounds.isEmpty()) bounds = new T.Box3(new T.Vector3(-1, 0, -1), new T.Vector3(1, 2, 1));
       const center = bounds.getCenter(new T.Vector3());
       const size = bounds.getSize(new T.Vector3());
@@ -82,9 +121,26 @@ export function GatewayModelPreview({
       const camera = new T.PerspectiveCamera(42, 480 / 260, 0.01, Math.max(100, radius * 20));
       camera.position.set(center.x + radius * 1.6, center.y + radius * 0.8, center.z + radius * 2.1);
       camera.lookAt(center);
+      if (!disposed && clipList.length > 0) {
+        setClips(clipList);
+        setSelectedClip(clipList[0]!.name);
+        setClipDuration(clipList[0]!.duration);
+        if (instance) instance.playClip(clipList[0]!.name, { loop: true });
+        else visual?.applyAnimation({ state: clipList[0]!.name, loop: true });
+      }
       const spin = (time: number) => {
         if (disposed) return;
-        model.rotation.y = Math.sin(time / 1800) * 0.35;
+        const dt = lastTime === undefined ? 0 : Math.min(0.1, Math.max(0, (time - lastTime) / 1000));
+        lastTime = time;
+        pivot.rotation.y = Math.sin(time / 1800) * 0.35;
+        if (playingRef.current && dt > 0) {
+          instance?.update(dt);
+          visual?.update(dt);
+          accumElapsed += dt;
+          if (++uiTick % 4 === 0) {
+            setElapsed(accumElapsed);
+          }
+        }
         renderer?.render(scene, camera);
         frame = requestAnimationFrame(spin);
       };
@@ -97,12 +153,33 @@ export function GatewayModelPreview({
     return () => {
       disposed = true;
       cancelAnimationFrame(frame);
+      instanceRef.current = undefined;
+      visualRef.current = undefined;
+      instance?.dispose();
       visual?.dispose();
       lease?.release();
       cache?.dispose();
       renderer?.dispose();
     };
   }, [session, id, revision]);
+
+  const activeInstance = instanceRef.current;
+  const activeVisual = visualRef.current;
+
+  const playClipByName = (name: string) => {
+    const info = clips.find((c) => c.name === name);
+    setSelectedClip(name);
+    setClipDuration(info?.duration ?? 0);
+    setElapsed(0);
+    setPlaying(true);
+    if (!name) {
+      activeInstance?.stopClip();
+      activeVisual?.clearAnimation();
+      return;
+    }
+    if (activeInstance) activeInstance.playClip(name, { loop: true });
+    else activeVisual?.applyAnimation({ state: name, loop: true, restart: true });
+  };
 
   return (
     <div className="gateway-preview" data-state={state.status}>
@@ -129,6 +206,41 @@ export function GatewayModelPreview({
         height={260}
         aria-label="Gateway model preview"
       />
+      {state.status === 'ready' && clips.length > 0 && (
+        <div className="row gateway-preview-controls">
+          <select
+            aria-label="Preview clip"
+            value={selectedClip}
+            onChange={(e) => playClipByName(e.target.value)}
+          >
+            {clips.map((clip) => (
+              <option key={clip.name} value={clip.name}>
+                {clip.name} ({clip.duration.toFixed(2)}s)
+              </option>
+            ))}
+          </select>
+          <button type="button" onClick={() => setPlaying((p) => !p)}>
+            {playing ? 'Pause' : 'Play'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPlaying(false);
+              setElapsed(0);
+              activeInstance?.stopClip();
+              activeVisual?.clearAnimation();
+            }}
+          >
+            Stop
+          </button>
+          <button type="button" onClick={() => playClipByName(selectedClip)}>
+            Restart
+          </button>
+          <small>
+            {clipDuration > 0 ? `${(elapsed % clipDuration).toFixed(2)}s / ${clipDuration.toFixed(2)}s` : ''}
+          </small>
+        </div>
+      )}
       {state.status === 'ready' && state.revision?.kind === 'model' && (
         <dl className="gateway-preview-meta">
           <div>
