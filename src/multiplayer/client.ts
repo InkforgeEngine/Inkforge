@@ -222,6 +222,7 @@ export class Multiplayer {
   >();
   private entityAppearanceSerial = 0;
   readonly entityAnimations = new Map<string, AnimPacketData>();
+  readonly entityAnimationTimestamps = new Map<string, number>();
   private animationListeners = new Set<
     (entityId: string, state: AnimPacketData | undefined) => void
   >();
@@ -564,7 +565,7 @@ export class Multiplayer {
     this.releaseAllAppearances();
     this.clearEntityAppearances();
     this.entityAnimations.clear();
-    this.animationListeners.clear();
+    this.entityAnimationTimestamps.clear();
     this.notice = undefined;
     this.sheet = undefined;
     this.ready = false;
@@ -700,6 +701,7 @@ export class Multiplayer {
         if (key) {
           this.clearEntityVisual(key);
           this.entityAnimations.delete(key);
+          this.entityAnimationTimestamps.delete(key);
           this.emitEntityAnimation(key, undefined);
           sim.replicate([], [key]);
         }
@@ -713,15 +715,12 @@ export class Multiplayer {
         if (prev && anim.revision < prev.revision) break;
         if (!anim.active) {
           this.entityAnimations.delete(key);
+          this.entityAnimationTimestamps.delete(key);
           this.emitEntityAnimation(key, undefined);
         } else {
           this.entityAnimations.set(key, anim);
+          this.entityAnimationTimestamps.set(key, performance.now());
           this.emitEntityAnimation(key, anim);
-        }
-        const node = sim.scene.nodes.get(key);
-        if (node) {
-          node.clip = anim.active ? anim.clip : undefined;
-          sim.scene.refresh(key);
         }
         break;
       }
@@ -800,6 +799,7 @@ export class Multiplayer {
     this.releaseAllAppearances();
     this.clearEntityAppearances();
     this.entityAnimations.clear();
+    this.entityAnimationTimestamps.clear();
     this.animationListeners.clear();
     this.ready = false;
     this.token = undefined;

@@ -325,6 +325,8 @@ export class World {
     }
     // Pause ticking while the new simulation mounts: mountSimulation awaits the Lua bridge, and a tick
     // in that window would diff the new entity index against the old scene and emit stale Destroy packets.
+    const previousRevisions = oldSim?.animations.exportRevisions();
+    const previouslyActiveIds = oldSim?.getActiveAnimations().map((s) => s.entityId) ?? [];
     this.reloading = true;
     try {
       this.content = newContent;
@@ -338,6 +340,22 @@ export class World {
       this.visualRegistrations.clear();
       this.visualFailures.clear();
       await this.mountSimulation();
+      if (previousRevisions) this.sim.animations.seedRevisions(previousRevisions);
+      for (const id of previouslyActiveIds) {
+        if (this.sim.getAnimationState(id)) continue;
+        const n = this.index.get(id);
+        if (!n) continue;
+        this.broadcast(
+          animPacket({
+            index: n,
+            revision: this.sim.animations.getRevision(id) + 1,
+            active: false,
+            playing: false,
+            loop: false,
+            hold: false,
+          }),
+        );
+      }
     } finally {
       this.reloading = false;
     }
@@ -637,6 +655,21 @@ export class World {
         // Coalesce multiple transitions for the same entity within a single tick.
         this.dirtyAnims.set(entityId, snapshot);
       },
+      resolveAnimationProfile: (entityId) => {
+        const node = this.sim?.scene.nodes.get(entityId);
+        if (!node) return undefined;
+        const ref = resolveEntityRepresentation(node)?.animationProfile;
+        if (!ref) return undefined;
+        return this.content.animationProfiles?.get(ref);
+      },
+      resolveClipDuration: (entityId, spec) => {
+        const node = this.sim?.scene.nodes.get(entityId);
+        if (!node) return undefined;
+        const rep = resolveEntityRepresentation(node);
+        const locator = spec.bank ?? rep?.base ?? node.mesh;
+        if (!locator) return undefined;
+        return this.content.modelClipDurations?.get(locator)?.[spec.clip];
+      },
       initialDeployables,
       onDeployableChanged: (rec, id) => {
         if (!rec) depDel.run(zone.id, id);
@@ -902,6 +935,12 @@ export class World {
           : update,
       );
       this.broadcast(update);
+      if (created) {
+        const activeAnim = this.sim.getAnimationState(id);
+        if (activeAnim && !this.dirtyAnims.has(id)) {
+          this.dirtyAnims.set(id, activeAnim);
+        }
+      }
     }
     scene.changed.clear();
     if (this.dirtyAnims.size) {
@@ -917,7 +956,8 @@ export class World {
             loop: snap.loop,
             hold: snap.hold,
             ...(snap.active && snap.stateId ? { clip: snap.stateId } : {}),
-            ...(snap.active ? { speed: snap.speed, phase: snap.phase, fade: snap.fadeIn } : {}),
+            ...(snap.active ? { speed: snap.speed, fade: snap.fadeIn } : {}),
+            ...(snap.active && !snap.hold && !snap.phaseOmitted ? { phase: snap.phase } : {}),
             ...(snap.active && snap.duration !== undefined ? { duration: snap.duration } : {}),
           }),
         );
@@ -968,7 +1008,8 @@ export class World {
           loop: snap.loop,
           hold: snap.hold,
           ...(snap.active && snap.stateId ? { clip: snap.stateId } : {}),
-          ...(snap.active ? { speed: snap.speed, phase: snap.phase, fade: snap.fadeIn } : {}),
+          ...(snap.active ? { speed: snap.speed, fade: snap.fadeIn } : {}),
+          ...(snap.active && !snap.hold && !snap.phaseOmitted ? { phase: snap.phase } : {}),
           ...(snap.active && snap.duration !== undefined ? { duration: snap.duration } : {}),
         }),
       );

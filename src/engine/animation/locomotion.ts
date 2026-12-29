@@ -111,10 +111,11 @@ export class LocomotionTracker {
     ) {
       return;
     }
+    const entry = profile.clips.find((c) => c.id === chosen);
     controller.play(entityId, {
       state: chosen,
       owner: 'locomotion',
-      loop: true,
+      ...(entry?.loop !== undefined ? {} : { loop: true }),
       restart: false,
     });
   }

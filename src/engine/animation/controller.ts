@@ -79,6 +79,8 @@ export interface AnimationStateSnapshot {
   readonly speed: number;
   readonly fadeIn: number;
   readonly phase: number;
+  /** True when the snapshot is a held final pose and callers should clamp to clip duration. */
+  readonly phaseOmitted?: boolean;
   readonly duration?: number;
   readonly owner?: AnimationOwner;
   readonly token?: string;
@@ -142,6 +144,9 @@ function toSnapshot(entityId: string, layer: string, revision: number, slot?: Ac
       phase: 0,
     };
   }
+  const clipPhase = slot.hold
+    ? undefined
+    : slot.startPhase + slot.elapsed * slot.speed;
   return {
     entityId,
     layer,
@@ -155,7 +160,8 @@ function toSnapshot(entityId: string, layer: string, revision: number, slot?: Ac
     hold: slot.hold,
     speed: slot.speed,
     fadeIn: slot.fadeIn,
-    phase: slot.elapsed,
+    phase: clipPhase ?? 0,
+    ...(slot.hold ? { phaseOmitted: true } : {}),
     ...(slot.duration !== undefined ? { duration: slot.duration } : {}),
     owner: slot.owner,
     ...(slot.token ? { token: slot.token } : {}),
@@ -203,6 +209,17 @@ export class AnimationController {
     if (!map.size) this.slots.delete(entityId);
   }
 
+  exportRevisions(): Map<string, number> {
+    return new Map(this.revisions);
+  }
+
+  seedRevisions(revisions: ReadonlyMap<string, number>): void {
+    for (const [id, rev] of revisions) {
+      const current = this.revisions.get(id) ?? 0;
+      if (rev > current) this.revisions.set(id, rev);
+    }
+  }
+
   getRevision(entityId: string): number {
     return this.revisions.get(entityId) ?? 0;
   }
@@ -240,12 +257,8 @@ export class AnimationController {
       if (incomingRank < currentRank) return false;
 
       // Never spam restart/revisions if automatic locomotion or default requests the same active clip.
-      if (
-        options.restart === false &&
-        current.stateId === selector &&
-        current.playing &&
-        current.owner === owner
-      ) {
+      if (options.restart === false && current.stateId === selector && current.playing) {
+        if (incomingRank > currentRank) current.owner = owner;
         return true;
       }
     }
@@ -285,7 +298,7 @@ export class AnimationController {
     const duration =
       wallDuration !== undefined
         ? wallDuration
-        : markers.length > 0
+        : !resolved.loop && markers.length > 0
           ? Math.max(0.05, maxMarkerTime) + 0.05
           : undefined;
 
@@ -337,7 +350,9 @@ export class AnimationController {
     const prevSnap = toSnapshot(entityId, layer, current.revision, current);
     this.deleteSlot(entityId, layer);
     const revision = this.nextRevision(entityId);
-    this.callbacks.onInterrupted?.(entityId, current.clip, reason, prevSnap);
+    if (!current.completed) {
+      this.callbacks.onInterrupted?.(entityId, current.clip, reason, prevSnap);
+    }
     this.callbacks.onChanged?.(entityId, toSnapshot(entityId, layer, revision));
     return true;
   }

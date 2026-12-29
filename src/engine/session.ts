@@ -14,6 +14,8 @@ import {
   type ModelRepresentation,
   type ModelRegion,
 } from './representation';
+import { createRuntimeAnimationResolver } from './animation/runtimeResolver';
+import { parseAnimationProfilePayload } from './animation/profile';
 import {
   captureLocalDocument,
   hydrateLocalDocument,
@@ -689,11 +691,27 @@ export class Session extends EventTarget {
       this.persistUnsub = this.localData.onChanged(() => this.scheduleLocalSave());
     }
     const runtimeZone = zone === this.zone ? this.authoringRenderZone() : zone;
+    const animResolver = createRuntimeAnimationResolver(
+      () => this.sim?.scene,
+      () => this.resources,
+    );
+    for (const desc of this.resources.listAll('animation-profile')) {
+      void this.resources
+        .read(desc)
+        .then(async (blob) => {
+          const parsed = parseAnimationProfilePayload(await blob.text(), desc.id);
+          animResolver.preloadProfile(`${desc.id}@${desc.revision}`, parsed);
+          animResolver.preloadProfile(desc.id, parsed);
+        })
+        .catch(() => undefined);
+    }
     this.sim = new Simulation(instance(runtimeZone), this.bridge, this.bootstrap, this.log, spawn, {
       side: 'standalone',
       playerData: store,
       localActorId: 'player:local',
       stdlibModules: getStdlibModules(),
+      resolveAnimationProfile: animResolver.resolveProfile,
+      resolveClipDuration: animResolver.resolveClipDuration,
       projectWorld: (x, y, z) => this.projectWorld?.(x, y, z),
       onActorVitals: (evt) => this.handleVitalsEvent(evt),
       onFeedback: (evt) => this.handleFeedbackEvent(evt),

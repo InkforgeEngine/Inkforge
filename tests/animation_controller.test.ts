@@ -153,4 +153,56 @@ describe('AnimationController & LocomotionTracker', () => {
     locomotion.update('npc', { x: 4, y: 0, z: 0 }, 0.5, profile, controller);
     expect(controller.getState('npc')?.stateId).toBe('idle');
   });
+
+  test('exports clip-space phase with speed/startPhase, omits phase on hold, promotes owner without restart, and skips onInterrupted for completed stop', () => {
+    const interrupted: string[] = [];
+    const changed: Array<{ rev: number; phase: number; phaseOmitted?: boolean; owner?: string }> = [];
+    const controller = new AnimationController({
+      resolveClipDuration: () => 4.0,
+      onInterrupted: (_, clip, reason) => interrupted.push(`${clip}:${reason}`),
+      onChanged: (_, snap) =>
+        changed.push({
+          rev: snap.revision,
+          phase: snap.phase,
+          phaseOmitted: snap.phaseOmitted,
+          owner: snap.owner,
+        }),
+    });
+
+    // speed=2, startPhase=0.5 on 4s clip -> wall duration = (4 - 0.5) / 2 = 1.75s
+    controller.play('hero', {
+      clip: 'Attack',
+      speed: 2,
+      startPhase: 0.5,
+      onComplete: 'hold',
+      owner: 'default',
+    });
+    // Promoting owner on same playing clip with restart=false keeps revision unchanged.
+    const revBefore = controller.getState('hero')!.revision;
+    controller.play('hero', {
+      clip: 'Attack',
+      owner: 'locomotion',
+      restart: false,
+    });
+    expect(controller.getState('hero')!.revision).toBe(revBefore);
+    expect(controller.getState('hero')!.owner).toBe('locomotion');
+
+    // After 0.5s wall time, clip-space phase is 0.5 + 0.5 * 2 = 1.5s.
+    controller.tick(0.5, () => true);
+    expect(controller.getState('hero')!.phase).toBeCloseTo(1.5, 4);
+
+    // Completing into hold omits phase so renderer clamps to end of clip.
+    controller.tick(1.5, () => true);
+    const held = controller.getState('hero')!;
+    expect(held.hold).toBe(true);
+    expect(held.phaseOmitted).toBe(true);
+
+    // Stopping an already-completed held animation must NOT emit onInterrupted.
+    controller.stop('hero');
+    expect(interrupted).toEqual([]);
+
+    // Revision seeding keeps monotonic revisions across reload.
+    controller.seedRevisions(new Map([['hero', 50]]));
+    expect(controller.getRevision('hero')).toBe(50);
+  });
 });

@@ -171,7 +171,7 @@ describe('Op.Anim protocol v6 codec', () => {
     const heldSnap = dirty.get('chest')!;
     expect(heldSnap.playing).toBe(false);
     expect(heldSnap.hold).toBe(true);
-    expect(heldSnap.phase).toBeCloseTo(1.0, 4);
+    expect(heldSnap.phaseOmitted).toBe(true);
     dirty.clear();
 
     // Explicit same-clip restart bumps revision.

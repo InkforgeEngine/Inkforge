@@ -284,10 +284,17 @@ export class Simulation {
       onChanged: (entityId, snapshot) => {
         const node = this.scene?.nodes.get(entityId);
         if (node) {
-          const nextClip = snapshot.active ? snapshot.stateId : undefined;
-          if (node.clip !== nextClip) {
-            node.clip = nextClip;
-            this.scene.changed.add(entityId);
+          // Only mirror node.clip for legacy/Yam entities; resource-backed glTF
+          // entities replicate animation state exclusively through Op.Anim.
+          const isResourceModel =
+            Boolean(node.representation?.base) ||
+            Boolean(node.mesh && /^[a-z][a-z0-9.-]*:/i.test(node.mesh));
+          if (!isResourceModel) {
+            const nextClip = snapshot.active ? snapshot.stateId : undefined;
+            if (node.clip !== nextClip) {
+              node.clip = nextClip;
+              this.scene.changed.add(entityId);
+            }
           }
         }
         this.context.onAnimationChanged?.(entityId, snapshot);
@@ -1172,7 +1179,7 @@ export class Simulation {
           typeof b === 'string' ? b : undefined,
         );
       case 'anim_play': {
-        if (!e || typeof a !== 'string' || !a.trim()) return false;
+        if (!e || !s.enabled.has(id) || typeof a !== 'string' || !a.trim()) return false;
         const clip = a.trim();
         const opts =
           safeJsonParse<{

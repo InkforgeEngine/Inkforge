@@ -947,9 +947,6 @@ function validateActionStep(value: unknown, path: string): void {
       const loop = assertBoolean(value.loop, `${path}.loop`) ?? false;
       const awaitCompletion = assertBoolean(value.awaitCompletion, `${path}.awaitCompletion`) ?? true;
       if (awaitCompletion && loop) throw Error(`${path}: looping animations cannot await completion`);
-      if (awaitCompletion && (value.durationSec === undefined || (value.durationSec as number) <= 0)) {
-        throw Error(`${path}.durationSec: required when awaiting animation completion`);
-      }
       return;
     }
     case 'interact':
