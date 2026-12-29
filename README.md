@@ -26,6 +26,20 @@ In Studio, press **F2** to open the editor. Select **West signal** and open **Lu
 
 ![Inkforge Studio with a selected signal and move gizmo](docs/studio.png)
 
+## Make and host your first minigame
+
+In **Studio → F2 → Zone → New Beacon Rush**, choose **Playtest** and press **E** at the center stone. Follow the four paths and press **E** at each outer stone before the 45 seconds run out. Play alone or split the route with friends. A win or timeout resets the stones for another round.
+
+Press **Esc**, select **Start** and change **seconds** in the Inspector to tune the time limit. Open **Lua → Rush.lua** to change the rules. The script finds the four stones by name, so you can move them freely. Keep their names or update the script too.
+
+After the two Bun install commands above, host the included version from the repository root.
+
+```powershell
+bun run host public/beacon-rush.inkforge
+```
+
+In a second terminal run `bun run dev` or launch Player. Open **Esc → Multiplayer → Local Vale** and create an account. To host your own version, choose **Zone → Back up author file** and pass that file to the same command. The host keeps a separate copy and preserves it on restart. See [hosting with friends and reusing saves](Server/README.md#host-a-world-from-source).
+
 ## Character and RPG authoring
 
 Press **C**, **I**, or **Esc → Character**. Press **J** for the **Journal**, and **Tab** (or click an NPC/enemy) to target. In Amberwind Vale, talk to **Warden Mira** (`E`) to accept **Clear the Briar Road**, fight the dynamically spawned **Briar Wolf** with **Duskblade** (`LMB` / `RMB`) or **Warden Cleave**, collect its pelt, turn it in for the **Warden Seal**, and travel to **Old Mill** to complete the dispatch with the **Old Miller**.

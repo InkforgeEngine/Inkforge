@@ -16,6 +16,7 @@
     "typecheck": "tsc --noEmit",
     "smoke:desktop": "bun desktop/smoke.ts",
     "starter": "bun tools/starter.ts",
+    "host": "bun tools/host.ts",
     "zone": "bun tools/zone.ts",
     "pack:assets": "bun tools/pack.ts",
     "content:index": "bun tools/content.ts",

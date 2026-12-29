@@ -1,3 +1,5 @@
+import { beaconRush } from '../src/project/beaconRush';
+import { advance } from '../src/engine/movement';
 import { describe, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -5,7 +7,7 @@ import { createLuaBridge, jsonBindings } from 'webluabridge';
 import { ENGINE_INFO } from '../src/config';
 import type { EngineEvents, EngineGlobals } from '../src/scripting/runtime';
 import { Simulation } from '../src/engine/simulation';
-import { makeZone, type Zone } from '../src/engine/world';
+import { decode, makeZone, type Zone } from '../src/engine/world';
 import { entity } from '../src/engine/scene';
 import { rememberLibraries, type GameLibrary } from '../src/engine/gameplay/library';
 import { PlayerDataStore } from '../src/engine/gameplay/playerData';
@@ -568,4 +570,38 @@ describe('reusable behaviors:shared library', () => {
       await run2.close();
     }
   });
+});
+
+test('Beacon Rush counts each stone once, resets after victory and times out', async () => {
+  const zone = beaconRush();
+  const bundled = await decode(Bun.file('public/beacon-rush.inkforge'));
+  expect(bundled.scripts['Rush.lua'].source).toBe(zone.scripts['Rush.lua'].source);
+  const game = await bootZone(zone, await loadBehaviorsLibrary());
+  try {
+    const { sim } = game;
+    const use = (name: string) => {
+      const stone = zone.entities.find((e) => e.name === name)!;
+      const p = sim.player;
+      const { x, z } = stone.transform;
+      Object.assign(p, advance(zone, sim.scene, p, x - p.x, z - p.z));
+      const action = sim.nearbyInteractions().find((item) => item.entityId === stone.id);
+      expect(action).toBeDefined();
+      sim.performActorInteraction(undefined, 'p1', stone.id, action!.actionId, { actorPos: p });
+    };
+    expect(sim.nearbyInteractions()[0]?.actionLabel).toBe('Start Beacon Rush');
+    use('Start');
+    expect(game.chats.filter((m) => m.includes('Light all four'))).toHaveLength(1);
+    for (const name of ['East', 'East', 'West', 'North', 'South']) use(name);
+    expect(game.chats.filter((m) => m.includes('lit!'))).toHaveLength(4);
+    expect(game.chats.some((m) => m.includes('Team wins'))).toBe(true);
+    use('Start');
+    use('North');
+    game.step(46);
+    expect(game.chats.some((m) => m.includes('Time up'))).toBe(true);
+    use('Start');
+    use('North');
+    expect(game.chats.at(-1)).toContain('1/4');
+  } finally {
+    await game.close();
+  }
 });

@@ -1,3 +1,4 @@
+import { beaconRush } from '../project/beaconRush';
 import { DungeonTools } from './DungeonTools';
 import { useEffect, useState } from 'react';
 import {
@@ -793,6 +794,22 @@ export function ZonePanel({
                 <button className="primary" onClick={() => create(true)}>
                   <Plus />
                   New zone
+                </button>
+              )}
+              {!dimensions && !ra && (
+                <button
+                  onClick={() => {
+                    try {
+                      s.access.edit('editor.terrain');
+                      if (!discard() || !s.applyDrafts()) return;
+                      s.replace(beaconRush(), false);
+                      s.shelf = 'Terrain';
+                    } catch (error) {
+                      alert(String(error));
+                    }
+                  }}
+                >
+                  New Beacon Rush
                 </button>
               )}
               {!z.terrain.grid.empty && (

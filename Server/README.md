@@ -47,6 +47,28 @@ Server/build/
 
 For the full Lua lifecycle, dual-scope `PlayerData`, `Sandbox` isolation, NPC AI, narrative events, and reusable gameplay modules reference, see [docs/lua-gameplay-systems.md](../docs/lua-gameplay-systems.md).
 
+## Host a world from source
+
+Run from the repository root. This starts a gateway and a managed game server on this computer.
+
+```powershell
+bun install --frozen-lockfile
+bun install --cwd Server --frozen-lockfile
+bun run host public/beacon-rush.inkforge
+```
+
+Open **Esc → Multiplayer → Local Vale** in Player or Studio. Create an account, then sign in on later visits. The default ports are 7310 and 7311. Use `--port 7400` to choose 7400 and 7401 instead. Stop with **Ctrl+C**.
+
+To edit the hosted world in Studio, create your account first. In the running host console, enter `access add alice admin` with your own trusted account name in place of `alice`. Sign in again and follow [the maintenance workflow](#editing-a-connected-zone). This grants full realm administration.
+
+For friends on a trusted LAN, substitute your computer's private IPv4 address and use a separate directory. Each player adds the printed gateway URL under Multiplayer. Both ports must be reachable. This mode uses HTTP and open registration. Use disposable passwords and keep these ports off the public internet.
+
+```powershell
+bun run host public/beacon-rush.inkforge --lan 192.168.1.20 --dir .inkforge-host/friends
+```
+
+The first launch copies the author file into `.inkforge-host/<zone-id>/worlds/` by default. Later launches reuse the hosted world, accounts and player data. Back up the whole host directory while stopped. To try a newer export without overwriting existing progress, pass a fresh `--dir`. The command seeds the bundled public packs. Place additional required packs in the host's `assets/` directory. Worlds with multiple zones or transfers need a [custom realm](#configure-a-realm-from-scratch).
+
 ## Quick start (sample realm)
 
 With the binaries built (`bun run build:all` from the repository root):
