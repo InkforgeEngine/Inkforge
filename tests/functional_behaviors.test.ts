@@ -505,6 +505,18 @@ describe('reusable behaviors:shared library', () => {
 
   test('light_fixture toggles light color, persists state, and npc_actor plays animation state', async () => {
     const lib = await loadBehaviorsLibrary();
+    lib.scripts!['test:transform'] = {
+      source: `local T = {}
+        function T:OnReady()
+          self.entity:SetPitch(12)
+          self.entity:SetRoll(-8)
+          self.entity:SetScale(1.25)
+        end
+        return T`,
+      defaults: {},
+      kind: 'behaviour',
+      audience: 'server',
+    };
     const store = new PlayerDataStore();
 
     const makeTestZone = () => {
@@ -513,24 +525,29 @@ describe('reusable behaviors:shared library', () => {
       torch.id = 'torch-1';
       torch.scripts.push({
         script: 'behaviors:scripts/light_fixture',
-        props: { persistKey: 'torch-main', lightColor: '#ff8833', startsLit: false },
+        props: { persistKey: 'torch-main', lightColor: '#ff8833', startsLit: false, lightOffsetX: 0.4, lightOffsetY: 2.2, lightOffsetZ: -0.3 },
       });
+      const transformed = entity('Transformed');
+      transformed.id = 'transform-1';
+      transformed.scripts.push({ script: 'test:transform', props: {} });
       const npc = entity('Quartermaster', { x: 4, y: 0, z: 2 });
       npc.id = 'npc-1';
       npc.scripts.push({
         script: 'behaviors:scripts/npc_actor',
         props: { interactLabel: 'Wave', animState: 'wave', animDuration: 0.25 },
       });
-      z.entities.push(torch, npc);
+      z.entities.push(torch, npc, transformed);
       return z;
     };
 
     const run1 = await bootZone(makeTestZone(), lib, store);
     try {
       expect(run1.sim.scene.nodes.get('torch-1')!.light || '').toBe('');
+      expect(run1.sim.scene.nodes.get('transform-1')!.transform).toMatchObject({ pitch: 12, roll: -8, scale: 1.25 });
       run1.interact('torch-1', 'toggle');
       run1.sim.update(0.01);
       expect(run1.sim.scene.nodes.get('torch-1')!.light).toBe('#ff8833');
+      expect(run1.sim.scene.nodes.get('torch-1')!).toMatchObject({ lightOffsetX: 0.4, lightOffsetY: 2.2, lightOffsetZ: -0.3 });
       expect(run1.sim.scene.nodes.get('torch-1')!.interactions?.[0]?.label).toBe('Extinguish');
 
       run1.interact('npc-1', 'interact');
@@ -545,6 +562,7 @@ describe('reusable behaviors:shared library', () => {
     const run2 = await bootZone(makeTestZone(), lib, store);
     try {
       expect(run2.sim.scene.nodes.get('torch-1')!.light).toBe('#ff8833');
+      expect(run2.sim.scene.nodes.get('torch-1')!).toMatchObject({ lightOffsetX: 0.4, lightOffsetY: 2.2, lightOffsetZ: -0.3 });
       expect(run2.sim.scene.nodes.get('torch-1')!.interactions?.[0]?.label).toBe('Extinguish');
     } finally {
       await run2.close();

@@ -42,6 +42,7 @@ Wire `pressed` → **Lamp** → `Toggle` under **Scene → Signals → Connect s
 | `entity:Parent()`, `entity:Child(name)`, `entity:GetChildren()`                            | Navigate the scene hierarchy                                                                            |
 | `entity:Position()`, `entity:SetPosition(x, y, z)`                                         | World-space position                                                                                    |
 | `entity:GetYaw()`, `entity:SetYaw(deg)`, `entity:FacePoint(x, z)`, `entity:FaceEntity(id)` | Facing control                                                                                          |
+| `entity:GetPitch()`, `SetPitch(deg)`, `GetRoll()`, `SetRoll(deg)`, `GetScale()`, `SetScale(value)` | Authoritative local rotation and positive uniform scale controls |
 | `entity:Get(key)`, `entity:Set(key, value)`                                                | Read/write lowercase properties (`name`, `mesh`, `clip`, `active`, `enabled`, etc.)                     |
 | `entity:SetInteractions(list)`, `entity:GetInteractions()`                                 | Dynamically change the `[E]` interaction prompt options                                                 |
 | `entity:PlayAnimation(clip, opts)`, `entity:StopAnimation()`                               | Play or stop a Yam model clip                                                                           |

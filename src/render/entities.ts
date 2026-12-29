@@ -22,7 +22,7 @@ import {
 
 export type Provider = (asset: Asset, e: Entity) => T.Group;
 const signatureFor = (e: Entity, mesh: string | undefined) =>
-  JSON.stringify([e.dungeon, e.solid, mesh, e.active, e.clip, e.light]);
+  JSON.stringify([e.dungeon, e.solid, mesh, e.active, e.clip, e.light, e.lightOffsetX, e.lightOffsetY, e.lightOffsetZ]);
 type ResourceVisual = {
   readonly ref: string;
   signature: string;
@@ -123,7 +123,7 @@ export class Visuals {
       }
       if (e.light) {
         const light = new T.PointLight(e.light, 12, 9);
-        light.position.y = 1.8;
+        light.position.set(e.lightOffsetX ?? 0, e.lightOffsetY ?? 1.8, e.lightOffsetZ ?? 0);
         source.add(light);
       }
       source.traverse((o) => {

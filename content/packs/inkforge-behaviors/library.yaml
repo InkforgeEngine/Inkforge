@@ -115,6 +115,9 @@ scriptFiles:
       lightColor: "#ffaa55"
       startsLit: true
       lightChild: ""
+      lightOffsetX: 0
+      lightOffsetY: 1.8
+      lightOffsetZ: 0
       labelOn: Light
       labelOff: Extinguish
       requiresItem: ""

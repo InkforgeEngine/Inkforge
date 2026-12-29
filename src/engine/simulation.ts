@@ -1121,8 +1121,16 @@ export class Simulation {
       case 'get_yaw':
         return e?.transform.yaw ?? 0;
       case 'set_yaw':
-        if (e && Number.isFinite(a)) {
+        if (e && this.isAuthoritative && Number.isFinite(a)) {
           e.transform.yaw = a;
+          if (s.nodes.has(id)) s.refresh(id);
+        }
+        break;
+      case 'get_transform':
+        return e?.transform?.[a as keyof Entity['transform']];
+      case 'set_transform':
+        if (e && this.isAuthoritative && ['pitch', 'roll', 'scale'].includes(a) && Number.isFinite(b) && (a !== 'scale' || b > 0)) {
+          e.transform[a as 'pitch' | 'roll' | 'scale'] = b;
           if (s.nodes.has(id)) s.refresh(id);
         }
         break;
@@ -1498,7 +1506,7 @@ export class Simulation {
       case 'get':
         if (
           e &&
-          ['name', 'mesh', 'collider', 'trigger', 'light', 'enabled', 'active', 'clip'].includes(a)
+          ['name', 'mesh', 'collider', 'trigger', 'light', 'lightOffsetX', 'lightOffsetY', 'lightOffsetZ', 'enabled', 'active', 'clip'].includes(a)
         )
           return e[a as keyof Entity];
         break;
@@ -1510,6 +1518,8 @@ export class Simulation {
             typeof b === 'string'
           )
             e[a] = b;
+          else if (this.isAuthoritative && ['lightOffsetX', 'lightOffsetY', 'lightOffsetZ'].includes(a) && Number.isFinite(b))
+            e[a as 'lightOffsetX' | 'lightOffsetY' | 'lightOffsetZ'] = b;
           else if ((a === 'collider' || a === 'trigger') && Number.isFinite(b) && b >= 0) e[a] = b;
           else break;
           if (s.nodes.has(id)) s.refresh(id);

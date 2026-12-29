@@ -182,6 +182,12 @@ local function ref(id, restricted)
     function e:SetPosition(x, y, z) host("move", id, x, y, z) end
     function e:GetYaw() return host("get_yaw", id) or 0 end
     function e:SetYaw(yaw) host("set_yaw", id, tonumber(yaw) or 0) end
+    function e:GetPitch() return host("get_transform", id, "pitch") or 0 end
+    function e:SetPitch(pitch) host("set_transform", id, "pitch", tonumber(pitch)) end
+    function e:GetRoll() return host("get_transform", id, "roll") or 0 end
+    function e:SetRoll(roll) host("set_transform", id, "roll", tonumber(roll)) end
+    function e:GetScale() return host("get_transform", id, "scale") or 1 end
+    function e:SetScale(scale) host("set_transform", id, "scale", tonumber(scale)) end
     function e:FacePoint(x, yOrZ, z)
         local px, py, pz
         if type(x) == "table" then

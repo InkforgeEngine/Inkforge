@@ -98,7 +98,7 @@ Every script in `content/packs/inkforge-behaviors/library.yaml` declares flat sc
 
 ### `behaviors:scripts/light_fixture`
 - **Role:** Toggleable environmental light source.
-- **Props:** `persistKey`, `lightColor` (`"#ffaa55"`), `startsLit` (true), `lightChild`, `labelOn` (`"Light"`), `labelOff` (`"Extinguish"`), `requiresItem`, `consumeItem` (false), `soundFreq` (310).
+- **Props:** `persistKey`, `lightColor` (`"#ffaa55"`), `startsLit` (true), `lightChild`, `lightOffsetX` (0), `lightOffsetY` (1.8), `lightOffsetZ` (0), `labelOn` (`"Light"`), `labelOff` (`"Extinguish"`), `requiresItem`, `consumeItem` (false), `soundFreq` (310).
 - **State (`PlayerData.World`, `"behaviors:lights"`):** `lit:<key>`.
 - **Signals:** `lit(actor)`, `extinguished(actor)`.
 
@@ -112,11 +112,11 @@ Every script in `content/packs/inkforge-behaviors/library.yaml` declares flat sc
 
 ## 4. Known Engine Limitations Encountered During Authoring
 
-1. **No Lua `pitch`, `roll`, or `scale` API:** Doors/gates can swing around Y (`SetYaw`) or slide (`SetPosition`), while hinged lids require native glTF clips (`Chest_Wood`) or child swaps.
+1. **Lua transform controls:** `Get/SetPitch`, `Get/SetRoll`, and `Get/SetScale` update the authoritative entity transform and replicate through scene changes. Scale must be positive. Hinged lids can use these controls or native glTF clips (`Chest_Wood`) / child swaps.
 2. **`entity:Set("enabled", false)` disables the entity's own Lua script/timers:** Toggleable visuals and respawning pickups must disable child entities (or move off-stage to `y = -1000`) rather than disabling the controller entity itself.
 3. **`prefabOverrides` treats `entity.scripts` as an atomic array:** Overriding one scalar prop on a placed prefab instance records the entire `scripts` array as an override. Keeping each functional prefab to a single behavior script minimizes override churn.
 4. **No Lua mutation of `solid`, `representation`, or `meshRef`:** Multi-state swaps (`Intact`/`Cracked`/`Broken`, `Full`/`Empty`, `Closed`/`Open`) use pre-declared child entities toggled via `Set("enabled", ...)` rather than runtime representation swapping.
-5. **Fixed `PointLight` offset (`y = 1.8`):** `entity:Set("light", color)` renders a point light at `y = 1.8` relative to the entity/child origin (`src/render/entities.ts:124-127`).
+5. **PointLight offset:** Defaults to `(0, 1.8, 0)` relative to the entity/child origin. Light fixtures expose `lightOffsetX/Y/Z`; scripts can also read or write these values with `entity:Get/Set("lightOffsetX/Y/Z", value)`.
 6. **`Vitals.Set` clamps to global pool max:** `destructible.lua` keeps its own authoritative `self._hp` counter (persisted in `PlayerData.World`) and still subscribes to `game.vitals.damaged` so props can exceed the global health pool max if needed.
 7. **Off-origin colliders in `tools/content/prepare.ts`:** `prepare.ts` centers single-box colliders at `(0, max.y, 0)` instead of `(min + max) / 2`, shifting colliders on off-origin props (`workbench_drawers`, `balcony_*_straight`, `prop_wagon`, etc.). Functional prefabs define explicit aligned colliders where needed.
 8. **Cross-pack `pack.yaml` dependencies:** `Realm.worlds.migrateLegacy()` topologically sorts packs in `options.assetsDir` and resolves cross-pack resource references to exact committed `{ id, revision, sha256 }` pins during migration (`Server/packages/gateway/worlds.ts`). Cycles or missing external resources fail explicitly with diagnostics.

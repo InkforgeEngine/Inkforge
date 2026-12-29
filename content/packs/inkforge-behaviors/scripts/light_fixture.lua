@@ -36,6 +36,9 @@ function LightFixture:applyState()
     local target = self._lightChild ~= "" and self.entity:Child(self._lightChild) or self.entity
     if target then
         target:Set("light", self._lit and self._lightColor or "")
+        target:Set("lightOffsetX", self._lightOffsetX)
+        target:Set("lightOffsetY", self._lightOffsetY)
+        target:Set("lightOffsetZ", self._lightOffsetZ)
     end
     local label = self._lit and self._labelOff or self._labelOn
     self.entity:SetInteractions({ { id = "toggle", label = label } })
@@ -48,6 +51,9 @@ function LightFixture:OnReady()
     self._lightColor = strProp(p, "lightColor", "#ffaa55")
     self._startsLit = boolProp(p, "startsLit", true)
     self._lightChild = strProp(p, "lightChild", "")
+    self._lightOffsetX = numProp(p, "lightOffsetX", 0)
+    self._lightOffsetY = numProp(p, "lightOffsetY", 1.8)
+    self._lightOffsetZ = numProp(p, "lightOffsetZ", 0)
     self._labelOn = strProp(p, "labelOn", "Light")
     self._labelOff = strProp(p, "labelOff", "Extinguish")
     self._requiresItem = strProp(p, "requiresItem", "")
