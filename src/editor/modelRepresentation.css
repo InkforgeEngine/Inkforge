@@ -1,9 +1,12 @@
 .editor .model-representation {
   min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 8px;
   margin: 10px 0;
   border: 1px solid var(--line);
   border-radius: 7px;
+  overflow: hidden;
 }
 .editor .model-representation legend {
   padding: 0 4px;

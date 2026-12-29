@@ -268,6 +268,15 @@
   right: 0;
   width: var(--right-w);
   border-left: 1px solid var(--line);
+  overflow-x: hidden;
+}
+.editor .right .row,
+.editor .right .obj-picker,
+.editor .right .obj-field,
+.editor .right .model-representation {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 .editor .splitter-v {
   position: absolute;
@@ -334,10 +343,10 @@
   margin-left: auto;
 }
 .editor .play {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 5px 16px;
+  position: static;
+  transform: none;
+  flex: none;
+  padding: 5px 14px;
 }
 .editor .wide,
 .upload,
@@ -1324,6 +1333,11 @@
   align-items: center;
   gap: 6px;
   margin-left: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(46vw, 520px);
+  overflow: hidden;
+  white-space: nowrap;
   padding: 2px 8px;
   background: #14171c;
   border: 1px solid var(--line);

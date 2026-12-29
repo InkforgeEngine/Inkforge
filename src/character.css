@@ -301,7 +301,7 @@
   top: 24px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 16;
+  z-index: 26;
   max-height: calc(100dvh - 142px);
   pointer-events: auto;
 }

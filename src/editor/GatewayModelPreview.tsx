@@ -32,6 +32,7 @@ export function GatewayModelPreview({
   const stoppedRef = useRef(false);
   const turntableRef = useRef(false);
   const elapsedRef = useRef(0);
+  const resetClockRef = useRef(false);
   const [clips, setClips] = useState<Array<{ name: string; duration: number; label?: string }>>([]);
   const [selectedClip, setSelectedClip] = useState('');
   const [playing, setPlaying] = useState(true);
@@ -157,6 +158,13 @@ export function GatewayModelPreview({
       }
       const tick = (time: number) => {
         if (disposed) return;
+        if (resetClockRef.current) {
+          resetClockRef.current = false;
+          lastTime = time;
+          renderer?.render(scene, camera);
+          frame = requestAnimationFrame(tick);
+          return;
+        }
         const dt = lastTime === undefined ? 0 : Math.min(0.1, Math.max(0, (time - lastTime) / 1000));
         lastTime = time;
         if (turntableRef.current) {
@@ -199,6 +207,7 @@ export function GatewayModelPreview({
     const info = clips.find((c) => c.name === name);
     elapsedRef.current = 0;
     stoppedRef.current = false;
+    resetClockRef.current = true;
     setSelectedClip(name);
     setClipDuration(info?.duration ?? 0);
     setElapsed(0);
@@ -288,9 +297,12 @@ export function GatewayModelPreview({
                 Restart
               </button>
               <small>
-                {displayDuration > 0
-                  ? `${(elapsed % displayDuration).toFixed(2)}s / ${displayDuration.toFixed(2)}s`
-                  : `${elapsed.toFixed(2)}s`}
+                {(() => {
+                  if (displayDuration <= 0) return `${elapsed.toFixed(2)}s`;
+                  const wrapped = elapsed % displayDuration;
+                  const shown = displayDuration - wrapped < 0.005 ? 0 : wrapped;
+                  return `${shown.toFixed(2)}s / ${displayDuration.toFixed(2)}s`;
+                })()}
               </small>
             </>
           )}
