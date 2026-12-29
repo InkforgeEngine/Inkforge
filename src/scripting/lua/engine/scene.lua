@@ -203,8 +203,13 @@ local function ref(id, restricted)
         return host("anim_play", id, clip and tostring(clip) or "", opts and jsonEncode(sanitizeValue(opts)) or nil) == true
     end
     e.PlayClip = e.PlayAnimation
+    e.PlayAnimationState = e.PlayAnimation
     function e:StopAnimation()
         return host("anim_stop", id) == true
+    end
+    function e:GetAnimationState()
+        local raw = host("anim_state", id)
+        return raw and jsonDecode(raw) or nil
     end
     function e:Get(key) return host("get", id, key) end
     function e:Set(key, value) host("set", id, key, value) end
@@ -1738,6 +1743,9 @@ local commands = {
     end,
     animation_complete = function(entityId, clip)
         emit(entityId, "animation_complete", tostring(clip or ""))
+    end,
+    animation_interrupted = function(entityId, clip, reason)
+        emit(entityId, "animation_interrupted", tostring(clip or ""), tostring(reason or ""))
     end,
     dialogue_start = function(actorId, conversationId, entityId)
         if not stdlibSources["core.Dialogue"] then return false end

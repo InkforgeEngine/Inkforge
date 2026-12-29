@@ -509,7 +509,13 @@ export interface AiHostCallbacks {
   playAnimation?: (
     entityId: string,
     clip: string,
-    opts: { durationSec?: number; loop?: boolean },
+    opts: {
+      durationSec?: number;
+      loop?: boolean;
+      speed?: number;
+      onComplete?: 'return' | 'hold';
+      fadeIn?: number;
+    },
     token: string,
   ) => boolean;
   stopAnimation?: (entityId: string, token: string) => void;
@@ -2412,8 +2418,14 @@ export class AiSimulationManager {
     const token = `${runtime.token}:anim`;
     const ok = this.host.playAnimation(
       self.id,
-      step.clip,
-      { durationSec: step.durationSec, loop: step.loop },
+      step.state ?? step.clip,
+      {
+        durationSec: step.durationSec,
+        loop: step.loop,
+        speed: step.speed,
+        onComplete: step.onComplete,
+        fadeIn: step.fadeIn,
+      },
       token,
     );
     if (!ok) {
@@ -2798,6 +2810,16 @@ export class AiSimulationManager {
     if (token && !action.animationTokens.includes(token)) return;
     runtime.animationDone = true;
     this.onStepSettled(agent);
+  }
+
+  handleAnimationInterrupted(entityId: string, token?: string, reason?: string): void {
+    const agent = this.agents.get(entityId);
+    const action = agent?.currentAction;
+    const runtime = action?.step;
+    if (!agent || !action || !runtime || runtime.kind !== 'animate') return;
+    if (token && !action.animationTokens.includes(token)) return;
+    if (runtime.animationDone || runtime.completed) return;
+    this.finishAction(agent, 'interrupted', `animation-interrupted:${reason ?? 'unknown'}`);
   }
 
   handleLuaDone(token: string, ok: boolean, error?: string): void {

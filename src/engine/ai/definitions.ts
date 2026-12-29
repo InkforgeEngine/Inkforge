@@ -135,8 +135,12 @@ export type AiActionStep =
   | {
       kind: 'animate';
       clip: string;
+      state?: string;
       durationSec?: number;
       loop?: boolean;
+      speed?: number;
+      onComplete?: 'return' | 'hold';
+      fadeIn?: number;
       awaitCompletion?: boolean;
       timeoutSec?: number;
     }
@@ -925,13 +929,21 @@ function validateActionStep(value: unknown, path: string): void {
     case 'animate': {
       assertKnownKeys(
         value,
-        ['kind', 'clip', 'durationSec', 'loop', 'awaitCompletion', 'timeoutSec'],
+        ['kind', 'clip', 'state', 'durationSec', 'loop', 'speed', 'onComplete', 'fadeIn', 'awaitCompletion', 'timeoutSec'],
         path,
       );
       if (typeof value.clip !== 'string' || !value.clip.trim() || value.clip.length > 128) {
         throw Error(`${path}.clip: invalid animation clip`);
       }
+      if (value.state !== undefined && (typeof value.state !== 'string' || !value.state.trim() || value.state.length > 64)) {
+        throw Error(`${path}.state: invalid animation state`);
+      }
       if (value.durationSec !== undefined) finiteNumber(value.durationSec, `${path}.durationSec`, 0, 3600);
+      if (value.speed !== undefined) finiteNumber(value.speed, `${path}.speed`, 0.05, 4);
+      if (value.fadeIn !== undefined) finiteNumber(value.fadeIn, `${path}.fadeIn`, 0, 2);
+      if (value.onComplete !== undefined && value.onComplete !== 'return' && value.onComplete !== 'hold') {
+        throw Error(`${path}.onComplete: expected "return" or "hold"`);
+      }
       const loop = assertBoolean(value.loop, `${path}.loop`) ?? false;
       const awaitCompletion = assertBoolean(value.awaitCompletion, `${path}.awaitCompletion`) ?? true;
       if (awaitCompletion && loop) throw Error(`${path}: looping animations cannot await completion`);
