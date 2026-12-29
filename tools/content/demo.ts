@@ -398,7 +398,7 @@ zone.ai = {
   },
   actions: {
     patrol_walk: {
-      target: { kind: 'pointAroundSelf', minRadius: 2.0, maxRadius: 4.5 },
+      target: { kind: 'pointAroundSelf', minRadius: 1.2, maxRadius: 2.8 },
       scoring: { base: 40, considerations: [] },
       steps: [
         { kind: 'navigate', to: 'targetPoint', stopDistance: 0.35, sampleNear: true, timeoutSec: 10 },
@@ -425,7 +425,7 @@ zone.ai = {
       cooldownSec: 3,
     },
     appraiser_stroll: {
-      target: { kind: 'pointAroundSelf', minRadius: 1.5, maxRadius: 3.5 },
+      target: { kind: 'pointAroundSelf', minRadius: 1.0, maxRadius: 2.4 },
       scoring: { base: 38, considerations: [] },
       steps: [
         { kind: 'navigate', to: 'targetPoint', stopDistance: 0.35, sampleNear: true, timeoutSec: 10 },
@@ -459,7 +459,7 @@ zone.entities.push(
     id: 'yard_quartermaster',
     name: 'Yard Quartermaster',
     enabled: true,
-    transform: { ...origin(), x: 13.2, y: 0, z: 17.5, yaw: 15 },
+    transform: { ...origin(), x: 13.2, y: 0, z: 16.5, yaw: 15 },
     mesh: 'engine:models/characters/SuperheroBase/Superhero_Male_FullBody.gltf',
     representation: {
       base: 'engine:models/characters/SuperheroBase/Superhero_Male_FullBody.gltf',
@@ -487,10 +487,10 @@ zone.entities.push(
     id: 'appraiser_mara',
     name: 'Appraiser Mara',
     enabled: true,
-    transform: { ...origin(), x: 16.8, y: 0, z: 17.5, yaw: -15 },
-    mesh: 'engine:models/characters/Clothing/Outfits/Female_Peasant.gltf',
+    transform: { ...origin(), x: 16.8, y: 0, z: 16.5, yaw: -15 },
+    mesh: 'engine:models/characters/SuperheroBase/Superhero_Female_FullBody.gltf',
     representation: {
-      base: 'engine:models/characters/Clothing/Outfits/Female_Peasant.gltf',
+      base: 'engine:models/characters/SuperheroBase/Superhero_Female_FullBody.gltf',
       animationProfile: 'contentdemo:animations/character_ual.json',
     },
     collider: 0.4,

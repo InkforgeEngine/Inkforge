@@ -478,6 +478,14 @@ function RepresentationForm({
             label="Animation profile"
             value={animationProfile}
             placeholder="None (embedded clips only)"
+            missingLabel={(id) =>
+              !session.gatewayContent &&
+              id.includes(':') &&
+              !id.startsWith('engine:') &&
+              !id.startsWith('project:')
+                ? `${labelFromId(id)} (sign in to resolve)`
+                : `${id} (missing)`
+            }
             items={[...animationProfileItems.values()]}
             onChange={(id) => {
               const selectProfile = async () => {

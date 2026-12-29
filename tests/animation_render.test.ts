@@ -6,7 +6,8 @@ import {
   adaptClipForSkeleton,
   checkAnimationBankCompatibility,
 } from '../src/render/animationRetarget';
-import { createModelInstance, type LoadedModelAsset } from '../src/render/modelCache';
+import { createModelInstance, type LoadedModelAsset, type ModelAssetCache } from '../src/render/modelCache';
+import { CharacterVisual } from '../src/render/characterVisual';
 import { analyzeModelSkeletons, type SkeletonSignature } from '../src/render/skeletonAssembly';
 
 const root = join(import.meta.dir, '..');
@@ -296,5 +297,66 @@ describe('C4 animation retargeting, playback & instance isolation', () => {
       targetSig,
     );
     expect(stepAdapted.tracks[0]!.getInterpolation()).toBe(T.InterpolateDiscrete);
+  });
+
+  test('replays pending held-pose animation on unprofiled CharacterVisual when base finishes loading', async () => {
+    const chest = loadRawGltf(join(root, 'content/packs/fantasy-props/models/Chest_Wood.gltf'));
+    const sig = extractSig(chest.json);
+    const openClip = extractClip(chest.json, chest.bin, 'Chest_Open');
+    const template = buildSkeletonGroup(sig);
+    const asset: LoadedModelAsset = {
+      ref: { id: 'fantasyprops:models/Chest_Wood.gltf', revision: '1' },
+      key: 'chest-late-join-test',
+      format: 'gltf',
+      template,
+      animations: [openClip],
+      clips: new Map([
+        ['Chest_Open', { id: 'Chest_Open', name: 'Chest_Open', duration: openClip.duration, clip: openClip }],
+      ]),
+      bounds: new T.Box3(new T.Vector3(-0.5, 0, -0.5), new T.Vector3(0.5, 0.8, 0.5)),
+      skeletonCount: 0,
+      skeletons: analyzeModelSkeletons(template),
+      skinned: false,
+      disposed: false,
+      dispose() {},
+    };
+    const fakeCache = {
+      async acquire() {
+        await Bun.sleep(10);
+        return { asset, release() {} };
+      },
+      loadAnimationProfile: async () => {
+        throw Error('unexpected profile load');
+      },
+      getAdaptedClip: () => {
+        throw Error('unexpected retarget');
+      },
+    } as unknown as ModelAssetCache;
+
+    const visual = new CharacterVisual(fakeCache);
+    // Simulate Op.Anim arriving on late join BEFORE the base glTF finishes loading.
+    visual.applyAnimation({
+      state: 'Chest_Open',
+      revision: 3,
+      loop: false,
+      playing: false,
+      hold: true,
+    });
+    const closedQuat = template.getObjectByName('Chest_Top')!.quaternion.clone();
+    await visual.setRepresentation({ base: 'fantasyprops:models/Chest_Wood.gltf' });
+    // Even calling applyAnimation again with the same revision/key must not swallow it.
+    visual.applyAnimation({
+      state: 'Chest_Open',
+      revision: 3,
+      loop: false,
+      playing: false,
+      hold: true,
+    });
+    await Bun.sleep(5);
+    const lid = visual.root.getObjectByName('Chest_Top')!;
+    expect(visual.animationDiagnostics.activeClip).toBe('Chest_Open');
+    expect(visual.animationDiagnostics.hold).toBe(true);
+    expect(lid.quaternion.angleTo(closedQuat)).toBeGreaterThan(0.5);
+    visual.dispose();
   });
 });

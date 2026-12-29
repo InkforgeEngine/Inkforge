@@ -402,12 +402,12 @@ export class CharacterVisual {
         : `${request.state}:${request.loop === true}:${request.playing !== false}:${request.hold === true}`;
     // Deduplicate unconditionally on animKey so pending async bank loads or
     // failed clips never livelock or spam errors every render frame.
-    if (animKey === this.lastAppliedAnimKey) return;
+    if (this.base && !this.base.instance.disposed && animKey === this.lastAppliedAnimKey) return;
     this.isDefaultAnim = false;
     this.desiredAnimation = request;
+    if (!this.base || this.base.instance.disposed || this.disposed) return;
     this.lastAppliedAnimKey = animKey;
     const serial = ++this.animSerial;
-    if (!this.base || this.base.instance.disposed || this.disposed) return;
     void this.resolveAndPlayAnimation(serial, request);
   }
 
@@ -862,6 +862,9 @@ export class CharacterVisual {
     this.state = 'ready';
     this.syncParts(generation, normalized, this.base);
     this.syncAnimationProfile(generation, normalized.animationProfile);
+    if (!normalized.animationProfile && this.desiredAnimation) {
+      this.applyAnimation(this.desiredAnimation);
+    }
     this.bumpRevision();
     return { state: this.state, partErrors: [...this.partErrors] };
   }
