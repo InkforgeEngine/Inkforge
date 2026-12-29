@@ -168,6 +168,8 @@ function allocId(
                 ? 'representations'
                 : kind === 'model-regions'
                   ? 'model-regions'
+                : kind === 'animation-profile'
+                  ? 'animation-profiles'
                 : kind === 'rpg'
                   ? 'rpg'
                   : kind === 'ai'
@@ -182,7 +184,10 @@ function allocId(
           ? '.lua'
           : kind === 'prefab'
             ? '.json'
-            : kind === 'representation' || kind === 'model-regions' || kind === 'ai'
+            : kind === 'representation' ||
+                kind === 'model-regions' ||
+                kind === 'animation-profile' ||
+                kind === 'ai'
               ? '.json'
               : kind === 'rpg'
                 ? '.yaml'
@@ -543,6 +548,20 @@ async function resolveRegionSetReference(
   const existing = await lookupExisting(ctx, value);
   if (!existing || existing.kind !== 'model-regions') {
     throw Error(`Model region set "${value}" is unavailable or not a model region set`);
+  }
+  addDependency(dependencies, { ref: asRef(existing) });
+  return existing.id;
+}
+
+async function resolveAnimationProfileReference(
+  ctx: PlannerContext,
+  value: string,
+  dependencies: PublicationDependency[],
+): Promise<string> {
+  if (value.startsWith('engine:')) return value;
+  const existing = await lookupExisting(ctx, value);
+  if (!existing || existing.kind !== 'animation-profile') {
+    throw Error(`Animation profile "${value}" is unavailable or not an animation-profile`);
   }
   addDependency(dependencies, { ref: asRef(existing) });
   return existing.id;
@@ -996,10 +1015,19 @@ export async function planRepresentationPublication(
   if (request.regionSet) {
     regionSet = await resolveRegionSetReference(ctx, request.regionSet, dependencies);
   }
+  let animationProfile: string | undefined;
+  if (request.animationProfile) {
+    animationProfile = await resolveAnimationProfileReference(
+      ctx,
+      request.animationProfile,
+      dependencies,
+    );
+  }
   const representation: ModelRepresentation = {
     base,
     ...(parts.length ? { parts } : {}),
     ...(regionSet ? { regionSet } : {}),
+    ...(animationProfile ? { animationProfile } : {}),
     offset: request.offset,
     rotation: request.rotation,
     scale: request.scale,

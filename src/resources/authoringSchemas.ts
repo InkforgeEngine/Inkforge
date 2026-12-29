@@ -11,6 +11,11 @@ import {
   type ModelRepresentation,
 } from '../engine/representation';
 import {
+  animationProfileBankReferences,
+  parseAnimationProfilePayload,
+  type AnimationProfile,
+} from '../engine/animation/profile';
+import {
   parseAiDefinitions,
   type AiDefinitions,
 } from '../engine/ai/definitions';
@@ -89,6 +94,13 @@ export function parseModelRegionsPayload(source: string, id: string) {
   return validateModelRegionSet(raw, id);
 }
 
+export function parseAnimationProfileResourcePayload(
+  source: string,
+  id: string,
+): AnimationProfile {
+  return parseAnimationProfilePayload(source, id);
+}
+
 export function parseAiPayload(source: string, id: string): AiDefinitions {
   let raw: unknown;
   try {
@@ -163,6 +175,13 @@ function appearanceReferences(
       field: `${field}.regionSet`,
       regionBase: resolveResourceId(value.base!),
       targets: (value.parts ?? []).flatMap(part => part.replaces ?? []).filter(id => !id.startsWith('mesh:')),
+    });
+  }
+  if (value.animationProfile) {
+    out.push({
+      id: resolveResourceId(value.animationProfile),
+      kind: 'animation-profile',
+      field: `${field}.animationProfile`,
     });
   }
 }
@@ -320,6 +339,13 @@ export function payloadRequiredReferences(
     case 'model-regions': {
       const regions = parseModelRegionsPayload(text(bytes, id), id);
       required.push({ id: resolveResourceId(regions.base), kind: 'model', field: 'model-regions.base' });
+      break;
+    }
+    case 'animation-profile': {
+      const profile = parseAnimationProfileResourcePayload(text(bytes, id), id);
+      for (const bank of animationProfileBankReferences(profile)) {
+        required.push({ id: resolveResourceId(bank), kind: 'model', field: 'animation-profile.bank' });
+      }
       break;
     }
     case 'rpg': {

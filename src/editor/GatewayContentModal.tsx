@@ -80,7 +80,7 @@ const projectKindLabel: Record<ProjectKind, string> = {
   ai: 'AI behaviour package',
 };
 
-const EDITABLE_KINDS = ['script', 'representation', 'model-regions', 'rpg', 'ai', 'prefab'] as const;
+const EDITABLE_KINDS = ['script', 'representation', 'model-regions', 'animation-profile', 'rpg', 'ai', 'prefab'] as const;
 
 export function GatewayContentModal({
   s,
@@ -1553,6 +1553,7 @@ export function GatewayContentModal({
                         'library',
                         'representation',
                         'model-regions',
+                        'animation-profile',
                         'ai',
                         'rpg',
                       ]

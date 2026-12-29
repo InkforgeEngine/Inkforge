@@ -501,7 +501,7 @@ export class WorldRepository {
       if (
         !d ||
         d.audience !== 'client' ||
-        !['model', 'model-regions', 'material', 'texture', 'binary', 'content'].includes(d.kind) ||
+        !['model', 'model-regions', 'animation-profile', 'material', 'texture', 'binary', 'content'].includes(d.kind) ||
         (ref.sha256 && ref.sha256 !== d.sha256)
       )
         throw badRequest('Invalid engine dependency ' + ref.id);
@@ -523,7 +523,7 @@ export class WorldRepository {
     for (const d of [...manifest.server, ...manifest.client]) {
       if (
         d.audience !== 'client' ||
-        !['model', 'model-regions', 'texture', 'material', 'prefab', 'binary', 'content', 'representation'].includes(
+        !['model', 'model-regions', 'animation-profile', 'texture', 'material', 'prefab', 'binary', 'content', 'representation'].includes(
           d.kind,
         )
       )

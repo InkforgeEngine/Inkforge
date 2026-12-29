@@ -51,6 +51,7 @@ export interface ModelRepresentation {
   base?: string;
   parts?: ModelPart[];
   regionSet?: string;
+  animationProfile?: string;
   offset?: RepresentationOffset;
   rotation?: RepresentationRotation;
   scale?: number;
@@ -260,10 +261,17 @@ export function validateModelRepresentation(
 ): ModelRepresentation | null {
   if (raw === null) return null;
   if (!plainRecord(raw)) throw Error(`Invalid ${label}`);
-  checkKeys(raw, ['base', 'parts', 'offset', 'rotation', 'scale', 'regionSet'], label);
+  checkKeys(
+    raw,
+    ['base', 'parts', 'offset', 'rotation', 'scale', 'regionSet', 'animationProfile'],
+    label,
+  );
   const out: ModelRepresentation = {};
   if (raw.base !== undefined) out.base = validModelLocator(raw.base, `${label}.base`);
   if (raw.regionSet !== undefined) out.regionSet = validModelLocator(raw.regionSet, `${label}.regionSet`);
+  if (raw.animationProfile !== undefined) {
+    out.animationProfile = validModelLocator(raw.animationProfile, `${label}.animationProfile`);
+  }
   if (raw.parts !== undefined) {
     if (!Array.isArray(raw.parts) || raw.parts.length > MAX_PARTS) {
       throw Error(`Invalid ${label}.parts`);
@@ -309,6 +317,9 @@ export function resolveEntityRepresentation(
     return {
       base,
       ...(entity.representation.regionSet ? { regionSet: entity.representation.regionSet } : {}),
+      ...(entity.representation.animationProfile
+        ? { animationProfile: entity.representation.animationProfile }
+        : {}),
       ...(entity.representation.parts?.length ? { parts: entity.representation.parts } : {}),
       ...(entity.representation.offset ? { offset: entity.representation.offset } : {}),
       ...(entity.representation.rotation ? { rotation: entity.representation.rotation } : {}),

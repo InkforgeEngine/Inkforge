@@ -35,9 +35,11 @@ import {
   parsePrefabPayload as parseSharedPrefabPayload,
   parseRepresentationPayload,
   parseModelRegionsPayload,
+  parseAnimationProfileResourcePayload,
   parseRpgPayload,
   payloadRequiredReferences,
 } from '../../../src/resources/authoringSchemas';
+import { animationProfileBankReferences } from '../../../src/engine/animation/profile';
 import { hasAuthoritativeAiFields, stripAuthoritativeAiFields } from '../../../src/engine/ai/definitions';
 import { validatePrefab } from '../../../src/resources/project';
 import type { Prefab } from '../../../src/engine/scene';
@@ -90,6 +92,7 @@ const CONTENT_KINDS: readonly Kind[] = [
   'library',
   'representation',
   'model-regions',
+  'animation-profile',
   'ai',
   'rpg',
 ];
@@ -1121,6 +1124,13 @@ export class ContentRepository {
         throw new GatewayError(400, 'invalid_model_regions', (error as Error).message);
       }
     }
+    if (kind === 'animation-profile') {
+      try {
+        parseAnimationProfileResourcePayload(this.requirePayloadText(bytes, id), id);
+      } catch (error) {
+        throw new GatewayError(400, 'invalid_animation_profile', (error as Error).message);
+      }
+    }
     if (kind === 'ai') {
       try {
         parseAiPayload(this.requirePayloadText(bytes, id), id);
@@ -1440,6 +1450,23 @@ export class ContentRepository {
             id: base.id,
             revision: base.revision,
             ...(base.sha256 ? { sha256: base.sha256 } : {}),
+          }));
+        }
+      }
+    }
+    if (input.kind === 'animation-profile') {
+      const profile = parseAnimationProfileResourcePayload(this.requirePayloadText(input.bytes, id), id);
+      for (const bank of animationProfileBankReferences(profile)) {
+        const bankId = resolveResourceId(bank);
+        if (!bankId.startsWith('engine:')) continue;
+        const bundled = this.engineResources.find(
+          (entry) => entry.id === bankId && entry.kind === 'model' && entry.audience === 'client',
+        );
+        if (bundled && !dependencies.some((entry) => entry.id === bankId)) {
+          dependencies.push(reference({
+            id: bundled.id,
+            revision: bundled.revision,
+            ...(bundled.sha256 ? { sha256: bundled.sha256 } : {}),
           }));
         }
       }
@@ -1901,7 +1928,7 @@ export class ContentRepository {
       const dep = dependencies.find((entry) => entry.id === required.id);
       if (required.id.startsWith('engine:')) {
         const bundled = this.engineResources.find(entry => entry.id === required.id);
-        if ((kind === 'model-regions' && !dep) ||
+        if (((kind === 'model-regions' || kind === 'animation-profile') && !dep) ||
             (required.pin && (!dep || dep.revision !== required.pin.revision ||
                 (required.pin.sha256 && required.pin.sha256 !== bundled?.sha256))) ||
             (this.engineResources.length && (!bundled || bundled.kind !== required.kind ||
@@ -2033,7 +2060,7 @@ export class ContentRepository {
   private passive(kind: Kind, audience: string, deps: readonly Ref[], seen = new Set<string>()) {
     if (
       audience !== 'client' ||
-      !['binary', 'texture', 'model', 'prefab', 'representation', 'model-regions', 'material', 'content'].includes(kind)
+      !['binary', 'texture', 'model', 'prefab', 'representation', 'model-regions', 'animation-profile', 'material', 'content'].includes(kind)
     )
       throw forbidden('Only passive client assets are permitted');
     for (const dep of deps) {

@@ -630,6 +630,7 @@ export function referencedAuthoringResourceIds(zone: Zone): Set<string> {
     add(entity.mesh);
     add(entity.representation?.base);
     add(entity.representation?.regionSet);
+    add(entity.representation?.animationProfile);
     for (const part of entity.representation?.parts ?? []) add(part.mesh);
     add(entity.solid?.material);
     for (const attachment of entity.scripts) add(attachment.script);
@@ -658,12 +659,19 @@ export function referencedAuthoringResourceIds(zone: Zone): Set<string> {
           const representation = value as {
             base?: string;
             regionSet?: string;
+            animationProfile?: string;
             parts?: Array<{ mesh?: string }>;
           };
           add(representation.base);
           add(representation.regionSet);
+          add(representation.animationProfile);
           for (const part of representation.parts ?? []) add(part.mesh);
-        } else if (override.path.length === 2 && (override.path[1] === 'base' || override.path[1] === 'regionSet')) {
+        } else if (
+          override.path.length === 2 &&
+          (override.path[1] === 'base' ||
+            override.path[1] === 'regionSet' ||
+            override.path[1] === 'animationProfile')
+        ) {
           add(value);
         } else if (override.path[1] === 'parts') {
           if (override.path.length === 2 && Array.isArray(value)) {

@@ -28,6 +28,7 @@ import {
 } from '../../../src/engine/representation';
 import {
   parseAiPayload,
+  parseAnimationProfileResourcePayload,
   parseRepresentationPayload,
   parseModelRegionsPayload,
   parseRpgPayload,
@@ -227,6 +228,29 @@ async function validateRepresentationReferences(
       }
     } catch (error) {
       diagnostics.push(`${label}.regionSet "${representation.regionSet}": ${(error as Error).message}`);
+    }
+  }
+  if (representation.animationProfile) {
+    try {
+      const descriptor = resolveResourceReference(
+        resources,
+        representation.animationProfile,
+        exactDependencies,
+      );
+      if (descriptor.kind !== 'animation-profile') {
+        diagnostics.push(
+          `${label}.animationProfile "${representation.animationProfile}" is a ${descriptor.kind}, not animation-profile`,
+        );
+      } else {
+        parseAnimationProfileResourcePayload(
+          await (await resources.read(descriptor)).text(),
+          descriptor.id,
+        );
+      }
+    } catch (error) {
+      diagnostics.push(
+        `${label}.animationProfile "${representation.animationProfile}": ${(error as Error).message}`,
+      );
     }
   }
   const references: { field: string; mesh: string }[] = [];
@@ -737,6 +761,11 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
           );
         } else if (descriptor.kind === 'model-regions') {
           parseModelRegionsPayload(await (await resources.read(descriptor)).text(), descriptor.id);
+        } else if (descriptor.kind === 'animation-profile') {
+          parseAnimationProfileResourcePayload(
+            await (await resources.read(descriptor)).text(),
+            descriptor.id,
+          );
         }
       } catch (error) {
         diagnostics.push(`Resource ${descriptor.id}@${descriptor.revision}: ${(error as Error).message}`);
@@ -900,6 +929,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
           const locators = [
             representation.base,
             representation.regionSet,
+            representation.animationProfile,
             ...(representation.parts ?? []).map((part) => part.mesh),
           ].filter((value): value is string => typeof value === 'string' && !!value);
           const dependencies: Ref[] = [];
@@ -934,13 +964,19 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
             const descriptor = manifestBindings.descriptorsByRef.get(
               runtimeRefKey(pinned),
             );
+            const expectedKind =
+              representation.regionSet === locator
+                ? 'model-regions'
+                : representation.animationProfile === locator
+                  ? 'animation-profile'
+                  : 'model';
             if (
               !descriptor ||
-              descriptor.kind !== (representation.regionSet === locator ? 'model-regions' : 'model') ||
+              descriptor.kind !== expectedKind ||
               descriptor.audience !== 'client'
             ) {
               diagnostics.push(
-                `rpg.player representation reference "${locator}" must be a client-visible ${representation.regionSet === locator ? 'model-regions' : 'model'} resource`,
+                `rpg.player representation reference "${locator}" must be a client-visible ${expectedKind} resource`,
               );
               validDefault = false;
               dependencies.length = 0;
