@@ -54,7 +54,8 @@ export function AuthoringReferenceBadge({
   return (
     <div className="authoring-ref" data-kind={kind} data-resource-id={id}>
       <small>
-        Gateway {detail?.kind ?? kind} · {detail?.owner.kind}:{detail?.owner.id}
+        Gateway {detail?.kind ?? kind}
+        {detail?.owner ? ` · ${detail.owner.kind}:${detail.owner.id}` : !gateway ? ' · sign in to inspect' : ''}
         {pinned ? ` · pinned r${pinned.revision}` : ' · not pinned'}
         {latest && pinned && latest !== pinned.revision ? ` · latest r${latest}` : ''}
       </small>

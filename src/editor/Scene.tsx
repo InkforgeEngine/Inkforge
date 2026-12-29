@@ -35,7 +35,7 @@ import { Field, Num, nameFor, type Props } from './fields';
 import type { EngineViewport } from '../engine/viewport';
 import { uniqueKey } from './Markers';
 import { endDrag, getDrag, readDrag, startDrag } from './dnd';
-import { groupFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
+import { groupFromId, labelFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
 import { useModelPicker } from './modelPicker';
 import { changeRepresentationBase, ModelRepresentationEditor } from './ModelRepresentationEditor';
 import { RepresentationPicker } from './RepresentationResources';
@@ -1247,6 +1247,14 @@ export function Inspector({
           value={selectedModelId}
           placeholder="None"
           clearable={!shownRepresentation?.parts?.length}
+          missingLabel={(id) =>
+            !s.gatewayContent &&
+            id.includes(':') &&
+            !id.startsWith('engine:') &&
+            !id.startsWith('project:')
+              ? `${labelFromId(id)} (sign in to resolve)`
+              : `${id} (missing)`
+          }
           items={
             shownRepresentation !== undefined
               ? modelPicker.items.filter((item) => !!modelPicker.info(item.id))
@@ -1290,7 +1298,7 @@ export function Inspector({
             </p>
           )}
           <RepresentationPicker
-            key={e.id}
+            key={`rep-picker:${e.id}`}
             session={s}
             pinned={shownRef}
             onSelect={(representation, representationRef) => tryEdit(() =>
@@ -1299,7 +1307,7 @@ export function Inspector({
           />
           {!shownRef && showRepresentationEditor && (
             <ModelRepresentationEditor
-              key={e.id}
+              key={`rep-editor:${e.id}`}
               value={shownRepresentation}
               fallbackBase={e.mesh}
               modelPicker={modelPicker}

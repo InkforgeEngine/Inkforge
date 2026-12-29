@@ -15,7 +15,12 @@ import {
   type ModelRegion,
 } from './representation';
 import { createRuntimeAnimationResolver } from './animation/runtimeResolver';
-import { parseAnimationProfilePayload } from './animation/profile';
+import {
+  animationProfileBankReferences,
+  parseAnimationProfilePayload,
+  validateAnimationProfile,
+  type AnimationProfile,
+} from './animation/profile';
 import {
   captureLocalDocument,
   hydrateLocalDocument,
@@ -58,7 +63,9 @@ import {
   importContent,
   validatePrefab,
   mountLocalModelRegions,
+  mountLocalAnimationProfiles,
   removeLocalModelRegions,
+  removeLocalAnimationProfile,
   mountLocalRepresentations,
   removeLocalRepresentation,
 } from '../resources/project';
@@ -93,6 +100,7 @@ import {
   instance,
   type Destination,
   type LocalModelRegions,
+  type LocalAnimationProfile,
   type LocalRepresentation,
   localAppearanceDigest,
 } from './world';
@@ -237,6 +245,7 @@ export class Session extends EventTarget {
   version = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private localRegionRecords = new Map<string, LocalModelRegions>();
+  private localAnimationProfileRecords = new Map<string, LocalAnimationProfile>();
   private localRepresentationRecords = new Map<string, LocalRepresentation>();
   constructor(
     public zone: Zone,
@@ -268,6 +277,7 @@ export class Session extends EventTarget {
 
   private loadLocalResources(zone: Zone) {
     this.localRegionRecords.clear();
+    this.localAnimationProfileRecords.clear();
     this.localRepresentationRecords.clear();
     for (const record of zone.modelRegionResources ?? []) {
       this.localRegionRecords.set(record.id, record);
@@ -275,6 +285,14 @@ export class Session extends EventTarget {
         mountLocalModelRegions(this.resources, [record], true);
       } catch (error) {
         this.logs.push(`Local model regions ${record.id}: ${(error as Error).message}`);
+      }
+    }
+    for (const record of zone.animationProfileResources ?? []) {
+      this.localAnimationProfileRecords.set(record.id, record);
+      try {
+        mountLocalAnimationProfiles(this.resources, [record], true);
+      } catch (error) {
+        this.logs.push(`Local animation profile ${record.id}: ${(error as Error).message}`);
       }
     }
     for (const record of zone.representationResources ?? []) {
@@ -292,6 +310,11 @@ export class Session extends EventTarget {
       zone.modelRegionResources = [...this.localRegionRecords.values()];
     } else {
       delete zone.modelRegionResources;
+    }
+    if (this.localAnimationProfileRecords.size) {
+      zone.animationProfileResources = [...this.localAnimationProfileRecords.values()];
+    } else {
+      delete zone.animationProfileResources;
     }
     if (this.localRepresentationRecords.size) {
       zone.representationResources = [...this.localRepresentationRecords.values()];
@@ -785,7 +808,7 @@ export class Session extends EventTarget {
 
   private authoringProjectionKey() {
     const editing = this.prefabEdit?.pin;
-    return `${this.zone.entities.length}:${Object.keys(this.zone.prefabs).length}:${Object.keys(this.zone.assets).length}:${Object.keys(this.zone.scripts).length}:${JSON.stringify(this.zone.resourceRefs ?? [])}:${editing ? JSON.stringify(editing) : ''}:${[...this.localRegionRecords.values()].map((item) => `${item.id}@${item.revision}`).join(',')}:${[...this.localRepresentationRecords.values()].map((item) => `${item.id}@${item.revision}`).join(',')}`;
+    return `${this.zone.entities.length}:${Object.keys(this.zone.prefabs).length}:${Object.keys(this.zone.assets).length}:${Object.keys(this.zone.scripts).length}:${JSON.stringify(this.zone.resourceRefs ?? [])}:${editing ? JSON.stringify(editing) : ''}:${[...this.localRegionRecords.values()].map((item) => `${item.id}@${item.revision}`).join(',')}:${[...this.localAnimationProfileRecords.values()].map((item) => `${item.id}@${item.revision}`).join(',')}:${[...this.localRepresentationRecords.values()].map((item) => `${item.id}@${item.revision}`).join(',')}`;
   }
 
   private authoringProjection(): Zone {
@@ -1798,6 +1821,68 @@ export class Session extends EventTarget {
     return id;
   }
 
+  /** Persist a reusable local animation profile and return its mounted resource ID. */
+  async upsertAnimationProfile(
+    input: AnimationProfile,
+    title = 'Animation profile',
+    existingId?: string,
+    options: { restrictions?: readonly ResourceRestriction[] } = {},
+  ): Promise<string> {
+    this.access.edit('editor.entities');
+    this.access.edit('editor.save');
+    if (this.remoteAuthor) {
+      throw Error('Local animation profiles cannot be saved in a remote authoring session');
+    }
+    const value = validateAnimationProfile(input);
+    const dependencies = new Map<string, Ref>();
+    for (const bank of animationProfileBankReferences(value)) {
+      if (bank.startsWith('engine:')) continue;
+      let descriptor: Descriptor;
+      try {
+        descriptor = this.resources.describe(bank);
+      } catch {
+        throw Error(`Animation profile bank "${bank}" is not a mounted resource`);
+      }
+      dependencies.set(descriptor.id, reference(descriptor));
+    }
+    const zone = this.zone;
+    const id = resourceId(existingId ?? 'project:animation-profiles/' + crypto.randomUUID());
+    if (!/^project:animation-profiles\/[A-Za-z0-9_-]{1,128}$/.test(id)) {
+      throw Error('Invalid local animation profile ID');
+    }
+    if (existingId && !this.localAnimationProfileRecords.has(id)) {
+      throw Error('Unknown local animation profile resource ' + id);
+    }
+    const previous = this.localAnimationProfileRecords.get(id);
+    const policy = this.localDeclaredPolicy(previous, options.restrictions);
+    const digest = await localAppearanceDigest(
+      value,
+      policy.restrictions,
+      policy.restrictionProvenance,
+    );
+    const record: LocalAnimationProfile = {
+      id,
+      revision: digest,
+      sha256: digest,
+      title,
+      dependencies: [...dependencies.values()],
+      value,
+      ...policy,
+    };
+    if (this.zone !== zone) throw Error('Zone changed while saving animation profile');
+    try {
+      mountLocalAnimationProfiles(this.resources, [record], true);
+    } catch (error) {
+      if (previous) mountLocalAnimationProfiles(this.resources, [previous], true);
+      else removeLocalAnimationProfile(this.resources, id);
+      throw error;
+    }
+    this.localAnimationProfileRecords.set(id, record);
+    this.persistLocalResources(zone);
+    this.notify();
+    return id;
+  }
+
   /** Persist a reusable local representation and return its mounted resource ID. */
   async upsertRepresentation(
     input: ModelRepresentation,
@@ -1832,6 +1917,9 @@ export class Session extends EventTarget {
       ...normalized,
       base: normalize(normalized.base, 'base')!,
       ...(normalized.regionSet ? { regionSet: normalize(normalized.regionSet, 'regionSet')! } : {}),
+      ...(normalized.animationProfile
+        ? { animationProfile: normalize(normalized.animationProfile, 'animationProfile')! }
+        : {}),
       ...(normalized.parts
         ? {
             parts: normalized.parts.map((part) => ({
@@ -1894,7 +1982,7 @@ export class Session extends EventTarget {
     if (!gateway.canAuthor() || !gateway.canPublish()) {
       throw Error('Gateway migration requires content authoring and publishing permission');
     }
-    if (!this.localRegionRecords.size && !this.localRepresentationRecords.size) return;
+    if (!this.localRegionRecords.size && !this.localAnimationProfileRecords.size && !this.localRepresentationRecords.size) return;
     if (!gateway.namespace) await gateway.list({ limit: 1 });
     const slug = (value: string) =>
       value.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'appearance';
@@ -1955,6 +2043,41 @@ export class Session extends EventTarget {
       const ref = publishedRef(detail);
       regionMap.set(record.id, ref);
     }
+    const animationProfileMap = new Map<string, Ref>();
+    for (const record of this.localAnimationProfileRecords.values()) {
+      const dependencies = new Map<string, Ref>();
+      const clips = [];
+      for (const clip of record.value.clips) {
+        if (clip.bank && !clip.bank.startsWith('engine:')) {
+          const dep = record.dependencies.find((entry) => entry.id === clip.bank);
+          if (!dep) {
+            throw Error(`Animation profile "${record.id}" is missing pinned dependency ${clip.bank}`);
+          }
+          const mapped = await publishedDependency(dep, 'Animation profile bank');
+          dependencies.set(mapped.id, mapped);
+          clips.push({ ...clip, bank: mapped.id });
+        } else {
+          clips.push(clip);
+        }
+      }
+      const value = { ...structuredClone(record.value), clips };
+      const id = resourceId(
+        `${gateway.namespace}:animation-profiles/${slug(record.title)}-${crypto.randomUUID().slice(0, 8)}.json`,
+      );
+      const uploaded = await gateway.uploadBlob(new Blob([JSON.stringify(value)]));
+      const detail = await gateway.commit({
+        id,
+        kind: 'animation-profile',
+        audience: 'client',
+        visibility,
+        title: record.title,
+        ...(record.restrictions?.length ? { restrictions: [...record.restrictions] } : {}),
+        sha256: uploaded.sha256,
+        dependencies: [...dependencies.values()],
+        publish: true,
+      }, false);
+      animationProfileMap.set(record.id, publishedRef(detail));
+    }
     const representationMap = new Map<string, Ref>();
     for (const record of this.localRepresentationRecords.values()) {
       const value = structuredClone(record.value);
@@ -1963,11 +2086,20 @@ export class Session extends EventTarget {
       } else if (value.regionSet?.startsWith('project:model-regions/')) {
         throw Error(`Local region set ${value.regionSet} was not migrated`);
       }
+      if (value.animationProfile && animationProfileMap.has(value.animationProfile)) {
+        value.animationProfile = animationProfileMap.get(value.animationProfile)!.id;
+      } else if (value.animationProfile?.startsWith('project:animation-profiles/')) {
+        throw Error(`Local animation profile ${value.animationProfile} was not migrated`);
+      }
       const dependencies = new Map<string, Ref>();
       for (const dep of record.dependencies) {
         if (dep.id.startsWith('project:model-regions/')) {
           const mapped = regionMap.get(dep.id);
           if (!mapped) throw Error(`Local region set ${dep.id} was not migrated`);
+          dependencies.set(mapped.id, mapped);
+        } else if (dep.id.startsWith('project:animation-profiles/')) {
+          const mapped = animationProfileMap.get(dep.id);
+          if (!mapped) throw Error(`Local animation profile ${dep.id} was not migrated`);
           dependencies.set(mapped.id, mapped);
         } else if (dep.id.startsWith('engine:')) {
           continue;
@@ -1997,6 +2129,7 @@ export class Session extends EventTarget {
     }
     await gateway.refreshCatalog().catch(() => undefined);
     const regionRefs = [...regionMap.values()];
+    const animationProfileRefs = [...animationProfileMap.values()];
     const representationRefs = [...representationMap.values()];
     const rewriteNodeCopy = (node: Entity): Entity => {
       const next = structuredClone(node);
@@ -2014,6 +2147,13 @@ export class Session extends EventTarget {
         if (mapped) next.representation = { ...next.representation, regionSet: mapped.id };
         else if (next.representation.regionSet.startsWith('project:model-regions/')) {
           throw Error(`Local region set ${next.representation.regionSet} was not migrated`);
+        }
+      }
+      if (next.representation?.animationProfile) {
+        const mapped = animationProfileMap.get(next.representation.animationProfile);
+        if (mapped) next.representation = { ...next.representation, animationProfile: mapped.id };
+        else if (next.representation.animationProfile.startsWith('project:animation-profiles/')) {
+          throw Error(`Local animation profile ${next.representation.animationProfile} was not migrated`);
         }
       }
       if (next.prefabOverrides) {
@@ -2037,11 +2177,27 @@ export class Session extends EventTarget {
             ) {
               return { ...override, value: regionMap.get(value)!.id };
             }
+            if (
+              override.path.length === 2 &&
+              override.path[1] === 'animationProfile' &&
+              typeof value === 'string' &&
+              animationProfileMap.has(value)
+            ) {
+              return { ...override, value: animationProfileMap.get(value)!.id };
+            }
             if (override.path.length === 1 && value && typeof value === 'object' && !Array.isArray(value)) {
               const record = value as Record<string, unknown>;
+              const patched: Record<string, unknown> = { ...record };
+              let changed = false;
               if (typeof record.regionSet === 'string' && regionMap.has(record.regionSet)) {
-                return { ...override, value: { ...record, regionSet: regionMap.get(record.regionSet)!.id } };
+                patched.regionSet = regionMap.get(record.regionSet)!.id;
+                changed = true;
               }
+              if (typeof record.animationProfile === 'string' && animationProfileMap.has(record.animationProfile)) {
+                patched.animationProfile = animationProfileMap.get(record.animationProfile)!.id;
+                changed = true;
+              }
+              if (changed) return { ...override, value: patched };
             }
           }
           return override;
@@ -2085,6 +2241,14 @@ export class Session extends EventTarget {
           ) {
             throw Error(`Local region set ${representation.regionSet} was not migrated`);
           }
+          if (typeof representation.animationProfile === 'string' && animationProfileMap.has(representation.animationProfile)) {
+            representation.animationProfile = animationProfileMap.get(representation.animationProfile)!.id;
+          } else if (
+            typeof representation.animationProfile === 'string' &&
+            representation.animationProfile.startsWith('project:animation-profiles/')
+          ) {
+            throw Error(`Local animation profile ${representation.animationProfile} was not migrated`);
+          }
         }
         for (const [key, child] of Object.entries(record)) {
           if (key !== 'representation') visit(child);
@@ -2095,7 +2259,7 @@ export class Session extends EventTarget {
     }
     const refKey = (ref: Ref) => `${ref.id}@${ref.revision}`;
     const refsByKey = new Map<string, Ref>();
-    for (const ref of [...(this.zone.resourceRefs ?? []), ...regionRefs, ...representationRefs]) {
+    for (const ref of [...(this.zone.resourceRefs ?? []), ...regionRefs, ...animationProfileRefs, ...representationRefs]) {
       refsByKey.set(refKey(ref), reference(ref));
     }
     const nextRefs = [...refsByKey.values()];
@@ -2105,8 +2269,10 @@ export class Session extends EventTarget {
       rpg: this.zone.rpg,
       resourceRefs: this.zone.resourceRefs,
       modelRegionResources: this.zone.modelRegionResources,
+      animationProfileResources: this.zone.animationProfileResources,
       representationResources: this.zone.representationResources,
       regions: new Map(this.localRegionRecords),
+      animationProfiles: new Map(this.localAnimationProfileRecords),
       representations: new Map(this.localRepresentationRecords),
     };
     const applyMigration = () => {
@@ -2115,10 +2281,13 @@ export class Session extends EventTarget {
       this.zone.rpg = nextRpg;
       this.zone.resourceRefs = nextRefs;
       delete this.zone.modelRegionResources;
+      delete this.zone.animationProfileResources;
       delete this.zone.representationResources;
       this.localRegionRecords.clear();
+      this.localAnimationProfileRecords.clear();
       this.localRepresentationRecords.clear();
       for (const id of representationMap.keys()) removeLocalRepresentation(this.resources, id);
+      for (const id of animationProfileMap.keys()) removeLocalAnimationProfile(this.resources, id);
       for (const id of regionMap.keys()) removeLocalModelRegions(this.resources, id);
       this.scene = new SceneData(this.zone.entities);
     };
@@ -2128,11 +2297,16 @@ export class Session extends EventTarget {
       this.zone.rpg = previous.rpg;
       this.zone.resourceRefs = previous.resourceRefs;
       this.zone.modelRegionResources = previous.modelRegionResources;
+      this.zone.animationProfileResources = previous.animationProfileResources;
       this.zone.representationResources = previous.representationResources;
       this.localRegionRecords = new Map(previous.regions);
+      this.localAnimationProfileRecords = new Map(previous.animationProfiles);
       this.localRepresentationRecords = new Map(previous.representations);
       for (const record of this.localRegionRecords.values()) {
         try { mountLocalModelRegions(this.resources, [record], true); } catch { /* reported on load */ }
+      }
+      for (const record of this.localAnimationProfileRecords.values()) {
+        try { mountLocalAnimationProfiles(this.resources, [record], true); } catch { /* reported on load */ }
       }
       for (const record of this.localRepresentationRecords.values()) {
         try { mountLocalRepresentations(this.resources, [record], true); } catch { /* reported on load */ }

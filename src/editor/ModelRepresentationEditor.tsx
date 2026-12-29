@@ -17,6 +17,7 @@ import {
   checkResourcePartsCompatibility,
 } from './modelCompatibility';
 import { ModelRegionEditor, type BaseMesh } from './ModelRegionEditor';
+import { AnimationProfileDialog } from './AnimationProfileDialog';
 import { loadModelRegions, saveModelRegions } from './modelRegionResources';
 import type { ContentVisibility } from '../../Server/packages/shared/content';
 import { ResourceVisibility } from './RepresentationResources';
@@ -204,6 +205,7 @@ function RepresentationForm({
   const [regionLoadError, setRegionLoadError] = useState('');
   const [loadedRegionSet, setLoadedRegionSet] = useState<string>();
   const [editing, setEditing] = useState<ModelRegion | null>();
+  const [profileDialogOpen, setProfileDialogOpen] = useState<'new' | 'edit' | undefined>();
   const [visibility, setVisibility] = useState<ContentVisibility>('private');
   const [publish, setPublish] = useState(false);
   const [allowExport, setAllowExport] = useState(true);
@@ -478,12 +480,53 @@ function RepresentationForm({
             placeholder="None (embedded clips only)"
             items={[...animationProfileItems.values()]}
             onChange={(id) => {
-              const next = { ...(value ?? {}), base, parts };
-              if (id) next.animationProfile = id;
-              else delete next.animationProfile;
-              commit(next);
+              const selectProfile = async () => {
+                setError('');
+                setChecking(true);
+                try {
+                  if (
+                    id &&
+                    session.gatewayContent?.catalog?.resources.some(
+                      (item) => item.id === id && item.kind === 'animation-profile',
+                    )
+                  ) {
+                    await session.ensureAuthoringResource(id);
+                  }
+                  const next = { ...(value ?? {}), base, parts };
+                  if (id) next.animationProfile = id;
+                  else delete next.animationProfile;
+                  commit(next);
+                } catch (reason) {
+                  setError((reason as Error).message);
+                } finally {
+                  setChecking(false);
+                }
+              };
+              void selectProfile();
             }}
           />
+          <div className="row">
+            <button type="button" onClick={() => setProfileDialogOpen('new')}>
+              New profile
+            </button>
+            {animationProfile && (
+              <button type="button" onClick={() => setProfileDialogOpen('edit')}>
+                Edit profile
+              </button>
+            )}
+          </div>
+          {profileDialogOpen && (
+            <AnimationProfileDialog
+              session={session}
+              base={base}
+              existingId={profileDialogOpen === 'edit' ? animationProfile : undefined}
+              onClose={() => setProfileDialogOpen(undefined)}
+              onSaved={(id) => {
+                const next = { ...(value ?? {}), base, parts, animationProfile: id };
+                commit(next);
+              }}
+            />
+          )}
           <p className="ai-help">
             Optional semantic animation profile. Unprofiled glTF models can still play embedded clips directly by name.
           </p>

@@ -13,10 +13,17 @@ import {
   validateModelRepresentation,
 } from '../src/engine/representation';
 import { payloadRequiredReferences } from '../src/resources/authoringSchemas';
-import { evaluateExportPolicySync } from '../src/resources/restrictions';
+import { evaluateExportPolicySync, evaluateZoneExportPolicy } from '../src/resources/restrictions';
+import {
+  localAnimationProfileSnapshot,
+  mountLocalAnimationProfiles,
+  removeLocalAnimationProfile,
+} from '../src/resources/project';
+import { Resources } from '../src/resources/resolver';
 import {
   reference,
   resourceId,
+  sha256,
   type Descriptor,
   type ResourceCapabilities,
 } from '../src/resources/catalog';
@@ -293,5 +300,74 @@ describe('animation-profile schema & resolution', () => {
         'app-1',
       ),
     ).toThrow(/animation-profile/);
+  });
+
+  test('mounts, snapshots, removes local animation profiles and inherits zone export restrictions', async () => {
+    const resources = new Resources();
+    const bankDesc: Descriptor = {
+      id: resourceId('restricted:models/bank.glb'),
+      revision: '1',
+      sha256: 'd'.repeat(64),
+      kind: 'model',
+      audience: 'client',
+      size: 64,
+      dependencies: [],
+      restrictions: ['export'],
+      restrictionProvenance: [
+        { restriction: 'export', authority: 'pack', source: 'restricted:shared' },
+      ],
+    };
+    resources.mount({
+      catalog: { format: 1, id: resourceId('restricted:catalog'), revision: '1', requires: [], resources: [bankDesc] },
+      read: async () => new Blob([new Uint8Array([1, 2, 3])]),
+    });
+
+    const profileValue = validateAnimationProfile({
+      format: 1 as const,
+      default: 'idle',
+      clips: [
+        { id: 'idle', bank: 'restricted:models/bank.glb', clip: 'Idle_Loop', loop: true },
+      ],
+    });
+    const digest = await sha256(new Blob([JSON.stringify(profileValue)]));
+    const record = {
+      id: resourceId('project:animation-profiles/hero'),
+      revision: digest,
+      sha256: digest,
+      title: 'Hero Profile',
+      dependencies: [reference(bankDesc)],
+      value: profileValue,
+    };
+    mountLocalAnimationProfiles(resources, [record], true);
+    const mounted = resources.describe(record.id);
+    expect(mounted.kind).toBe('animation-profile');
+    expect(mounted.dependencies).toEqual([reference(bankDesc)]);
+
+    const roundTripped = parseAnimationProfilePayload(
+      await (await resources.read(mounted)).text(),
+      record.id,
+    );
+    expect(roundTripped.default).toBe('idle');
+    expect(roundTripped.clips[0]?.bank).toBe('restricted:models/bank.glb');
+
+    const snapshot = localAnimationProfileSnapshot(resources);
+    expect(snapshot.length).toBe(1);
+    expect(snapshot[0]?.id).toBe(record.id);
+
+    const zonePolicy = evaluateZoneExportPolicy(
+      { animationProfileResources: [record] },
+      (ref) => {
+        try {
+          return resources.describe(ref);
+        } catch {
+          return undefined;
+        }
+      },
+    );
+    expect(zonePolicy.allowed).toBe(false);
+    expect(zonePolicy.restrictions).toContain('export');
+
+    removeLocalAnimationProfile(resources, record.id);
+    expect(() => resources.describe(record.id)).toThrow();
   });
 });

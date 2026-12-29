@@ -55,6 +55,7 @@ export function ResourcePicker({
   compact = false,
   title,
   emptyText = 'No matching entries.',
+  missingLabel,
   onChange,
   renderTrigger,
 }: {
@@ -68,6 +69,7 @@ export function ResourcePicker({
   compact?: boolean;
   title?: string;
   emptyText?: string;
+  missingLabel?: (value: string) => string;
   onChange: (id: string | undefined) => void;
   renderTrigger?: (ctx: { open: () => void; selected?: PickerItem }) => ReactNode;
 }) {
@@ -170,7 +172,13 @@ export function ResourcePicker({
             ) : null}
             <span className="obj-text">
               <strong className={value ? '' : 'empty'}>
-                {selected ? selected.name : value ? `${value} (missing)` : placeholder}
+                {selected
+                  ? selected.name
+                  : value
+                    ? missingLabel
+                      ? missingLabel(value)
+                      : `${value} (missing)`
+                    : placeholder}
               </strong>
               {!compact && value && (selected?.subtitle ?? value) !== (selected?.name ?? value) && (
                 <small>{selected?.subtitle ?? value}</small>

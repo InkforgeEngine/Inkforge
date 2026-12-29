@@ -44,14 +44,20 @@ export function AnimationProfileEditor({
 
   const updateClip = (index: number, patch: Partial<AnimationProfileClip>) => {
     setError('');
+    const prev = value.clips[index];
     const nextClips = value.clips.map((entry, i) => (i === index ? { ...entry, ...patch } : entry));
-    onChange({ ...value, clips: nextClips });
+    const nextDefault =
+      prev && patch.id !== undefined && value.default === prev.id ? patch.id : value.default;
+    onChange({ ...value, default: nextDefault, clips: nextClips });
   };
 
   const addClip = () => {
     setError('');
     const firstClip = baseClips[0]?.name ?? banks[0]?.clips[0]?.name ?? 'Idle_Loop';
-    const nextId = `state_${value.clips.length + 1}`;
+    const existing = new Set(value.clips.map((c) => c.id));
+    let n = value.clips.length + 1;
+    while (existing.has(`state_${n}`)) n++;
+    const nextId = `state_${n}`;
     onChange({
       ...value,
       clips: [
@@ -111,8 +117,8 @@ export function AnimationProfileEditor({
             }
           >
             <option value="">None</option>
-            {value.clips.map((entry) => (
-              <option key={entry.id} value={entry.id}>
+            {value.clips.map((entry, index) => (
+              <option key={`${entry.id}:${index}`} value={entry.id}>
                 {entry.id}
               </option>
             ))}

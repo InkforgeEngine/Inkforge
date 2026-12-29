@@ -577,6 +577,17 @@ export class CharacterVisual {
     this.bumpRevision();
   }
 
+  /** Apply an unsaved/in-memory animation profile directly (used by Studio's live profile preview). */
+  setInlineAnimationProfile(profile: AnimationProfile | undefined, bankRefs: ReadonlyMap<string, Ref> = new Map()): void {
+    for (const lease of this.bankLeases.values()) lease.release();
+    this.bankLeases.clear();
+    this.animationProfile = profile;
+    this.animationProfileRef = profile ? '__inline_preview__' : undefined;
+    this.animationBankRefs = bankRefs;
+    this.lastAppliedAnimKey = undefined;
+    this.animError = undefined;
+  }
+
   private syncAnimationProfile(generation: number, ref: string | undefined): void {
     if (ref === this.animationProfileRef) return;
     for (const lease of this.bankLeases.values()) lease.release();

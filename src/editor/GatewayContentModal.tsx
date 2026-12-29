@@ -721,6 +721,17 @@ export function GatewayContentModal({
         deps.push(existing);
         continue;
       }
+      if (requirement.id.startsWith('engine:')) {
+        const bundled = s.resources.describe(requirement.id);
+        deps.push(
+          reference({
+            id: bundled.id,
+            revision: bundled.revision,
+            ...(bundled.sha256 ? { sha256: bundled.sha256 } : {}),
+          }),
+        );
+        continue;
+      }
       const descriptor = active.catalog?.resources.find(
         (entry) => entry.id === requirement.id && entry.kind === requirement.kind,
       );
