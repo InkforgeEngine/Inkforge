@@ -288,34 +288,53 @@ export class Visuals {
       );
       record.root.add(record.visual.root);
     }
-    void record.visual.setRepresentation(representation).then((result) => {
-      if (
-        record.disposed ||
-        this.resourceObjects.get(entityId) !== record ||
-        record.generation !== generation
-      ) {
-        if (record.disposed) record.visual?.dispose();
-        return;
-      }
-      if (result.state === 'ready') {
-        if (record.placeholder) {
-          this.disposePlaceholder(record.placeholder);
-          record.placeholder = undefined;
+    void record.visual
+      .setRepresentation(representation)
+      .then((result) => {
+        if (
+          record.disposed ||
+          this.resourceObjects.get(entityId) !== record ||
+          record.generation !== generation
+        ) {
+          if (record.disposed) record.visual?.dispose();
+          return;
         }
-        record.state = 'ready';
-        record.root.userData.modelState = 'ready';
-        const base = record.visual?.baseAsset;
-        if (base) {
-          record.root.userData.modelKey = base.key;
-          record.root.userData.modelFormat = base.format;
+        if (result.state === 'ready') {
+          if (record.placeholder) {
+            this.disposePlaceholder(record.placeholder);
+            record.placeholder = undefined;
+          }
+          record.state = 'ready';
+          record.root.userData.modelState = 'ready';
+          const base = record.visual?.baseAsset;
+          if (base) {
+            record.root.userData.modelKey = base.key;
+            record.root.userData.modelFormat = base.format;
+          }
+          const pendingAnim =
+            this.animRequests.get(entityId) ?? (e.clip ? { state: e.clip, loop: true } : undefined);
+          if (pendingAnim) record.visual?.applyAnimation(pendingAnim);
+        } else if (result.state === 'failed') {
+          this.markResourceFailed(record, e, Error(result.error ?? 'model load failed'));
+        } else {
+          this.markResourceFailed(
+            record,
+            e,
+            Error(result.error ?? `unexpected model state: ${result.state}`),
+          );
         }
-        const pendingAnim =
-          this.animRequests.get(entityId) ?? (e.clip ? { state: e.clip, loop: true } : undefined);
-        if (pendingAnim) record.visual?.applyAnimation(pendingAnim);
-      } else if (result.state === 'failed') {
-        this.markResourceFailed(record, e, Error(result.error ?? 'model load failed'));
-      }
-    });
+      })
+      .catch((error) => {
+        if (
+          record.disposed ||
+          this.resourceObjects.get(entityId) !== record ||
+          record.generation !== generation
+        ) {
+          if (record.disposed) record.visual?.dispose();
+          return;
+        }
+        this.markResourceFailed(record, e, error instanceof Error ? error : Error(String(error)));
+      });
   }
   private syncResourceModel(e: Entity, s: SceneData): void {
     const representation = this.entityRepresentation(e);

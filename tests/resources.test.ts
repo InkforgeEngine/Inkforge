@@ -158,6 +158,39 @@ test('desktop download cache survives reopen, enforces LRU and verifies disk and
   }
 });
 
+test('desktop diskCache uses WAL, skips writes on cache misses, and handles 100 cold get+put cycles quickly', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inkforge-cache-wal-'));
+  const path = join(dir, 'wal.sqlite');
+  let db = diskCache(path);
+  try {
+    const keys = Array.from({ length: 100 }, (_, i) => i.toString(16).padStart(64, '0'));
+    // Cold misses must not leave index rows or incur write transactions.
+    for (const key of keys) {
+      expect((await db.store({ op: 'get', key })).data).toBeUndefined();
+    }
+    expect(await db.store({ op: 'stats' })).toMatchObject({ count: 0, used: 0 });
+
+    const payload = new Blob([new Uint8Array(4096).fill(7)]);
+    const start = performance.now();
+    for (const key of keys) {
+      expect((await db.store({ op: 'get', key })).data).toBeUndefined();
+      await db.store({ op: 'put', key, data: payload });
+    }
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs).toBeLessThan(2000);
+    expect(await db.store({ op: 'stats' })).toMatchObject({ count: 100, used: 100 * 4096 });
+
+    db.close();
+    db = diskCache(path);
+    expect(await db.store({ op: 'stats' })).toMatchObject({ count: 100, used: 100 * 4096 });
+    const hit = await db.store({ op: 'get', key: keys[0]! });
+    expect(hit.data?.size).toBe(4096);
+  } finally {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('ZIP imports just the declared closure, preserving pins and distinct live instances', async () => {
   const pack = await openPack(await buildPack('examples/beacons'));
   expect(JSON.stringify(pack.catalog)).not.toContain('file');

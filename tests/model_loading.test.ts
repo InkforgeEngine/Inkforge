@@ -543,3 +543,38 @@ test('existing Yam visual provider rendering remains available alongside resourc
   visuals.dispose();
   material.dispose();
 });
+
+test('unexpected setRepresentation rejection settles Visuals.modelState to failed instead of stranding loading', async () => {
+  const { CharacterVisual } = await import('../src/render/characterVisual');
+  const zone = await decode(Bun.file('public/starter.inkforge'));
+  const atlas = { resolve: () => new T.MeshStandardMaterial() } as unknown as Atlas;
+  const resolver = new FakeResolver();
+  const model = await makeDescriptor('engine:models/reject.gltf', 'model', '1');
+  resolver.add(model, new Blob([model.id + ':1']));
+  const cache = new ModelAssetCache(resolver, {
+    loader: async () => {
+      throw Error('should not reach loader');
+    },
+  });
+  const visuals = new Visuals(zone, atlas, () => {}, new Map(), cache);
+  const original = CharacterVisual.prototype.setRepresentation;
+  CharacterVisual.prototype.setRepresentation = async () => {
+    throw Error('unexpected representation rejection');
+  };
+  try {
+    const node = entity('Rejecting', { x: 0, z: 0 }, 'engine:models/reject.gltf');
+    const graph = new SceneData([node]);
+    visuals.sync(graph, 0);
+    for (let i = 0; i < 20 && visuals.modelState(node.id)?.state !== 'failed'; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    const state = visuals.modelState(node.id);
+    expect(state?.state).toBe('failed');
+    expect(state?.error).toContain('unexpected representation rejection');
+    expect(visuals.objectFor(node.id)?.userData.modelState).toBe('failed');
+  } finally {
+    CharacterVisual.prototype.setRepresentation = original;
+    visuals.dispose();
+    cache.dispose();
+  }
+});

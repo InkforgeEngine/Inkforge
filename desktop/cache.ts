@@ -7,28 +7,47 @@ import { updateCache, type CacheAction, type CacheStore } from '../src/resources
 export function diskCache(path: string) {
   const db = new Database(path, { create: true, strict: true });
   db.exec(
-    'PRAGMA auto_vacuum=FULL; PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS blobs (id TEXT PRIMARY KEY, value BLOB)',
+    'PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA auto_vacuum=INCREMENTAL; PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS blobs (id TEXT PRIMARY KEY, value BLOB)',
   );
   const get = db.query<{ value: Uint8Array }, [string]>('SELECT value FROM blobs WHERE id=?');
   const put = db.query('INSERT OR REPLACE INTO blobs VALUES (?,?)');
   const drop = db.query('DELETE FROM blobs WHERE id=?');
-  const transact = db.transaction((action: CacheAction, bytes?: Uint8Array) => {
+  const readIndex = () => {
     const header = get.get('index');
-    const change = updateCache(
-      header ? JSON.parse(new TextDecoder().decode(header.value)) : undefined,
-      action,
-    );
+    return header ? JSON.parse(new TextDecoder().decode(header.value)) : undefined;
+  };
+  const transact = db.transaction((action: CacheAction, bytes?: Uint8Array) => {
+    const change = updateCache(readIndex(), action);
     for (const key of change.remove) drop.run(key);
     if (change.write && action.op === 'put') put.run(action.key, bytes!);
-    if (action.op !== 'stats') put.run('index', Buffer.from(JSON.stringify(change.index)));
+    const mutated =
+      change.read ||
+      change.write ||
+      change.remove.length > 0 ||
+      action.op === 'resize' ||
+      action.op === 'clear';
+    if (mutated) put.run('index', Buffer.from(JSON.stringify(change.index)));
     const hit = change.read && action.op === 'get' ? get.get(action.key) : null;
-    return { ...change.stats, data: hit ? new Blob([Buffer.from(hit.value)]) : undefined };
+    return {
+      stats: change.stats,
+      removed: change.remove.length,
+      data: hit ? new Blob([Buffer.from(hit.value)]) : undefined,
+    };
   });
-  const store: CacheStore = async (action) =>
-    transact.immediate(
+  const store: CacheStore = async (action) => {
+    if (action.op === 'stats' || action.op === 'get') {
+      const change = updateCache(readIndex(), action);
+      if (action.op === 'stats' || (!change.read && change.remove.length === 0)) {
+        return { ...change.stats, data: undefined };
+      }
+    }
+    const result = transact.immediate(
       action,
       action.op === 'put' ? new Uint8Array(await action.data.arrayBuffer()) : undefined,
     );
+    if (result.removed > 0) db.exec('PRAGMA incremental_vacuum');
+    return { ...result.stats, data: result.data };
+  };
   return { store, close: () => db.close() };
 }
 export function cacheHandler(root = join(homedir(), 'InkforgeEngine', 'Cache')) {
