@@ -1,6 +1,7 @@
 import { version } from '../Server/packages/shared/protocol';
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { decode, encode } from '../src/engine/world';
@@ -8,6 +9,21 @@ import { decode, encode } from '../src/engine/world';
 const root = resolve(import.meta.dir, '..');
 const procList: Bun.Subprocess[] = [];
 const dirs: string[] = [];
+const logDir = join(root, '.local');
+
+async function drain(stream: ReadableStream<Uint8Array> | undefined, output: string[], logFile: string) {
+  if (!stream) return;
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const chunk = decoder.decode(value, { stream: true });
+    output.push(chunk);
+    await appendFile(logFile, chunk);
+  }
+}
+
 afterEach(async () => {
   for (const proc of procList.splice(0)) {
     if (proc.exitCode === null) proc.kill('SIGTERM');
@@ -39,31 +55,24 @@ test('host scaffolds loopback source services and preserves staged world edits o
   const input = join(root, 'public/beacon-rush.inkforge');
   const zone = await decode(Bun.file(input));
   const worldFile = join(dir, 'worlds', `${zone.id}.inkforge`);
+  await mkdir(logDir, { recursive: true });
+  const logFile = join(logDir, `host-${zone.id}-${Date.now()}.log`);
+  await writeFile(logFile, '');
   const port = 24000 + Math.floor(Math.random() * 30000);
   const startHost = () => {
     const proc = Bun.spawn(
       [process.execPath, join(root, 'tools/host.ts'), input, '--dir', dir, '--port', String(port)],
       {
         cwd: root,
-        stdin: 'ignore',
+        stdin: 'pipe',
         stdout: 'pipe',
         stderr: 'pipe',
       },
     );
     procList.push(proc);
     const output: string[] = [];
-    const drain = async (stream?: ReadableStream<Uint8Array>) => {
-      if (!stream) return;
-      const reader = stream.getReader();
-      const decoder = new TextDecoder();
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        output.push(decoder.decode(value, { stream: true }));
-      }
-    };
-    void drain(proc.stdout);
-    void drain(proc.stderr);
+    void drain(proc.stdout, output, logFile);
+    void drain(proc.stderr, output, logFile);
     return { proc, output };
   };
 
@@ -75,6 +84,49 @@ test('host scaffolds loopback source services and preserves staged world edits o
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: 'hostcheck', password: 'host-check-password-42' }),
   }).then((response) => response.json())) as { session: string };
+  host.proc.stdin.write('access add hostcheck admin\n');
+  const adminDeadline = Date.now() + 10000;
+  let access: Response | undefined;
+  while (Date.now() < adminDeadline) {
+    access = await fetch(`http://127.0.0.1:${port}/access`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${auth.session}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'inspect', account: 'hostcheck' }),
+    });
+    if (access.ok && JSON.stringify(await access.clone().json()).includes('admin.gateway.read')) break;
+    await Bun.sleep(100);
+  }
+  expect(access?.ok).toBe(true);
+  const gatewayInfo = await fetch(`http://127.0.0.1:${port}/admin/gateway`, {
+    headers: { Authorization: `Bearer ${auth.session}` },
+  });
+  expect(gatewayInfo.ok).toBe(true);
+  const changedSettings = await fetch(`http://127.0.0.1:${port}/admin/gateway`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${auth.session}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ logLevel: 'debug' }),
+  });
+  expect(changedSettings.ok).toBe(true);
+  const uploadScript = async (source: string) => {
+    const bytes = Buffer.from(source);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const blob = await fetch(`http://127.0.0.1:${port}/content/blobs`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${auth.session}`, 'X-Inkforge-Sha256': sha256 },
+      body: bytes,
+    });
+    expect(blob.ok).toBe(true);
+    return fetch(`http://127.0.0.1:${port}/content/resources`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${auth.session}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'hostcheck:scripts/sample', kind: 'script', audience: 'server',
+        sha256, title: 'Host workflow sample', publish: true,
+      }),
+    });
+  };
+  expect((await uploadScript('return { version = 1 }')).ok).toBe(true);
+  expect((await uploadScript('return { version = 2 }')).ok).toBe(true);
   const route = (await fetch(`http://127.0.0.1:${port}/enter`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${auth.session}` },
@@ -119,8 +171,70 @@ test('host scaffolds loopback source services and preserves staged world edits o
 
   host = startHost();
   await untilHealthy(port, host.proc, host.output);
+  const returning = await fetch(`http://127.0.0.1:${port}/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'hostcheck', password: 'host-check-password-42' }),
+  });
+  expect(returning.ok).toBe(true);
+  const returningSession = (await returning.json()).session;
+  expect(returningSession).toBeTruthy();
   expect((await decode(Bun.file(worldFile))).name).toBe('Preserved local edit');
   expect(await readFile(join(dir, 'data', 'keep.txt'), 'utf8')).toBe('persistent');
+  expect(await readFile(join(dir, 'server.yaml'), 'utf8')).toContain('level: debug');
+  const persistedContent = await fetch(`http://127.0.0.1:${port}/content/resources/hostcheck%3Ascripts%2Fsample`, {
+    headers: { Authorization: `Bearer ${returningSession}` },
+  });
+  expect(persistedContent.ok).toBe(true);
+  expect((await persistedContent.json()).publishedRevision).toBeTruthy();
+}, 90000);
+
+test('separate host directories keep different worlds and account stores isolated', async () => {
+  const firstDir = await mkdtemp(join(tmpdir(), 'inkforge-host-a-'));
+  const secondDir = await mkdtemp(join(tmpdir(), 'inkforge-host-b-'));
+  dirs.push(firstDir, secondDir);
+  const cases = [
+    { input: join(root, 'public/beacon-rush.inkforge'), dir: firstDir },
+    { input: join(root, 'public/mill.inkforge'), dir: secondDir },
+  ];
+  const ports = [
+    24000 + Math.floor(Math.random() * 12000),
+    40000 + Math.floor(Math.random() * 12000),
+  ];
+  await mkdir(logDir, { recursive: true });
+  const logFile = join(logDir, `host-isolation-${Date.now()}.log`);
+  await writeFile(logFile, '');
+  const hosts = cases.map(({ input, dir }, index) => {
+    const proc = Bun.spawn(
+      [process.execPath, join(root, 'tools/host.ts'), input, '--dir', dir, '--port', String(ports[index])],
+      { cwd: root, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
+    );
+    procList.push(proc);
+    const output: string[] = [];
+    void drain(proc.stdout, output, logFile);
+    void drain(proc.stderr, output, logFile);
+    return { proc, output };
+  });
+  const zones = await Promise.all(hosts.map(async (host, index) => {
+    const health = (await untilHealthy(ports[index], host.proc, host.output)) as { zones?: string[] };
+    expect(health.zones).toHaveLength(1);
+    return health.zones![0];
+  }));
+  expect(zones[0]).not.toBe(zones[1]);
+  const firstAccount = await fetch(`http://127.0.0.1:${ports[0]}/register`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'isolateda', password: 'host-check-password-42' }),
+  });
+  expect(firstAccount.ok).toBe(true);
+  const secondLogin = await fetch(`http://127.0.0.1:${ports[1]}/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'isolateda', password: 'host-check-password-42' }),
+  });
+  expect(secondLogin.ok).toBe(false);
+  const firstRealm = JSON.parse(await readFile(join(firstDir, 'realm.json'), 'utf8'));
+  const secondRealm = JSON.parse(await readFile(join(secondDir, 'realm.json'), 'utf8'));
+  expect(firstRealm.start).toBe(zones[0]);
+  expect(secondRealm.start).toBe(zones[1]);
 }, 90000);
 
 test('host rejects public or wildcard LAN addresses before staging', async () => {
