@@ -27,6 +27,7 @@ const guideSidebar = [
     text: 'Author Your Game',
     items: [
       { text: 'Create a game in Studio', link: '/guide/creator-workflow' },
+      { text: 'Gameplay UI & HUDs', link: '/guide/gameplay-ui' },
       { text: 'RPG catalogs & hotbar', link: '/guide/rpg' },
       { text: 'AI authoring & runtime', link: '/guide/ai' },
       { text: 'NPCs, dialogue & narrative', link: '/guide/npcs' }

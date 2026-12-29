@@ -20,7 +20,7 @@ To start from a file, use **Zone → Open file** and choose an author `.inkforge
 | Multiplayer | Server behaviors receive the interacting actor. Chat can address one actor or broadcast. | Anyone nearby can participate. Each stone counts once for the entire group. No roster, individual scores or leaderboard. |
 | Spawn and respawn | Move the start spawn marker independently of scenery. [Vitals](../lua/gameplay.md) provides health and respawn operations for games that use them. | No death or respawn rule. Restarting a round leaves players where they are. |
 | Objectives | Edit the hierarchy and transforms. Lua can query children and set actions. | The script finds the configured group by name and tracks its children by ID. Renaming a stone is safe. Renaming the group requires updating `group`. |
-| Feedback | Interactions, lights, system chat and the existing gameplay HUD are reusable. | Chat shows progress and warnings. There is no continuously visible countdown or custom score panel. |
+| Feedback | Interactions, lights, system chat, [custom gameplay UIs](gameplay-ui.md) and the built-in HUD are reusable. | `Rush.lua` mounts a persistent HUD with countdown timer and progress bar, plus a client-local Controls Guide panel. |
 | Rewards and state | [RPG authoring](rpg.md), inventory and [PlayerData](../lua/gameplay.md) support rewards and storage. | Round state is transient. The game awards no items or persistent results. |
 | Lua workflow | Create a script with **+** in Lua, set its audience and defaults, then attach it in the Inspector or drag it from Project. Playtest applies drafts. Use `print` and Console to inspect errors and values. | `Rush.lua` is a server behavior on Start. Keep authoritative logic there. See [Lua behaviors](../lua/index.md) and [networking](../lua/networking.md). |
 
@@ -34,7 +34,7 @@ Choose **Zone → New Cinderworks → Playtest**. At the Crucible, use **↑/↓
 | Stoke | +5 | +2 to +4 |
 | Vent | 0 | −5, down to zero |
 
-Try **Stoke → Vent → Cast ×4**. Check **Character → Bag** for a Forge Seal. Six casts alone fall one bar short. Repeated stoking risks a meltdown. The next production action starts a fresh shift.
+Try **Stoke → Vent → Cast ×4**. Check **Character → Bag** for a Forge Seal. Six casts alone fall one bar short. Repeated stoking risks a meltdown. Choose **Contract & current shift** to open the interactive **Crucible Workbench** modal, or use the nearby entity actions directly; both invoke the same authoritative rules. The next production action starts a fresh shift.
 
 - Select **Crucible** to tune `quota`, `maxHeat` and `turns`. This is a local prefab with a server behavior. Edit **Foundry.lua** to change production, heat, delivery or reward rules. Keep the interaction labels in sync with any rule changes.
 - Open **RPG → Items** to edit the Forge Seal. The script adds it to the player's inventory when a contract succeeds and reports a full bag.
