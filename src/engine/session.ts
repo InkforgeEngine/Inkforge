@@ -1049,9 +1049,10 @@ export class Session extends EventTarget {
       stack.delete(key);
     };
     const libRoots: Ref[] = [];
+    const extraLibRoots: Ref[] = [];
     for (const libId of this.zone.libraryRefs ?? []) {
       if (refs.some((ref) => ref.id === libId)) continue;
-      const match = catalogById.get(libId);
+      const match = catalogById.get(libId) ?? catalogById.get(`${libId}.client`);
       if (match) {
         libRoots.push({
           id: match.id,
@@ -1059,9 +1060,21 @@ export class Session extends EventTarget {
           ...(match.sha256 ? { sha256: match.sha256 } : {}),
         });
       }
+      const hydratedLib = this.findAuthoringDescriptor(libId);
+      if (hydratedLib && hydratedLib.id !== match?.id) {
+        extraLibRoots.push({
+          id: hydratedLib.id,
+          revision: hydratedLib.revision,
+          ...(hydratedLib.sha256 ? { sha256: hydratedLib.sha256 } : {}),
+        });
+      }
     }
-    for (const ref of [...refs, ...libRoots]) cover(ref);
-    const pinned = new Set<string>([...refs.map((ref) => ref.id), ...libRoots.map((ref) => ref.id)]);
+    for (const ref of [...refs, ...libRoots, ...extraLibRoots]) cover(ref);
+    const pinned = new Set<string>([
+      ...refs.map((ref) => ref.id),
+      ...libRoots.map((ref) => ref.id),
+      ...extraLibRoots.map((ref) => ref.id),
+    ]);
     if (canPin) {
       for (const id of referenced) {
         if (pinned.has(id) || covered.has(id)) continue;
@@ -1083,15 +1096,20 @@ export class Session extends EventTarget {
       else delete this.zone.resourceRefs;
       this.emitRemoteDelta({ kind: 'resourceRefs', refs });
     }
-    const refKey = [...refs, ...libRoots]
-      .map((ref) => `${ref.id}@${ref.revision}@${ref.sha256 ?? ''}`)
+    const unresolvedLibs = (this.zone.libraryRefs ?? []).filter(
+      (libId) => !pinned.has(libId) && !libRoots.some((ref) => ref.id === `${libId}.client`),
+    );
+    const refKey = [
+      ...[...refs, ...libRoots].map((ref) => `${ref.id}@${ref.revision}@${ref.sha256 ?? ''}`),
+      ...unresolvedLibs.map((libId) => `lib:${libId}`),
+    ]
       .sort()
       .join('|');
     const hydratedKey = `${refKey}#${catalog?.revision ?? ''}`;
     if (!options.force && !refsChanged && hydratedKey === this.authoringHydratedKey) {
       return;
     }
-    if (!refs.length && !libRoots.length) {
+    if (!refs.length && !libRoots.length && !this.zone.libraryRefs?.length) {
       this.clearAuthoringState();
       this.authoringHydratedKey = hydratedKey;
       if (refsChanged) this.notify();

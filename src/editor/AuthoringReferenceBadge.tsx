@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { librariesFor, resourceLibrariesFor } from '../engine/gameplay/library';
 import type { Session } from '../engine/session';
 import type { ContentResourceDetail } from '../../Server/packages/shared/content';
 
@@ -25,9 +26,21 @@ export function AuthoringReferenceBadge({
   const pinned =
     (field ? instance?.[field] : instance?.prefabRef) ??
     s.zone.resourceRefs?.find((entry) => entry.id === id);
+  const isExternalRef =
+    !!id && id.includes(':') && !id.startsWith('engine:') && !id.startsWith('project:');
+  const hasStandaloneDescriptor =
+    !!id &&
+    (!!s.authoringHydration?.descriptorsByLogical.has(id) ||
+      !!gateway?.catalog?.resources.some((entry) => entry.id === id));
+  const libraryProvider =
+    isExternalRef && !pinned && !hasStandaloneDescriptor && (kind === 'script' || kind === 'prefab')
+      ? [...(librariesFor(s.zone) ?? []), ...(resourceLibrariesFor(s.zone) ?? [])].find((lib) =>
+          kind === 'script' ? !!lib.scripts?.[id] : !!lib.prefabs?.[id],
+        )
+      : undefined;
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (!gateway || !id || !id.includes(':') || id.startsWith('engine:') || id.startsWith('project:')) {
+    if (!gateway || !isExternalRef || libraryProvider) {
       setDetail(undefined);
       return;
     }
@@ -43,11 +56,21 @@ export function AuthoringReferenceBadge({
     return () => {
       active = false;
     };
-  }, [gateway, id, s.version, s.zone.resourceRefs]);
-  if (!id || !id.includes(':') || id.startsWith('engine:') || id.startsWith('project:')) {
+  }, [gateway, id, isExternalRef, libraryProvider, s.version, s.zone.resourceRefs]);
+  if (!isExternalRef) {
     return null;
   }
-  if (!gateway && !pinned) return null;
+  if (!gateway && !pinned && !libraryProvider) return null;
+  if (libraryProvider) {
+    return (
+      <div className="authoring-ref" data-kind={kind} data-resource-id={id}>
+        <small>
+          Library {kind}
+          {libraryProvider.id ? ` · ${libraryProvider.id}` : ''}
+        </small>
+      </div>
+    );
+  }
   const latest = detail?.publishedRevision;
   const latestRevisionInfo = detail?.revisions.find((entry) => entry.revision === latest);
   const updatable = !!pinned && !!latest && latest !== pinned.revision && !!latestRevisionInfo;

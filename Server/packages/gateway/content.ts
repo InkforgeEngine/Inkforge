@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   namespaceOf,
@@ -653,13 +653,14 @@ export class ContentRepository {
     return join(this.blobsDir, sha256.slice(0, 2), sha256);
   }
 
-  private writeBlob(sha256: string, bytes: Uint8Array) {
+  private writeBlob(sha256: string, bytes: Uint8Array): boolean {
     const path = this.blobPath(sha256);
-    if (existsSync(path)) return;
+    if (existsSync(path)) return false;
     mkdirSync(join(this.blobsDir, sha256.slice(0, 2)), { recursive: true });
     const tmp = path + '.' + crypto.randomUUID() + '.tmp';
     writeFileSync(tmp, bytes);
     renameSync(tmp, path);
+    return true;
   }
 
   private readStoredBlob(sha256: string): Uint8Array<ArrayBuffer> {
@@ -1859,56 +1860,73 @@ export class ContentRepository {
     if (!preparedItems.length) return results;
 
     // Write immutable content-addressed blobs before opening the atomic DB transaction.
-    for (const blob of pendingBlobs) {
-      this.writeBlob(blob.sha, blob.bytes);
-    }
-
-    this.db.transaction(() => {
-      for (const item of preparedItems) {
-        const mappedDeps = item.rawDependencies.map((dep) => {
-          if (dep.id.startsWith('engine:')) return dep;
-          const mapped = results.get(dep.id);
-          return mapped
-            ? {
-                id: mapped.descriptor.id,
-                revision: mapped.descriptor.revision,
-                ...(mapped.descriptor.sha256 ? { sha256: mapped.descriptor.sha256 } : {}),
-              }
-            : dep;
-        });
-        const sourceHash =
-          item.sourceHash ||
-          sha256Hex(
-            JSON.stringify({
-              id: item.id,
-              kind: item.input.kind,
-              audience: item.input.audience,
-              visibility: item.input.visibility ?? 'public',
-              bytes: item.rawPrepared.sha,
-              dependencies: [...mappedDeps]
-                .map((dep) => `${dep.id}@${dep.revision}@${dep.sha256 ?? ''}`)
-                .sort(),
-              restrictions: item.policy.restrictions,
-              restrictionProvenance: item.policy.restrictionProvenance,
-            }),
-          );
-        const committed = this.commitLegacyImportEntry({
-          input: item.input,
-          id: item.id,
-          rawAudience: item.rawAudience,
-          rawDependencies: mappedDeps,
-          policy: item.policy,
-          sourceHash,
-          rawPrepared: item.rawPrepared,
-          projection: item.projection,
-          projectionPrepared: item.projectionPrepared,
-        });
-        results.set(item.id, {
-          descriptor: committed.rawDescriptor,
-          ...(committed.projectedDescriptor ? { projection: committed.projectedDescriptor } : {}),
-        });
+    // Track newly created files so a failed transaction cannot leave orphaned blobs behind.
+    const newlyWrittenPaths: string[] = [];
+    try {
+      for (const blob of pendingBlobs) {
+        if (this.writeBlob(blob.sha, blob.bytes)) {
+          newlyWrittenPaths.push(this.blobPath(blob.sha));
+        }
       }
-    }).immediate();
+
+      this.db.transaction(() => {
+        for (const item of preparedItems) {
+          const mappedDeps = item.rawDependencies.map((dep) => {
+            if (dep.id.startsWith('engine:')) return dep;
+            const mapped = results.get(dep.id);
+            return mapped
+              ? {
+                  id: mapped.descriptor.id,
+                  revision: mapped.descriptor.revision,
+                  ...(mapped.descriptor.sha256 ? { sha256: mapped.descriptor.sha256 } : {}),
+                }
+              : dep;
+          });
+          const sourceHash =
+            item.sourceHash ||
+            sha256Hex(
+              JSON.stringify({
+                id: item.id,
+                kind: item.input.kind,
+                audience: item.input.audience,
+                visibility: item.input.visibility ?? 'public',
+                bytes: item.rawPrepared.sha,
+                dependencies: [...mappedDeps]
+                  .map((dep) => `${dep.id}@${dep.revision}@${dep.sha256 ?? ''}`)
+                  .sort(),
+                restrictions: item.policy.restrictions,
+                restrictionProvenance: item.policy.restrictionProvenance,
+              }),
+            );
+          const committed = this.commitLegacyImportEntry({
+            input: item.input,
+            id: item.id,
+            rawAudience: item.rawAudience,
+            rawDependencies: mappedDeps,
+            policy: item.policy,
+            sourceHash,
+            rawPrepared: item.rawPrepared,
+            projection: item.projection,
+            projectionPrepared: item.projectionPrepared,
+          });
+          results.set(item.id, {
+            descriptor: committed.rawDescriptor,
+            ...(committed.projectedDescriptor ? { projection: committed.projectedDescriptor } : {}),
+          });
+        }
+      }).immediate();
+    } catch (error) {
+      for (const path of newlyWrittenPaths) {
+        try {
+          unlinkSync(path);
+        } catch (cleanupError) {
+          if ((cleanupError as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+            // Preserve the original import error.
+          }
+        }
+      }
+      throw error;
+    }
 
     return results;
   }
@@ -3265,9 +3283,18 @@ export class ContentRepository {
       visiting.add(key);
       for (const dependency of descriptor.dependencies) {
         if (dependency.id.startsWith('engine:')) {
-          if (engineRevision && dependency.revision !== engineRevision) {
-            visiting.delete(key);
-            return false;
+          if (this.engineResources.length) {
+            const bundled = this.engineResources.find(
+              (entry) =>
+                entry.id === dependency.id &&
+                entry.audience === 'client' &&
+                entry.revision === dependency.revision &&
+                (!dependency.sha256 || entry.sha256 === dependency.sha256),
+            );
+            if (!bundled) {
+              visiting.delete(key);
+              return false;
+            }
           }
           continue;
         }
