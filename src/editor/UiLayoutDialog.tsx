@@ -331,18 +331,25 @@ export function UiLayoutDialog({
     }
   }, [mockStateText]);
 
-  const previewPanelId = useMemo(() => {
+  const [previewPanelId, setPreviewPanelId] = useState<string | undefined>(undefined);
+  const mockStateRef = useRef(mockState);
+  mockStateRef.current = mockState;
+
+  useEffect(() => {
     previewStore.reset();
-    if (!diagnostics.ok) return undefined;
+    if (!diagnostics.ok) {
+      setPreviewPanelId(undefined);
+      return;
+    }
     const doc = diagnostics.compiled;
     const docId = previewStore.defineCompiled(doc);
-    return previewStore.open(docId, {
+    const id = previewStore.open(docId, {
       mode: doc.meta.mode === 'modal' ? 'modal' : 'anchor',
       anchor: doc.meta.anchor ?? 'viewport-top',
       dismissible: doc.meta.dismissible ?? true,
       passive: doc.meta.passive ?? false,
       authoritative: false,
-      initialState: mockState,
+      initialState: mockStateRef.current,
       onAction: (action, payload) => {
         setActionLog((prev) => [
           `${new Date().toLocaleTimeString()} · ${action} ${JSON.stringify(payload ?? {})}`,
@@ -360,6 +367,10 @@ export function UiLayoutDialog({
         }
       },
     });
+    setPreviewPanelId(id);
+    return () => {
+      previewStore.reset();
+    };
   }, [previewStore, diagnostics]);
 
   useEffect(() => {
