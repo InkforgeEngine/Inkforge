@@ -1038,8 +1038,9 @@ export class WorldRepository {
     const byOriginal = new Map<string, { ref: Ref; descriptor: Descriptor; projection?: Descriptor }>();
     const order: ResourceId[] = [];
     const visiting = new Set<ResourceId>();
+    const visited = new Set<ResourceId>();
     const visit = (id: ResourceId) => {
-      if (byOriginal.has(id) || visiting.has(id)) return;
+      if (byOriginal.has(id) || visited.has(id) || visiting.has(id)) return;
       const descriptor = pack.catalog.resources.find((entry) => entry.id === id);
       if (!descriptor) return;
       visiting.add(id);
@@ -1049,6 +1050,7 @@ export class WorldRepository {
         if (local) visit(local.id);
       }
       visiting.delete(id);
+      visited.add(id);
       order.push(id);
     };
     for (const descriptor of pack.catalog.resources) visit(descriptor.id);

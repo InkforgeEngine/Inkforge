@@ -82,7 +82,7 @@ try {
     env: { ...process.env, INK_PARENT_PIPE: '1' },
   });
 
-  const waitHealth = async (timeoutMs = 60000) => {
+  const waitHealth = async (timeoutMs = 150000) => {
     const end = Date.now() + timeoutMs;
     while (Date.now() < end) {
       if (gateway!.exitCode !== null) throw Error('Gateway exited before becoming ready');
