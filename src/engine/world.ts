@@ -332,6 +332,21 @@ export function instance(zone: Zone): Zone {
   if (resources?.length) rememberResourceLibraries(copy, resources);
   return copy;
 }
+// Fork an author document without sharing its save slot or world-scoped player data.
+// Entity ids stay stable so wires, prefab overrides and script references still resolve.
+export function forkZone(source: Zone, name = source.name): Zone {
+  const copy = instance(source);
+  copy.id = uid();
+  copy.name = name;
+  for (const node of copy.entities) {
+    if (node.transfer?.zone === source.id) node.transfer.zone = copy.id;
+  }
+  for (const target of Object.values(copy.transitions)) {
+    if (target.zone === source.id) target.zone = copy.id;
+  }
+  return copy;
+}
+
 type Packed = Partial<Entity> & Pick<Entity, 'id'>;
 export function encode(zone: Zone) {
   syncLandmarks(zone);

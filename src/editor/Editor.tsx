@@ -639,6 +639,7 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
             <Sculpt s={s} />
           ) : (
             <ZonePanel
+              key={s.zone.id}
               s={s}
               view={view}
               onOpenRemote={() => setRemoteOpen(true)}
