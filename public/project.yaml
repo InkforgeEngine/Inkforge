@@ -5,3 +5,6 @@ packs:
 zones:
   amberwind: /starter.inkforge
   mill: /mill.inkforge
+templates:
+  Beacon Rush: /beacon-rush.inkforge
+  Cinderworks: /cinderworks.inkforge

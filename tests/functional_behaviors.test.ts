@@ -1,4 +1,3 @@
-import { beaconRush } from '../src/project/beaconRush';
 import { advance } from '../src/engine/movement';
 import { describe, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -7,7 +6,7 @@ import { createLuaBridge, jsonBindings } from 'webluabridge';
 import { ENGINE_INFO } from '../src/config';
 import type { EngineEvents, EngineGlobals } from '../src/scripting/runtime';
 import { Simulation } from '../src/engine/simulation';
-import { decode, makeZone, type Zone } from '../src/engine/world';
+import { decode, encode, forkZone, makeZone, type Zone } from '../src/engine/world';
 import { entity } from '../src/engine/scene';
 import { rememberLibraries, type GameLibrary } from '../src/engine/gameplay/library';
 import { PlayerDataStore } from '../src/engine/gameplay/playerData';
@@ -66,7 +65,7 @@ items:
 
 async function bootZone(
   zone: Zone,
-  lib: GameLibrary,
+  lib?: GameLibrary,
   store = new PlayerDataStore(),
 ) {
   const clock = createClock();
@@ -129,11 +128,13 @@ async function bootZone(
       },
     },
   };
-  const ops = entity('TestOps', { x: 0, y: 0, z: 0 });
-  ops.id = '__test_ops__';
-  ops.scripts.push({ script: 'test:ops', props: { target: '', count: 1 } });
-  zone.entities.push(ops);
-  rememberLibraries(zone, [initLib, lib]);
+  if (lib) {
+    const ops = entity('TestOps', { x: 0, y: 0, z: 0 });
+    ops.id = '__test_ops__';
+    ops.scripts.push({ script: 'test:ops', props: { target: '', count: 1 } });
+    zone.entities.push(ops);
+    rememberLibraries(zone, [initLib, lib]);
+  }
 
   const logs: string[] = [];
   const chats: string[] = [];
@@ -573,10 +574,8 @@ describe('reusable behaviors:shared library', () => {
 });
 
 test('Beacon Rush counts each stone once, resets after victory and times out', async () => {
-  const zone = beaconRush();
-  const bundled = await decode(Bun.file('public/beacon-rush.inkforge'));
-  expect(bundled.scripts['Rush.lua'].source).toBe(zone.scripts['Rush.lua'].source);
-  const game = await bootZone(zone, await loadBehaviorsLibrary());
+  const zone = await decode(Bun.file('public/beacon-rush.inkforge'));
+  const game = await bootZone(zone);
   try {
     const { sim } = game;
     const use = (name: string) => {
@@ -590,7 +589,7 @@ test('Beacon Rush counts each stone once, resets after victory and times out', a
     };
     expect(sim.nearbyInteractions()[0]?.actionLabel).toBe('Start Beacon Rush');
     use('Start');
-    expect(game.chats.filter((m) => m.includes('Light all four'))).toHaveLength(1);
+    expect(game.chats.filter((m) => m.includes('Light all 4'))).toHaveLength(1);
     for (const name of ['East', 'East', 'West', 'North', 'South']) use(name);
     expect(game.chats.filter((m) => m.includes('lit!'))).toHaveLength(4);
     expect(game.chats.some((m) => m.includes('Team wins'))).toBe(true);
@@ -604,4 +603,76 @@ test('Beacon Rush counts each stone once, resets after victory and times out', a
   } finally {
     await game.close();
   }
+});
+
+test('forking a saved game isolates edits, self-transfers and the save slot', async () => {
+  const original = await decode(Bun.file('public/beacon-rush.inkforge'));
+  original.transitions.home = { zone: original.id, spawn: 'start' };
+  original.transitions.other = { zone: 'mill' };
+  const copy = forkZone(original, 'Relay');
+  const start = copy.entities.find(e => e.name === 'Start')!;
+  start.scripts[0].props.seconds = 72;
+  copy.terrain.heights[0] = 100;
+  const saved = await decode(encode(copy));
+  expect(saved.id).not.toBe(original.id);
+  expect(saved.name).toBe('Relay');
+  expect(saved.transitions.home.zone).toBe(saved.id);
+  expect(saved.transitions.other.zone).toBe('mill');
+  expect(original.terrain.heights[0]).not.toBe(100);
+  expect(original.entities.find(e=>e.id===start.id)!.scripts[0].props.seconds).toBe(45);
+  expect(saved.entities.find(e=>e.id===start.id)!.scripts[0].props.seconds).toBe(72);
+});
+
+test('Cinderworks shifts are personal, pay RPG rewards and retain records across reloads', async () => {
+  const store = new PlayerDataStore();
+  const load = async () => bootZone(await decode(Bun.file('public/cinderworks.inkforge')), undefined, store);
+  const game = await load();
+  try {
+    const options = game.sim.nearbyInteractions();
+    expect(options.map(o => o.actionId)).toEqual(['orders','cast','stoke','vent']);
+    const use = (action: string, actor = 'p1') => game.sim.performActorInteraction(
+      undefined, actor, options[0].entityId, action, { actorPos: game.sim.player });
+    use('orders');
+    expect(game.chats.join(' ')).toContain('Deliver 13');
+    use('stoke');
+    use('cast', 'p2');
+    use('vent');
+    for (let i=0;i<4;i++) use('cast');
+    expect(game.chats.at(-1)).toContain('Contract won!');
+    expect(game.inventoryCount('forge_seal')).toBe(1);
+    expect(store.get('p1','foundry','world')).toMatchObject({best:13,wins:1});
+    expect(store.get('p2','foundry','world')).toBeUndefined();
+    for(let i=0;i<6;i++) use('cast');
+    expect(game.chats.at(-1)).toContain('Short delivery');
+    for(let i=0;i<4 && !game.chats.at(-1)?.includes('Meltdown');i++) use('stoke');
+    expect(game.chats.at(-1)).toContain('Meltdown');
+    use('cast');
+    expect(game.chats.at(-1)).toContain('5 turns left');
+  } finally { await game.close(); }
+  const replay = await load();
+  try {
+    replay.interact(replay.sim.nearbyInteractions()[0].entityId,'orders');
+    expect(replay.chats.join(' ')).toContain('Contracts won: 1');
+    expect(replay.chats.at(-1)).toContain('to begin');
+  } finally { await replay.close(); }
+});
+
+test('an author can rename and remove objectives without rewriting Rush.lua', async () => {
+  const zone = await decode(Bun.file('public/beacon-rush.inkforge'));
+  const group = zone.entities.find(e => e.name === 'Objectives')!;
+  const stone = zone.entities.find(e => e.parent === group.id)!;
+  stone.name = 'Lantern';
+  zone.entities = zone.entities.filter(e => e.parent !== group.id || e === stone);
+  const start = zone.entities.find(e => e.name === 'Start')!;
+  start.scripts[0].props.seconds = 72;
+  const game = await bootZone(await decode(encode(zone)));
+  try {
+    expect(game.sim.scene.nodes.get(stone.id)?.interactions?.[0]?.label).toBe('Light Lantern');
+    game.interact(start.id, 'start');
+    expect(game.chats.at(-1)).toContain('72s');
+    game.interact(stone.id, 'tag');
+    expect(game.chats.join(' ')).toContain('Lantern lit! 1/1');
+    expect(game.chats.at(-1)).toContain('Team wins!');
+    expect(game.sim.scene.nodes.get(stone.id)?.interactions?.[0]?.label).toBe('Light Lantern');
+  } finally { await game.close(); }
 });

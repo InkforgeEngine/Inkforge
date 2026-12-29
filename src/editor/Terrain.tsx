@@ -1,4 +1,3 @@
-import { beaconRush } from '../project/beaconRush';
 import { DungeonTools } from './DungeonTools';
 import { useEffect, useState } from 'react';
 import {
@@ -20,7 +19,7 @@ import { surfaceRole, type Library, type PaletteMaterial } from '../engine/mater
 import { usePaletteSwatch } from './MaterialSelect';
 import { buildTerrain } from './generate';
 import { settings, type Settings } from '../engine/generator';
-import { decode, makeZone, makeDimension, type Preset } from '../engine/world';
+import { decode, forkZone, makeZone, makeDimension, type Preset } from '../engine/world';
 import { hydrateZoneLibraries, storage } from '../host';
 import { Field, Num, Range, UploadFiles, type Props } from './fields';
 import type { EngineViewport } from '../engine/viewport';
@@ -448,10 +447,20 @@ export function ZonePanel({
   const [g, config] = useState<Settings>({ ...settings, ...z.generator });
   const [autoSeed, setAutoSeed] = useState(true);
   const [grid, size] = useState<Grid>({ ...defaults, ...z.terrain.grid });
+  const [copyName, setCopyName] = useState<string>();
   const [zones, setZones] = useState<{ name: string; id: string }[]>([]);
   useEffect(() => {
     storage.list().then(setZones).catch(s.error);
   }, [s, s.saved, z]);
+  const bundled = storage.projectZoneIds().filter(id => !zones.some(item => item.id === id));
+  const openLocation = async (id: string) => {
+    try {
+      const next = await storage.load(id);
+      if (s.zone === z && discard()) s.replace(next);
+    } catch (error) {
+      s.error(error);
+    }
+  };
   const spawnEntities = z.entities.filter((e) => e.spawn !== undefined);
   const transferEntities = z.entities.filter((e) => e.transfer !== undefined);
   const entityTransferKeys = new Set(transferEntities.map((e) => e.transfer!.key));
@@ -478,9 +487,15 @@ export function ZonePanel({
     s.notify();
   };
   const discard = () => !s.dirty || confirm('Discard unsaved zone changes?');
+  const carryAssets = () =>
+    (!s.dirty ||
+      confirm(
+        'Use current assets, prefabs, shared libraries and Lua drafts in the new location? Other unsaved changes will be discarded.',
+      )) &&
+    s.applyDrafts();
   const [busy, setBusy] = useState(false);
   const create = async (newZone: boolean) => {
-    const revision = s.history.revision;
+    let revision = s.history.revision;
     const build = async (genSettings: Settings) => {
       setBusy(true);
       const terrain = await buildTerrain({ ...grid, empty: false }, genSettings, z.library.surfaces);
@@ -498,7 +513,8 @@ export function ZonePanel({
       s.access.edit('editor.terrain');
       if (newZone) {
         const name = prompt('New zone name', 'Highlands')?.trim();
-        if (!name || !discard() || !s.applyDrafts()) return;
+        if (!name || !carryAssets()) return;
+        revision = s.history.revision;
         const chosen = nextSettings();
         const next = makeZone(name, z.library, grid, chosen, await build(chosen));
         Object.assign(
@@ -508,8 +524,11 @@ export function ZonePanel({
             scripts: z.scripts,
             prefabs: z.prefabs,
             imports: z.imports,
+            libraryRefs: z.libraryRefs,
           }),
         );
+        await hydrateZoneLibraries(next, s.resources);
+        if (s.zone !== z || revision !== s.history.revision) return;
         s.replace(next, false);
         s.shelf = 'Terrain';
       } else {
@@ -680,7 +699,7 @@ export function ZonePanel({
             className="primary wide"
             disabled={!title.trim()}
             onClick={() => {
-              if (!discard() || !s.applyDrafts()) return;
+              if (!carryAssets()) return;
               try {
                 const next = makeDimension(title.trim(), z.library, preset, Math.round(extent));
                 Object.assign(
@@ -754,7 +773,7 @@ export function ZonePanel({
                 checked={autoSeed}
                 onChange={(e) => setAutoSeed(e.target.checked)}
               />
-              Randomize seed
+              Randomize seed on next terrain generation
             </label>
             <details>
               <summary>Noise &amp; materials</summary>
@@ -796,22 +815,25 @@ export function ZonePanel({
                   New zone
                 </button>
               )}
-              {!dimensions && !ra && (
+              {!dimensions && !ra && storage.templates().map((name) => (
                 <button
-                  onClick={() => {
+                  key={name}
+                  onClick={async () => {
                     try {
                       s.access.edit('editor.terrain');
-                      if (!discard() || !s.applyDrafts()) return;
-                      s.replace(beaconRush(), false);
-                      s.shelf = 'Terrain';
+                      setBusy(true);
+                      const next = await storage.newFromTemplate(name);
+                      if (s.zone === z && discard()) s.replace(next, false);
                     } catch (error) {
-                      alert(String(error));
+                      s.error(error);
+                    } finally {
+                      setBusy(false);
                     }
                   }}
                 >
-                  New Beacon Rush
+                  New {name}
                 </button>
-              )}
+              ))}
               {!z.terrain.grid.empty && (
                 <button onClick={() => create(false)}>
                   <RefreshCw />
@@ -955,30 +977,68 @@ export function ZonePanel({
       {!ra && (
         <>
           <h3>Saved locations</h3>
+          {copyName === undefined ? (
+            <button
+              disabled={busy || !s.access.can('editor.terrain')}
+              onClick={() => setCopyName(z.name + ' copy')}
+            >
+              Edit a copy
+            </button>
+          ) : (
+            <fieldset>
+              <legend>New editable copy</legend>
+              <Field label="Copy name" value={copyName} set={setCopyName} />
+              <small>
+                Includes current edits and Lua drafts. The original save stays unchanged.
+                Save the copy to keep it on this device. Shared libraries stay linked.
+              </small>
+              <div className="row">
+                <button
+                  disabled={!copyName.trim() || busy}
+                  onClick={() => {
+                    try {
+                      if (!s.applyDrafts()) return;
+                      s.replace(forkZone(z, copyName.trim()), false);
+                      setCopyName(undefined);
+                      s.toast('Editing a new copy. Save to keep it on this device.');
+                    } catch (error) {
+                      s.error(error);
+                    }
+                  }}
+                >
+                  Create copy
+                </button>
+                <button onClick={() => setCopyName(undefined)}>Cancel</button>
+              </div>
+            </fieldset>
+          )}
           {zones.map((item) => (
             <button
               className="item"
               key={item.id}
-              onClick={async () => {
-                try {
-                  if (discard()) s.replace(await storage.load(item.id));
-                } catch (e) {
-                  s.error(e);
-                }
-              }}
+              title={item.id}
+              onClick={() => openLocation(item.id)}
             >
-              {item.name}
-              <small>Open</small>
+              Open {item.name}
+              <small>{item.id.slice(0, 8)}</small>
             </button>
           ))}
           {!zones.length && <p>Saved zones on this device appear here.</p>}
+          {bundled.length > 0 && <h3>Bundled locations</h3>}
+          {bundled.map(id => (
+            <button key={id} className="item" onClick={() => openLocation(id)}>
+              Open {id}
+            </button>
+          ))}
           <div className="row">
             <UploadFiles
               label="Open file"
               accept=".inkforge"
               s={s}
               read={async ([file]) => {
-                if (discard()) s.replace(await decode(file));
+                const next = await decode(file);
+                await hydrateZoneLibraries(next, s.resources);
+                if (s.zone === z && discard()) s.replace(next, false);
               }}
             />
             <button

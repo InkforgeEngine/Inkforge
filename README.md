@@ -28,6 +28,8 @@ In Studio, press **F2** to open the editor. Select **West signal** and open **Lu
 
 ## Make and host your first minigame
 
+[Create your own game in Studio](docs/guide/creator-workflow.md). Start with Beacon Rush or Cinderworks, use **Zone → Edit a copy** to keep the original, then change rules in the Inspector and Lua. Cinderworks is a turn-based foundry game with personal records and RPG rewards.
+
 In **Studio → F2 → Zone → New Beacon Rush**, choose **Playtest** and press **E** at the center stone. Follow the four paths and press **E** at each outer stone before the 45 seconds run out. Play alone or split the route with friends. A win or timeout resets the stones for another round.
 
 Press **Esc**, select **Start** and change **seconds** in the Inspector to tune the time limit. Open **Lua → Rush.lua** to change the rules. The script finds the four stones by name, so you can move them freely. Keep their names or update the script too.

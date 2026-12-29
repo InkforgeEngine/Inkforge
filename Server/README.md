@@ -63,11 +63,13 @@ To edit the hosted world in Studio, create your account first. In the running ho
 
 For friends on a trusted LAN, substitute your computer's private IPv4 address and use a separate directory. Each player adds the printed gateway URL under Multiplayer. Both ports must be reachable. This mode uses HTTP and open registration. Use disposable passwords and keep these ports off the public internet.
 
+The source host command binds only to `127.0.0.1` unless `--lan` is explicitly given a private IPv4 address. It is a local development workflow: it has no public bind mode, TLS termination, or closed-registration setup flag. Do not forward its ports from a router or expose them to the internet. Public deployments need a custom realm with HTTPS/WSS termination in front of both gateway and game-server endpoints, a restricted `/control` path, an explicit CORS origin, and registration disabled when account creation should be restricted; see [LAN and public deployment notes](#lan-and-public-deployment-notes).
+
 ```powershell
 bun run host public/beacon-rush.inkforge --lan 192.168.1.20 --dir .inkforge-host/friends
 ```
 
-The first launch copies the author file into `.inkforge-host/<zone-id>/worlds/` by default. Later launches reuse the hosted world, accounts and player data. Back up the whole host directory while stopped. To try a newer export without overwriting existing progress, pass a fresh `--dir`. The command seeds the bundled public packs. Place additional required packs in the host's `assets/` directory. Worlds with multiple zones or transfers need a [custom realm](#configure-a-realm-from-scratch).
+The first launch copies the author file into `.inkforge-host/<zone-id>/worlds/` by default. Later launches reuse the hosted world, accounts and player data; edits saved to that staged world take precedence over the source file on restart. Back up the whole host directory while stopped. To try a newer export without overwriting existing progress, pass a fresh `--dir` and treat it as a separate realm with separate accounts and player data. The command seeds the bundled public packs. Place additional or updated packs in the host's `assets/` directory before restarting the host, since packs are discovered when the gateway starts. Worlds with multiple zones or transfers need a [custom realm](#configure-a-realm-from-scratch).
 
 ## Quick start (sample realm)
 

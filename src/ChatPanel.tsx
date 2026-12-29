@@ -132,9 +132,14 @@ export function ChatPanel({ s, view }: { s: Session; view: EngineViewport }) {
         onMouseLeave={() => setHovered(false)}
       >
         {!hiddenLog && (
-          <div ref={logRef} className="chat-log" role="log" aria-live="polite">
+          <div ref={logRef} className="chat-log" role="log" aria-label="Chat messages" aria-live="polite">
             {messages.slice(-40).map((m) => (
-              <div key={m.id} className={`chat-line ${m.channel}`}>
+              <div
+                key={m.id}
+                className={`chat-line ${m.channel}`}
+                role="group"
+                aria-label={`${m.channel === 'system' ? 'System message' : m.channel === 'emote' ? 'Emote' : m.channel === 'whisper' ? 'Whisper' : 'Chat message'}${m.sender ? ` from ${m.sender}` : ''}`}
+              >
                 {m.channel === 'zone' && m.sender && (
                   <strong className="chat-sender">{m.sender}: </strong>
                 )}

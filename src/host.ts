@@ -1,7 +1,7 @@
 import { parseGateways } from './multiplayer/gateways';
 import type { Gateway } from './multiplayer/client';
 import type { Session } from './engine/session';
-import { encode, type Zone } from './engine/world';
+import { decode, encode, forkZone, type Zone } from './engine/world';
 import { Resources } from './resources/resolver';
 import { projectZones, projectPack, loadZone, clientZone } from './resources/project';
 import {
@@ -244,7 +244,13 @@ export async function ready(session: Session) {
     }
   }
 }
-let project: { version: number; start: string; zones: Record<string, string>; packs?: string[] };
+let project: {
+  version: number;
+  start: string;
+  zones: Record<string, string>;
+  packs?: string[];
+  templates?: Record<string, string>;
+};
 async function bundledData(id: string) {
   const file = project.zones[id];
   if (typeof file !== 'string') throw Error('Unknown project zone ' + id);
@@ -339,6 +345,21 @@ async function records<T>(mode: IDBTransactionMode, action: (store: IDBObjectSto
   return storeRecords('zones', mode, action);
 }
 export const storage = {
+  projectZoneIds() {
+    return Object.keys(project?.zones ?? {});
+  },
+  templates() {
+    return Object.keys(project?.templates ?? {});
+  },
+  async newFromTemplate(name: string) {
+    const file = project.templates?.[name];
+    if (typeof file !== 'string') throw Error('Unknown template ' + name);
+    const response = await fetch(file);
+    if (!response.ok) throw Error('Cannot load template ' + file);
+    const zone = forkZone(await decode(await response.blob()));
+    await hydrateZoneLibraries(zone);
+    return zone;
+  },
   async list() {
     access.edit('editor.access');
     if (native) return (await (await native).run('zone.list')) as { id: string; name: string }[];
