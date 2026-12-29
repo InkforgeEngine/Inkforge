@@ -18,6 +18,10 @@ scriptFiles:
     file: scripts/interact.lua
     kind: behaviour
     audience: server
+  contentdemo:scripts/anim_trigger:
+    file: scripts/anim_trigger.lua
+    kind: behaviour
+    audience: server
 rpg: |
   player: {}
   effects:

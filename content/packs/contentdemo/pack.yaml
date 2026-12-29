@@ -6,6 +6,8 @@ description: Generic container/pickup/interaction behaviours, sample RPG definit
 requires:
   - id: engine:foundation
     revision: "1"
+  - id: engine:content
+    revision: "e2899d292bf7650439114b192715f39f8e7eef9bcc08e4667357446f756b4a10"
 resources:
   - id: contentdemo:shared/library
     revision: "1"
@@ -13,3 +15,15 @@ resources:
     audience: client
     file: library.yaml
     dependencies: []
+  - id: contentdemo:animations/character_ual.json
+    revision: "1"
+    kind: animation-profile
+    audience: client
+    file: animations/character_ual.json
+    dependencies:
+      - id: engine:animations/characters/UAL1_Standard.glb
+        revision: "69591853d817488edaa8fd9bf8fc1d821eaeaf789f8627b3cd23b41c4ed67997"
+        sha256: "69591853d817488edaa8fd9bf8fc1d821eaeaf789f8627b3cd23b41c4ed67997"
+      - id: engine:animations/characters/UAL2_Standard.glb
+        revision: "8cee20ab1bc55130092447e810e26df22dd2803eccc54f52137a7d54d7ab88a8"
+        sha256: "8cee20ab1bc55130092447e810e26df22dd2803eccc54f52137a7d54d7ab88a8"

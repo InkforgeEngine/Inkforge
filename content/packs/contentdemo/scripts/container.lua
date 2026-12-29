@@ -5,7 +5,9 @@
 --   consumeItem (boolean, default true), loreKey (string, optional),
 --   key (string, optional), label (string, default "Open"),
 --   emptyLabel (string, default "Empty"), bonusItem / bonusCount (optional),
---   respawnSeconds (number, default 0 = no refill).
+--   respawnSeconds (number, default 0 = no refill),
+--   openAnim / closeAnim / openedAnim / closedAnim (string, optional clip/state names),
+--   toggleOpenClose (boolean, default false), closeLabel (string, default "Close").
 
 local Session = require("core.Session")
 local Containers = require("core.Containers")
@@ -38,10 +40,20 @@ local function aggregate(slots)
 end
 
 function Container:updateLabel()
+    if self._toggleOpenClose and self._isOpen then
+        self.entity:SetInteractions({ { id = "close", label = self._closeLabel } })
+        return
+    end
     local slots = Containers.GetSlots(self._containerId)
     local _, ids = aggregate(slots)
     local label = #ids == 0 and self._emptyLabel or self._label
     self.entity:SetInteractions({ { id = "open", label = label } })
+end
+
+function Container:playPose(clipName)
+    if type(clipName) == "string" and clipName ~= "" then
+        self.entity:PlayAnimation(clipName, { loop = false, onComplete = "hold" })
+    end
 end
 
 function Container:seed()
@@ -91,7 +103,13 @@ function Container:OnReady()
     self._consume = not (self.props and self.props.consumeItem == false)
     self._loreKey = self.props and self.props.loreKey
     self._label = tostring((self.props and self.props.label) or "Open")
+    self._closeLabel = tostring((self.props and self.props.closeLabel) or "Close")
     self._emptyLabel = tostring((self.props and self.props.emptyLabel) or "Empty")
+    self._openAnim = self.props and self.props.openAnim
+    self._closeAnim = self.props and self.props.closeAnim
+    self._openedAnim = self.props and self.props.openedAnim
+    self._closedAnim = self.props and self.props.closedAnim
+    self._toggleOpenClose = self.props and self.props.toggleOpenClose == true
     self._respawn = math.max(0, tonumber(self.props and self.props.respawnSeconds) or 0)
     self._busy = false
 
@@ -101,6 +119,14 @@ function Container:OnReady()
         actorId = "container:" .. self._containerId,
     })
     self._seeded = PlayerData.World.Get(STATE_ACTOR, "seed:" .. self._key) == true
+    self._isOpen = PlayerData.World.Get(STATE_ACTOR, "open:" .. self._key) == true
+
+    -- Reconstruct persistent open/closed presentation pose independently of transient playback.
+    if self._isOpen then
+        self:playPose((type(self._openedAnim) == "string" and self._openedAnim ~= "") and self._openedAnim or self._openAnim)
+    elseif type(self._closedAnim) == "string" and self._closedAnim ~= "" then
+        self:playPose(self._closedAnim)
+    end
 
     self.entity:SetInteractions({ { id = "open", label = self._label } })
     self:updateLabel()
@@ -113,6 +139,20 @@ function Container:OnInteract(actor)
     if self._busy or not Session.IsAuthoritative() then return end
     if type(actor) ~= "string" or actor == "" then return end
     self._busy = true
+
+    if self._toggleOpenClose and self._isOpen then
+        self._isOpen = false
+        PlayerData.World.Set(STATE_ACTOR, "open:" .. self._key, false)
+        self:playPose(self._closeAnim or self._closedAnim)
+        self:updateLabel()
+        self._busy = false
+        return
+    end
+
+    local openingFromClosed = false
+    if not self._isOpen and (self._toggleOpenClose or (type(self._openAnim) == "string" and self._openAnim ~= "")) then
+        openingFromClosed = true
+    end
 
     local slots = Containers.GetSlots(self._containerId)
     local totals, ids = aggregate(slots)
@@ -127,8 +167,14 @@ function Container:OnInteract(actor)
             end
         end
         if self._seeded then
-            Chat.Send(actor, "Empty.", "system")
-            GUI.Feedback("Empty", { kind = "info", actorId = actor })
+            if openingFromClosed and self._toggleOpenClose then
+                self._isOpen = true
+                PlayerData.World.Set(STATE_ACTOR, "open:" .. self._key, true)
+                self:playPose(self._openAnim)
+            else
+                Chat.Send(actor, "Empty.", "system")
+                GUI.Feedback("Empty", { kind = "info", actorId = actor })
+            end
             self:updateLabel()
             self._busy = false
             return
@@ -149,8 +195,14 @@ function Container:OnInteract(actor)
         slots = Containers.GetSlots(self._containerId)
         totals, ids = aggregate(slots)
         if #ids == 0 then
-            Chat.Send(actor, "Empty.", "system")
-            GUI.Feedback("Empty", { kind = "info", actorId = actor })
+            if openingFromClosed and self._toggleOpenClose then
+                self._isOpen = true
+                PlayerData.World.Set(STATE_ACTOR, "open:" .. self._key, true)
+                self:playPose(self._openAnim)
+            else
+                Chat.Send(actor, "Empty.", "system")
+                GUI.Feedback("Empty", { kind = "info", actorId = actor })
+            end
             self:updateLabel()
             self._busy = false
             return
@@ -158,6 +210,13 @@ function Container:OnInteract(actor)
     elseif not self:checkRequirement(actor) then
         self._busy = false
         return
+    end
+
+    if openingFromClosed then
+        self._isOpen = true
+        PlayerData.World.Set(STATE_ACTOR, "open:" .. self._key, true)
+        self:playPose(self._openAnim)
+        self:updateLabel()
     end
 
     Inventory.EnsureActor(actor)

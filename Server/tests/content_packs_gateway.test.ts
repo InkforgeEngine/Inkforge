@@ -48,7 +48,7 @@ test.skipIf(!packsAvailable)(
       expect(migration.diagnostics).toEqual([]);
       expect(migration.packs).toBe(requiredPacks.length);
       expect(migration.worlds).toBe(1);
-      expect(migration.resources).toBe(202 + 375 + 206 + 1);
+      expect(migration.resources).toBe(202 + 375 + 206 + 2);
 
       const operator: ContentActor = {
         account: '@test-operator',
@@ -109,6 +109,12 @@ test.skipIf(!packsAvailable)(
       expect(bundle.manifest.client.some((d) => d.id === 'contentdemo:shared/library.client')).toBe(
         true,
       );
+      const ualProfile = realm.content.detail(operator, 'contentdemo:animations/character_ual.json');
+      expect(ualProfile.kind).toBe('animation-profile');
+      expect(ualProfile.revisions[0]!.dependencies.map((d) => d.id).sort()).toEqual([
+        'engine:animations/characters/UAL1_Standard.glb',
+        'engine:animations/characters/UAL2_Standard.glb',
+      ]);
     } finally {
       realm.close();
       await rm(dir, { recursive: true, force: true });

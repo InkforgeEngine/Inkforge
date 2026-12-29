@@ -160,11 +160,15 @@ describe('prepared content packs', () => {
     'demo shared library provides one copy of generic behaviours and the demo RPG/narrative definitions',
     async () => {
       const { collection, library } = await readPack('contentdemo');
-      expect(collection.catalog.resources.map((d) => d.id)).toEqual(['contentdemo:shared/library']);
+      expect(collection.catalog.resources.map((d) => d.id)).toEqual([
+        'contentdemo:shared/library',
+        'contentdemo:animations/character_ual.json',
+      ]);
       const resolved = await resolvePackLibrary(library, (rel) =>
         Bun.file(join(packDir('contentdemo'), rel)).text(),
       );
       expect(Object.keys(resolved.scripts ?? {}).sort()).toEqual([
+        'contentdemo:scripts/anim_trigger',
         'contentdemo:scripts/container',
         'contentdemo:scripts/init',
         'contentdemo:scripts/interact',
@@ -192,13 +196,27 @@ describe('prepared content packs', () => {
       'salvage:shared/library',
       'contentdemo:shared/library',
     ]);
-    expect(Object.keys(zone.prefabs).length).toBe(14);
+    expect(Object.keys(zone.prefabs).length).toBe(15);
+    expect(zone.prefabs['contentdemo:prefabs/animated_chest']).toBeDefined();
     expect(zone.prefabs['contentdemo:prefabs/chest_wood']).toBeDefined();
     expect(zone.prefabs['contentdemo:prefabs/pickup_clock_intact']).toBeDefined();
     expect(
       zone.entities.filter((e) => e.scripts.some((s) => s.script === 'contentdemo:scripts/container'))
         .length,
-    ).toBe(5);
+    ).toBe(6);
+    const yardChest = zone.entities.find((e) => e.name === 'Yard Treasure Chest');
+    expect(yardChest?.scripts[0]?.props?.toggleOpenClose).toBe(true);
+    expect(yardChest?.scripts[0]?.props?.openAnim).toBe('Chest_Open');
+    expect(yardChest?.scripts[0]?.props?.closeAnim).toBe('Chest_Close');
+    expect(yardChest?.scripts[0]?.props?.openedAnim).toBe('Chest_Opened');
+    expect(yardChest?.scripts[0]?.props?.closedAnim).toBe('Chest_Closed');
+    const qm = zone.entities.find((e) => e.id === 'yard_quartermaster');
+    const mara = zone.entities.find((e) => e.id === 'appraiser_mara');
+    expect(qm?.representation?.animationProfile).toBe('contentdemo:animations/character_ual.json');
+    expect(mara?.representation?.animationProfile).toBe('contentdemo:animations/character_ual.json');
+    expect(qm?.representation?.base).not.toBe(mara?.representation?.base);
+    expect(zone.ai?.behaviours?.yard_patrol).toBeDefined();
+    expect(zone.ai?.behaviours?.yard_appraiser).toBeDefined();
     expect(zone.terrain.heights.every((height) => height === 0)).toBe(true);
     expect(zone.narrative).toBeUndefined();
   });

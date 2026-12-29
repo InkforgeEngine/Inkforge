@@ -128,6 +128,30 @@ function addFunctionPrefab(
 }
 
 addFunctionPrefab(
+  'contentdemo:prefabs/animated_chest',
+  'Yard Treasure Chest',
+  'fantasyprops:models/Chest_Wood.gltf',
+  {
+    label: 'Yard Treasure Chest',
+    interaction: { id: 'open', label: 'Open chest' },
+    script: 'contentdemo:scripts/container',
+    props: {
+      key: 'yard_treasure_chest',
+      capacity: 12,
+      lootTable: 'contentdemo:loot/chest',
+      label: 'Open chest',
+      closeLabel: 'Close chest',
+      emptyLabel: 'Open chest',
+      openAnim: 'Chest_Open',
+      closeAnim: 'Chest_Close',
+      closedAnim: 'Chest_Closed',
+      openedAnim: 'Chest_Opened',
+      toggleOpenClose: true,
+    },
+    collider: 0.55,
+  },
+);
+addFunctionPrefab(
   'contentdemo:prefabs/chest_wood',
   'Wooden Chest',
   'fantasyprops:models/Chest_Wood.gltf',
@@ -345,6 +369,148 @@ addEntity(
   'medievalvillage:prefabs/structure/stairs/stairs_exterior_straight',
   { x: 13.5, y: 0, z: 12.5 },
   'Loft Stairs',
+);
+
+// Animated C4 demonstration chest in the main yard, directly visible from spawn.
+addEntity('contentdemo:prefabs/animated_chest', { x: 15.0, y: 0, z: 19.3 }, 'Yard Treasure Chest');
+
+// Animated C4 demonstration characters sharing the reusable UAL profile on two
+// differently proportioned skeletons, exercising automatic locomotion, AI actions,
+// and explicit Lua-triggered animation interruption & restoration.
+zone.ai = {
+  behaviours: {
+    yard_patrol: {
+      name: 'Yard Patrol',
+      defaults: { moveSpeed: 1.8, decisionCooldown: 1.5, useBuiltInLocomotion: true },
+      actions: [
+        { action: 'patrol_walk', weight: 2 },
+        { action: 'inspect_yard', weight: 1 },
+      ],
+    },
+    yard_appraiser: {
+      name: 'Yard Appraiser',
+      defaults: { moveSpeed: 1.6, decisionCooldown: 1.8, useBuiltInLocomotion: true },
+      actions: [
+        { action: 'appraiser_stroll', weight: 2 },
+        { action: 'appraiser_flourish', weight: 1.5 },
+      ],
+    },
+  },
+  actions: {
+    patrol_walk: {
+      target: { kind: 'pointAroundSelf', minRadius: 2.0, maxRadius: 4.5 },
+      scoring: { base: 40, considerations: [] },
+      steps: [
+        { kind: 'navigate', to: 'targetPoint', stopDistance: 0.35, sampleNear: true, timeoutSec: 10 },
+        { kind: 'wait', seconds: 1.0 },
+      ],
+      cooldownSec: 1,
+    },
+    inspect_yard: {
+      target: { kind: 'self' },
+      scoring: { base: 30, considerations: [] },
+      steps: [
+        {
+          kind: 'animate',
+          clip: 'interact',
+          state: 'interact',
+          durationSec: 1.8,
+          loop: false,
+          awaitCompletion: true,
+          onComplete: 'return',
+          timeoutSec: 5,
+        },
+        { kind: 'wait', seconds: 0.6 },
+      ],
+      cooldownSec: 3,
+    },
+    appraiser_stroll: {
+      target: { kind: 'pointAroundSelf', minRadius: 1.5, maxRadius: 3.5 },
+      scoring: { base: 38, considerations: [] },
+      steps: [
+        { kind: 'navigate', to: 'targetPoint', stopDistance: 0.35, sampleNear: true, timeoutSec: 10 },
+        { kind: 'wait', seconds: 0.8 },
+      ],
+      cooldownSec: 1,
+    },
+    appraiser_flourish: {
+      target: { kind: 'self' },
+      scoring: { base: 36, considerations: [] },
+      steps: [
+        {
+          kind: 'animate',
+          clip: 'attack',
+          state: 'attack',
+          durationSec: 1.2,
+          loop: false,
+          awaitCompletion: true,
+          onComplete: 'return',
+          timeoutSec: 4,
+        },
+        { kind: 'wait', seconds: 0.8 },
+      ],
+      cooldownSec: 2.5,
+    },
+  },
+};
+
+zone.entities.push(
+  {
+    id: 'yard_quartermaster',
+    name: 'Yard Quartermaster',
+    enabled: true,
+    transform: { ...origin(), x: 13.2, y: 0, z: 17.5, yaw: 15 },
+    mesh: 'engine:models/characters/SuperheroBase/Superhero_Male_FullBody.gltf',
+    representation: {
+      base: 'engine:models/characters/SuperheroBase/Superhero_Male_FullBody.gltf',
+      animationProfile: 'contentdemo:animations/character_ual.json',
+    },
+    collider: 0.4,
+    tags: ['content', 'pack/contentdemo', 'npc', 'demo/animated'],
+    interactive: true,
+    interactions: [{ id: 'animate', label: 'Greet' }],
+    ai: {
+      enabled: true,
+      behaviour: 'yard_patrol',
+      moveSpeed: 1.8,
+      useBuiltInLocomotion: true,
+    },
+    scripts: [
+      {
+        script: 'contentdemo:scripts/anim_trigger',
+        props: { actionState: 'wave', label: 'Greet', loop: false },
+      },
+    ],
+    wires: [],
+  },
+  {
+    id: 'appraiser_mara',
+    name: 'Appraiser Mara',
+    enabled: true,
+    transform: { ...origin(), x: 16.8, y: 0, z: 17.5, yaw: -15 },
+    mesh: 'engine:models/characters/Clothing/Outfits/Female_Peasant.gltf',
+    representation: {
+      base: 'engine:models/characters/Clothing/Outfits/Female_Peasant.gltf',
+      animationProfile: 'contentdemo:animations/character_ual.json',
+    },
+    collider: 0.4,
+    tags: ['content', 'pack/contentdemo', 'npc', 'demo/animated'],
+    interactive: true,
+    interactions: [{ id: 'animate', label: 'Cheer' }],
+    ai: {
+      enabled: true,
+      behaviour: 'yard_appraiser',
+      moveSpeed: 1.6,
+      useBuiltInLocomotion: true,
+    },
+    scripts: [
+      {
+        script: 'contentdemo:scripts/anim_trigger',
+        props: { actionState: 'cheer', label: 'Cheer', loop: true },
+      },
+    ],
+    wires: [],
+  },
 );
 
 // Functional objects inside the building.
