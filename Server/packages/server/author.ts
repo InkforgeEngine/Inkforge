@@ -432,24 +432,38 @@ export class AuthorRoom {
         return;
       }
 
+      case 'discard':
       case 'revert': {
-        if (!grant.permissions.edit && !grant.permissions.save) {
-          this.send(ws, { op: 'error', message: 'Access denied' });
+        if (!grant.permissions.edit) {
+          this.send(ws, { op: 'error', message: 'Requires world.edit permission' });
           return;
         }
-        if (this.opts.gateway) {
+        if (this.state !== 'maintenance') {
+          this.send(ws, { op: 'error', message: 'World must be in maintenance to reset edits' });
+          return;
+        }
+        if (msg.baseRevision !== this.revision) {
+          this.send(ws, {
+            op: 'conflict',
+            serverRevision: this.revision,
+            reason: 'The world changed before the reset. Reload the latest revision and try again.',
+          });
+          return;
+        }
+        if (msg.op === 'revert' && this.opts.gateway) {
           const { bytes, bundle } = await this.opts.gateway.node.loadWorld(
             this.opts.gateway.worldId,
             'published',
           );
           this.authoredBytes = bytes;
           this.environmentRevision = bundle.revision;
-        } else {
+        } else if (msg.op === 'revert') {
           const raw = new Uint8Array(await Bun.file(this.worldPath).arrayBuffer());
           const bytes = new Uint8Array(raw.byteLength);
           bytes.set(raw);
           this.authoredBytes = bytes;
         }
+        if (!this.authoredBytes) throw Error('No saved world document is available');
         const blob = new Blob([this.authoredBytes!]);
         this.authoredHash = await sha256(blob);
         this.zone = await decode(blob);
@@ -460,11 +474,12 @@ export class AuthorRoom {
         this.history = [];
         await this.opts.onDraftReset?.();
         this.broadcast({
-          op: 'reverted',
+          op: msg.op === 'discard' ? 'discarded' : 'reverted',
           revision: this.revision,
           savedRevision: this.savedRevision,
           authoredHash: this.authoredHash,
           dirty: false,
+          actor: grant.account,
         });
         return;
       }

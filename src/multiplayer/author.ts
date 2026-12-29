@@ -247,10 +247,12 @@ export class RemoteAuthorSession {
       }
 
       case 'conflict': {
-        const p = this.pendingAcks.get(msg.clientSeq);
-        if (p) {
-          this.pendingAcks.delete(msg.clientSeq);
-          p.reject(Error(msg.reason));
+        if (msg.clientSeq !== undefined) {
+          const p = this.pendingAcks.get(msg.clientSeq);
+          if (p) {
+            this.pendingAcks.delete(msg.clientSeq);
+            p.reject(Error(msg.reason));
+          }
         }
         this.revision = msg.serverRevision;
         this.conflictReason = msg.reason;
@@ -313,11 +315,15 @@ export class RemoteAuthorSession {
         return;
       }
 
-      case 'reverted': {
+      case 'reverted':
+      case 'discarded': {
         this.revision = msg.revision;
         this.savedRevision = msg.savedRevision;
         this.authoredHash = msg.authoredHash;
         this.dirty = msg.dirty;
+        this.syncStatus = 'downloading';
+        this.syncProgress = msg.op === 'discarded' ? `Discarded edits by ${msg.actor}` : `Reverted by ${msg.actor}`;
+        this.hooks.onUpdate();
         await this.downloadWorld().catch(() => {});
         return;
       }
@@ -418,9 +424,20 @@ export class RemoteAuthorSession {
     this.ws.send(JSON.stringify({ op: 'save' } satisfies AuthorClientMessage));
   }
 
-  revert() {
+  private reset(op: 'discard' | 'revert') {
     if (!this.ws || this.ws.readyState !== 1) throw Error('Not connected to authoring server');
-    this.ws.send(JSON.stringify({ op: 'revert' } satisfies AuthorClientMessage));
+    if (this.syncStatus !== 'ready' || this.pendingAcks.size) {
+      throw Error('Wait for authoring changes to finish syncing before resetting');
+    }
+    this.ws.send(JSON.stringify({ op, baseRevision: this.revision } satisfies AuthorClientMessage));
+  }
+
+  discard() {
+    this.reset('discard');
+  }
+
+  revert() {
+    this.reset('revert');
   }
 
   async maintenance(req: MaintenanceRequest): Promise<WorldSummary> {

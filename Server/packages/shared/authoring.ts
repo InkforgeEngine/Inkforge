@@ -141,7 +141,7 @@ export type AuthorDelta =
 export type AuthorClientMessage =
   | { op: 'apply'; clientSeq: number; baseRevision: number; delta: AuthorDelta }
   | { op: 'save' }
-  | { op: 'revert' }
+  | { op: 'discard' | 'revert'; baseRevision: number }
   | { op: 'ping' };
 
 export type AuthorEditorInfo = {
@@ -176,7 +176,7 @@ export type AuthorServerMessage =
     }
   | {
       op: 'conflict';
-      clientSeq: number;
+      clientSeq?: number;
       serverRevision: number;
       reason: string;
     }
@@ -213,6 +213,15 @@ export type AuthorServerMessage =
       savedRevision: number;
       authoredHash: string;
       dirty: boolean;
+      actor: string;
+    }
+  | {
+      op: 'discarded';
+      revision: number;
+      savedRevision: number;
+      authoredHash: string;
+      dirty: false;
+      actor: string;
     };
 
 export function extractStrokePatch(stroke: Stroke, revert = false): TerrainCellPatch {
