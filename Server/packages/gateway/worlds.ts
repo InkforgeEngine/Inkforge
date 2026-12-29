@@ -1054,6 +1054,7 @@ export class WorldRepository {
       order.push(id);
     };
     for (const descriptor of pack.catalog.resources) visit(descriptor.id);
+    const items = [];
     for (const id of order) {
       const descriptor = pack.catalog.resources.find((entry) => entry.id === id)!;
       if (descriptor.kind === 'zone') continue;
@@ -1064,18 +1065,13 @@ export class WorldRepository {
           dependencies.push(dep);
           continue;
         }
-        const mapped = byOriginal.get(dep.id);
-        if (mapped) {
-          dependencies.push({
-            id: mapped.descriptor.id,
-            revision: mapped.descriptor.revision,
-            ...(mapped.descriptor.sha256 ? { sha256: mapped.descriptor.sha256 } : {}),
-          });
+        if (pack.catalog.resources.some((entry) => entry.id === dep.id)) {
+          dependencies.push(dep);
         } else {
           throw Error(`Unresolved pack dependency ${dep.id} for ${descriptor.id}`);
         }
       }
-      const result = await this.content.importLegacyResource({
+      items.push({
         sourceKey: `pack:${packName}:${descriptor.id}`,
         id: descriptor.id,
         kind: descriptor.kind,
@@ -1086,9 +1082,12 @@ export class WorldRepository {
         ...(descriptor.restrictionProvenance?.length
           ? { restrictionProvenance: descriptor.restrictionProvenance }
           : {}),
-        visibility: 'public',
+        visibility: 'public' as const,
       });
-      byOriginal.set(descriptor.id, {
+    }
+    const imported = await this.content.importLegacyPack(items);
+    for (const [id, result] of imported) {
+      byOriginal.set(id, {
         ref: reference(result.descriptor),
         descriptor: result.descriptor,
         ...(result.projection ? { projection: result.projection } : {}),
