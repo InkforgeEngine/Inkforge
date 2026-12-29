@@ -1,0 +1,36 @@
+name: Functional Brass Compass
+nodes:
+  - id: sf_compass_root
+    name: Brass Compass
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    mesh: salvage:models/SM_Loot_BrassCompass.gltf
+    interactive: true
+    interactions:
+      - id: pickup
+        label: Pick up Brass Compass
+    tags:
+      - functional
+      - pack/salvagefunc
+      - category/pickups
+      - socket/Socket_Grab_1H
+    scripts:
+      - script: behaviors:scripts/pickup
+        props:
+          persistKey: ""
+          itemId: slv_brass_compass
+          count: 1
+          label: Pick up Brass Compass
+          visualChild: ""
+          respawnSeconds: 0
+          loreKey: ""
+          soundFreq: 620
+          persist: true
+    wires: []

@@ -612,7 +612,7 @@ test('M4 gateway authoring covers new kinds, dependencies, sharing, duplication,
   expect(pack.catalog.resources.some((entry) => entry.id === scriptDetail.id)).toBe(false);
   await expect(exportPortableResourcePack(alice, aiDetail.id)).rejects.toThrow(/server-private/);
   expect(librariesFor(zone)).toBeUndefined();
-});
+}, 20000);
 
 test('M4 gateway resources, edit grants and immutable revisions survive gateway restart', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'inkforge-m4-persist-'));

@@ -7,12 +7,14 @@ import { assetPickerItems, type PickerItem } from './ResourcePicker';
 import {
   modelEntriesFromDescriptors,
   modelEntriesFromEngineIndex,
+  normalizeModelPickerId,
   type ModelPickerInfo,
 } from './modelPickerData';
 
 export {
   modelEntriesFromDescriptors,
   modelEntriesFromEngineIndex,
+  normalizeModelPickerId,
   partCompatibility,
   type ModelPickerInfo,
 } from './modelPickerData';
@@ -66,6 +68,15 @@ export function useModelPicker(
       items.push(...built.items);
       for (const [id, entry] of built.info) info.set(id, entry);
     }
+    // Keep hidden pinned catalogs out of the browseable picker list, while
+    // still allowing metadata/compatibility lookups for already-pinned refs.
+    for (const descriptor of resources.listAll('model')) {
+      if (info.has(descriptor.id)) continue;
+      const built = modelEntriesFromDescriptors([descriptor], { group: 'Pinned' });
+      for (const [id, entry] of built.info) {
+        if (!info.has(id)) info.set(id, entry);
+      }
+    }
     return { items, info };
     // The resolver mutates on mount/replace; callers pass the session version.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -81,6 +92,9 @@ export function useModelPicker(
   }, [zoneAssets, source]);
   return {
     items,
-    info: (id) => (id ? source?.info.get(id) : undefined),
+    info: (id) => {
+      if (!id) return undefined;
+      return source?.info.get(id) ?? source?.info.get(normalizeModelPickerId(id) ?? id);
+    },
   };
 }

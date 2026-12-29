@@ -168,6 +168,8 @@ function allocId(
                 ? 'representations'
                 : kind === 'model-regions'
                   ? 'model-regions'
+                : kind === 'animation-profile'
+                  ? 'animation-profiles'
                 : kind === 'rpg'
                   ? 'rpg'
                   : kind === 'ai'
@@ -182,7 +184,10 @@ function allocId(
           ? '.lua'
           : kind === 'prefab'
             ? '.json'
-            : kind === 'representation' || kind === 'model-regions' || kind === 'ai'
+            : kind === 'representation' ||
+                kind === 'model-regions' ||
+                kind === 'animation-profile' ||
+                kind === 'ai'
               ? '.json'
               : kind === 'rpg'
                 ? '.yaml'
@@ -548,6 +553,51 @@ async function resolveRegionSetReference(
   return existing.id;
 }
 
+async function resolveAnimationProfileReference(
+  ctx: PlannerContext,
+  value: string,
+  dependencies: PublicationDependency[],
+): Promise<string> {
+  if (value.startsWith('engine:')) return value;
+  const local = ctx.zone.animationProfileResources?.find((entry) => entry.id === value);
+  if (local) {
+    const key = localKey('animation-profile', value);
+    const existing = ctx.steps.get(key);
+    if (existing) {
+      addDependency(dependencies, { stepKey: key });
+      return existing.id;
+    }
+    const profileDependencies: PublicationDependency[] = [];
+    const clips = [];
+    for (const clip of local.value.clips) {
+      if (clip.bank) {
+        const bank = await resolveModelReference(ctx, clip.bank, profileDependencies);
+        clips.push({ ...clip, bank });
+      } else {
+        clips.push(clip);
+      }
+    }
+    const id = allocId(ctx, 'animation-profile', value);
+    registerStep(ctx, key, id, {
+      kind: 'animation-profile',
+      audience: 'client',
+      bytes: bytesOf(JSON.stringify({ ...local.value, clips })),
+      dependencies: profileDependencies,
+      ...(local.restrictions?.length ? { restrictions: [...local.restrictions] } : {}),
+      title: local.title,
+      source: `Local animation profile ${value}`,
+    });
+    addDependency(dependencies, { stepKey: key });
+    return id;
+  }
+  const existing = await lookupExisting(ctx, value);
+  if (!existing || existing.kind !== 'animation-profile') {
+    throw Error(`Animation profile "${value}" is unavailable or not an animation-profile`);
+  }
+  addDependency(dependencies, { ref: asRef(existing) });
+  return existing.id;
+}
+
 async function planLocalPrefab(
   ctx: PlannerContext,
   prefabId: string,
@@ -582,6 +632,11 @@ async function planLocalPrefab(
         if (node.representation.regionSet) {
           node.representation.regionSet = await resolveRegionSetReference(
             ctx, node.representation.regionSet, dependencies,
+          );
+        }
+        if (node.representation.animationProfile) {
+          node.representation.animationProfile = await resolveAnimationProfileReference(
+            ctx, node.representation.animationProfile, dependencies,
           );
         }
       }
@@ -996,10 +1051,19 @@ export async function planRepresentationPublication(
   if (request.regionSet) {
     regionSet = await resolveRegionSetReference(ctx, request.regionSet, dependencies);
   }
+  let animationProfile: string | undefined;
+  if (request.animationProfile) {
+    animationProfile = await resolveAnimationProfileReference(
+      ctx,
+      request.animationProfile,
+      dependencies,
+    );
+  }
   const representation: ModelRepresentation = {
     base,
     ...(parts.length ? { parts } : {}),
     ...(regionSet ? { regionSet } : {}),
+    ...(animationProfile ? { animationProfile } : {}),
     offset: request.offset,
     rotation: request.rotation,
     scale: request.scale,

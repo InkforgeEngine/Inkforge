@@ -1,0 +1,6 @@
+version: 1
+id: medievalfunc:shared/library
+name: Medieval Village Functional Prefabs
+prefabFiles:
+  medievalfunc:prefabs/doors/oak_door_round: prefabs/doors/oak_door_round.prefab.yaml
+  medievalfunc:prefabs/windows/shutters_wide_round: prefabs/windows/shutters_wide_round.prefab.yaml

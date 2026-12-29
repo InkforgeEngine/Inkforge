@@ -22,6 +22,8 @@ Each world manages its operational state independently (other zones on the same 
 6. Press <kbd>Ctrl</kbd>+<kbd>S</kbd> (**Save**) to persist changes on the server without ending maintenance.
 7. Choose **Worlds → Bring online** to validate resources, reload the runtime (preserving surviving entity persistence) and resume normal gameplay admission. If validation fails, the world stays in maintenance and reports actionable diagnostics.
 
+In maintenance, an editor with `world.<id>.edit` can **Discard** the shared unsaved draft back to the last saved document, or **Revert** it to the published document. Both operations replace the document for every connected editor and require the current revision; a stale reset is rejected and the editor reloads the latest draft.
+
 ## World-scoped permissions
 
 | Permission | What it allows |

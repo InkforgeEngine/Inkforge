@@ -1,0 +1,79 @@
+name: Destructible Clay Vase
+nodes:
+  - id: ff_clay_vase_root
+    name: Destructible Clay Vase
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    interactive: true
+    interactions:
+      - id: break
+        label: Smash Vase
+    tags:
+      - functional
+      - pack/fantasyfunc
+      - category/destructibles
+    scripts:
+      - script: behaviors:scripts/destructible
+        props:
+          persistKey: ""
+          intactChild: Intact
+          crackedChild: ""
+          brokenChild: Broken
+          maxHp: 20
+          crackedRatio: 0.5
+          hostileFaction: destructible
+          hitDamage: 20
+          allowInteractBreak: true
+          breakLabel: Smash Vase
+          salvageLabel: Gather Shards
+          repairLabel: Repair Vase
+          salvageItem: ""
+          salvageCount: 1
+          brokenSalvageItem: slv_ceramic_shard
+          brokenSalvageCount: 2
+          requiredToolItem: ""
+          allowRepair: false
+          repairItem: ""
+          repairCount: 1
+          respawnSeconds: 0
+          soundFreq: 190
+    wires: []
+  - id: ff_clay_vase_intact
+    parent: ff_clay_vase_root
+    name: Intact
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    mesh: fantasyprops:models/Vase_2.gltf
+    tags: []
+    scripts: []
+    wires: []
+  - id: ff_clay_vase_broken
+    parent: ff_clay_vase_root
+    name: Broken
+    enabled: false
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    mesh: fantasyprops:models/Vase_Rubble_Medium.gltf
+    tags: []
+    scripts: []
+    wires: []

@@ -437,7 +437,7 @@ export interface EmbeddedLocalResource {
   readonly id: Ref['id'];
   readonly revision: string;
   readonly sha256: string;
-  readonly kind: 'model-regions' | 'representation';
+  readonly kind: 'model-regions' | 'animation-profile' | 'representation';
   readonly dependencies: readonly Ref[];
   readonly restrictions?: readonly ResourceRestriction[];
   readonly restrictionProvenance?: readonly ResourceRestrictionProvenance[];
@@ -524,6 +524,14 @@ export interface ZonePolicySource {
     readonly restrictions?: readonly ResourceRestriction[];
     readonly restrictionProvenance?: readonly ResourceRestrictionProvenance[];
   }[];
+  readonly animationProfileResources?: readonly {
+    readonly id: Ref['id'];
+    readonly revision: string;
+    readonly sha256: string;
+    readonly dependencies: readonly Ref[];
+    readonly restrictions?: readonly ResourceRestriction[];
+    readonly restrictionProvenance?: readonly ResourceRestrictionProvenance[];
+  }[];
   readonly representationResources?: readonly {
     readonly id: Ref['id'];
     readonly revision: string;
@@ -597,6 +605,17 @@ export function evaluateZoneExportPolicy(
       sha256: record.sha256,
       kind: 'model-regions' as const,
       dependencies: [record.baseRef],
+      ...(record.restrictions?.length ? { restrictions: record.restrictions } : {}),
+      ...(record.restrictionProvenance?.length
+        ? { restrictionProvenance: record.restrictionProvenance }
+        : {}),
+    })),
+    ...(zone.animationProfileResources ?? []).map((record) => ({
+      id: record.id,
+      revision: record.revision,
+      sha256: record.sha256,
+      kind: 'animation-profile' as const,
+      dependencies: record.dependencies,
       ...(record.restrictions?.length ? { restrictions: record.restrictions } : {}),
       ...(record.restrictionProvenance?.length
         ? { restrictionProvenance: record.restrictionProvenance }

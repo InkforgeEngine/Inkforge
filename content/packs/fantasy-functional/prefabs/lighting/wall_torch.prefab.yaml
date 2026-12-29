@@ -1,0 +1,35 @@
+name: Toggleable Wall Torch
+nodes:
+  - id: ff_wall_torch_root
+    name: Wall Torch
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    mesh: fantasyprops:models/Torch_Metal.gltf
+    interactive: true
+    interactions:
+      - id: toggle
+        label: Extinguish
+    tags:
+      - functional
+      - pack/fantasyfunc
+      - category/lighting
+    scripts:
+      - script: behaviors:scripts/light_fixture
+        props:
+          persistKey: ""
+          lightColor: "#ffaa55"
+          startsLit: true
+          lightChild: ""
+          labelOn: Light Torch
+          labelOff: Extinguish Torch
+          requiresItem: ""
+          consumeItem: false
+          soundFreq: 310
+    wires: []

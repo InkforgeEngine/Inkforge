@@ -470,6 +470,39 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
       { op: 'saved' }
     >;
     expect(savedMsg.dirty).toBe(false);
+
+    // A reset is revision-bound and updates every collaborator from the last saved document.
+    ed1.send({
+      op: 'apply',
+      clientSeq: 5,
+      baseRevision: savedMsg.revision,
+      delta: { kind: 'field', field: 'name', value: 'Temporary unsaved name' },
+    });
+    const unsaved = (await ed1.next(
+      (m) => m.op === 'delta' && m.clientSeq === 5,
+      'unsaved collaborative change',
+    )) as Extract<AuthorServerMessage, { op: 'delta' }>;
+    await ed2.next(
+      (m) => m.op === 'delta' && m.revision === unsaved.revision,
+      'peer sees unsaved change',
+    );
+    ed2.send({ op: 'discard', baseRevision: savedMsg.revision });
+    const staleReset = await ed2.next((m) => m.op === 'conflict', 'stale discard rejected');
+    expect(staleReset.op === 'conflict' && staleReset.serverRevision).toBe(unsaved.revision);
+    ed1.send({ op: 'discard', baseRevision: unsaved.revision });
+    const discarded1 = await ed1.next((m) => m.op === 'discarded', 'discard ack');
+    const discarded2 = await ed2.next((m) => m.op === 'discarded', 'peer receives discard');
+    expect(discarded1.op).toBe('discarded');
+    expect(discarded2.op).toBe('discarded');
+    if (discarded1.op !== 'discarded' || discarded2.op !== 'discarded') throw Error('Expected discard broadcast');
+    expect(discarded1.dirty).toBe(false);
+    expect(discarded2.revision).toBe(discarded1.revision);
+    const restoredName = await decode(
+      await fetch(new URL('/author/zone', route1.endpoint), {
+        headers: { Authorization: 'Bearer ' + ed1.welcome.access },
+      }).then((r) => r.blob()),
+    );
+    expect(restoredName.name).not.toBe('Temporary unsaved name');
     ed1.close();
     ed2.close();
 
@@ -477,7 +510,7 @@ test('remote world authoring, maintenance lifecycle, persistence decoupling, col
     const route3 = await requestAuthorRoute(url, adminAuth2.session, 'amberwind');
     const ed3 = await openRawEditor(route3);
     expect(ed3.welcome.state).toBe('maintenance');
-    expect(ed3.welcome.revision).toBe(savedMsg.revision);
+    expect(ed3.welcome.revision).toBe(discarded1.revision);
     expect(await cache.getRaw(zHash)).toBeDefined();
     expect(cacheHits).toBeGreaterThan(0);
 

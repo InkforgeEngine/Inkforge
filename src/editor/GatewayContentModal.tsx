@@ -80,7 +80,7 @@ const projectKindLabel: Record<ProjectKind, string> = {
   ai: 'AI behaviour package',
 };
 
-const EDITABLE_KINDS = ['script', 'representation', 'model-regions', 'rpg', 'ai', 'prefab'] as const;
+const EDITABLE_KINDS = ['script', 'representation', 'model-regions', 'animation-profile', 'rpg', 'ai', 'prefab'] as const;
 
 export function GatewayContentModal({
   s,
@@ -719,6 +719,17 @@ export function GatewayContentModal({
       const existing = previous?.dependencies.find((dep) => dep.id === requirement.id);
       if (existing) {
         deps.push(existing);
+        continue;
+      }
+      if (requirement.id.startsWith('engine:')) {
+        const bundled = s.resources.describe(requirement.id);
+        deps.push(
+          reference({
+            id: bundled.id,
+            revision: bundled.revision,
+            ...(bundled.sha256 ? { sha256: bundled.sha256 } : {}),
+          }),
+        );
         continue;
       }
       const descriptor = active.catalog?.resources.find(
@@ -1553,6 +1564,7 @@ export function GatewayContentModal({
                         'library',
                         'representation',
                         'model-regions',
+                        'animation-profile',
                         'ai',
                         'rpg',
                       ]

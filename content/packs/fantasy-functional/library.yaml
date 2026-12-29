@@ -1,0 +1,10 @@
+version: 1
+id: fantasyfunc:shared/library
+name: Fantasy Props Functional Prefabs
+prefabFiles:
+  fantasyfunc:prefabs/containers/treasure_chest: prefabs/containers/treasure_chest.prefab.yaml
+  fantasyfunc:prefabs/containers/apple_crate: prefabs/containers/apple_crate.prefab.yaml
+  fantasyfunc:prefabs/pickups/gold_key: prefabs/pickups/gold_key.prefab.yaml
+  fantasyfunc:prefabs/destructibles/clay_vase: prefabs/destructibles/clay_vase.prefab.yaml
+  fantasyfunc:prefabs/workstations/smithing_anvil: prefabs/workstations/smithing_anvil.prefab.yaml
+  fantasyfunc:prefabs/lighting/wall_torch: prefabs/lighting/wall_torch.prefab.yaml

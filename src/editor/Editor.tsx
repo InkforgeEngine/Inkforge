@@ -437,6 +437,35 @@ export function Editor({ s, view }: { s: Session; view: EngineViewport }) {
           <Save />
           Save
         </button>
+        {ra && (
+          <>
+            <button
+              title="Discard unsaved changes for every connected editor"
+              disabled={
+                !ra.permissions.edit ||
+                ra.state !== 'maintenance' ||
+                ra.syncStatus !== 'ready' ||
+                !s.dirty
+              }
+              onClick={() => {
+                if (window.confirm('Discard all unsaved changes for every connected editor?'))
+                  ra.discard();
+              }}
+            >
+              Discard
+            </button>
+            <button
+              title="Replace the shared draft with the published world for every connected editor"
+              disabled={!ra.permissions.edit || ra.state !== 'maintenance' || ra.syncStatus !== 'ready'}
+              onClick={() => {
+                if (window.confirm('Replace the shared draft with the published world for every connected editor?'))
+                  ra.revert();
+              }}
+            >
+              Revert
+            </button>
+          </>
+        )}
         <Settings editor />
         <button onClick={() => s.modeTo('runtime')}>
           <LogOut />

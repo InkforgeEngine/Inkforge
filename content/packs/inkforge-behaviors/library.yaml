@@ -1,0 +1,138 @@
+version: 1
+id: behaviors:shared/library
+name: Inkforge Reusable Behaviors
+scriptFiles:
+  behaviors:scripts/container:
+    file: scripts/container.lua
+    kind: behaviour
+    audience: server
+    defaults:
+      persistKey: ""
+      capacity: 8
+      lootTable: ""
+      grantItem: ""
+      grantCount: 1
+      requiresItem: ""
+      requiresCount: 1
+      consumeItem: true
+      loreKey: ""
+      label: Open
+      closeLabel: Close
+      emptyLabel: Empty
+      lockedLabel: Locked
+      openAnim: ""
+      closeAnim: ""
+      openedAnim: ""
+      closedAnim: ""
+      fullChild: ""
+      emptyChild: ""
+      toggleOpenClose: false
+      respawnSeconds: 0
+  behaviors:scripts/door:
+    file: scripts/door.lua
+    kind: behaviour
+    audience: server
+    defaults:
+      persistKey: ""
+      mode: swing
+      leafChild: ""
+      colliderChild: ""
+      closedChild: ""
+      openChild: ""
+      openAngle: 95
+      startsOpen: false
+      autoCloseSeconds: 0
+      requiresItem: ""
+      requiresCount: 1
+      consumeItem: false
+      unlockPermanent: true
+      openLabel: Open
+      closeLabel: Close
+      lockedLabel: Locked
+      soundFreq: 210
+  behaviors:scripts/pickup:
+    file: scripts/pickup.lua
+    kind: behaviour
+    audience: server
+    defaults:
+      persistKey: ""
+      itemId: ""
+      count: 1
+      label: Pick up
+      visualChild: ""
+      respawnSeconds: 0
+      loreKey: ""
+      soundFreq: 540
+      persist: true
+  behaviors:scripts/destructible:
+    file: scripts/destructible.lua
+    kind: behaviour
+    audience: server
+    defaults:
+      persistKey: ""
+      intactChild: ""
+      crackedChild: ""
+      brokenChild: ""
+      maxHp: 30
+      crackedRatio: 0.5
+      hostileFaction: destructible
+      hitDamage: 15
+      allowInteractBreak: true
+      breakLabel: Break
+      salvageLabel: Salvage
+      repairLabel: Repair
+      salvageItem: ""
+      salvageCount: 1
+      brokenSalvageItem: ""
+      brokenSalvageCount: 1
+      requiredToolItem: ""
+      allowRepair: false
+      repairItem: ""
+      repairCount: 1
+      respawnSeconds: 0
+      soundFreq: 165
+  behaviors:scripts/workstation:
+    file: scripts/workstation.lua
+    kind: behaviour
+    audience: server
+    defaults:
+      stationTag: ""
+      recipeId: ""
+      craftLabel: Craft
+      inputItem: ""
+      inputCount: 1
+      outputItem: ""
+      outputCount: 1
+      requiredToolItem: ""
+      soundFreq: 392
+      feedbackText: ""
+  behaviors:scripts/light_fixture:
+    file: scripts/light_fixture.lua
+    kind: behaviour
+    audience: server
+    defaults:
+      persistKey: ""
+      lightColor: "#ffaa55"
+      startsLit: true
+      lightChild: ""
+      lightOffsetX: 0
+      lightOffsetY: 1.8
+      lightOffsetZ: 0
+      labelOn: Light
+      labelOff: Extinguish
+      requiresItem: ""
+      consumeItem: false
+      soundFreq: 310
+  behaviors:scripts/npc_actor:
+    file: scripts/npc_actor.lua
+    kind: behaviour
+    audience: server
+    defaults:
+      interactLabel: Greet
+      animState: wave
+      animLoop: false
+      animDuration: 1.5
+      faceActor: true
+      dialogueId: ""
+      greetingText: ""
+      loreKey: ""

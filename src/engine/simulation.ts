@@ -44,6 +44,14 @@ import { resolveEntityAffordances } from './ai/affordances';
 import { NavDirector } from './navigation/director';
 import type { NavEvent } from './navigation/director';
 import type { GeometryBounds } from './navigation/query';
+import {
+  AnimationController,
+  type AnimationStateSnapshot,
+  type PlayAnimationOptions,
+  type StopAnimationOptions,
+} from './animation/controller';
+import { LocomotionTracker } from './animation/locomotion';
+import type { AnimationProfile } from './animation/profile';
 import type {
   DialoguePoolDefinition,
   NpcDialogueSpokenEvent,
@@ -106,16 +114,6 @@ export type HudConfig = {
   journal?: boolean;
   hotbar?: boolean;
   interactions?: boolean;
-};
-
-type ActiveAnim = {
-  clip: string;
-  elapsed: number;
-  duration: number;
-  loop: boolean;
-  markers: { time: number; name: string; fired: boolean }[];
-  owner?: 'ai' | 'script';
-  token?: string;
 };
 
 export type ChatMessage = {
@@ -192,6 +190,12 @@ export interface ExecutionContext {
   onChat?: (msg: ChatMessage, recipient?: string) => void;
   onDeployableChanged?: (record: DeployableRecord | null, id: string) => void;
   initialDeployables?: DeployableRecord[];
+  resolveAnimationProfile?: (entityId: string) => AnimationProfile | undefined;
+  resolveClipDuration?: (
+    entityId: string,
+    spec: { bank?: string; clip: string },
+  ) => number | undefined;
+  onAnimationChanged?: (entityId: string, snapshot: AnimationStateSnapshot) => void;
 }
 
 function scriptRunsOnSide(script: Script, side: SimulationSide): boolean {
@@ -228,7 +232,8 @@ export class Simulation {
   private chatSeq = 0;
   hudConfig: HudConfig = {};
   private factions = new Map<string, Set<string>>();
-  private activeAnimations = new Map<string, ActiveAnim>();
+  readonly animations: AnimationController;
+  readonly locomotion = new LocomotionTracker();
   private rpgCatalog?: Catalog;
   private triggers = new Set<string>();
   private pending = new Set<string>();
@@ -258,6 +263,43 @@ export class Simulation {
     spawn = zone.spawns.start,
     readonly context: ExecutionContext = { side: 'standalone' },
   ) {
+    this.animations = new AnimationController({
+      resolveProfile: (entityId) => this.context.resolveAnimationProfile?.(entityId),
+      resolveClipDuration: (entityId, spec) => this.context.resolveClipDuration?.(entityId, spec),
+      onMarker: (entityId, clip, name) => {
+        if (!this.disposed) this.dispatch('animation_marker', entityId, clip, name);
+      },
+      onComplete: (entityId, clip, slot) => {
+        if (slot.owner === 'ai' && slot.token) {
+          this.ai.handleAnimationComplete(entityId, slot.token);
+        }
+        if (!this.disposed) this.dispatch('animation_complete', entityId, clip);
+      },
+      onInterrupted: (entityId, clip, reason, slot) => {
+        if (slot.owner === 'ai' && slot.token) {
+          this.ai.handleAnimationInterrupted(entityId, slot.token, reason);
+        }
+        if (!this.disposed) this.dispatch('animation_interrupted', entityId, clip, reason);
+      },
+      onChanged: (entityId, snapshot) => {
+        const node = this.scene?.nodes.get(entityId);
+        if (node) {
+          // Only mirror node.clip for legacy/Yam entities; resource-backed glTF
+          // entities replicate animation state exclusively through Op.Anim.
+          const isResourceModel =
+            Boolean(node.representation?.base) ||
+            Boolean(node.mesh && /^[a-z][a-z0-9.-]*:/i.test(node.mesh));
+          if (!isResourceModel) {
+            const nextClip = snapshot.active ? snapshot.stateId : undefined;
+            if (node.clip !== nextClip) {
+              node.clip = nextClip;
+              this.scene.changed.add(entityId);
+            }
+          }
+        }
+        this.context.onAnimationChanged?.(entityId, snapshot);
+      },
+    });
     const remembered = [
       ...(librariesFor(zone) ?? []),
       ...(resourceLibrariesFor(zone) ?? []),
@@ -1079,8 +1121,16 @@ export class Simulation {
       case 'get_yaw':
         return e?.transform.yaw ?? 0;
       case 'set_yaw':
-        if (e && Number.isFinite(a)) {
+        if (e && this.isAuthoritative && Number.isFinite(a)) {
           e.transform.yaw = a;
+          if (s.nodes.has(id)) s.refresh(id);
+        }
+        break;
+      case 'get_transform':
+        return e?.transform?.[a as keyof Entity['transform']];
+      case 'set_transform':
+        if (e && this.isAuthoritative && ['pitch', 'roll', 'scale'].includes(a) && Number.isFinite(b) && (a !== 'scale' || b > 0)) {
+          e.transform[a as 'pitch' | 'roll' | 'scale'] = b;
           if (s.nodes.has(id)) s.refresh(id);
         }
         break;
@@ -1137,42 +1187,41 @@ export class Simulation {
           typeof b === 'string' ? b : undefined,
         );
       case 'anim_play': {
-        if (!e || typeof a !== 'string' || !a.trim()) return false;
+        if (!e || !s.enabled.has(id) || typeof a !== 'string' || !a.trim()) return false;
         const clip = a.trim();
         const opts =
           safeJsonParse<{
             loop?: boolean;
             duration?: number;
+            durationSec?: number;
+            speed?: number;
+            startPhase?: number;
+            fadeIn?: number;
+            onComplete?: 'return' | 'hold';
             markers?: { time: number; name: string }[];
+            restart?: boolean;
           }>(b) ?? {};
-        e.clip = clip;
-        if (s.nodes.has(id)) s.changed.add(id);
-        const duration = Number.isFinite(opts.duration) && opts.duration! > 0 ? opts.duration! : 0;
-        const markers = Array.isArray(opts.markers)
-          ? opts.markers
-              .filter((m) => m && Number.isFinite(m.time) && typeof m.name === 'string')
-              .map((m) => ({ time: Math.max(0, m.time), name: m.name, fired: false }))
-          : [];
-        if (duration > 0 || markers.length > 0) {
-          this.activeAnimations.set(id, {
-            clip,
-            elapsed: 0,
-            duration: duration > 0 ? duration : Math.max(0.05, ...markers.map((m) => m.time)) + 0.05,
-            loop: opts.loop === true,
-            markers,
-            owner: 'script',
-          });
-        } else {
-          this.activeAnimations.delete(id);
-        }
-        return true;
+        const durationSec = opts.durationSec ?? opts.duration;
+        return this.animations.play(id, {
+          state: clip,
+          loop: opts.loop,
+          durationSec,
+          speed: opts.speed,
+          startPhase: opts.startPhase,
+          fadeIn: opts.fadeIn,
+          onComplete: opts.onComplete,
+          markers: opts.markers,
+          owner: 'script',
+          restart: opts.restart,
+        });
       }
       case 'anim_stop':
         if (!e) return false;
-        this.activeAnimations.delete(id);
-        e.clip = undefined;
-        if (s.nodes.has(id)) s.changed.add(id);
-        return true;
+        return this.animations.stop(id, { owner: 'script', reason: 'stop' });
+      case 'anim_state': {
+        const snap = this.animations.getState(id);
+        return snap ? JSON.stringify(snap) : undefined;
+      }
       case 'world_query': {
         const opts =
           safeJsonParse<{
@@ -1457,7 +1506,7 @@ export class Simulation {
       case 'get':
         if (
           e &&
-          ['name', 'mesh', 'collider', 'trigger', 'light', 'enabled', 'active', 'clip'].includes(a)
+          ['name', 'mesh', 'collider', 'trigger', 'light', 'lightOffsetX', 'lightOffsetY', 'lightOffsetZ', 'enabled', 'active', 'clip'].includes(a)
         )
           return e[a as keyof Entity];
         break;
@@ -1469,6 +1518,8 @@ export class Simulation {
             typeof b === 'string'
           )
             e[a] = b;
+          else if (this.isAuthoritative && ['lightOffsetX', 'lightOffsetY', 'lightOffsetZ'].includes(a) && Number.isFinite(b))
+            e[a as 'lightOffsetX' | 'lightOffsetY' | 'lightOffsetZ'] = b;
           else if ((a === 'collider' || a === 'trigger') && Number.isFinite(b) && b >= 0) e[a] = b;
           else break;
           if (s.nodes.has(id)) s.refresh(id);
@@ -1810,7 +1861,10 @@ export class Simulation {
         (item) =>
           item.dist <= interactionRadius && clearSight(this.scene, p, item.q, 1, item.n.id),
       )
-      .sort((a, b) => a.dist - b.dist);
+      // Spatial-query order can vary when entities are inserted or rebuilt. Use
+      // entity id as a deterministic tie-breaker so equally close options do not
+      // shuffle the interaction menu between polls.
+      .sort((a, b) => a.dist - b.dist || a.n.id.localeCompare(b.n.id));
 
     for (const { n, q, dist } of candidates) {
       let actions: InteractionAction[];
@@ -1942,47 +1996,54 @@ export class Simulation {
     );
   }
 
+  playAnimation(entityId: string, opts: PlayAnimationOptions): boolean {
+    if (this.disposed) return false;
+    const node = this.scene.nodes.get(entityId);
+    if (!node || !this.scene.enabled.has(entityId)) return false;
+    return this.animations.play(entityId, opts);
+  }
+
+  stopAnimation(entityId: string, opts: StopAnimationOptions = {}): boolean {
+    if (this.disposed) return false;
+    return this.animations.stop(entityId, opts);
+  }
+
+  getAnimationState(entityId: string): AnimationStateSnapshot | undefined {
+    return this.animations.getState(entityId);
+  }
+
+  getActiveAnimations(): AnimationStateSnapshot[] {
+    return this.animations.getActiveSnapshots();
+  }
+
   private startActionAnimation(
     entityId: string,
     clip: string,
-    opts: { durationSec?: number; loop?: boolean },
+    opts: {
+      durationSec?: number;
+      loop?: boolean;
+      speed?: number;
+      onComplete?: 'return' | 'hold';
+      fadeIn?: number;
+    },
     token: string,
   ): boolean {
     const e = this.scene.nodes.get(entityId);
     if (!e || !this.scene.enabled.has(entityId) || !clip.trim()) return false;
-    const current = this.activeAnimations.get(entityId);
-    if (current && current.owner !== 'ai') return false;
-    e.clip = clip;
-    this.scene.changed.add(entityId);
-    const duration =
-      typeof opts.durationSec === 'number' && Number.isFinite(opts.durationSec) && opts.durationSec > 0
-        ? opts.durationSec
-        : 0;
-    if (duration > 0) {
-      this.activeAnimations.set(entityId, {
-        clip,
-        elapsed: 0,
-        duration,
-        loop: opts.loop === true,
-        markers: [],
-        owner: 'ai',
-        token,
-      });
-    } else {
-      this.activeAnimations.delete(entityId);
-    }
-    return true;
+    return this.animations.play(entityId, {
+      state: clip.trim(),
+      durationSec: opts.durationSec,
+      loop: opts.loop,
+      speed: opts.speed,
+      onComplete: opts.onComplete,
+      fadeIn: opts.fadeIn,
+      owner: 'ai',
+      token,
+    });
   }
 
   private stopActionAnimation(entityId: string, token: string): void {
-    const active = this.activeAnimations.get(entityId);
-    if (!active || active.token !== token) return;
-    this.activeAnimations.delete(entityId);
-    const e = this.scene.nodes.get(entityId);
-    if (e && e.clip === active.clip) {
-      e.clip = undefined;
-      this.scene.changed.add(entityId);
-    }
+    this.animations.stop(entityId, { token, reason: 'stop' });
   }
 
   private invokeActionLuaStep(
@@ -2168,7 +2229,8 @@ export class Simulation {
       const createdEntities = this.created.slice();
       for (const id of [...removed].reverse()) {
         this.transientEntities.delete(id);
-        this.activeAnimations.delete(id);
+        this.animations.clearEntity(id, 'destroy');
+        this.locomotion.clearEntity(id);
         this.actorVitals.delete('npc:' + id);
         if (this.deployables.delete(id)) {
           this.context.onDeployableChanged?.(null, id);
@@ -2252,31 +2314,28 @@ export class Simulation {
         }
       }
     }
-    if (this.activeAnimations.size) {
-      for (const [id, anim] of [...this.activeAnimations]) {
-        if (!this.scene.nodes.has(id)) {
-          this.activeAnimations.delete(id);
+    if (this.context.resolveAnimationProfile && this.isAuthoritative) {
+      for (const [id] of this.scene.nodes) {
+        if (!this.scene.enabled.has(id)) {
+          this.locomotion.clearEntity(id);
           continue;
         }
-        anim.elapsed += dt;
-        for (const m of anim.markers) {
-          if (!m.fired && anim.elapsed >= m.time) {
-            m.fired = true;
-            this.dispatch('animation_marker', id, anim.clip, m.name);
-          }
+        const profile = this.context.resolveAnimationProfile(id);
+        if (!profile) {
+          this.locomotion.clearEntity(id);
+          continue;
         }
-        if (anim.elapsed >= anim.duration) {
-          if (anim.loop) {
-            anim.elapsed %= anim.duration;
-            for (const m of anim.markers) m.fired = false;
-          } else {
-            this.activeAnimations.delete(id);
-            if (anim.owner === 'ai' && anim.token) this.ai.handleAnimationComplete(id, anim.token);
-            this.dispatch('animation_complete', id, anim.clip);
-          }
-        }
+        this.locomotion.update(id, this.scene.position(id), dt, profile, this.animations);
       }
     }
+    for (const id of this.animations.getAllActiveEntityIds()) {
+      if (!this.scene.nodes.has(id)) {
+        this.animations.clearEntity(id, 'destroy');
+      } else if (!this.scene.enabled.has(id)) {
+        this.animations.clearEntity(id, 'disable');
+      }
+    }
+    this.animations.tick(dt, (id) => this.scene.nodes.has(id) && this.scene.enabled.has(id));
     const start = performance.now();
     (this.context.clock ?? localClock).tickClock(dt);
     this.dispatch('tick', true, dt);

@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   namespaceOf,
@@ -35,9 +35,11 @@ import {
   parsePrefabPayload as parseSharedPrefabPayload,
   parseRepresentationPayload,
   parseModelRegionsPayload,
+  parseAnimationProfileResourcePayload,
   parseRpgPayload,
   payloadRequiredReferences,
 } from '../../../src/resources/authoringSchemas';
+import { animationProfileBankReferences } from '../../../src/engine/animation/profile';
 import { hasAuthoritativeAiFields, stripAuthoritativeAiFields } from '../../../src/engine/ai/definitions';
 import { validatePrefab } from '../../../src/resources/project';
 import type { Prefab } from '../../../src/engine/scene';
@@ -90,6 +92,7 @@ const CONTENT_KINDS: readonly Kind[] = [
   'library',
   'representation',
   'model-regions',
+  'animation-profile',
   'ai',
   'rpg',
 ];
@@ -650,13 +653,27 @@ export class ContentRepository {
     return join(this.blobsDir, sha256.slice(0, 2), sha256);
   }
 
-  private writeBlob(sha256: string, bytes: Uint8Array) {
+  private writeBlob(sha256: string, bytes: Uint8Array): boolean {
     const path = this.blobPath(sha256);
-    if (existsSync(path)) return;
+    if (existsSync(path)) return false;
     mkdirSync(join(this.blobsDir, sha256.slice(0, 2)), { recursive: true });
     const tmp = path + '.' + crypto.randomUUID() + '.tmp';
     writeFileSync(tmp, bytes);
-    renameSync(tmp, path);
+    try {
+      renameSync(tmp, path);
+      return true;
+    } catch (error) {
+      try {
+        unlinkSync(tmp);
+      } catch (cleanupError) {
+        if ((cleanupError as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          // Preserve the original write error.
+        }
+      }
+      // Content-addressed blobs are immutable: another concurrent writer winning the rename is safe.
+      if (existsSync(path)) return false;
+      throw error;
+    }
   }
 
   private readStoredBlob(sha256: string): Uint8Array<ArrayBuffer> {
@@ -1121,6 +1138,13 @@ export class ContentRepository {
         throw new GatewayError(400, 'invalid_model_regions', (error as Error).message);
       }
     }
+    if (kind === 'animation-profile') {
+      try {
+        parseAnimationProfileResourcePayload(this.requirePayloadText(bytes, id), id);
+      } catch (error) {
+        throw new GatewayError(400, 'invalid_animation_profile', (error as Error).message);
+      }
+    }
     if (kind === 'ai') {
       try {
         parseAiPayload(this.requirePayloadText(bytes, id), id);
@@ -1444,6 +1468,23 @@ export class ContentRepository {
         }
       }
     }
+    if (input.kind === 'animation-profile') {
+      const profile = parseAnimationProfileResourcePayload(this.requirePayloadText(input.bytes, id), id);
+      for (const bank of animationProfileBankReferences(profile)) {
+        const bankId = resolveResourceId(bank);
+        if (!bankId.startsWith('engine:')) continue;
+        const bundled = this.engineResources.find(
+          (entry) => entry.id === bankId && entry.kind === 'model' && entry.audience === 'client',
+        );
+        if (bundled && !dependencies.some((entry) => entry.id === bankId)) {
+          dependencies.push(reference({
+            id: bundled.id,
+            revision: bundled.revision,
+            ...(bundled.sha256 ? { sha256: bundled.sha256 } : {}),
+          }));
+        }
+      }
+    }
     const sourceHash = sha256Hex(
       JSON.stringify({
         id, kind: input.kind, audience: input.audience, visibility: input.visibility ?? 'public',
@@ -1542,21 +1583,448 @@ export class ContentRepository {
         };
       }
     }
-    const rawDependencies = dependencies;
-    const rawDescriptor = await this.upsertLegacyRevision({
+    const rawPrepared = await this.prepareLegacyRevision({
       id,
       kind: input.kind,
       audience: rawAudience,
       bytes: raw,
-      dependencies: rawDependencies,
       restrictions: policy.restrictions,
       restrictionProvenance: policy.restrictionProvenance,
-      title: input.title,
-      visibility: input.visibility ?? 'public',
-      sourceActor: 'legacy-import',
     });
+    const projectionPrepared = projection
+      ? await this.prepareLegacyRevision({
+          id: projection.id,
+          kind: projection.kind,
+          audience: 'client',
+          bytes: projection.bytes,
+          restrictions: policy.restrictions,
+          restrictionProvenance: policy.restrictionProvenance,
+        })
+      : undefined;
+    const { rawDescriptor, projectedDescriptor } = this.db.transaction(() => {
+      const committed = this.commitLegacyImportEntry({
+        input,
+        id,
+        rawAudience,
+        rawDependencies: dependencies,
+        policy,
+        sourceHash,
+        rawPrepared,
+        projection,
+        projectionPrepared,
+      });
+      return committed;
+    }).immediate();
+    this.writeBlob(rawPrepared.sha, raw);
+    if (projection && projectionPrepared) {
+      this.writeBlob(projectionPrepared.sha, projection.bytes);
+    }
+    return {
+      descriptor: rawDescriptor,
+      ...(projectedDescriptor ? { projection: projectedDescriptor } : {}),
+    };
+  }
+
+  /**
+   * Batch-import an entire legacy pack in topological order, performing async
+   * payload inspection and idempotent blob writes up front and committing all
+   * SQLite metadata, derivations, source pins and audit rows in a single atomic
+   * `BEGIN IMMEDIATE` transaction per pack (preserving `synchronous=FULL`).
+   */
+  async importLegacyPack(
+    items: readonly {
+      sourceKey: string;
+      id: string;
+      kind: Kind;
+      audience: 'client' | 'server';
+      bytes: Uint8Array<ArrayBuffer>;
+      dependencies: Ref[];
+      restrictions?: readonly ResourceRestriction[];
+      restrictionProvenance?: readonly ResourceRestrictionProvenance[];
+      title?: string;
+      visibility?: ContentVisibility;
+    }[],
+  ): Promise<Map<ResourceId, { descriptor: Descriptor; projection?: Descriptor }>> {
+    const results = new Map<ResourceId, { descriptor: Descriptor; projection?: Descriptor }>();
+    const preparedItems: Array<{
+      input: (typeof items)[number];
+      id: ResourceId;
+      rawAudience: 'client' | 'server';
+      rawDependencies: Ref[];
+      policy: { restrictions: ResourceRestriction[]; restrictionProvenance: ResourceRestrictionProvenance[] };
+      sourceHash: string;
+      rawPrepared: Awaited<ReturnType<ContentRepository['prepareLegacyRevision']>>;
+      projection?: { id: ResourceId; bytes: Uint8Array<ArrayBuffer>; kind: Kind };
+      projectionPrepared?: Awaited<ReturnType<ContentRepository['prepareLegacyRevision']>>;
+    }> = [];
+    const knownAudience = new Map<string, 'client' | 'server'>();
+    const knownKind = new Map<string, Kind>();
+    const pendingBlobs: Array<{ sha: string; bytes: Uint8Array<ArrayBuffer> }> = [];
+    const isSamePack = new Set(items.map((item) => resourceId(item.id)));
+
+    for (const input of items) {
+      if (!CONTENT_KINDS.includes(input.kind)) {
+        throw new GatewayError(400, 'unsupported_kind', `Unsupported resource kind ${input.kind}`);
+      }
+      const id = resourceId(input.id);
+      const namespace = namespaceOf(id);
+      if (RESERVED_NAMESPACES.has(namespace)) {
+        this.importEnvironmentRoot(input);
+      }
+      const dependencies = [...input.dependencies];
+      const policy = this.normalizeLegacyPolicy(input);
+      if (input.kind === 'model-regions') {
+        const regions = parseModelRegionsPayload(this.requirePayloadText(input.bytes, id), id);
+        const baseId = resolveResourceId(regions.base);
+        if (baseId.startsWith('engine:')) {
+          const base = this.engineResources.find(
+            (entry) => entry.id === baseId && entry.kind === 'model' && entry.audience === 'client',
+          );
+          if (base && !dependencies.some((entry) => entry.id === baseId)) {
+            dependencies.push(reference({
+              id: base.id,
+              revision: base.revision,
+              ...(base.sha256 ? { sha256: base.sha256 } : {}),
+            }));
+          }
+        }
+      }
+      if (input.kind === 'animation-profile') {
+        const profile = parseAnimationProfileResourcePayload(this.requirePayloadText(input.bytes, id), id);
+        for (const bank of animationProfileBankReferences(profile)) {
+          const bankId = resolveResourceId(bank);
+          if (!bankId.startsWith('engine:')) continue;
+          const bundled = this.engineResources.find(
+            (entry) => entry.id === bankId && entry.kind === 'model' && entry.audience === 'client',
+          );
+          if (bundled && !dependencies.some((entry) => entry.id === bankId)) {
+            dependencies.push(reference({
+              id: bundled.id,
+              revision: bundled.revision,
+              ...(bundled.sha256 ? { sha256: bundled.sha256 } : {}),
+            }));
+          }
+        }
+      }
+      // Fast-path unchanged resource only when none of its same-pack deps are being re-imported.
+      const hasDirtyPackDep = dependencies.some((dep) => isSamePack.has(dep.id) && !results.has(dep.id));
+      const resolvedDeps = dependencies.map((dep) => {
+        const mapped = results.get(dep.id);
+        return mapped
+          ? {
+              id: mapped.descriptor.id,
+              revision: mapped.descriptor.revision,
+              ...(mapped.descriptor.sha256 ? { sha256: mapped.descriptor.sha256 } : {}),
+            }
+          : dep;
+      });
+      const sourceHash = !hasDirtyPackDep
+        ? sha256Hex(
+            JSON.stringify({
+              id, kind: input.kind, audience: input.audience, visibility: input.visibility ?? 'public',
+              bytes: sha256Hex(input.bytes),
+              dependencies: [...resolvedDeps]
+                .map((dep) => `${dep.id}@${dep.revision}@${dep.sha256 ?? ''}`)
+                .sort(),
+              restrictions: policy.restrictions,
+              restrictionProvenance: policy.restrictionProvenance,
+            }),
+          )
+        : '';
+      if (sourceHash) {
+        const prior = this.db
+          .query<
+            {
+              source_hash: string;
+              target_id: string;
+              target_revision: string;
+              projection_id: string | null;
+              projection_revision: string | null;
+            },
+            [string, string]
+          >(
+            'SELECT source_hash, target_id, target_revision, projection_id, projection_revision FROM content_legacy_sources WHERE realm=? AND source_key=?',
+          )
+          .get(this.realm, input.sourceKey);
+        if (prior?.source_hash === sourceHash) {
+          const descriptor = this.exactDescriptorSystem(prior.target_id, prior.target_revision);
+          const projection =
+            prior.projection_id && prior.projection_revision
+              ? this.exactDescriptorSystem(prior.projection_id, prior.projection_revision)
+              : undefined;
+          knownAudience.set(descriptor.id, descriptor.audience);
+          knownKind.set(descriptor.id, descriptor.kind);
+          results.set(id, { descriptor, ...(projection ? { projection } : {}) });
+          continue;
+        }
+      }
+
+      const text = ['library', 'prefab', 'material', 'script', 'content'].includes(input.kind)
+        ? this.requirePayloadText(input.bytes, id)
+        : undefined;
+      let rawAudience = input.audience;
+      let projection: { id: ResourceId; bytes: Uint8Array<ArrayBuffer>; kind: Kind } | undefined;
+      if (input.kind === 'library' && text !== undefined) {
+        let lib: GameLibrary;
+        try {
+          lib = parseLibrary(text);
+        } catch (error) {
+          throw new GatewayError(400, 'invalid_library', `${id}: ${(error as Error).message}`);
+        }
+        if (lib.scriptFiles || lib.prefabFiles) {
+          throw new GatewayError(
+            400,
+            'invalid_library',
+            `Library ${id} must be resolved before import (scriptFiles/prefabFiles remaining)`,
+          );
+        }
+        if (input.audience === 'client') {
+          const projectedLib = clientLibrary(lib);
+          let hasServerDep = false;
+          for (const dep of dependencies) {
+            if (dep.id.startsWith('engine:')) continue;
+            const aud = knownAudience.get(dep.id);
+            if (aud !== undefined) {
+              if (aud === 'server') {
+                hasServerDep = true;
+                break;
+              }
+              continue;
+            }
+            try {
+              if (this.exactDescriptorSystem(dep.id, dep.revision).audience === 'server') {
+                hasServerDep = true;
+                break;
+              }
+            } catch {
+              // Dependency validation reports unknown dependencies below.
+            }
+          }
+          if (JSON.stringify(projectedLib) !== JSON.stringify(lib) || hasServerDep) {
+            rawAudience = 'server';
+            const projectionBytes = new TextEncoder().encode(
+              JSON.stringify(projectedLib),
+            ) as Uint8Array<ArrayBuffer>;
+            projection = { id: clientDerivedId(id), bytes: projectionBytes, kind: 'library' };
+          }
+        }
+      }
+      if (input.kind === 'prefab' && text !== undefined && input.audience === 'client') {
+        const prefab = parsePrefabPayload(text, id);
+        const clientScripts = new Set<string>();
+        let hasNonClientDependency = false;
+        for (const dep of dependencies) {
+          if (dep.id.startsWith('engine:')) continue;
+          const aud = knownAudience.get(dep.id);
+          const knd = knownKind.get(dep.id);
+          if (aud !== undefined) {
+            if (aud === 'client') {
+              if (knd === 'script') clientScripts.add(dep.id);
+            } else {
+              hasNonClientDependency = true;
+            }
+            continue;
+          }
+          try {
+            const target = this.exactDescriptorSystem(dep.id, dep.revision);
+            if (target.audience === 'client') {
+              if (target.kind === 'script') clientScripts.add(target.id);
+            } else {
+              hasNonClientDependency = true;
+            }
+          } catch {
+            hasNonClientDependency = true;
+          }
+        }
+        const referencesServerScript = prefab.nodes.some((node) =>
+          node.scripts.some((attachment) => !clientScripts.has(attachment.script)),
+        );
+        if (
+          hasNonClientDependency ||
+          referencesServerScript ||
+          prefab.nodes.some((node) => hasAuthoritativeAiFields(node))
+        ) {
+          rawAudience = 'server';
+          const projected = projectPrefabClient(prefab, clientScripts);
+          projection = {
+            id: clientDerivedId(id),
+            bytes: new TextEncoder().encode(JSON.stringify(projected)) as Uint8Array<ArrayBuffer>,
+            kind: 'prefab',
+          };
+        }
+      }
+      knownAudience.set(id, rawAudience);
+      knownKind.set(id, input.kind);
+      const rawPrepared = await this.prepareLegacyRevision({
+        id,
+        kind: input.kind,
+        audience: rawAudience,
+        bytes: input.bytes,
+        restrictions: policy.restrictions,
+        restrictionProvenance: policy.restrictionProvenance,
+      });
+      pendingBlobs.push({ sha: rawPrepared.sha, bytes: input.bytes });
+      const projectionPrepared = projection
+        ? await this.prepareLegacyRevision({
+            id: projection.id,
+            kind: projection.kind,
+            audience: 'client',
+            bytes: projection.bytes,
+            restrictions: policy.restrictions,
+            restrictionProvenance: policy.restrictionProvenance,
+          })
+        : undefined;
+      if (projection && projectionPrepared) {
+        pendingBlobs.push({ sha: projectionPrepared.sha, bytes: projection.bytes });
+      }
+      preparedItems.push({
+        input,
+        id,
+        rawAudience,
+        rawDependencies: dependencies,
+        policy,
+        sourceHash,
+        rawPrepared,
+        projection,
+        projectionPrepared,
+      });
+    }
+
+    if (!preparedItems.length) return results;
+
+    // Write immutable content-addressed blobs before opening the atomic DB transaction.
+    // Track newly created blobs so a failed transaction cleans unreferenced files without
+    // deleting a digest committed concurrently by another process/writer.
+    const newlyWrittenBlobs: Array<{ sha: string; path: string }> = [];
+    try {
+      for (const blob of pendingBlobs) {
+        if (this.writeBlob(blob.sha, blob.bytes)) {
+          newlyWrittenBlobs.push({ sha: blob.sha, path: this.blobPath(blob.sha) });
+        }
+      }
+
+      this.db.transaction(() => {
+        for (const item of preparedItems) {
+          const mappedDeps = item.rawDependencies.map((dep) => {
+            if (dep.id.startsWith('engine:')) return dep;
+            const mapped = results.get(dep.id);
+            return mapped
+              ? {
+                  id: mapped.descriptor.id,
+                  revision: mapped.descriptor.revision,
+                  ...(mapped.descriptor.sha256 ? { sha256: mapped.descriptor.sha256 } : {}),
+                }
+              : dep;
+          });
+          const sourceHash =
+            item.sourceHash ||
+            sha256Hex(
+              JSON.stringify({
+                id: item.id,
+                kind: item.input.kind,
+                audience: item.input.audience,
+                visibility: item.input.visibility ?? 'public',
+                bytes: item.rawPrepared.sha,
+                dependencies: [...mappedDeps]
+                  .map((dep) => `${dep.id}@${dep.revision}@${dep.sha256 ?? ''}`)
+                  .sort(),
+                restrictions: item.policy.restrictions,
+                restrictionProvenance: item.policy.restrictionProvenance,
+              }),
+            );
+          const committed = this.commitLegacyImportEntry({
+            input: item.input,
+            id: item.id,
+            rawAudience: item.rawAudience,
+            rawDependencies: mappedDeps,
+            policy: item.policy,
+            sourceHash,
+            rawPrepared: item.rawPrepared,
+            projection: item.projection,
+            projectionPrepared: item.projectionPrepared,
+          });
+          results.set(item.id, {
+            descriptor: committed.rawDescriptor,
+            ...(committed.projectedDescriptor ? { projection: committed.projectedDescriptor } : {}),
+          });
+        }
+      }).immediate();
+    } catch (error) {
+      for (const entry of newlyWrittenBlobs) {
+        try {
+          const inRevisions = this.db
+            .query<{ ok: number }, [string]>(
+              'SELECT 1 AS ok FROM content_revisions WHERE sha256=? LIMIT 1',
+            )
+            .get(entry.sha);
+          const inUploads = this.db
+            .query<{ ok: number }, [string]>(
+              'SELECT 1 AS ok FROM content_uploads WHERE sha256=? LIMIT 1',
+            )
+            .get(entry.sha);
+          if (inRevisions || inUploads) continue;
+          unlinkSync(entry.path);
+        } catch (cleanupError) {
+          if ((cleanupError as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+            // Preserve the original import error.
+          }
+        }
+      }
+      throw error;
+    }
+
+    return results;
+  }
+
+  private commitLegacyImportEntry(args: {
+    input: {
+      sourceKey: string;
+      id: string;
+      kind: Kind;
+      audience: 'client' | 'server';
+      bytes: Uint8Array<ArrayBuffer>;
+      title?: string;
+      visibility?: ContentVisibility;
+    };
+    id: ResourceId;
+    rawAudience: 'client' | 'server';
+    rawDependencies: Ref[];
+    policy: { restrictions: ResourceRestriction[]; restrictionProvenance: ResourceRestrictionProvenance[] };
+    sourceHash: string;
+    rawPrepared: {
+      sha: string;
+      capabilities: ResourceCapabilities | undefined;
+      restrictionsJson: string;
+      provenanceJson: string;
+      inspectionDependencies?: readonly string[];
+      requiredDependencies: ReturnType<ContentRepository['requiredResourceReferences']>;
+    };
+    projection?: { id: ResourceId; bytes: Uint8Array<ArrayBuffer>; kind: Kind };
+    projectionPrepared?: {
+      sha: string;
+      capabilities: ResourceCapabilities | undefined;
+      restrictionsJson: string;
+      provenanceJson: string;
+      inspectionDependencies?: readonly string[];
+      requiredDependencies: ReturnType<ContentRepository['requiredResourceReferences']>;
+    };
+  }): { rawDescriptor: Descriptor; projectedDescriptor?: Descriptor } {
+    const { input, id, rawAudience, rawDependencies, policy, sourceHash, rawPrepared, projection, projectionPrepared } = args;
+    const rawDescriptor = this.commitLegacyRevisionSync(
+      {
+        id,
+        kind: input.kind,
+        audience: rawAudience,
+        bytesLength: input.bytes.byteLength,
+        dependencies: rawDependencies,
+        title: input.title,
+        visibility: input.visibility ?? 'public',
+        sourceActor: 'legacy-import',
+      },
+      rawPrepared,
+    );
     let projectedDescriptor: Descriptor | undefined;
-    if (projection) {
+    if (projection && projectionPrepared) {
       const projectedDependencies = rawDependencies.filter((dep) => {
         if (dep.id.startsWith('engine:')) return true;
         try {
@@ -1569,18 +2037,23 @@ export class ContentRepository {
       const projectionPolicy = rawRev
         ? this.derivedPolicy(id, rawDescriptor.revision, rawRev)
         : policy;
-      projectedDescriptor = await this.upsertLegacyRevision({
-        id: projection.id,
-        kind: projection.kind,
-        audience: 'client',
-        bytes: projection.bytes,
-        dependencies: projectedDependencies,
-        restrictions: projectionPolicy.restrictions,
-        restrictionProvenance: projectionPolicy.restrictionProvenance,
-        title: input.title ? `${input.title} (client)` : undefined,
-        visibility: input.visibility ?? 'public',
-        sourceActor: 'legacy-import',
-      });
+      projectedDescriptor = this.commitLegacyRevisionSync(
+        {
+          id: projection.id,
+          kind: projection.kind,
+          audience: 'client',
+          bytesLength: projection.bytes.byteLength,
+          dependencies: projectedDependencies,
+          title: input.title ? `${input.title} (client)` : undefined,
+          visibility: input.visibility ?? 'public',
+          sourceActor: 'legacy-import',
+        },
+        {
+          ...projectionPrepared,
+          restrictionsJson: JSON.stringify(projectionPolicy.restrictions),
+          provenanceJson: JSON.stringify(projectionPolicy.restrictionProvenance),
+        },
+      );
       this.recordDerivation(
         id,
         rawDescriptor.revision,
@@ -1616,10 +2089,7 @@ export class ContentRepository {
       restrictions: policy.restrictions,
       restrictionProvenance: policy.restrictionProvenance,
     });
-    return {
-      descriptor: rawDescriptor,
-      ...(projectedDescriptor ? { projection: projectedDescriptor } : {}),
-    };
+    return { rawDescriptor, projectedDescriptor };
   }
 
   private importEnvironmentRoot(input: { id: string; kind: Kind; bytes: Uint8Array; dependencies: Ref[] }): Descriptor {
@@ -1654,30 +2124,66 @@ export class ContentRepository {
     return normalizeDeclaredPolicy(restrictions, provenance);
   }
 
-  private async upsertLegacyRevision(input: {
+  private async prepareLegacyRevision(input: {
     id: ResourceId;
     kind: Kind;
     audience: 'client' | 'server';
     bytes: Uint8Array<ArrayBuffer>;
-    dependencies: Ref[];
     restrictions?: readonly ResourceRestriction[];
     restrictionProvenance?: readonly ResourceRestrictionProvenance[];
-    title?: string;
-    visibility: ContentVisibility;
-    sourceActor: string;
-  }): Promise<Descriptor> {
-    const { id, kind, audience, bytes, dependencies } = input;
+  }): Promise<{
+    sha: string;
+    capabilities: ResourceCapabilities | undefined;
+    restrictionsJson: string;
+    provenanceJson: string;
+    inspectionDependencies?: readonly string[];
+    requiredDependencies: ReturnType<ContentRepository['requiredResourceReferences']>;
+  }> {
+    const { id, kind, audience, bytes } = input;
     const policy = normalizeDeclaredPolicy(
       input.restrictions ?? [],
       input.restrictionProvenance ?? [],
       `legacy restrictions for ${id}`,
     );
-    const restrictionsJson = JSON.stringify(policy.restrictions);
-    const provenanceJson = JSON.stringify(policy.restrictionProvenance);
-    // Inspect before reading mutable repository state. Concurrent identical snapshots
-    // then hit the same synchronous lookup + insert section after the final await.
     const capabilities = await this.inspectPayload(id, kind, audience, bytes);
     const sha = sha256Hex(bytes);
+    const namespace = namespaceOf(id);
+    const inspection =
+      kind === 'model' && (capabilities?.format === 'glb' || capabilities?.format === 'gltf')
+        ? inspectEngineContent(id.slice(namespace.length + 1), bytes)
+        : undefined;
+    return {
+      sha,
+      capabilities,
+      restrictionsJson: JSON.stringify(policy.restrictions),
+      provenanceJson: JSON.stringify(policy.restrictionProvenance),
+      inspectionDependencies: inspection?.dependencies,
+      requiredDependencies: this.requiredResourceReferences(id, kind, bytes, capabilities),
+    };
+  }
+
+  private commitLegacyRevisionSync(
+    input: {
+      id: ResourceId;
+      kind: Kind;
+      audience: 'client' | 'server';
+      bytesLength: number;
+      dependencies: Ref[];
+      title?: string;
+      visibility: ContentVisibility;
+      sourceActor: string;
+    },
+    prepared: {
+      sha: string;
+      capabilities: ResourceCapabilities | undefined;
+      restrictionsJson: string;
+      provenanceJson: string;
+      inspectionDependencies?: readonly string[];
+      requiredDependencies: ReturnType<ContentRepository['requiredResourceReferences']>;
+    },
+  ): Descriptor {
+    const { id, kind, audience, bytesLength, dependencies } = input;
+    const { sha, capabilities, restrictionsJson, provenanceJson } = prepared;
     const namespace = namespaceOf(id);
     const existing = this.resourceRow(id);
     if (existing && existing.owner_kind !== 'operator') {
@@ -1698,15 +2204,12 @@ export class ContentRepository {
       );
     }
     if (input.sourceActor === 'legacy-import') {
-      const inspection = kind === 'model' && (capabilities?.format === 'glb' || capabilities?.format === 'gltf')
-        ? inspectEngineContent(id.slice(namespace.length + 1), bytes)
-        : undefined;
       this.assertDependencyIntegrity(undefined, {
         id, kind, audience, dependencies, publish: true,
         visibility: existing?.visibility ?? input.visibility,
         ownerKind: 'operator', ownerId: this.realm,
-        inspectionDependencies: inspection?.dependencies,
-        requiredDependencies: this.requiredResourceReferences(id, kind, bytes, capabilities),
+        inspectionDependencies: prepared.inspectionDependencies,
+        requiredDependencies: prepared.requiredDependencies,
       });
     }
     // Reuse an existing identical published revision when present.
@@ -1764,61 +2267,58 @@ export class ContentRepository {
     const ownerId = existing?.owner_id ?? this.realm;
     const visibility = existing?.visibility ?? input.visibility;
     const title = input.title ?? existing?.title ?? null;
-    this.db.transaction(() => {
-      if (existing) {
-        this.db.run(
-          'UPDATE content_resources SET published_revision=?, updated_at=? WHERE realm=? AND id=?',
-          [revision, now, this.realm, id],
-        );
-      } else {
-        this.db.run(
-          `INSERT INTO content_resources
-             (realm, id, namespace, kind, audience, owner_kind, owner_id, visibility, title, description, published_revision, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-          [
-            this.realm,
-            id,
-            namespace,
-            kind,
-            audience,
-            ownerKind,
-            ownerId,
-            visibility,
-            title,
-            null,
-            revision,
-            now,
-            now,
-          ],
-        );
-      }
+    if (existing) {
       this.db.run(
-        `INSERT INTO content_revisions
-           (realm, id, revision, kind, audience, sha256, size, dependencies, capabilities,
-            restrictions, restriction_provenance, title, description, state, created_by, created_at, published_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        'UPDATE content_resources SET published_revision=?, updated_at=? WHERE realm=? AND id=?',
+        [revision, now, this.realm, id],
+      );
+    } else {
+      this.db.run(
+        `INSERT INTO content_resources
+           (realm, id, namespace, kind, audience, owner_kind, owner_id, visibility, title, description, published_revision, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           this.realm,
           id,
-          revision,
+          namespace,
           kind,
           audience,
-          sha,
-          bytes.byteLength,
-          JSON.stringify(dependencies),
-          capabilities ? JSON.stringify(capabilities) : null,
-          restrictionsJson,
-          provenanceJson,
+          ownerKind,
+          ownerId,
+          visibility,
           title,
           null,
-          'published',
-          input.sourceActor,
+          revision,
           now,
           now,
         ],
       );
-    }).immediate();
-    this.writeBlob(sha, bytes);
+    }
+    this.db.run(
+      `INSERT INTO content_revisions
+         (realm, id, revision, kind, audience, sha256, size, dependencies, capabilities,
+          restrictions, restriction_provenance, title, description, state, created_by, created_at, published_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [
+        this.realm,
+        id,
+        revision,
+        kind,
+        audience,
+        sha,
+        bytesLength,
+        JSON.stringify(dependencies),
+        capabilities ? JSON.stringify(capabilities) : null,
+        restrictionsJson,
+        provenanceJson,
+        title,
+        null,
+        'published',
+        input.sourceActor,
+        now,
+        now,
+      ],
+    );
     return this.exactDescriptorSystem(id, revision);
   }
 
@@ -1897,11 +2397,39 @@ export class ContentRepository {
         );
       }
     }
+    const parsedLibraries = new Map<string, GameLibrary | null>();
+    const libraryProvides = (reqKind: string, reqId: string): boolean => {
+      if (reqKind !== 'script' && reqKind !== 'prefab') return false;
+      for (const candidate of dependencies) {
+        if (candidate.id.startsWith('engine:')) continue;
+        const rev = this.revisionRow(candidate.id, candidate.revision);
+        if (!rev || rev.kind !== 'library') continue;
+        const cacheKey = `${rev.id}@${rev.revision}`;
+        let parsed = parsedLibraries.get(cacheKey);
+        if (parsed === undefined) {
+          try {
+            const raw = new TextDecoder('utf-8', { fatal: true }).decode(this.readStoredBlob(rev.sha256));
+            parsed = parseLibrary(raw);
+          } catch {
+            parsed = null;
+          }
+          parsedLibraries.set(cacheKey, parsed);
+        }
+        if (!parsed) continue;
+        if (reqKind === 'script' && parsed.scripts && Object.hasOwn(parsed.scripts, reqId)) {
+          return true;
+        }
+        if (reqKind === 'prefab' && parsed.prefabs && Object.hasOwn(parsed.prefabs, reqId)) {
+          return true;
+        }
+      }
+      return false;
+    };
     for (const required of options.requiredDependencies ?? []) {
       const dep = dependencies.find((entry) => entry.id === required.id);
       if (required.id.startsWith('engine:')) {
         const bundled = this.engineResources.find(entry => entry.id === required.id);
-        if ((kind === 'model-regions' && !dep) ||
+        if (((kind === 'model-regions' || kind === 'animation-profile') && !dep) ||
             (required.pin && (!dep || dep.revision !== required.pin.revision ||
                 (required.pin.sha256 && required.pin.sha256 !== bundled?.sha256))) ||
             (this.engineResources.length && (!bundled || bundled.kind !== required.kind ||
@@ -1911,6 +2439,9 @@ export class ContentRepository {
       }
       const depRevision = dep ? this.revisionRow(dep.id, dep.revision) : undefined;
       if (!dep || !depRevision) {
+        if (!required.pin && libraryProvides(required.kind, required.id)) {
+          continue;
+        }
         throw new GatewayError(
           400,
           'missing_dependency',
@@ -2033,7 +2564,7 @@ export class ContentRepository {
   private passive(kind: Kind, audience: string, deps: readonly Ref[], seen = new Set<string>()) {
     if (
       audience !== 'client' ||
-      !['binary', 'texture', 'model', 'prefab', 'representation', 'model-regions', 'material', 'content'].includes(kind)
+      !['binary', 'texture', 'model', 'prefab', 'representation', 'model-regions', 'animation-profile', 'material', 'content'].includes(kind)
     )
       throw forbidden('Only passive client assets are permitted');
     for (const dep of deps) {
@@ -2828,9 +3359,18 @@ export class ContentRepository {
       visiting.add(key);
       for (const dependency of descriptor.dependencies) {
         if (dependency.id.startsWith('engine:')) {
-          if (engineRevision && dependency.revision !== engineRevision) {
-            visiting.delete(key);
-            return false;
+          if (this.engineResources.length) {
+            const bundled = this.engineResources.find(
+              (entry) =>
+                entry.id === dependency.id &&
+                entry.audience === 'client' &&
+                entry.revision === dependency.revision &&
+                (!dependency.sha256 || entry.sha256 === dependency.sha256),
+            );
+            if (!bundled) {
+              visiting.delete(key);
+              return false;
+            }
           }
           continue;
         }

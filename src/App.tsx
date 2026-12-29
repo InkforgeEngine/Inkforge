@@ -28,6 +28,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
     function shortcuts(e: KeyboardEvent) {
       if (e.repeat || e.defaultPrevented || document.querySelector('dialog[open]')) return;
       if (e.key === 'F2' && access.can('editor.access')) {
+        if ((e.target as HTMLElement)?.closest?.('input,textarea,select,[contenteditable=true]')) return;
         e.preventDefault();
         if (s.mode === 'runtime' && s.realm) s.dispatchEvent(new Event('realmEditor'));
         else s.modeTo(editing ? 'runtime' : 'editor');

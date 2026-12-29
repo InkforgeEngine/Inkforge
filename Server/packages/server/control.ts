@@ -104,7 +104,7 @@ export class ControlLink {
           reject(Error('Gateway timeout'));
           this.ws.close();
         },
-        command.op === 'prepareTravel' ? 20000 : 5000,
+        command.op === 'prepareTravel' || command.op === 'registerEntityAppearance' ? 20000 : 5000,
       );
       this.pending.set(id, {
         resolve: (v) => {

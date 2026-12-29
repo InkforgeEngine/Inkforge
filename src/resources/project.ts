@@ -15,9 +15,14 @@ import {
   encode,
   type Zone,
   type Asset,
+  type LocalAnimationProfile,
   type LocalModelRegions,
   type LocalRepresentation,
 } from '../engine/world';
+import {
+  validateAnimationProfile,
+  type AnimationProfile,
+} from '../engine/animation/profile';
 import {
   librariesFor,
   loadLibraryRefs,
@@ -103,6 +108,82 @@ export function localModelRegionSnapshot(resources: Resources): LocalModelRegion
 export function removeLocalModelRegions(resources: Resources, id: string) {
   resources.unmount(resourceId('project:region-sets/' + id.slice('project:model-regions/'.length)));
   localRegions.get(resources)?.delete(id);
+}
+
+const localAnimationProfiles = new WeakMap<Resources, Map<string, LocalAnimationProfile>>();
+
+/** Mount portable local animation-profile resources with exact bank dependency pins. */
+export function mountLocalAnimationProfiles(
+  resources: Resources,
+  records: readonly LocalAnimationProfile[],
+  replaceExisting = false,
+) {
+  let known = localAnimationProfiles.get(resources);
+  if (!known) localAnimationProfiles.set(resources, (known = new Map()));
+  for (const raw of records) {
+    const id = resourceId(raw.id);
+    if (!/^project:animation-profiles\/[A-Za-z0-9_-]{1,128}$/.test(id)) {
+      throw Error('Invalid local animation profile ID');
+    }
+    if (known.has(id) && !replaceExisting) continue;
+    const value = validateAnimationProfile(raw.value, id);
+    const dependencies = raw.dependencies.map(reference);
+    const requires = new Map<string, Ref>();
+    for (const dep of dependencies) {
+      const target = resources.describe(dep);
+      const owner = resources.catalogFor(target);
+      if (!owner) throw Error(`Animation profile dependency collection unavailable for ${dep.id}`);
+      requires.set(owner.id, reference({ id: owner.id, revision: owner.revision }));
+    }
+    const blob = new Blob([JSON.stringify(value)], { type: 'application/json' });
+    const descriptor: Descriptor = {
+      id,
+      revision: raw.revision,
+      sha256: raw.sha256,
+      size: blob.size,
+      kind: 'animation-profile',
+      audience: 'client',
+      dependencies,
+      ...(raw.restrictions?.length ? { restrictions: raw.restrictions } : {}),
+      ...(raw.restrictionProvenance?.length
+        ? { restrictionProvenance: raw.restrictionProvenance }
+        : {}),
+    };
+    const catalogId = resourceId('project:anim-profiles/' + id.slice('project:animation-profiles/'.length));
+    const source = collection(
+      {
+        format: 1,
+        id: catalogId,
+        revision: raw.revision,
+        requires: [...requires.values()],
+        resources: [descriptor],
+      },
+      async () => blob,
+    );
+    if (resources.catalog(catalogId)) resources.replace(source);
+    else resources.mount(source);
+    known.set(id, {
+      id,
+      revision: raw.revision,
+      sha256: raw.sha256,
+      title: raw.title,
+      dependencies,
+      value,
+      ...(raw.restrictions?.length ? { restrictions: raw.restrictions } : {}),
+      ...(raw.restrictionProvenance?.length
+        ? { restrictionProvenance: raw.restrictionProvenance }
+        : {}),
+    });
+  }
+}
+
+export function localAnimationProfileSnapshot(resources: Resources): LocalAnimationProfile[] {
+  return [...(localAnimationProfiles.get(resources)?.values() ?? [])];
+}
+
+export function removeLocalAnimationProfile(resources: Resources, id: string) {
+  resources.unmount(resourceId('project:anim-profiles/' + id.slice('project:animation-profiles/'.length)));
+  localAnimationProfiles.get(resources)?.delete(id);
 }
 
 /** Mount portable local representation resources with their exact dependency pins. */
@@ -611,7 +692,8 @@ type Definition =
   | { kind: 'material'; value: Surface }
   | { kind: 'texture'; value: string }
   | { kind: 'representation'; value: ModelRepresentation | null }
-  | { kind: 'model-regions'; value: ModelRegionSet };
+  | { kind: 'model-regions'; value: ModelRegionSet }
+  | { kind: 'animation-profile'; value: AnimationProfile };
 async function definition({ descriptor: d, data }: Resolved): Promise<Definition> {
   if (d.kind === 'texture') return { kind: d.kind, value: await texture(data) };
   const source = await data.text();
@@ -643,6 +725,11 @@ async function definition({ descriptor: d, data }: Resolved): Promise<Definition
       return {
         kind: d.kind,
         value: validateModelRegionSet(parse(source, { maxAliasCount: 30 })),
+      };
+    case 'animation-profile':
+      return {
+        kind: d.kind,
+        value: validateAnimationProfile(parse(source, { maxAliasCount: 30 }), d.id),
       };
     default:
       throw Error('A zone is not an asset');
@@ -745,6 +832,7 @@ export async function importContent(zone: Content, resources: Resources, root: R
       }
       case 'representation':
       case 'model-regions':
+      case 'animation-profile':
         if (!item.value) throw Error('Invalid ' + item.kind + ' resource ' + id);
         break;
     }

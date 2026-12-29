@@ -1,0 +1,35 @@
+name: Functional Gold Key
+nodes:
+  - id: ff_gold_key_root
+    name: Functional Gold Key
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    mesh: fantasyprops:models/Key_Gold.gltf
+    interactive: true
+    interactions:
+      - id: pickup
+        label: Pick up Gold Key
+    tags:
+      - functional
+      - pack/fantasyfunc
+      - category/pickups
+    scripts:
+      - script: behaviors:scripts/pickup
+        props:
+          persistKey: ""
+          itemId: fp_gold_key
+          count: 1
+          label: Pick up Gold Key
+          visualChild: ""
+          respawnSeconds: 0
+          loreKey: ""
+          soundFreq: 580
+          persist: true
+    wires: []

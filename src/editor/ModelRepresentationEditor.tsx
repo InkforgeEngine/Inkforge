@@ -11,12 +11,13 @@ import type { Resources } from '../resources/resolver';
 import type { Session } from '../engine/session';
 import { Num } from './fields';
 import { labelFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
-import { partCompatibility, type ModelPickerInfo } from './modelPicker';
+import { normalizeModelPickerId, partCompatibility, type ModelPickerInfo } from './modelPicker';
 import {
   checkResourcePartCompatibility,
   checkResourcePartsCompatibility,
 } from './modelCompatibility';
 import { ModelRegionEditor, type BaseMesh } from './ModelRegionEditor';
+import { AnimationProfileDialog } from './AnimationProfileDialog';
 import { loadModelRegions, saveModelRegions } from './modelRegionResources';
 import type { ContentVisibility } from '../../Server/packages/shared/content';
 import { ResourceVisibility } from './RepresentationResources';
@@ -204,6 +205,7 @@ function RepresentationForm({
   const [regionLoadError, setRegionLoadError] = useState('');
   const [loadedRegionSet, setLoadedRegionSet] = useState<string>();
   const [editing, setEditing] = useState<ModelRegion | null>();
+  const [profileDialogOpen, setProfileDialogOpen] = useState<'new' | 'edit' | undefined>();
   const [visibility, setVisibility] = useState<ContentVisibility>('private');
   const [publish, setPublish] = useState(false);
   const [allowExport, setAllowExport] = useState(true);
@@ -244,6 +246,20 @@ function RepresentationForm({
       regionItems.set(descriptor.id, { id: descriptor.id, name: labelFromId(descriptor.id), subtitle: descriptor.id });
     }
   }
+  const animationProfileItems = new Map<string, PickerItem>();
+  for (const descriptor of [
+    ...session.resources.listAll('animation-profile'),
+    ...(session.gatewayContent?.catalog?.resources ?? []),
+  ]) {
+    if (descriptor.kind === 'animation-profile') {
+      animationProfileItems.set(descriptor.id, {
+        id: descriptor.id,
+        name: labelFromId(descriptor.id),
+        subtitle: descriptor.id,
+      });
+    }
+  }
+  const animationProfile = value?.animationProfile;
   const [requested, setRequested] = useState(false);
   const [meshes, setMeshes] = useState<BaseMesh[]>();
   const [loadError, setLoadError] = useState('');
@@ -388,7 +404,7 @@ function RepresentationForm({
         <ResourcePicker
           compact
           label="Base model"
-          value={value?.base}
+          value={normalizeModelPickerId(value?.base)}
           placeholder="Use simple mesh"
           items={representationItems}
           onChange={(nextBase) => {
@@ -457,6 +473,71 @@ function RepresentationForm({
             setEditing(null);
           }}>New region</button>
           {regionLoadError && <p className="ai-help model-representation-error" role="alert">{regionLoadError}</p>}
+          <ResourcePicker
+            compact
+            label="Animation profile"
+            value={animationProfile}
+            placeholder="None (embedded clips only)"
+            missingLabel={(id) =>
+              !session.gatewayContent &&
+              id.includes(':') &&
+              !id.startsWith('engine:') &&
+              !id.startsWith('project:')
+                ? `${labelFromId(id)} (sign in to resolve)`
+                : `${id} (missing)`
+            }
+            items={[...animationProfileItems.values()]}
+            onChange={(id) => {
+              const selectProfile = async () => {
+                setError('');
+                setChecking(true);
+                try {
+                  if (
+                    id &&
+                    session.gatewayContent?.catalog?.resources.some(
+                      (item) => item.id === id && item.kind === 'animation-profile',
+                    )
+                  ) {
+                    await session.ensureAuthoringResource(id);
+                  }
+                  const next = { ...(value ?? {}), base, parts };
+                  if (id) next.animationProfile = id;
+                  else delete next.animationProfile;
+                  commit(next);
+                } catch (reason) {
+                  setError((reason as Error).message);
+                } finally {
+                  setChecking(false);
+                }
+              };
+              void selectProfile();
+            }}
+          />
+          <div className="row">
+            <button type="button" onClick={() => setProfileDialogOpen('new')}>
+              New profile
+            </button>
+            {animationProfile && (
+              <button type="button" onClick={() => setProfileDialogOpen('edit')}>
+                Edit profile
+              </button>
+            )}
+          </div>
+          {profileDialogOpen && (
+            <AnimationProfileDialog
+              session={session}
+              base={base}
+              existingId={profileDialogOpen === 'edit' ? animationProfile : undefined}
+              onClose={() => setProfileDialogOpen(undefined)}
+              onSaved={(id) => {
+                const next = { ...(value ?? {}), base, parts, animationProfile: id };
+                commit(next);
+              }}
+            />
+          )}
+          <p className="ai-help">
+            Optional semantic animation profile. Unprofiled glTF models can still play embedded clips directly by name.
+          </p>
         </>
       )}
       {needsMeshes && !meshes && (

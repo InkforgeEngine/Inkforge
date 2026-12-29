@@ -1,0 +1,6 @@
+version: 1
+id: salvagefunc:shared/library
+name: Co-op Salvage Functional Prefabs
+prefabFiles:
+  salvagefunc:prefabs/destructibles/antique_mantel_clock: prefabs/destructibles/antique_mantel_clock.prefab.yaml
+  salvagefunc:prefabs/pickups/brass_compass: prefabs/pickups/brass_compass.prefab.yaml

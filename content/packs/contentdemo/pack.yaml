@@ -12,4 +12,18 @@ resources:
     kind: library
     audience: client
     file: library.yaml
-    dependencies: []
+    dependencies:
+      - id: contentdemo:animations/character_ual.json
+        revision: "1"
+  - id: contentdemo:animations/character_ual.json
+    revision: "1"
+    kind: animation-profile
+    audience: client
+    file: animations/character_ual.json
+    dependencies:
+      - id: engine:animations/characters/UAL1_Standard.glb
+        revision: "69591853d817488edaa8fd9bf8fc1d821eaeaf789f8627b3cd23b41c4ed67997"
+        sha256: "69591853d817488edaa8fd9bf8fc1d821eaeaf789f8627b3cd23b41c4ed67997"
+      - id: engine:animations/characters/UAL2_Standard.glb
+        revision: "8cee20ab1bc55130092447e810e26df22dd2803eccc54f52137a7d54d7ab88a8"
+        sha256: "8cee20ab1bc55130092447e810e26df22dd2803eccc54f52137a7d54d7ab88a8"

@@ -182,6 +182,12 @@ local function ref(id, restricted)
     function e:SetPosition(x, y, z) host("move", id, x, y, z) end
     function e:GetYaw() return host("get_yaw", id) or 0 end
     function e:SetYaw(yaw) host("set_yaw", id, tonumber(yaw) or 0) end
+    function e:GetPitch() return host("get_transform", id, "pitch") or 0 end
+    function e:SetPitch(pitch) host("set_transform", id, "pitch", tonumber(pitch)) end
+    function e:GetRoll() return host("get_transform", id, "roll") or 0 end
+    function e:SetRoll(roll) host("set_transform", id, "roll", tonumber(roll)) end
+    function e:GetScale() return host("get_transform", id, "scale") or 1 end
+    function e:SetScale(scale) host("set_transform", id, "scale", tonumber(scale)) end
     function e:FacePoint(x, yOrZ, z)
         local px, py, pz
         if type(x) == "table" then
@@ -203,8 +209,13 @@ local function ref(id, restricted)
         return host("anim_play", id, clip and tostring(clip) or "", opts and jsonEncode(sanitizeValue(opts)) or nil) == true
     end
     e.PlayClip = e.PlayAnimation
+    e.PlayAnimationState = e.PlayAnimation
     function e:StopAnimation()
         return host("anim_stop", id) == true
+    end
+    function e:GetAnimationState()
+        local raw = host("anim_state", id)
+        return raw and jsonDecode(raw) or nil
     end
     function e:Get(key) return host("get", id, key) end
     function e:Set(key, value) host("set", id, key, value) end
@@ -1738,6 +1749,9 @@ local commands = {
     end,
     animation_complete = function(entityId, clip)
         emit(entityId, "animation_complete", tostring(clip or ""))
+    end,
+    animation_interrupted = function(entityId, clip, reason)
+        emit(entityId, "animation_interrupted", tostring(clip or ""), tostring(reason or ""))
     end,
     dialogue_start = function(actorId, conversationId, entityId)
         if not stdlibSources["core.Dialogue"] then return false end

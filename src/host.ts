@@ -382,7 +382,12 @@ export const storage = {
   },
   export(z: Zone, client = true, exportResources: Resources = resources) {
     access.edit('editor.save');
-    if ((z.modelRegionResources?.length ?? 0) + (z.representationResources?.length ?? 0) + Object.keys(z.imports ?? {}).length) {
+    if (
+      (z.modelRegionResources?.length ?? 0) +
+      (z.animationProfileResources?.length ?? 0) +
+      (z.representationResources?.length ?? 0) +
+      Object.keys(z.imports ?? {}).length
+    ) {
       const policy = evaluateZoneExportPolicy(z, (ref) => {
         try {
           return exportResources.describe(ref);

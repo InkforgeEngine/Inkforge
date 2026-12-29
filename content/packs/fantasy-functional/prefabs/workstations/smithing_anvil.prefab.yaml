@@ -1,0 +1,58 @@
+name: Smithing Anvil Workstation
+nodes:
+  - id: ff_smithing_anvil_root
+    name: Smithing Anvil
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    mesh: fantasyprops:models/Anvil_Log.gltf
+    interactive: true
+    interactions:
+      - id: craft
+        label: Forge Tonic
+    tags:
+      - functional
+      - pack/fantasyfunc
+      - category/workstations
+    scripts:
+      - script: behaviors:scripts/workstation
+        props:
+          stationTag: smithing
+          recipeId: ""
+          craftLabel: Forge Coin
+          inputItem: slv_ceramic_shard
+          inputCount: 1
+          outputItem: fp_coin
+          outputCount: 5
+          requiredToolItem: ""
+          soundFreq: 440
+          feedbackText: Forged 5 Gold Coins from salvage.
+    wires: []
+  - id: ff_smithing_anvil_solid
+    parent: ff_smithing_anvil_root
+    name: Anvil Collision
+    enabled: true
+    transform:
+      x: 0
+      y: 1.07
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    solid:
+      width: 0.93
+      height: 1.07
+      depth: 0.82
+      color: "#8a7f70"
+      hidden: true
+    tags:
+      - collision
+    scripts: []
+    wires: []

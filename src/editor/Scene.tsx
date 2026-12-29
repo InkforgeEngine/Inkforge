@@ -35,8 +35,8 @@ import { Field, Num, nameFor, type Props } from './fields';
 import type { EngineViewport } from '../engine/viewport';
 import { uniqueKey } from './Markers';
 import { endDrag, getDrag, readDrag, startDrag } from './dnd';
-import { groupFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
-import { useModelPicker } from './modelPicker';
+import { groupFromId, labelFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
+import { normalizeModelPickerId, useModelPicker } from './modelPicker';
 import { changeRepresentationBase, ModelRepresentationEditor } from './ModelRepresentationEditor';
 import { RepresentationPicker } from './RepresentationResources';
 import { attachScriptToEntity, baseName } from './vfs';
@@ -1244,9 +1244,17 @@ export function Inspector({
         <ResourcePicker
           compact
           label="Mesh"
-          value={selectedModelId}
+          value={normalizeModelPickerId(selectedModelId)}
           placeholder="None"
           clearable={!shownRepresentation?.parts?.length}
+          missingLabel={(id) =>
+            !s.gatewayContent &&
+            id.includes(':') &&
+            !id.startsWith('engine:') &&
+            !id.startsWith('project:')
+              ? `${labelFromId(id)} (sign in to resolve)`
+              : `${id} (missing)`
+          }
           items={
             shownRepresentation !== undefined
               ? modelPicker.items.filter((item) => !!modelPicker.info(item.id))
@@ -1290,7 +1298,7 @@ export function Inspector({
             </p>
           )}
           <RepresentationPicker
-            key={e.id}
+            key={`rep-picker:${e.id}`}
             session={s}
             pinned={shownRef}
             onSelect={(representation, representationRef) => tryEdit(() =>
@@ -1299,7 +1307,7 @@ export function Inspector({
           />
           {!shownRef && showRepresentationEditor && (
             <ModelRepresentationEditor
-              key={e.id}
+              key={`rep-editor:${e.id}`}
               value={shownRepresentation}
               fallbackBase={e.mesh}
               modelPicker={modelPicker}
@@ -1327,9 +1335,13 @@ export function Inspector({
           <OverrideReset s={s} e={e} path={['representation']} label="representation" />
           <OverrideReset s={s} e={e} path={['representationRef']} label="representation reference" />
       </div>
-      {e.mesh && s.zone.assets[e.mesh]?.kind === 'yam' && (
+      {(e.mesh || e.representation?.base) && (
         <div className={hasOverride(e, ['clip']) ? 'prefab-override-field' : ''}>
-          <Field label="Clip" value={e.clip ?? ''} set={(clip) => tryEdit(() => s.edit({ clip }))} />
+          <Field
+            label={e.representation?.animationProfile ? 'Animation state' : 'Clip'}
+            value={e.clip ?? ''}
+            set={(clip) => tryEdit(() => s.edit({ clip: clip || undefined }))}
+          />
           <OverrideReset s={s} e={e} path={['clip']} label="clip" />
         </div>
       )}

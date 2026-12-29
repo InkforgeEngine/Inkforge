@@ -1,0 +1,100 @@
+name: Functional Apple Crate
+nodes:
+  - id: ff_apple_crate_root
+    name: Functional Apple Crate
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    interactive: true
+    interactions:
+      - id: open
+        label: Take Apples
+    tags:
+      - functional
+      - pack/fantasyfunc
+      - category/containers
+    scripts:
+      - script: behaviors:scripts/container
+        props:
+          persistKey: ""
+          capacity: 4
+          lootTable: ""
+          grantItem: mv_supplies
+          grantCount: 2
+          requiresItem: ""
+          requiresCount: 1
+          consumeItem: true
+          loreKey: ""
+          label: Take Apples
+          closeLabel: Close
+          emptyLabel: Empty Crate
+          lockedLabel: Locked
+          openAnim: ""
+          closeAnim: ""
+          openedAnim: ""
+          closedAnim: ""
+          fullChild: Full
+          emptyChild: Empty
+          toggleOpenClose: false
+          respawnSeconds: 0
+    wires: []
+  - id: ff_apple_crate_full
+    parent: ff_apple_crate_root
+    name: Full
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    mesh: fantasyprops:models/FarmCrate_Apple.gltf
+    tags: []
+    scripts: []
+    wires: []
+  - id: ff_apple_crate_empty
+    parent: ff_apple_crate_root
+    name: Empty
+    enabled: false
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    mesh: fantasyprops:models/FarmCrate_Empty.gltf
+    tags: []
+    scripts: []
+    wires: []
+  - id: ff_apple_crate_solid
+    parent: ff_apple_crate_root
+    name: Crate Collision
+    enabled: true
+    transform:
+      x: 0
+      y: 0.42
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    solid:
+      width: 0.9
+      height: 0.42
+      depth: 0.9
+      color: "#8a7f70"
+      hidden: true
+    tags:
+      - collision
+    scripts: []
+    wires: []

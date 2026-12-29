@@ -146,6 +146,46 @@ describe('Hotbar model, rules, and persistence', () => {
 });
 
 describe('Toggleable powers, weapon action dispatch, and multi-action interactions', () => {
+  test('keeps equally distant nearby interactions in stable entity order', async () => {
+    const bridge = await makeBridge();
+    const makeZoneWithOrder = (names: string[]) => {
+      const zone = makeTestZone('StableInteractions');
+      zone.entities = names.map((name) => {
+        const target = entity(name, { x: name === 'Alpha' ? 30 : 34, y: 0, z: 32 });
+        target.id = name.toLowerCase();
+        target.interactive = true;
+        return target;
+      });
+      return zone;
+    };
+    const spawn = { x: 32, y: 0, z: 32 };
+    const first = new Simulation(
+      makeZoneWithOrder(['Alpha', 'Beta']),
+      bridge,
+      sceneLua,
+      () => {},
+      spawn,
+      { side: 'standalone' },
+    );
+    const reversed = new Simulation(
+      makeZoneWithOrder(['Beta', 'Alpha']),
+      bridge,
+      sceneLua,
+      () => {},
+      spawn,
+      { side: 'standalone' },
+    );
+    try {
+      const ids = (sim: Simulation) => sim.nearbyInteractions().map((option) => option.entityId);
+      expect(ids(first)).toEqual(['alpha', 'beta']);
+      expect(ids(reversed)).toEqual(['alpha', 'beta']);
+    } finally {
+      first.dispose();
+      reversed.dispose();
+      bridge.close();
+    }
+  });
+
   test('toggles power ON/OFF and dispatches equipped weapon primary/secondary events', async () => {
     const bridge = await makeBridge();
     const clock = createClock();

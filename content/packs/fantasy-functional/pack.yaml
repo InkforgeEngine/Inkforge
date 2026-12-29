@@ -1,0 +1,33 @@
+format: 1
+id: fantasyfunc:shared
+revision: "1"
+title: Fantasy Props Functional Prefabs
+description: Exportable functional prefab compositions for Fantasy Props MegaKit powered by behaviors:shared. Contains zero vendor mesh bytes.
+requires:
+  - id: engine:foundation
+    revision: "1"
+resources:
+  - id: fantasyfunc:shared/library
+    revision: "1"
+    kind: library
+    audience: client
+    file: library.yaml
+    dependencies:
+      - id: behaviors:shared/library
+        revision: "1"
+      - id: fantasyprops:models/Chest_Wood.gltf
+        revision: "1"
+      - id: fantasyprops:models/FarmCrate_Apple.gltf
+        revision: "1"
+      - id: fantasyprops:models/FarmCrate_Empty.gltf
+        revision: "1"
+      - id: fantasyprops:models/Key_Gold.gltf
+        revision: "1"
+      - id: fantasyprops:models/Vase_2.gltf
+        revision: "1"
+      - id: fantasyprops:models/Vase_Rubble_Medium.gltf
+        revision: "1"
+      - id: fantasyprops:models/Anvil_Log.gltf
+        revision: "1"
+      - id: fantasyprops:models/Torch_Metal.gltf
+        revision: "1"

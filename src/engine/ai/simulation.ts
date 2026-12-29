@@ -509,7 +509,13 @@ export interface AiHostCallbacks {
   playAnimation?: (
     entityId: string,
     clip: string,
-    opts: { durationSec?: number; loop?: boolean },
+    opts: {
+      durationSec?: number;
+      loop?: boolean;
+      speed?: number;
+      onComplete?: 'return' | 'hold';
+      fadeIn?: number;
+    },
     token: string,
   ) => boolean;
   stopAnimation?: (entityId: string, token: string) => void;
@@ -2412,15 +2418,25 @@ export class AiSimulationManager {
     const token = `${runtime.token}:anim`;
     const ok = this.host.playAnimation(
       self.id,
-      step.clip,
-      { durationSec: step.durationSec, loop: step.loop },
+      step.state ?? step.clip,
+      {
+        durationSec: step.durationSec,
+        loop: step.loop,
+        speed: step.speed,
+        onComplete: step.onComplete,
+        fadeIn: step.fadeIn,
+      },
       token,
     );
     if (!ok) {
       runtime.failedReason = 'animation-unavailable';
       return;
     }
-    action.animationTokens.push(token);
+    // Only track tokens that must be cancelled if the action aborts or finishes.
+    // Looping / fire-and-forget / held animations intentionally outlive the step.
+    if (!step.loop && step.awaitCompletion !== false && step.onComplete !== 'hold') {
+      action.animationTokens.push(token);
+    }
     if (step.loop || step.awaitCompletion === false) {
       runtime.completed = true;
       return;
@@ -2695,11 +2711,13 @@ export class AiSimulationManager {
     const token = action.step?.token;
     if (token) this.cancelPendingLua(token, reason ?? outcome);
     this.host.getNavDirector?.()?.cancel(agent.entityId, 'ai');
-    for (const animationToken of action.animationTokens) {
-      try {
-        this.host.stopAnimation?.(agent.entityId, animationToken);
-      } catch {
-        // ignore cleanup failure
+    if (outcome !== 'completed') {
+      for (const animationToken of action.animationTokens) {
+        try {
+          this.host.stopAnimation?.(agent.entityId, animationToken);
+        } catch {
+          // ignore cleanup failure
+        }
       }
     }
     const cooldown = action.definition.cooldownSec;
@@ -2795,9 +2813,19 @@ export class AiSimulationManager {
     const action = agent?.currentAction;
     const runtime = action?.step;
     if (!agent || !action || !runtime || runtime.kind !== 'animate') return;
-    if (token && !action.animationTokens.includes(token)) return;
+    if (!token || token !== `${runtime.token}:anim`) return;
     runtime.animationDone = true;
     this.onStepSettled(agent);
+  }
+
+  handleAnimationInterrupted(entityId: string, token?: string, reason?: string): void {
+    const agent = this.agents.get(entityId);
+    const action = agent?.currentAction;
+    const runtime = action?.step;
+    if (!agent || !action || !runtime || runtime.kind !== 'animate') return;
+    if (!token || token !== `${runtime.token}:anim`) return;
+    if (runtime.animationDone || runtime.completed) return;
+    this.finishAction(agent, 'interrupted', `animation-interrupted:${reason ?? 'unknown'}`);
   }
 
   handleLuaDone(token: string, ok: boolean, error?: string): void {

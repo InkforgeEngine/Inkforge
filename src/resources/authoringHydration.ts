@@ -35,7 +35,7 @@ import {
 } from './environmentHydration';
 import { validatePrefab } from './project';
 import { runtimeResourceHandle } from './runtimeRefs';
-import type { GatewayContentSession } from './gatewayContent';
+import type { GatewayContentError, GatewayContentSession } from './gatewayContent';
 import type { Resources } from './resolver';
 import type { Descriptor, Ref } from './catalog';
 
@@ -128,6 +128,56 @@ export async function hydrateAuthoringResources(
 ): Promise<HydratedAuthoringResources> {
   resources.clearPreferredExact();
   const refs = zone.resourceRefs ?? [];
+  const effectiveRefs: Ref[] = [...refs];
+  if (gateway && zone.libraryRefs?.length) {
+    const catalogResources = gateway.catalog?.resources ?? [];
+    const clientRef = (id: string): Ref | undefined => {
+      const match = catalogResources.find((entry) => entry.id === id);
+      return match
+        ? {
+            id: match.id,
+            revision: match.revision,
+            ...(match.sha256 ? { sha256: match.sha256 } : {}),
+          }
+        : undefined;
+    };
+    for (const libId of zone.libraryRefs) {
+      if (effectiveRefs.some((entry) => entry.id === libId)) continue;
+      const direct = clientRef(libId);
+      if (direct) {
+        effectiveRefs.push(direct);
+        continue;
+      }
+      // Server-audience libraries are excluded from /content/catalog. Authorized
+      // creators hydrate the authoritative library; client-only editors fall back
+      // to its published client projection when access is denied or missing.
+      let resolved: Ref | undefined;
+      if (typeof gateway.detail === 'function') {
+        try {
+          const detail = await gateway.detail(libId);
+          const published = detail.publishedRevision
+            ? detail.revisions.find(
+                (entry) => entry.revision === detail.publishedRevision && entry.state === 'published',
+              )
+            : undefined;
+          if (published) {
+            resolved = {
+              id: published.id,
+              revision: published.revision,
+              ...(published.sha256 ? { sha256: published.sha256 } : {}),
+            };
+          }
+        } catch (error) {
+          const status = (error as GatewayContentError)?.status;
+          if (status !== 403 && status !== 404) throw error;
+        }
+      }
+      const fallback = resolved ?? clientRef(`${libId}.client`);
+      if (fallback && !effectiveRefs.some((entry) => entry.id === fallback.id)) {
+        effectiveRefs.push(fallback);
+      }
+    }
+  }
   const empty = (): HydratedAuthoringResources => ({
     descriptors: new Map(),
     descriptorsByLogical: new Map(),
@@ -136,12 +186,12 @@ export async function hydrateAuthoringResources(
     refsByHandle: new Map(),
     renderLibraries: [],
   });
-  if (!gateway || !refs.length) {
+  if (!gateway || !effectiveRefs.length) {
     clearResourceLibraries(zone);
     return empty();
   }
   // Inspector edits still need the previous exact sources while the refresh awaits I/O.
-  const closure = await gateway.resolveAuthoringRefs(refs, pocket);
+  const closure = await gateway.resolveAuthoringRefs(effectiveRefs, pocket);
   const descriptors = new Map<string, Descriptor>();
   const descriptorsByLogical = new Map<string, Descriptor[]>();
   const refsById = new Map<string, Ref[]>();
@@ -630,6 +680,7 @@ export function referencedAuthoringResourceIds(zone: Zone): Set<string> {
     add(entity.mesh);
     add(entity.representation?.base);
     add(entity.representation?.regionSet);
+    add(entity.representation?.animationProfile);
     for (const part of entity.representation?.parts ?? []) add(part.mesh);
     add(entity.solid?.material);
     for (const attachment of entity.scripts) add(attachment.script);
@@ -658,12 +709,19 @@ export function referencedAuthoringResourceIds(zone: Zone): Set<string> {
           const representation = value as {
             base?: string;
             regionSet?: string;
+            animationProfile?: string;
             parts?: Array<{ mesh?: string }>;
           };
           add(representation.base);
           add(representation.regionSet);
+          add(representation.animationProfile);
           for (const part of representation.parts ?? []) add(part.mesh);
-        } else if (override.path.length === 2 && (override.path[1] === 'base' || override.path[1] === 'regionSet')) {
+        } else if (
+          override.path.length === 2 &&
+          (override.path[1] === 'base' ||
+            override.path[1] === 'regionSet' ||
+            override.path[1] === 'animationProfile')
+        ) {
           add(value);
         } else if (override.path[1] === 'parts') {
           if (override.path.length === 2 && Array.isArray(value)) {

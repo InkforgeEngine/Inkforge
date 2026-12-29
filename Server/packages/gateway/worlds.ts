@@ -501,7 +501,7 @@ export class WorldRepository {
       if (
         !d ||
         d.audience !== 'client' ||
-        !['model', 'model-regions', 'material', 'texture', 'binary', 'content'].includes(d.kind) ||
+        !['model', 'model-regions', 'animation-profile', 'material', 'texture', 'binary', 'content'].includes(d.kind) ||
         (ref.sha256 && ref.sha256 !== d.sha256)
       )
         throw badRequest('Invalid engine dependency ' + ref.id);
@@ -523,7 +523,7 @@ export class WorldRepository {
     for (const d of [...manifest.server, ...manifest.client]) {
       if (
         d.audience !== 'client' ||
-        !['model', 'model-regions', 'texture', 'material', 'prefab', 'binary', 'content', 'representation'].includes(
+        !['model', 'model-regions', 'animation-profile', 'texture', 'material', 'prefab', 'binary', 'content', 'representation'].includes(
           d.kind,
         )
       )
@@ -952,6 +952,9 @@ export class WorldRepository {
       const entries = readdirSync(options.assetsDir, { withFileTypes: true }).sort((a, b) =>
         a.name.localeCompare(b.name),
       );
+      type LoadedPack = { name: string; pack: Collection };
+      const loaded: LoadedPack[] = [];
+      const providerByResource = new Map<string, number>();
       for (const entry of entries) {
         if (entry.name.startsWith('.')) continue;
         const full = join(options.assetsDir, entry.name);
@@ -961,13 +964,54 @@ export class WorldRepository {
         if (!isPackDir && !(entry.isFile() && entry.name.toLowerCase().endsWith('.zip'))) continue;
         try {
           const pack = await openAssetPack(full, { allowServer: true });
+          const idx = loaded.length;
+          loaded.push({ name: entry.name, pack });
+          for (const descriptor of pack.catalog.resources) {
+            if (!providerByResource.has(descriptor.id)) providerByResource.set(descriptor.id, idx);
+          }
+        } catch (error) {
+          diagnostics.push(`Pack ${entry.name}: ${(error as Error).message}`);
+        }
+      }
+      // Topologically order packs so cross-pack resource dependencies import after their providers.
+      const ordered: LoadedPack[] = [];
+      const visitState = new Uint8Array(loaded.length); // 0=unvisited, 1=visiting, 2=done
+      const visitPack = (index: number, stack: string[]) => {
+        if (visitState[index] === 2) return;
+        const item = loaded[index]!;
+        if (visitState[index] === 1) {
+          diagnostics.push(
+            `Pack ${item.name}: cyclic cross-pack dependency (${[...stack, item.name].join(' -> ')})`,
+          );
+          return;
+        }
+        visitState[index] = 1;
+        const nextStack = [...stack, item.name];
+        const deps = new Set<number>();
+        for (const descriptor of item.pack.catalog.resources) {
+          for (const dep of descriptor.dependencies) {
+            if (dep.id.startsWith('engine:')) continue;
+            const provider = providerByResource.get(dep.id);
+            if (provider !== undefined && provider !== index) deps.add(provider);
+          }
+        }
+        for (const depIndex of [...deps].sort((a, b) => a - b)) {
+          visitPack(depIndex, nextStack);
+        }
+        visitState[index] = 2;
+        ordered.push(item);
+      };
+      for (let i = 0; i < loaded.length; i++) visitPack(i, []);
+
+      for (const item of ordered) {
+        try {
           packCount++;
-          const imported = await this.importPack(pack, entry.name);
+          const imported = await this.importPack(item.pack, item.name, resourceById);
           for (const descriptor of imported.descriptors) {
             resourceById.set(descriptor.id, descriptor);
           }
         } catch (error) {
-          diagnostics.push(`Pack ${entry.name}: ${(error as Error).message}`);
+          diagnostics.push(`Pack ${item.name}: ${(error as Error).message}`);
         }
       }
     }
@@ -1034,12 +1078,17 @@ export class WorldRepository {
     };
   }
 
-  private async importPack(pack: Collection, packName: string): Promise<{ descriptors: Descriptor[] }> {
+  private async importPack(
+    pack: Collection,
+    packName: string,
+    externalResources?: ReadonlyMap<string, Descriptor>,
+  ): Promise<{ descriptors: Descriptor[] }> {
     const byOriginal = new Map<string, { ref: Ref; descriptor: Descriptor; projection?: Descriptor }>();
     const order: ResourceId[] = [];
     const visiting = new Set<ResourceId>();
+    const visited = new Set<ResourceId>();
     const visit = (id: ResourceId) => {
-      if (byOriginal.has(id) || visiting.has(id)) return;
+      if (byOriginal.has(id) || visited.has(id) || visiting.has(id)) return;
       const descriptor = pack.catalog.resources.find((entry) => entry.id === id);
       if (!descriptor) return;
       visiting.add(id);
@@ -1049,9 +1098,11 @@ export class WorldRepository {
         if (local) visit(local.id);
       }
       visiting.delete(id);
+      visited.add(id);
       order.push(id);
     };
     for (const descriptor of pack.catalog.resources) visit(descriptor.id);
+    const items = [];
     for (const id of order) {
       const descriptor = pack.catalog.resources.find((entry) => entry.id === id)!;
       if (descriptor.kind === 'zone') continue;
@@ -1062,18 +1113,18 @@ export class WorldRepository {
           dependencies.push(dep);
           continue;
         }
-        const mapped = byOriginal.get(dep.id);
-        if (mapped) {
-          dependencies.push({
-            id: mapped.descriptor.id,
-            revision: mapped.descriptor.revision,
-            ...(mapped.descriptor.sha256 ? { sha256: mapped.descriptor.sha256 } : {}),
-          });
+        if (pack.catalog.resources.some((entry) => entry.id === dep.id)) {
+          dependencies.push(dep);
         } else {
-          throw Error(`Unresolved pack dependency ${dep.id} for ${descriptor.id}`);
+          const external = externalResources?.get(dep.id);
+          if (external) {
+            dependencies.push(reference(external));
+          } else {
+            throw Error(`Unresolved pack dependency ${dep.id} for ${descriptor.id}`);
+          }
         }
       }
-      const result = await this.content.importLegacyResource({
+      items.push({
         sourceKey: `pack:${packName}:${descriptor.id}`,
         id: descriptor.id,
         kind: descriptor.kind,
@@ -1084,9 +1135,12 @@ export class WorldRepository {
         ...(descriptor.restrictionProvenance?.length
           ? { restrictionProvenance: descriptor.restrictionProvenance }
           : {}),
-        visibility: 'public',
+        visibility: 'public' as const,
       });
-      byOriginal.set(descriptor.id, {
+    }
+    const imported = await this.content.importLegacyPack(items);
+    for (const [id, result] of imported) {
+      byOriginal.set(id, {
         ref: reference(result.descriptor),
         descriptor: result.descriptor,
         ...(result.projection ? { projection: result.projection } : {}),

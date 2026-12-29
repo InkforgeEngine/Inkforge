@@ -135,6 +135,9 @@ export function rewriteRepresentation(
   };
   if (next.base !== undefined) next.base = rewrite(next.base, 'base');
   if (next.regionSet !== undefined) next.regionSet = rewrite(next.regionSet, 'regionSet');
+  if (next.animationProfile !== undefined) {
+    next.animationProfile = rewrite(next.animationProfile, 'animationProfile');
+  }
   if (representation.parts) {
     next.parts = representation.parts.map((part) => ({
       ...part,
@@ -177,7 +180,13 @@ export function representationResolver(
       if (id.startsWith('engine:')) return id;
       const pin = descriptor.dependencies.find((dep) => dep.id === id);
       const target = pin && descriptors.get(runtimeRefKey(pin));
-      if (!target || target.kind !== (field === 'regionSet' ? 'model-regions' : 'model') ||
+      const expectedKind =
+        field === 'regionSet'
+          ? 'model-regions'
+          : field === 'animationProfile'
+            ? 'animation-profile'
+            : 'model';
+      if (!target || target.kind !== expectedKind ||
           target.audience !== 'client' || (pin.sha256 && target.sha256 !== pin.sha256)) {
         throw Error(`${key}: missing exact client dependency ${id} (${field})`);
       }
@@ -253,6 +262,9 @@ export function logicalAppearanceFromRuntime(
     base: map(representation.base, 'base')!,
     ...(representation.regionSet !== undefined
       ? { regionSet: map(representation.regionSet, 'regionSet')! }
+      : {}),
+    ...(representation.animationProfile !== undefined
+      ? { animationProfile: map(representation.animationProfile, 'animationProfile')! }
       : {}),
     ...(representation.parts
       ? {
@@ -346,7 +358,11 @@ export function rewriteOverrideValue(
         (id, field) => rewrite(id, field, dependencies),
       );
     }
-    if (path.length === 2 && (path[1] === 'base' || path[1] === 'regionSet') && typeof value === 'string') {
+    if (
+      path.length === 2 &&
+      (path[1] === 'base' || path[1] === 'regionSet' || path[1] === 'animationProfile') &&
+      typeof value === 'string'
+    ) {
       return rewrite(value, path[1], dependencies);
     }
     if (path[1] === 'parts') {

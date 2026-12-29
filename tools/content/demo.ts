@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { origin, instantiate, entity, type Entity, type Prefab } from '../../src/engine/scene';
-import { makeDimension, encode } from '../../src/engine/world';
+import { makeDimension, decode, encode } from '../../src/engine/world';
 import { parseLibrary, resolvePackLibrary, type GameLibrary } from '../../src/engine/gameplay/library';
 import { starterMaterials } from '../../src/project/starter';
 
@@ -49,14 +49,25 @@ const propsDir = join(packsRoot, 'fantasy-props');
 const villageDir = join(packsRoot, 'medieval-village');
 const salvageDir = join(packsRoot, 'coop-salvage');
 const demoDir = join(packsRoot, 'contentdemo');
+const behaviorsDir = join(packsRoot, 'inkforge-behaviors');
+const fantasyFuncDir = join(packsRoot, 'fantasy-functional');
+const medievalFuncDir = join(packsRoot, 'medieval-functional');
+const salvageFuncDir = join(packsRoot, 'salvage-functional');
 const propsLib = await loadLibrary(propsDir);
 const villageLib = await loadLibrary(villageDir);
 const salvageLib = await loadLibrary(salvageDir);
 await loadLibrary(demoDir);
+await loadLibrary(behaviorsDir);
+const fantasyFuncLib = await loadLibrary(fantasyFuncDir);
+const medievalFuncLib = await loadLibrary(medievalFuncDir);
+const salvageFuncLib = await loadLibrary(salvageFuncDir);
 const prefabs = new Map<string, Prefab>([
   ...Object.entries(propsLib.prefabs ?? {}),
   ...Object.entries(villageLib.prefabs ?? {}),
   ...Object.entries(salvageLib.prefabs ?? {}),
+  ...Object.entries(fantasyFuncLib.prefabs ?? {}),
+  ...Object.entries(medievalFuncLib.prefabs ?? {}),
+  ...Object.entries(salvageFuncLib.prefabs ?? {}),
 ]);
 
 function sourcePrefab(id: string): Prefab {
@@ -65,9 +76,14 @@ function sourcePrefab(id: string): Prefab {
   return found;
 }
 
+const starterZone = await decode(Bun.file(join('public', 'starter.inkforge')));
+const starterImages: Record<string, string> = {};
+if (starterZone.library?.images?.['field.svg']) {
+  starterImages['field.svg'] = starterZone.library.images['field.svg'];
+}
 const zone = makeDimension(
   "Artisan's Yard",
-  { surfaces: starterMaterials(), images: {} },
+  { surfaces: starterMaterials(), images: starterImages },
   'exterior',
   32,
 );
@@ -87,6 +103,10 @@ zone.libraryRefs = [
   'medievalvillage:shared/library',
   'salvage:shared/library',
   'contentdemo:shared/library',
+  'behaviors:shared/library',
+  'fantasyfunc:shared/library',
+  'medievalfunc:shared/library',
+  'salvagefunc:shared/library',
 ];
 zone.camera = { distance: 18, pitch: 22, yaw: 0, min: 3, max: 39 };
 zone.spawns = { start: { x: 15, y: 0, z: 22 } };
@@ -127,6 +147,30 @@ function addFunctionPrefab(
   zone.prefabs[id] = prefab(name, nodes);
 }
 
+addFunctionPrefab(
+  'contentdemo:prefabs/animated_chest',
+  'Yard Treasure Chest',
+  'fantasyprops:models/Chest_Wood.gltf',
+  {
+    label: 'Yard Treasure Chest',
+    interaction: { id: 'open', label: 'Open chest' },
+    script: 'contentdemo:scripts/container',
+    props: {
+      key: 'yard_treasure_chest',
+      capacity: 12,
+      lootTable: 'contentdemo:loot/chest',
+      label: 'Open chest',
+      closeLabel: 'Close chest',
+      emptyLabel: 'Open chest',
+      openAnim: 'Chest_Open',
+      closeAnim: 'Chest_Close',
+      closedAnim: 'Chest_Closed',
+      openedAnim: 'Chest_Opened',
+      toggleOpenClose: true,
+    },
+    collider: 0.55,
+  },
+);
 addFunctionPrefab(
   'contentdemo:prefabs/chest_wood',
   'Wooden Chest',
@@ -347,6 +391,148 @@ addEntity(
   'Loft Stairs',
 );
 
+// Animated C4 demonstration chest in the main yard, directly visible from spawn.
+addEntity('contentdemo:prefabs/animated_chest', { x: 15.0, y: 0, z: 19.3 }, 'Yard Treasure Chest');
+
+// Animated C4 demonstration characters sharing the reusable UAL profile on two
+// differently proportioned skeletons, exercising automatic locomotion, AI actions,
+// and explicit Lua-triggered animation interruption & restoration.
+zone.ai = {
+  behaviours: {
+    yard_patrol: {
+      name: 'Yard Patrol',
+      defaults: { moveSpeed: 1.8, decisionCooldown: 1.5, useBuiltInLocomotion: true },
+      actions: [
+        { action: 'patrol_walk', weight: 2 },
+        { action: 'inspect_yard', weight: 1 },
+      ],
+    },
+    yard_appraiser: {
+      name: 'Yard Appraiser',
+      defaults: { moveSpeed: 1.6, decisionCooldown: 1.8, useBuiltInLocomotion: true },
+      actions: [
+        { action: 'appraiser_stroll', weight: 2 },
+        { action: 'appraiser_flourish', weight: 1.5 },
+      ],
+    },
+  },
+  actions: {
+    patrol_walk: {
+      target: { kind: 'pointAroundSelf', minRadius: 1.2, maxRadius: 2.8 },
+      scoring: { base: 40, considerations: [] },
+      steps: [
+        { kind: 'navigate', to: 'targetPoint', stopDistance: 0.35, sampleNear: true, timeoutSec: 10 },
+        { kind: 'wait', seconds: 1.0 },
+      ],
+      cooldownSec: 1,
+    },
+    inspect_yard: {
+      target: { kind: 'self' },
+      scoring: { base: 30, considerations: [] },
+      steps: [
+        {
+          kind: 'animate',
+          clip: 'interact',
+          state: 'interact',
+          durationSec: 1.8,
+          loop: false,
+          awaitCompletion: true,
+          onComplete: 'return',
+          timeoutSec: 5,
+        },
+        { kind: 'wait', seconds: 0.6 },
+      ],
+      cooldownSec: 3,
+    },
+    appraiser_stroll: {
+      target: { kind: 'pointAroundSelf', minRadius: 1.0, maxRadius: 2.4 },
+      scoring: { base: 38, considerations: [] },
+      steps: [
+        { kind: 'navigate', to: 'targetPoint', stopDistance: 0.35, sampleNear: true, timeoutSec: 10 },
+        { kind: 'wait', seconds: 0.8 },
+      ],
+      cooldownSec: 1,
+    },
+    appraiser_flourish: {
+      target: { kind: 'self' },
+      scoring: { base: 36, considerations: [] },
+      steps: [
+        {
+          kind: 'animate',
+          clip: 'attack',
+          state: 'attack',
+          durationSec: 1.2,
+          loop: false,
+          awaitCompletion: true,
+          onComplete: 'return',
+          timeoutSec: 4,
+        },
+        { kind: 'wait', seconds: 0.8 },
+      ],
+      cooldownSec: 2.5,
+    },
+  },
+};
+
+zone.entities.push(
+  {
+    id: 'yard_quartermaster',
+    name: 'Yard Quartermaster',
+    enabled: true,
+    transform: { ...origin(), x: 13.2, y: 0, z: 16.5, yaw: 15 },
+    mesh: 'engine:models/characters/SuperheroBase/Superhero_Male_FullBody.gltf',
+    representation: {
+      base: 'engine:models/characters/SuperheroBase/Superhero_Male_FullBody.gltf',
+      animationProfile: 'contentdemo:animations/character_ual.json',
+    },
+    collider: 0.4,
+    tags: ['content', 'pack/contentdemo', 'npc', 'demo/animated'],
+    interactive: true,
+    interactions: [{ id: 'animate', label: 'Greet' }],
+    ai: {
+      enabled: true,
+      behaviour: 'yard_patrol',
+      moveSpeed: 1.8,
+      useBuiltInLocomotion: true,
+    },
+    scripts: [
+      {
+        script: 'contentdemo:scripts/anim_trigger',
+        props: { actionState: 'wave', label: 'Greet', loop: false },
+      },
+    ],
+    wires: [],
+  },
+  {
+    id: 'appraiser_mara',
+    name: 'Appraiser Mara',
+    enabled: true,
+    transform: { ...origin(), x: 16.8, y: 0, z: 16.5, yaw: -15 },
+    mesh: 'engine:models/characters/SuperheroBase/Superhero_Female_FullBody.gltf',
+    representation: {
+      base: 'engine:models/characters/SuperheroBase/Superhero_Female_FullBody.gltf',
+      animationProfile: 'contentdemo:animations/character_ual.json',
+    },
+    collider: 0.4,
+    tags: ['content', 'pack/contentdemo', 'npc', 'demo/animated'],
+    interactive: true,
+    interactions: [{ id: 'animate', label: 'Cheer' }],
+    ai: {
+      enabled: true,
+      behaviour: 'yard_appraiser',
+      moveSpeed: 1.6,
+      useBuiltInLocomotion: true,
+    },
+    scripts: [
+      {
+        script: 'contentdemo:scripts/anim_trigger',
+        props: { actionState: 'cheer', label: 'Cheer', loop: true },
+      },
+    ],
+    wires: [],
+  },
+);
+
 // Functional objects inside the building.
 addEntity('contentdemo:prefabs/chest_wood', { x: 13, y: 1.01, z: 9.3 }, 'Loft Chest');
 addEntity('contentdemo:prefabs/bookstand', { x: 15, y: 1.01, z: 9.3 }, 'Appraisal Ledger');
@@ -391,6 +577,44 @@ addEntity(
   'contentdemo:prefabs/pickup_ceramic_shard',
   { x: 13.0, y: 0, z: 21.5 },
   'Ceramic Shard Pickup',
+);
+
+// Reusable functional prefabs powered by behaviors:shared (separate from raw source packs).
+addEntity('medievalfunc:prefabs/doors/oak_door_round', { x: 10.2, y: 0, z: 14.0 }, 'Workshop Door');
+addEntity(
+  'medievalfunc:prefabs/windows/shutters_wide_round',
+  { x: 12.0, y: 0, z: 14.0 },
+  'Workshop Shutters',
+);
+addEntity(
+  'fantasyfunc:prefabs/containers/apple_crate',
+  { x: 11.0, y: 0, z: 15.6 },
+  'Yard Apple Crate',
+);
+addEntity(
+  'fantasyfunc:prefabs/destructibles/clay_vase',
+  { x: 10.2, y: 0, z: 19.6 },
+  'Clay Vase',
+);
+addEntity(
+  'fantasyfunc:prefabs/workstations/smithing_anvil',
+  { x: 20.2, y: 0, z: 16.5 },
+  'Smithing Anvil',
+);
+addEntity(
+  'fantasyfunc:prefabs/lighting/wall_torch',
+  { x: 16.0, y: 1.4, z: 14.2 },
+  'Workshop Wall Torch',
+);
+addEntity(
+  'fantasyfunc:prefabs/containers/treasure_chest',
+  { x: 20.2, y: 0, z: 18.2 },
+  'Reusable Treasure Chest',
+);
+addEntity(
+  'salvagefunc:prefabs/destructibles/antique_mantel_clock',
+  { x: 19.0, y: 0, z: 17.5 },
+  'Salvageable Mantel Clock',
 );
 
 mkdirSync(dirname(output), { recursive: true });

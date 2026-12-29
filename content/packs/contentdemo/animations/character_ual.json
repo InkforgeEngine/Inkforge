@@ -1,0 +1,65 @@
+{
+  "format": 1,
+  "default": "idle",
+  "clips": [
+    {
+      "id": "idle",
+      "bank": "engine:animations/characters/UAL1_Standard.glb",
+      "clip": "Idle_Loop",
+      "loop": true,
+      "speed": 1,
+      "fadeIn": 0.2
+    },
+    {
+      "id": "walk",
+      "bank": "engine:animations/characters/UAL1_Standard.glb",
+      "clip": "Walk_Loop",
+      "loop": true,
+      "speed": 1,
+      "fadeIn": 0.15
+    },
+    {
+      "id": "run",
+      "bank": "engine:animations/characters/UAL1_Standard.glb",
+      "clip": "Sprint_Loop",
+      "loop": true,
+      "speed": 1,
+      "fadeIn": 0.15
+    },
+    {
+      "id": "interact",
+      "bank": "engine:animations/characters/UAL1_Standard.glb",
+      "clip": "Interact",
+      "loop": false,
+      "onComplete": "return",
+      "speed": 1,
+      "fadeIn": 0.15
+    },
+    {
+      "id": "wave",
+      "bank": "engine:animations/characters/UAL2_Standard.glb",
+      "clip": "Yes",
+      "loop": false,
+      "onComplete": "return",
+      "speed": 1,
+      "fadeIn": 0.15
+    },
+    {
+      "id": "attack",
+      "bank": "engine:animations/characters/UAL2_Standard.glb",
+      "clip": "Sword_Regular_A",
+      "loop": false,
+      "onComplete": "return",
+      "speed": 1,
+      "fadeIn": 0.12
+    },
+    {
+      "id": "cheer",
+      "bank": "engine:animations/characters/UAL1_Standard.glb",
+      "clip": "Dance_Loop",
+      "loop": true,
+      "speed": 1,
+      "fadeIn": 0.2
+    }
+  ]
+}

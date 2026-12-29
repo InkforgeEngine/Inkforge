@@ -15,6 +15,7 @@ import { origin, type Entity, type Prefab } from '../../src/engine/scene';
 type Vec3 = [number, number, number];
 type Bounds = { min: Vec3; max: Vec3 };
 type Solid = NonNullable<Entity['solid']>;
+type SolidNode = { x: number; y: number; z: number; solid: Solid };
 type PackBase = {
   slug: string;
   namespace: string;
@@ -51,6 +52,13 @@ function option(name: string, fallback?: string) {
 
 const round = (n: number) => Math.round(n * 1000) / 1000;
 const roundSize = (n: number) => Math.max(0.02, round(n));
+
+/** Shift authored collision boxes to the horizontal center of the model's source bounds. */
+export function centerSolidNodes(solids: SolidNode[], bounds: Bounds): SolidNode[] {
+  const x = round((bounds.min[0] + bounds.max[0]) / 2);
+  const z = round((bounds.min[2] + bounds.max[2]) / 2);
+  return solids.map((solid) => ({ ...solid, x: round(solid.x + x), z: round(solid.z + z) }));
+}
 
 function snake(name: string) {
   return name
@@ -500,6 +508,7 @@ function preparePack(spec: PackSpec, sourceRoot: string, outRoot: string) {
     let solids: { x: number; y: number; z: number; solid: Solid }[] = [];
     if (spec.slug === 'fantasy-props') solids = solidNodesForProps(model.name, category, model.bounds);
     else if (spec.slug === 'medieval-village') solids = solidNodesForVillage(model.name, model.bounds);
+    solids = centerSolidNodes(solids, model.bounds);
     const rootId = `${prefabName}_root`;
     const prefab: Prefab = {
       name: displayName,
@@ -633,15 +642,16 @@ function preparePack(spec: PackSpec, sourceRoot: string, outRoot: string) {
   return { models: models.length, prefabs: prefabs.length, resources: resources.length };
 }
 
-const sourceRoot = resolve(option('source', process.env.INKFORGE_ASSET_PACK_SOURCE));
-const outRoot = resolve(option('out', 'content/packs'));
-const salvageTextures = resolve(
-  option(
-    'salvage-textures',
-    process.env.INKFORGE_SALVAGE_TEXTURES ??
-      join(sourceRoot, '..', 'prod13_coopsalvagelootkit_standard3d_gltf_fbx', 'Textures'),
-  ),
-);
+if (import.meta.main) {
+  const sourceRoot = resolve(option('source', process.env.INKFORGE_ASSET_PACK_SOURCE));
+  const outRoot = resolve(option('out', 'content/packs'));
+  const salvageTextures = resolve(
+    option(
+      'salvage-textures',
+      process.env.INKFORGE_SALVAGE_TEXTURES ??
+        join(sourceRoot, '..', 'prod13_coopsalvagelootkit_standard3d_gltf_fbx', 'Textures'),
+    ),
+  );
 const specs: PackSpec[] = [
   {
     slug: 'fantasy-props',
@@ -680,4 +690,5 @@ const specs: PackSpec[] = [
     },
   },
 ];
-for (const spec of specs) preparePack(spec, sourceRoot, outRoot);
+  for (const spec of specs) preparePack(spec, sourceRoot, outRoot);
+}

@@ -32,7 +32,16 @@ const stdlibModules: Record<string, string> = {};
   }
 })('src/scripting/lua');
 
-const PACK_SLUGS = ['fantasy-props', 'medieval-village', 'coop-salvage', 'contentdemo'];
+const PACK_SLUGS = [
+  'fantasy-props',
+  'medieval-village',
+  'coop-salvage',
+  'contentdemo',
+  'inkforge-behaviors',
+  'fantasy-functional',
+  'medieval-functional',
+  'salvage-functional',
+];
 const packsExist = PACK_SLUGS.every((slug) => existsSync(join('content/packs', slug, 'pack.yaml')));
 
 async function loadLibraries(): Promise<GameLibrary[]> {
@@ -69,6 +78,7 @@ function createSim(
   clock: ReturnType<typeof createClock>,
   store: PlayerDataStore,
   state: { chats: string[]; journal: JournalView; logs: string[] },
+  extra: Partial<ConstructorParameters<typeof Simulation>[5]> = {},
 ) {
   rememberLibraries(zone, libraries);
   return new Simulation(zone, bridge, sceneLua, (message) => state.logs.push(message), undefined, {
@@ -81,6 +91,7 @@ function createSim(
     onJournalView: (_actor, view) => {
       state.journal = view;
     },
+    ...extra,
   });
 }
 
@@ -312,4 +323,80 @@ describe('content demonstration slice', () => {
     expect(copy.entities.length).toBe(demo.entities.length);
     expect(entity('probe')).toBeDefined();
   });
+
+  test.skipIf(!packsExist)(
+    'animated Yard Treasure Chest transitions closed/open/held and reconstructs pose on reload',
+    async () => {
+      const libraries = await loadLibraries();
+      const store = new PlayerDataStore();
+      const { bridge: bridge1, clock: clock1 } = await makeBridge();
+      const state1 = { chats: [] as string[], journal: [] as JournalView, logs: [] as string[] };
+      const chestDurations: Record<string, number> = {
+        Chest_Closed: 0.33,
+        Chest_Open: 0.63,
+        Chest_Opened: 0.33,
+        Chest_Close: 0.5,
+      };
+      const animOpts = {
+        resolveClipDuration: (_id: string, spec: { clip: string }) => chestDurations[spec.clip],
+      };
+      const sim1 = createSim(
+        await decode(Bun.file('public/content-demo.inkforge')),
+        libraries,
+        bridge1,
+        clock1,
+        store,
+        state1,
+        animOpts,
+      );
+      const findChest = (sim: Simulation) =>
+        [...sim.scene.nodes.values()].find((e) => e.name === 'Yard Treasure Chest')!;
+
+      const chest1 = findChest(sim1);
+      expect(chest1.interactions?.[0]).toEqual({ id: 'open', label: 'Open chest' });
+      expect(sim1.getAnimationState(chest1.id)?.clip).toBe('Chest_Closed');
+      sim1.animations.tick(0.5, () => true);
+      expect(sim1.getAnimationState(chest1.id)?.hold).toBe(true);
+      expect(sim1.getAnimationState(chest1.id)?.playing).toBe(false);
+
+      // Open -> Chest_Open (playing -> held) + label switches to Close chest.
+      expect(interact(sim1, 'Yard Treasure Chest', 'open')).toBe(true);
+      await Bun.sleep(20);
+      expect(sim1.getAnimationState(chest1.id)?.clip).toBe('Chest_Open');
+      expect(sim1.getAnimationState(chest1.id)?.playing).toBe(true);
+      sim1.animations.tick(0.7, () => true);
+      expect(sim1.getAnimationState(chest1.id)?.hold).toBe(true);
+      expect(sim1.getAnimationState(chest1.id)?.playing).toBe(false);
+      expect(findChest(sim1).interactions?.[0]).toEqual({ id: 'close', label: 'Close chest' });
+      sim1.dispose();
+
+      // Reload -> reconstructs persistent held-open pose from PlayerData.World.
+      const { bridge: bridge2, clock: clock2 } = await makeBridge();
+      const state2 = { chats: [] as string[], journal: [] as JournalView, logs: [] as string[] };
+      const sim2 = createSim(
+        await decode(Bun.file('public/content-demo.inkforge')),
+        libraries,
+        bridge2,
+        clock2,
+        store,
+        state2,
+        animOpts,
+      );
+      const chest2 = findChest(sim2);
+      expect(sim2.getAnimationState(chest2.id)?.clip).toBe('Chest_Opened');
+      sim2.animations.tick(0.5, () => true);
+      expect(sim2.getAnimationState(chest2.id)?.hold).toBe(true);
+      expect(chest2.interactions?.[0]).toEqual({ id: 'close', label: 'Close chest' });
+
+      // Close -> Chest_Close (playing -> held) + label returns to Open chest.
+      expect(interact(sim2, 'Yard Treasure Chest', 'close')).toBe(true);
+      await Bun.sleep(20);
+      expect(sim2.getAnimationState(chest2.id)?.clip).toBe('Chest_Close');
+      expect(sim2.getAnimationState(chest2.id)?.playing).toBe(true);
+      sim2.animations.tick(0.6, () => true);
+      expect(sim2.getAnimationState(chest2.id)?.hold).toBe(true);
+      expect(findChest(sim2).interactions?.[0]).toEqual({ id: 'open', label: 'Open chest' });
+      sim2.dispose();
+    },
+  );
 });

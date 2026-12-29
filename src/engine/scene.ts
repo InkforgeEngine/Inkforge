@@ -61,6 +61,10 @@ export interface Entity {
   collider?: number;
   trigger?: number;
   light?: string;
+  /** Local-space point-light offset. Missing components use the renderer defaults. */
+  lightOffsetX?: number;
+  lightOffsetY?: number;
+  lightOffsetZ?: number;
   spawn?: string;
   transfer?: Transfer;
   tags?: string[];

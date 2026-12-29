@@ -88,7 +88,7 @@ export function browserCache(): CacheStore {
   };
 }
 export class DownloadCache {
-  private inflight = new Map<string, Promise<Blob>>();
+  private inflight = new Map<string, { promise: Promise<Blob>; waiters: number }>();
   private generation = 0;
   constructor(private store: CacheStore) {}
   stats() {
@@ -114,22 +114,33 @@ export class DownloadCache {
     if ((await sha256(data)) !== key) return;
     await this.store({ op: 'put', key, data }).catch(() => undefined);
   }
-  async fetch(d: Descriptor, download: () => Promise<Blob>) {
+  async fetch(d: Descriptor, download: () => Promise<Blob>, deadlineMs = 60_000) {
     if (!d.sha256 || d.size === undefined || d.audience !== 'client')
       throw Error('Expected published client resource');
+    if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1)
+      throw Error('Download deadline must be a positive safe integer');
     const key = d.sha256;
-    const active = this.inflight.get(key);
-    if (active) {
-      const hit = await active;
+    let active = this.inflight.get(key);
+    if (!active) {
+      active = { promise: this.load(d, key, download), waiters: 0 };
+      this.inflight.set(key, active);
+    }
+    active.waiters++;
+    const flight = active.promise;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const hit = await Promise.race([
+        flight,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(Error(`Download timed out after ${deadlineMs} ms`)), deadlineMs);
+        }),
+      ]);
       if (hit.size !== d.size) throw Error('Size mismatch ' + d.id);
       return hit;
-    }
-    const result = this.load(d, key, download);
-    this.inflight.set(key, result);
-    try {
-      return await result;
     } finally {
-      this.inflight.delete(key);
+      if (timer !== undefined) clearTimeout(timer);
+      active.waiters--;
+      if (active.waiters === 0 && this.inflight.get(key) === active) this.inflight.delete(key);
     }
   }
   private async load(d: Descriptor, key: string, download: () => Promise<Blob>) {

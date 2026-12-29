@@ -1,0 +1,74 @@
+name: Window Shutters (Wide Round)
+nodes:
+  - id: mf_shutters_root
+    name: Window Shutters
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    interactive: true
+    interactions:
+      - id: toggle
+        label: Open Shutters
+    tags:
+      - functional
+      - pack/medievalfunc
+      - category/windows
+    scripts:
+      - script: behaviors:scripts/door
+        props:
+          persistKey: ""
+          mode: swap
+          leafChild: ""
+          colliderChild: ""
+          closedChild: Closed
+          openChild: Open
+          openAngle: 0
+          startsOpen: false
+          autoCloseSeconds: 0
+          requiresItem: ""
+          requiresCount: 1
+          consumeItem: false
+          unlockPermanent: true
+          openLabel: Open Shutters
+          closeLabel: Close Shutters
+          lockedLabel: Locked Shutters
+          soundFreq: 260
+    wires: []
+  - id: mf_shutters_closed
+    parent: mf_shutters_root
+    name: Closed
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    mesh: medievalvillage:models/WindowShutters_Wide_Round_Closed.gltf
+    tags: []
+    scripts: []
+    wires: []
+  - id: mf_shutters_open
+    parent: mf_shutters_root
+    name: Open
+    enabled: false
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    mesh: medievalvillage:models/WindowShutters_Wide_Round_Open.gltf
+    tags: []
+    scripts: []
+    wires: []

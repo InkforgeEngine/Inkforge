@@ -1,0 +1,80 @@
+name: Swinging Oak Door (Round)
+nodes:
+  - id: mf_oak_door_root
+    name: Oak Door
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    interactive: true
+    interactions:
+      - id: toggle
+        label: Open Door
+    tags:
+      - functional
+      - pack/medievalfunc
+      - category/doors
+    scripts:
+      - script: behaviors:scripts/door
+        props:
+          persistKey: ""
+          mode: swing
+          leafChild: Leaf
+          colliderChild: Collider
+          closedChild: ""
+          openChild: ""
+          openAngle: 95
+          startsOpen: false
+          autoCloseSeconds: 0
+          requiresItem: ""
+          requiresCount: 1
+          consumeItem: false
+          unlockPermanent: true
+          openLabel: Open Door
+          closeLabel: Close Door
+          lockedLabel: Locked Door
+          soundFreq: 210
+    wires: []
+  - id: mf_oak_door_leaf
+    parent: mf_oak_door_root
+    name: Leaf
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    mesh: medievalvillage:models/Door_1_Round.gltf
+    tags: []
+    scripts: []
+    wires: []
+  - id: mf_oak_door_collider
+    parent: mf_oak_door_root
+    name: Collider
+    enabled: true
+    transform:
+      x: 0.52
+      y: 2.2
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    solid:
+      width: 1.08
+      height: 2.2
+      depth: 0.16
+      color: "#8a7f70"
+      hidden: true
+    tags:
+      - collision
+    scripts: []
+    wires: []

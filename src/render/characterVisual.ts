@@ -9,6 +9,11 @@ import {
   type ModelRegion,
 } from '../engine/representation';
 import {
+  resolveAnimationClipSpec,
+  type AnimationProfile,
+} from '../engine/animation/profile';
+import type { Ref } from '../resources/catalog';
+import {
   checkModelSkeletonCompatibility,
   createModelInstance,
   type LoadedModelAsset,
@@ -264,6 +269,31 @@ export function assemblePart(
   }
 }
 
+export interface CharacterAnimationRequest {
+  readonly state: string;
+  readonly revision?: number;
+  readonly loop?: boolean;
+  readonly speed?: number;
+  readonly phase?: number;
+  readonly hold?: boolean;
+  readonly fadeIn?: number;
+  readonly playing?: boolean;
+  readonly restart?: boolean;
+}
+
+export interface CharacterAnimationDiagnostics {
+  readonly profileId?: string;
+  readonly activeState?: string;
+  readonly activeClip?: string;
+  readonly playing: boolean;
+  readonly hold: boolean;
+  readonly loop: boolean;
+  readonly speed: number;
+  readonly elapsed: number;
+  readonly duration?: number;
+  readonly error?: string;
+}
+
 export interface CharacterVisualState {
   readonly state: 'idle' | 'loading' | 'ready' | 'failed';
   readonly error?: string;
@@ -291,6 +321,25 @@ export class CharacterVisual {
   private composition?: ModelComposition;
   private compositionErrors: string[] = [];
   private regions: readonly ModelRegion[] = [];
+  private animationProfile?: AnimationProfile;
+  private animationProfileRef?: string;
+  private animationBankRefs: ReadonlyMap<string, Ref> = new Map();
+  private desiredAnimation?: CharacterAnimationRequest;
+  private animSerial = 0;
+  private bankLeases = new Map<string, ModelLease>();
+  private lastAppliedAnimKey?: string;
+  private isDefaultAnim = false;
+  private activeAnimState?: {
+    state: string;
+    clip: string;
+    playing: boolean;
+    hold: boolean;
+    loop: boolean;
+    speed: number;
+    elapsed: number;
+    duration?: number;
+  };
+  private animError?: string;
 
   constructor(
     private readonly cache: ModelAssetCache,
@@ -310,8 +359,154 @@ export class CharacterVisual {
     return this.base?.instance.asset;
   }
 
+  get hasAnimationProfile(): boolean {
+    return this.animationProfile !== undefined;
+  }
+
   get partCount(): number {
     return this.parts.size;
+  }
+
+  get animationDiagnostics(): CharacterAnimationDiagnostics {
+    return {
+      ...(this.animationProfileRef ? { profileId: this.animationProfileRef } : {}),
+      ...(this.activeAnimState
+        ? {
+            activeState: this.activeAnimState.state,
+            activeClip: this.activeAnimState.clip,
+            playing: this.activeAnimState.playing,
+            hold: this.activeAnimState.hold,
+            loop: this.activeAnimState.loop,
+            speed: this.activeAnimState.speed,
+            elapsed: this.activeAnimState.elapsed,
+            ...(this.activeAnimState.duration !== undefined
+              ? { duration: this.activeAnimState.duration }
+              : {}),
+          }
+        : { playing: false, hold: false, loop: false, speed: 1, elapsed: 0 }),
+      ...(this.animError ? { error: this.animError } : {}),
+    };
+  }
+
+  applyAnimation(request: CharacterAnimationRequest | undefined): void {
+    if (!request || !request.state) {
+      this.clearAnimation();
+      return;
+    }
+    if (
+      this.desiredAnimation?.revision !== undefined &&
+      request.revision !== undefined &&
+      request.revision < this.desiredAnimation.revision
+    ) {
+      return;
+    }
+    const animKey =
+      request.revision !== undefined
+        ? `${request.revision}:${request.state}:${request.playing !== false}:${request.hold === true}`
+        : `${request.state}:${request.loop === true}:${request.playing !== false}:${request.hold === true}`;
+    // Deduplicate unconditionally on animKey so pending async bank loads or
+    // failed clips never livelock or spam errors every render frame.
+    if (this.base && !this.base.instance.disposed && animKey === this.lastAppliedAnimKey) return;
+    this.isDefaultAnim = false;
+    this.desiredAnimation = request;
+    if (!this.base || this.base.instance.disposed || this.disposed) return;
+    this.lastAppliedAnimKey = animKey;
+    const serial = ++this.animSerial;
+    void this.resolveAndPlayAnimation(serial, request);
+  }
+
+  clearAnimation(restoreDefault = false): void {
+    this.animSerial++;
+    this.desiredAnimation = undefined;
+    this.lastAppliedAnimKey = undefined;
+    this.activeAnimState = undefined;
+    this.animError = undefined;
+    this.isDefaultAnim = false;
+    this.base?.instance.stopClip();
+    if (restoreDefault && this.animationProfile?.default && this.base && !this.base.instance.disposed) {
+      this.isDefaultAnim = true;
+      const serial = ++this.animSerial;
+      void this.resolveAndPlayAnimation(serial, {
+        state: this.animationProfile.default,
+        loop: true,
+        restart: false,
+      });
+    }
+  }
+
+  get hasDefaultAnimation(): boolean {
+    return this.isDefaultAnim;
+  }
+
+  private async resolveAndPlayAnimation(
+    serial: number,
+    request: CharacterAnimationRequest,
+  ): Promise<void> {
+    const base = this.base;
+    if (!base || base.instance.disposed || this.disposed || serial !== this.animSerial) return;
+    const resolved = resolveAnimationClipSpec(this.animationProfile, request.state, {
+      ...(request.loop !== undefined ? { loop: request.loop } : {}),
+      ...(request.speed !== undefined ? { speed: request.speed } : {}),
+      ...(request.fadeIn !== undefined ? { fadeIn: request.fadeIn } : {}),
+      ...(request.hold ? { onComplete: 'hold' as const } : {}),
+    });
+    const hold = request.hold === true || request.playing === false;
+    try {
+      let clipAsset: T.AnimationClip;
+      if (!resolved.bank || resolved.bank === base.lease.asset.ref.id) {
+        const entry = base.lease.asset.clips.get(resolved.clip);
+        if (!entry) {
+          throw Error(
+            `Animation clip "${resolved.clip}" is missing from base model ${base.lease.asset.ref.id}`,
+          );
+        }
+        clipAsset = entry.clip;
+      } else {
+        let lease = this.bankLeases.get(resolved.bank);
+        if (!lease) {
+          const bankTarget = this.animationBankRefs.get(resolved.bank) ?? resolved.bank;
+          const acquired = await this.cache.acquire(bankTarget);
+          if (this.disposed || serial !== this.animSerial || this.base !== base) {
+            acquired.release();
+            return;
+          }
+          lease = acquired;
+          this.bankLeases.set(resolved.bank, lease);
+        }
+        clipAsset = this.cache.getAdaptedClip(lease.asset, base.lease.asset, resolved.clip);
+      }
+      if (this.disposed || serial !== this.animSerial || this.base !== base) return;
+      base.instance.playClipAsset(clipAsset, {
+        loop: hold ? false : resolved.loop,
+        speed: resolved.speed,
+        phase: request.phase,
+        hold,
+        fadeIn: resolved.fadeIn,
+        restart: request.restart,
+      });
+      this.animError = undefined;
+      this.activeAnimState = {
+        state: resolved.stateId,
+        clip: resolved.clip,
+        playing: !hold,
+        hold,
+        loop: hold ? false : resolved.loop,
+        speed: resolved.speed,
+        elapsed:
+          typeof request.phase === 'number' && Number.isFinite(request.phase)
+            ? Math.max(0, request.phase)
+            : hold
+              ? clipAsset.duration
+              : 0,
+        duration: clipAsset.duration,
+      };
+    } catch (error) {
+      if (this.disposed || serial !== this.animSerial) return;
+      this.animError = (error as Error).message;
+      this.activeAnimState = undefined;
+      this.base?.instance.stopClip();
+      this.log(`animation ${request.state}: ${this.animError}`);
+    }
   }
 
   private bumpRevision(): void {
@@ -366,6 +561,16 @@ export class CharacterVisual {
   }
 
   private clearAll(): void {
+    this.animSerial++;
+    for (const lease of this.bankLeases.values()) lease.release();
+    this.bankLeases.clear();
+    this.animationProfile = undefined;
+    this.animationProfileRef = undefined;
+    this.animationBankRefs = new Map();
+    this.activeAnimState = undefined;
+    this.lastAppliedAnimKey = undefined;
+    this.animError = undefined;
+    this.isDefaultAnim = false;
     for (const key of [...this.parts.keys()]) this.disposePart(key);
     this.partRequests.clear();
     this.partErrorsByKey.clear();
@@ -374,6 +579,69 @@ export class CharacterVisual {
     this.regions = [];
     this.root.clear();
     this.bumpRevision();
+  }
+
+  /** Retry a previously failed profile load once authoring hydration mounts the resource. */
+  retryFailedAnimationProfile(): void {
+    if (this.disposed || !this.base || !this.animError || !this.animationProfileRef) return;
+    if (this.animationProfileRef === '__inline_preview__') return;
+    const ref = this.animationProfileRef;
+    this.animationProfileRef = undefined;
+    this.animError = undefined;
+    this.syncAnimationProfile(this.generation, ref);
+  }
+
+  /** Apply an unsaved/in-memory animation profile directly (used by Studio's live profile preview). */
+  setInlineAnimationProfile(profile: AnimationProfile | undefined, bankRefs: ReadonlyMap<string, Ref> = new Map()): void {
+    for (const lease of this.bankLeases.values()) lease.release();
+    this.bankLeases.clear();
+    this.animationProfile = profile;
+    this.animationProfileRef = profile ? '__inline_preview__' : undefined;
+    this.animationBankRefs = bankRefs;
+    this.lastAppliedAnimKey = undefined;
+    this.animError = undefined;
+  }
+
+  private syncAnimationProfile(generation: number, ref: string | undefined): void {
+    if (ref === this.animationProfileRef) return;
+    for (const lease of this.bankLeases.values()) lease.release();
+    this.bankLeases.clear();
+    this.animationBankRefs = new Map();
+    this.lastAppliedAnimKey = undefined;
+    if (!ref) {
+      this.animationProfile = undefined;
+      this.animationProfileRef = undefined;
+      if (this.desiredAnimation) this.applyAnimation(this.desiredAnimation);
+      else this.clearAnimation();
+      return;
+    }
+    this.animationProfileRef = ref;
+    void this.cache
+      .loadAnimationProfile(ref)
+      .then(({ profile, bankRefs }) => {
+        if (this.disposed || generation !== this.generation || this.animationProfileRef !== ref) return;
+        this.animationProfile = profile;
+        this.animationBankRefs = bankRefs;
+        this.lastAppliedAnimKey = undefined;
+        if (this.desiredAnimation) {
+          this.applyAnimation(this.desiredAnimation);
+        } else if (profile.default) {
+          this.isDefaultAnim = true;
+          const serial = ++this.animSerial;
+          void this.resolveAndPlayAnimation(serial, {
+            state: profile.default,
+            loop: true,
+            restart: false,
+          });
+        }
+      })
+      .catch((error) => {
+        if (this.disposed || generation !== this.generation || this.animationProfileRef !== ref) return;
+        this.animError = `animation profile ${ref}: ${(error as Error).message}`;
+        this.log(this.animError);
+        this.lastAppliedAnimKey = undefined;
+        if (this.desiredAnimation) this.applyAnimation(this.desiredAnimation);
+      });
   }
 
   private currentPartConfigs(rep: ModelRepresentation | undefined): Map<string, ModelPart> {
@@ -565,6 +833,7 @@ export class CharacterVisual {
       this.state = 'ready';
       this.error = undefined;
       this.syncParts(generation, normalized, this.base);
+      this.syncAnimationProfile(generation, normalized.animationProfile);
       this.bumpRevision();
       return { state: 'ready', partErrors: [...this.partErrors] };
     }
@@ -606,6 +875,10 @@ export class CharacterVisual {
     this.root.add(instance.root);
     this.state = 'ready';
     this.syncParts(generation, normalized, this.base);
+    this.syncAnimationProfile(generation, normalized.animationProfile);
+    if (!normalized.animationProfile && this.desiredAnimation) {
+      this.applyAnimation(this.desiredAnimation);
+    }
     this.bumpRevision();
     return { state: this.state, partErrors: [...this.partErrors] };
   }
@@ -633,17 +906,32 @@ export class CharacterVisual {
   }
 
   update(dt: number): void {
-    if (!this.disposed) this.base?.instance.update(dt);
+    if (this.disposed) return;
+    this.base?.instance.update(dt);
+    if (this.activeAnimState && this.activeAnimState.playing && Number.isFinite(dt) && dt > 0) {
+      this.activeAnimState.elapsed += dt * this.activeAnimState.speed;
+      if (
+        this.activeAnimState.loop &&
+        this.activeAnimState.duration &&
+        this.activeAnimState.duration > 0
+      ) {
+        this.activeAnimState.elapsed %= this.activeAnimState.duration;
+      }
+    }
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.generation++;
+    this.animSerial++;
+    for (const lease of this.bankLeases.values()) lease.release();
+    this.bankLeases.clear();
     this.representation = undefined;
     this.clearAll();
     this.state = 'idle';
     this.error = undefined;
+    this.animError = undefined;
     this.partErrors = [];
     this.root.removeFromParent();
     this.bumpRevision();

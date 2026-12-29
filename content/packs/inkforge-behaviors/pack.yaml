@@ -1,0 +1,14 @@
+format: 1
+id: behaviors:shared
+revision: "1"
+title: Inkforge Reusable Gameplay Behaviors
+description: License-independent reusable Lua behavior scripts (containers, doors/shutters, pickups, destructibles/salvage, workstations, lights, and NPC actors) configured via flat scalar prefab properties.
+requires:
+  - id: engine:foundation
+    revision: "1"
+resources:
+  - id: behaviors:shared/library
+    revision: "1"
+    kind: library
+    audience: client
+    file: library.yaml

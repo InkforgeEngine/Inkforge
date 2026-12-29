@@ -32,6 +32,8 @@ The script copies model, buffer, texture and license files into independent pack
 
 ## Pack boundaries and policy
 
+See [docs/content/functional-packs.md](../docs/content/functional-packs.md) for the full data-driven asset inventory, reusable gameplay behavior library (`behaviors:shared`), functional prefab packs, and export-restriction architecture.
+
 | Pack | ID / namespace | Prefabs | Export policy |
 | --- | --- | --- | --- |
 | Fantasy Props MegaKit | `fantasyprops:shared` | 94 | Export permitted (CC0) |

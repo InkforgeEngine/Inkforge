@@ -6,7 +6,11 @@ import {
   type Kind,
   type Ref,
 } from '../../../src/resources/catalog';
-import { parseModelRegionsPayload, parseRepresentationPayload } from '../../../src/resources/authoringSchemas';
+import {
+  parseAnimationProfileResourcePayload,
+  parseModelRegionsPayload,
+  parseRepresentationPayload,
+} from '../../../src/resources/authoringSchemas';
 import {
   validateModelRepresentation,
   type ModelRepresentation,
@@ -16,7 +20,15 @@ import type { ContentActor, ContentRepository } from './content';
 import { validateModularAppearance } from './appearanceSkeleton';
 import { badRequest, forbidden, notFound } from './errors';
 
-export const APPEARANCE_KINDS = new Set<Kind>(['model', 'model-regions', 'texture', 'material', 'binary', 'content']);
+export const APPEARANCE_KINDS = new Set<Kind>([
+  'model',
+  'model-regions',
+  'animation-profile',
+  'texture',
+  'material',
+  'binary',
+  'content',
+]);
 const MAX_APPEARANCE_RESOURCES = 256;
 
 function text(bytes: Uint8Array<ArrayBuffer>, id: string) {
@@ -49,6 +61,7 @@ function validateRepresentationLocators(representation: ModelRepresentation, dep
   for (const locator of [
     representation.base,
     representation.regionSet,
+    representation.animationProfile,
     ...(representation.parts ?? []).map((part) => part.mesh),
   ]) {
     if (!locator || locator.startsWith('engine:')) continue;
@@ -180,6 +193,37 @@ function validateAppearanceRegionSet(
   }
 }
 
+function validateAppearanceAnimationProfile(
+  content: ContentRepository,
+  representation: ModelRepresentation,
+  canonical: readonly Ref[],
+) {
+  if (!representation.animationProfile) return;
+  const profileId = resolveResourceId(representation.animationProfile);
+  if (profileId.startsWith('engine:')) return;
+  const profileRef = canonical.find((entry) => entry.id === profileId);
+  if (!profileRef) {
+    throw badRequest(
+      `Appearance animation profile ${profileId} is not pinned`,
+      'missing_appearance_dependency',
+    );
+  }
+  const profileDescriptor = content.exactPublishedDescriptor(
+    undefined,
+    profileRef.id,
+    profileRef.revision,
+  );
+  if (profileDescriptor.kind !== 'animation-profile' || profileDescriptor.audience !== 'client') {
+    throw badRequest(
+      `Appearance dependency ${profileId} must be a client-visible animation-profile resource`,
+    );
+  }
+  parseAnimationProfileResourcePayload(
+    text(content.readRevisionSystem(profileRef.id, profileRef.revision).bytes, profileRef.id),
+    profileRef.id,
+  );
+}
+
 /** Validate a gateway `representation` resource revision for character assignment. */
 export function resolveRepresentationAssignment(
   content: ContentRepository,
@@ -229,8 +273,13 @@ export function resolveRepresentationAssignment(
     } catch {
       throw badRequest(`Representation dependency ${ref.id}@${ref.revision} is not published`);
     }
-    const expectedKind = representation.regionSet && resolveResourceId(representation.regionSet) === ref.id
-      ? 'model-regions' : 'model';
+    const expectedKind =
+      representation.regionSet && resolveResourceId(representation.regionSet) === ref.id
+        ? 'model-regions'
+        : representation.animationProfile &&
+            resolveResourceId(representation.animationProfile) === ref.id
+          ? 'animation-profile'
+          : 'model';
     if (dep.kind !== expectedKind || dep.audience !== 'client') {
       throw badRequest(
         `Representation dependency ${ref.id}@${ref.revision} must be a client-visible ${expectedKind}`,
@@ -245,6 +294,7 @@ export function resolveRepresentationAssignment(
     );
   }
   validateAppearanceRegionSet(content, representation, canonical);
+  validateAppearanceAnimationProfile(content, representation, canonical);
   validateModularAppearance(content, representation, canonical, content.engineResources);
   return {
     representation,
@@ -292,8 +342,13 @@ export function resolveInlineAppearance(
     } catch {
       throw badRequest(`Appearance dependency ${ref.id}@${ref.revision} is not published`);
     }
-    const expectedKind = representation.regionSet && resolveResourceId(representation.regionSet) === ref.id
-      ? 'model-regions' : 'model';
+    const expectedKind =
+      representation.regionSet && resolveResourceId(representation.regionSet) === ref.id
+        ? 'model-regions'
+        : representation.animationProfile &&
+            resolveResourceId(representation.animationProfile) === ref.id
+          ? 'animation-profile'
+          : 'model';
     if (dep.kind !== expectedKind || dep.audience !== 'client') {
       throw badRequest(
         `Appearance dependency ${ref.id}@${ref.revision} must be a client-visible ${expectedKind}`,
@@ -311,6 +366,7 @@ export function resolveInlineAppearance(
     );
   }
   validateAppearanceRegionSet(content, representation, canonical);
+  validateAppearanceAnimationProfile(content, representation, canonical);
   // Engine skeletons are validated through the bundled metadata index; gateway
   // models use their exact payload bytes.
   validateModularAppearance(content, representation, canonical, content.engineResources);

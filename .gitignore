@@ -9,6 +9,10 @@ coverage/
 .local/
 content/packs/*
 !content/packs/contentdemo/
+!content/packs/inkforge-behaviors/
+!content/packs/fantasy-functional/
+!content/packs/medieval-functional/
+!content/packs/salvage-functional/
 .playwright-mcp/
 bin/
 app/

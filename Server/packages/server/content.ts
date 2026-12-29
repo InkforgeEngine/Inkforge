@@ -28,10 +28,12 @@ import {
 } from '../../../src/engine/representation';
 import {
   parseAiPayload,
+  parseAnimationProfileResourcePayload,
   parseRepresentationPayload,
   parseModelRegionsPayload,
   parseRpgPayload,
 } from '../../../src/resources/authoringSchemas';
+import type { AnimationProfile } from '../../../src/engine/animation/profile';
 import { clientZone, importContent, validatePrefab } from '../../../src/resources/project';
 import { openAssetPack, orderCollections } from '../../../src/resources/directory';
 import {
@@ -227,6 +229,29 @@ async function validateRepresentationReferences(
       }
     } catch (error) {
       diagnostics.push(`${label}.regionSet "${representation.regionSet}": ${(error as Error).message}`);
+    }
+  }
+  if (representation.animationProfile) {
+    try {
+      const descriptor = resolveResourceReference(
+        resources,
+        representation.animationProfile,
+        exactDependencies,
+      );
+      if (descriptor.kind !== 'animation-profile') {
+        diagnostics.push(
+          `${label}.animationProfile "${representation.animationProfile}" is a ${descriptor.kind}, not animation-profile`,
+        );
+      } else {
+        parseAnimationProfileResourcePayload(
+          await (await resources.read(descriptor)).text(),
+          descriptor.id,
+        );
+      }
+    } catch (error) {
+      diagnostics.push(
+        `${label}.animationProfile "${representation.animationProfile}": ${(error as Error).message}`,
+      );
     }
   }
   const references: { field: string; mesh: string }[] = [];
@@ -737,6 +762,11 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
           );
         } else if (descriptor.kind === 'model-regions') {
           parseModelRegionsPayload(await (await resources.read(descriptor)).text(), descriptor.id);
+        } else if (descriptor.kind === 'animation-profile') {
+          parseAnimationProfileResourcePayload(
+            await (await resources.read(descriptor)).text(),
+            descriptor.id,
+          );
         }
       } catch (error) {
         diagnostics.push(`Resource ${descriptor.id}@${descriptor.revision}: ${(error as Error).message}`);
@@ -900,6 +930,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
           const locators = [
             representation.base,
             representation.regionSet,
+            representation.animationProfile,
             ...(representation.parts ?? []).map((part) => part.mesh),
           ].filter((value): value is string => typeof value === 'string' && !!value);
           const dependencies: Ref[] = [];
@@ -934,13 +965,19 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
             const descriptor = manifestBindings.descriptorsByRef.get(
               runtimeRefKey(pinned),
             );
+            const expectedKind =
+              representation.regionSet === locator
+                ? 'model-regions'
+                : representation.animationProfile === locator
+                  ? 'animation-profile'
+                  : 'model';
             if (
               !descriptor ||
-              descriptor.kind !== (representation.regionSet === locator ? 'model-regions' : 'model') ||
+              descriptor.kind !== expectedKind ||
               descriptor.audience !== 'client'
             ) {
               diagnostics.push(
-                `rpg.player representation reference "${locator}" must be a client-visible ${representation.regionSet === locator ? 'model-regions' : 'model'} resource`,
+                `rpg.player representation reference "${locator}" must be a client-visible ${expectedKind} resource`,
               );
               validDefault = false;
               dependencies.length = 0;
@@ -1054,6 +1091,40 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
   for (const [id, script] of Object.entries(mergedZone.scripts)) {
     scriptDigests.set(id, await sha256(new Blob([script.source])));
   }
+  const animationProfiles = new Map<string, AnimationProfile>();
+  const modelClipDurations = new Map<string, Record<string, number>>();
+  const registerModelDurations = (descriptor: Descriptor, handle?: string) => {
+    const clips = descriptor.capabilities?.gltf?.clips;
+    if (!clips?.length) return;
+    const map: Record<string, number> = {};
+    for (const clip of clips) {
+      if (clip.name && typeof clip.duration === 'number' && Number.isFinite(clip.duration) && clip.duration >= 0) {
+        map[clip.name] = clip.duration;
+      }
+    }
+    if (!Object.keys(map).length) return;
+    modelClipDurations.set(`${descriptor.id}@${descriptor.revision}`, map);
+    if (!modelClipDurations.has(descriptor.id)) modelClipDurations.set(descriptor.id, map);
+    if (handle) modelClipDurations.set(handle, map);
+  };
+  for (const descriptor of resources.listAll('model')) {
+    const handle = manifestBindings?.handlesByRef.get(`${descriptor.id}@${descriptor.revision}`);
+    registerModelDurations(descriptor, handle);
+  }
+  for (const descriptor of resources.listAll('animation-profile')) {
+    try {
+      const parsed = parseAnimationProfileResourcePayload(
+        await (await resources.read(descriptor)).text(),
+        descriptor.id,
+      );
+      const handle = manifestBindings?.handlesByRef.get(`${descriptor.id}@${descriptor.revision}`);
+      animationProfiles.set(`${descriptor.id}@${descriptor.revision}`, parsed);
+      if (!animationProfiles.has(descriptor.id)) animationProfiles.set(descriptor.id, parsed);
+      if (handle) animationProfiles.set(handle, parsed);
+    } catch {
+      // Invalid profile diagnostics are already recorded above.
+    }
+  }
   if (diagnostics.length) {
     throw new ValidationError(`Validation failed for world "${config.id}"`, diagnostics);
   }
@@ -1074,6 +1145,8 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     engineContent: engineContent.ref,
     appearanceDefault,
     runtimeBindings: manifestBindings,
+    animationProfiles,
+    modelClipDurations,
   };
 }
 export type Content = Awaited<ReturnType<typeof prepare>>;

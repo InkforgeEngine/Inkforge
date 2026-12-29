@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { diskCache } from '../desktop/cache';
 import { DownloadCache } from '../src/resources/cache';
+import { centerSolidNodes } from '../tools/content/prepare';
 import {
   collection,
   discover,
@@ -42,6 +43,38 @@ const draft = (name: string, source: string, dependencies: Ref[] = []): Draft =>
   dependencies,
 });
 const starter = () => decode(Bun.file('public/starter.inkforge'));
+
+test('download cache gives each coalesced caller its own deadline', async () => {
+  const source = await publish(ref('deadline'), [draft('asset', 'deadline bytes')]);
+  const descriptor = source.catalog.resources[0]!;
+  const cache = new DownloadCache(async (action) => ({ limit: 1024, used: 0, count: 0 }));
+  const expected = new Blob(['deadline bytes']);
+  let release!: (value: Blob) => void;
+  let downloads = 0;
+  const flight = new Promise<Blob>((resolve) => (release = resolve));
+  const download = () => {
+    downloads++;
+    return flight;
+  };
+
+  const short = cache.fetch(descriptor, download, 10);
+  const long = cache.fetch(descriptor, download, 1000);
+  await expect(short).rejects.toThrow(/timed out after 10 ms/);
+  const later = cache.fetch(descriptor, download, 1000);
+  expect(downloads).toBe(1);
+  release(expected);
+  await expect(long).resolves.toBe(expected);
+  await expect(later).resolves.toBe(expected);
+});
+
+test('content collider centers include source glTF offsets', () => {
+  const bounds = { min: [3, 0, -4] as [number, number, number], max: [7, 2, 2] as [number, number, number] };
+  const centered = centerSolidNodes(
+    [{ x: -0.5, y: 2, z: 0.25, solid: { width: 1, height: 1, depth: 1, color: '#000' } }],
+    bounds,
+  );
+  expect(centered[0]).toMatchObject({ x: 4.5, y: 2, z: -0.75 });
+});
 
 test('catalog validation, collisions, cycle detection and atomic failure', async () => {
   for (const id of ['thing', '../a', 'x:foo/../bar', 'a:b:c', 'a:/x', 'a:C:\\x'])
@@ -155,6 +188,39 @@ test('desktop download cache survives reopen, enforces LRU and verifies disk and
     db.close();
     await rm(path);
     await rmdir(dir);
+  }
+});
+
+test('desktop diskCache uses WAL, skips writes on cache misses, and handles 100 cold get+put cycles quickly', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inkforge-cache-wal-'));
+  const path = join(dir, 'wal.sqlite');
+  let db = diskCache(path);
+  try {
+    const keys = Array.from({ length: 100 }, (_, i) => i.toString(16).padStart(64, '0'));
+    // Cold misses must not leave index rows or incur write transactions.
+    for (const key of keys) {
+      expect((await db.store({ op: 'get', key })).data).toBeUndefined();
+    }
+    expect(await db.store({ op: 'stats' })).toMatchObject({ count: 0, used: 0 });
+
+    const payload = new Blob([new Uint8Array(4096).fill(7)]);
+    const start = performance.now();
+    for (const key of keys) {
+      expect((await db.store({ op: 'get', key })).data).toBeUndefined();
+      await db.store({ op: 'put', key, data: payload });
+    }
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs).toBeLessThan(2000);
+    expect(await db.store({ op: 'stats' })).toMatchObject({ count: 100, used: 100 * 4096 });
+
+    db.close();
+    db = diskCache(path);
+    expect(await db.store({ op: 'stats' })).toMatchObject({ count: 100, used: 100 * 4096 });
+    const hit = await db.store({ op: 'get', key: keys[0]! });
+    expect(hit.data?.size).toBe(4096);
+  } finally {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });
 

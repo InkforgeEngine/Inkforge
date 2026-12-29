@@ -1669,6 +1669,7 @@ export class Realm {
     for (const locator of [
       representation.base,
       representation.regionSet,
+      representation.animationProfile,
       ...(representation.parts ?? []).map((part) => part.mesh),
     ]) {
       if (!locator || locator.startsWith('engine:')) continue;
