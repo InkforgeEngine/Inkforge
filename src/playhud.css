@@ -246,7 +246,7 @@
 .ph-dialogue {
   position: fixed;
   left: 50%;
-  bottom: 76px;
+  bottom: 94px;
   transform: translateX(-50%);
   width: min(460px, calc(100vw - 28px));
   padding: 10px 13px;
@@ -256,6 +256,7 @@
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(14px);
   pointer-events: auto;
+  z-index: 19;
 }
 .ph-dialogue-head {
   display: flex;
@@ -316,10 +317,10 @@
 
 .ph-journal {
   position: fixed;
-  top: 52px;
+  top: 108px;
   right: 14px;
   width: 256px;
-  max-height: calc(100vh - 140px);
+  max-height: calc(100vh - 196px);
   display: flex;
   flex-direction: column;
   border-radius: 9px;

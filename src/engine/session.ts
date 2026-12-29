@@ -94,6 +94,7 @@ import type {
   ContentVisibility,
 } from '../../Server/packages/shared/content';
 import { History, Modes, type Mode, type Grant } from './access';
+import { inputArbiter } from '../ui/inputArbiter';
 import {
   syncLandmarks,
   type Zone,
@@ -489,6 +490,8 @@ export class Session extends EventTarget {
     };
     this.feedback = [...this.feedback.slice(-24), item];
     const timer = setTimeout(() => {
+      const idx = this.feedbackTimers.indexOf(timer);
+      if (idx >= 0) this.feedbackTimers.splice(idx, 1);
       this.feedback = this.feedback.filter((f) => f.id !== id);
       this.notify();
     }, 1150);
@@ -782,9 +785,20 @@ export class Session extends EventTarget {
     this.characterError = '';
     this.selectedWeapon = undefined;
     this.dialogue = null;
+    this.journal = [];
+    this.journalOpen = false;
+    this.hudConfig = {};
+    this.actorVitals.clear();
+    for (const t of this.feedbackTimers) clearTimeout(t);
+    this.feedbackTimers = [];
+    this.feedback = [];
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.message = '';
     this.targetId = '';
     this.runtimePlacement = undefined;
     this.chatBubbles = [];
+    inputArbiter.reset();
     this.resetUI();
   }
   realm?: RealmSession;
@@ -1627,6 +1641,7 @@ export class Session extends EventTarget {
       interact,
       stdlibModules: getStdlibModules(),
       projectWorld: (x, y, z) => this.projectWorld?.(x, y, z),
+      onFeedback: (evt) => this.handleFeedbackEvent(evt),
       onAudio: (evt) => this.handleAudioEvent(evt),
       onHudConfig: (cfg) => this.setHudConfig(cfg),
       onChat: (msg) => this.handleChatMessage(msg),

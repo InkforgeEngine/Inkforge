@@ -9,6 +9,7 @@ import { Compass, Square, Terminal } from 'lucide-react';
 import { UiAnchorSlot } from './components/declarative/UiAnchorSlot';
 import { UiModalHost } from './components/declarative/UiModalHost';
 import { uiStore } from './ui/declarative/store';
+import { inputArbiter } from './ui/inputArbiter';
 import { presentation } from './project/art';
 import { EngineViewport } from './engine/viewport';
 import { Session } from './engine/session';
@@ -27,22 +28,30 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
   const showSessionBadge = s.mode === 'playtest' || (s.mode === 'runtime' && !!s.realm);
   useEffect(() => {
     function shortcuts(e: KeyboardEvent) {
-      if (e.repeat || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (e.repeat || e.defaultPrevented || inputArbiter.hasNativeDialog()) return;
       if (e.key === 'F2' && access.can('editor.access')) {
-        if ((e.target as HTMLElement)?.closest?.('input,textarea,select,[contenteditable=true]')) return;
+        if (inputArbiter.isTypingTarget(e.target)) return;
         e.preventDefault();
         if (s.mode === 'runtime' && s.realm) s.dispatchEvent(new Event('realmEditor'));
         else s.modeTo(editing ? 'runtime' : 'editor');
         return;
       }
       if (e.key === 'Escape' && s.mode === 'playtest') {
-        if (s.dialogue || s.journalOpen || s.runtimePlacement) return;
-        if (document.querySelector('.ai-diag-panel')) return;
-        if ((e.target as HTMLElement).closest('input,textarea,select,[contenteditable=true]')) return;
+        if (s.runtimePlacement || document.querySelector('.ai-diag-panel')) return;
+        if (inputArbiter.isTypingTarget(e.target)) {
+          const outcome = inputArbiter.handleEscape();
+          if (outcome === 'dismissed') e.preventDefault();
+          return;
+        }
+        const outcome = inputArbiter.handleEscape();
+        if (outcome === 'dismissed') {
+          e.preventDefault();
+          return;
+        }
         s.modeTo('editor');
         return;
       }
-      if ((e.target as HTMLElement).closest('input,textarea,select,[contenteditable=true]')) return;
+      if (inputArbiter.isTypingTarget(e.target)) return;
       if (
         (editing || s.mode === 'playtest') &&
         e.code === 'Backquote' &&
@@ -52,7 +61,13 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
         s.notify();
       }
       if (!editing) {
-        if (!e.altKey && !e.ctrlKey && !e.metaKey && ['KeyC', 'KeyI'].includes(e.code))
+        if (
+          !e.altKey &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          ['KeyC', 'KeyI'].includes(e.code) &&
+          !inputArbiter.blocksGameplayHotkeys(e.target)
+        )
           s.dispatchEvent(new Event('character'));
         return;
       }

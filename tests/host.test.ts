@@ -2,7 +2,7 @@ import { Network } from '../Server/packages/shared/network';
 import { Op, Writer, version } from '../Server/packages/shared/protocol';
 import { afterEach, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { decode, encode } from '../src/engine/world';
@@ -10,7 +10,6 @@ import { decode, encode } from '../src/engine/world';
 const root = resolve(import.meta.dir, '..');
 const procList: Bun.Subprocess[] = [];
 const dirs: string[] = [];
-const logDir = join(root, '.local');
 
 async function drain(stream: ReadableStream<Uint8Array> | undefined, output: string[], logFile: string) {
   if (!stream) return;
@@ -62,8 +61,7 @@ test('host scaffolds loopback source services and preserves staged world edits o
   const input = join(root, 'public/cinderworks.inkforge');
   const zone = await decode(Bun.file(input));
   const worldFile = join(dir, 'worlds', `${zone.id}.inkforge`);
-  await mkdir(logDir, { recursive: true });
-  const logFile = join(logDir, `host-${zone.id}-${Date.now()}.log`);
+  const logFile = join(dir, `host-${zone.id}-${Date.now()}.log`);
   await writeFile(logFile, '');
   const port = 24000 + Math.floor(Math.random() * 30000);
   const startHost = () => {
@@ -259,8 +257,7 @@ test('separate host directories keep different worlds and account stores isolate
     { input: join(root, 'public/cinderworks.inkforge'), dir: secondDir },
   ];
   const ports = [24000 + Math.floor(Math.random() * 12000), 40000 + Math.floor(Math.random() * 12000)];
-  await mkdir(logDir, { recursive: true });
-  const logFile = join(logDir, `host-isolation-${Date.now()}.log`);
+  const logFile = join(firstDir, `host-isolation-${Date.now()}.log`);
   await writeFile(logFile, '');
   const hosts = cases.map(({ input, dir }, index) => {
     const proc = Bun.spawn(

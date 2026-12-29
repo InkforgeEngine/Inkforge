@@ -679,5 +679,14 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
 }
 
 export function UiPanelRoot({ instance }: { instance: UiPanelInstance }) {
-  return <UiPanelNodeView instance={instance} node={instance.document.root} />;
+  const passive = instance.document.root.props.passive === true;
+  return (
+    <div
+      data-ui-panel={instance.id}
+      data-ui-passive={passive ? 'true' : 'false'}
+      style={{ pointerEvents: passive ? 'none' : 'auto' }}
+    >
+      <UiPanelNodeView instance={instance} node={instance.document.root} />
+    </div>
+  );
 }

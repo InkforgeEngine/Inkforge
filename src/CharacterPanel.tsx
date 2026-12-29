@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import * as T from 'three';
 import { useRef } from 'react';
+import { inputArbiter } from './ui/inputArbiter';
 import {
   parseCatalog,
   sourceFor,
@@ -147,7 +148,7 @@ export function CharacterPanel({ s, view }: { s: Session; view: EngineViewport }
 
   useEffect(() => {
     function toggle() {
-      if (document.querySelector('dialog[open]')) return;
+      if (inputArbiter.hasNativeDialog()) return;
       show((prev) => {
         const next = !prev;
         if (next) {
@@ -164,17 +165,23 @@ export function CharacterPanel({ s, view }: { s: Session; view: EngineViewport }
     return () => s.removeEventListener('character', toggle);
   }, [s, view]);
 
-  // Capture-phase Escape closes CharacterPanel before Pause Menu or Playtest exit.
   useEffect(() => {
-    if (!open) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      show(false);
+    show(false);
+  }, [s.zone.id, s.sim]);
+
+  useEffect(() => {
+    if (!open) {
+      inputArbiter.pop('builtin:character');
+      return;
     }
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    inputArbiter.push({
+      id: 'builtin:character',
+      kind: 'modal',
+      dismissible: true,
+      restoreFocus: true,
+      onDismiss: () => show(false),
+    });
+    return () => inputArbiter.pop('builtin:character');
   }, [open]);
 
   useEffect(() => {

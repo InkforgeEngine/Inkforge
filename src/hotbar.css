@@ -420,7 +420,18 @@
   border-top: 1px solid #ffffff14;
 }
 
+@media (max-width: 1180px) {
+  .hb-anchor {
+    transform: translateX(-50%) scale(0.9);
+    transform-origin: bottom center;
+  }
+}
+
 @media (max-width: 720px) {
+  .hb-anchor {
+    transform: translateX(-50%) scale(0.8);
+    transform-origin: bottom center;
+  }
   .hb-slot {
     width: 36px;
     height: 36px;

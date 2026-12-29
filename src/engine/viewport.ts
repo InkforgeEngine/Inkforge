@@ -26,6 +26,7 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { entity, matrix, transform } from './scene';
 import { DEFAULT_CLIENT_SETTINGS, type ClientSettings } from '../settingManager';
 import { effectiveZone } from './gameplay/library';
+import { inputArbiter } from '../ui/inputArbiter';
 import {
   ConnectivityCache,
   NAV_CELL,
@@ -300,6 +301,7 @@ export class EngineViewport {
       opts,
     );
     this.session.projectWorld = (x, y, z) => this.projectWorld({ x, y, z });
+    inputArbiter.setMovementReleaseHandler(() => this.releaseInput());
     this.render();
   }
   applySettings(next: ClientSettings) {
@@ -442,10 +444,10 @@ export class EngineViewport {
     this.navSimBase = '';
   }
   private key = (e: KeyboardEvent) => {
-    if (document.querySelector('dialog[open]')) return;
+    if (inputArbiter.hasNativeDialog()) return;
     const targetEl = e.target as HTMLElement;
-    const typing = targetEl.closest('input,select,textarea,[contenteditable=true]');
-    const inDiagPanel = Boolean(targetEl.closest('.ai-diag-panel'));
+    const typing = inputArbiter.isTypingTarget(targetEl);
+    const inDiagPanel = Boolean(targetEl?.closest?.('.ai-diag-panel'));
     if (!typing && !e.metaKey && !e.altKey && e.code === 'F9') {
       const s = this.session;
       if (e.ctrlKey || e.shiftKey) {
@@ -469,8 +471,9 @@ export class EngineViewport {
       return;
     }
     if (typing || inDiagPanel || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (inputArbiter.blocksGameplayHotkeys(e.target)) return;
     const s = this.session;
-    this.keys.add(e.code);
+    if (!inputArbiter.blocksMovement(e.target)) this.keys.add(e.code);
     if (e.repeat) return;
     if (e.code === 'KeyF') this.focus();
     if (e.code === 'Tab' && s.sim) {
@@ -876,8 +879,9 @@ export class EngineViewport {
   private cameraFrame(dt: number) {
     const s = this.session,
       c = this.rig;
-    const x = Number(this.keys.has('KeyD')) - Number(this.keys.has('KeyA')),
-      z = Number(this.keys.has('KeyS')) - Number(this.keys.has('KeyW'));
+    const moveBlocked = inputArbiter.blocksMovement();
+    const x = moveBlocked ? 0 : Number(this.keys.has('KeyD')) - Number(this.keys.has('KeyA')),
+      z = moveBlocked ? 0 : Number(this.keys.has('KeyS')) - Number(this.keys.has('KeyW'));
     if (s.sim && this.held) s.sim.goal = this.hit({ clientX: this.held.x, clientY: this.held.y });
     if (x || z) {
       if (s.sim) this.pan(x, z, s.remote ? s.sim.speed * networkStep : Math.max(0.12, s.sim.speed * dt));
@@ -2296,6 +2300,7 @@ export class EngineViewport {
   };
   dispose() {
     this.stopped = true;
+    inputArbiter.setMovementReleaseHandler(undefined);
     this.session.projectWorld = undefined;
     this.session.modelState = undefined;
     this.session.modelStats = undefined;

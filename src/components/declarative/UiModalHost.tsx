@@ -1,14 +1,33 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { uiStore } from '../../ui/declarative/store';
+import { inputArbiter } from '../../ui/inputArbiter';
 import { UiPanelRoot } from './UiRenderer';
 
 export function UiModalHost() {
   useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot);
   const modals = uiStore.getModals();
+  const modalKey = modals.map((m) => `${m.id}:${m.dismissible ? 1 : 0}`).join('|');
+
+  useEffect(() => {
+    const activeIds = new Set(modals.map((m) => `ui-modal:${m.id}`));
+    for (const instance of modals) {
+      inputArbiter.push({
+        id: `ui-modal:${instance.id}`,
+        kind: 'modal',
+        dismissible: instance.dismissible,
+        restoreFocus: true,
+        onDismiss: () => uiStore.close(instance.id),
+      });
+    }
+    return () => {
+      for (const id of activeIds) inputArbiter.pop(id);
+    };
+  }, [modalKey]);
+
   if (modals.length === 0) return null;
 
   return (
-    <div className="fixed inset-0 z-50 pointer-events-none">
+    <div data-ui-modal-host="" className="fixed inset-0 z-50 pointer-events-none">
       {modals.map((instance, idx) => (
         <div
           key={instance.id}

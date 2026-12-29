@@ -36,6 +36,7 @@ import {
 import type { Session } from './engine/session';
 import { hotbarManager, settingsManager } from './host';
 import { resolveIconUrl } from './resources/icons';
+import { inputArbiter } from './ui/inputArbiter';
 import './hotbar.css';
 
 function parseDragPayload(e: DragEvent): HotbarDragPayload | null {
@@ -173,11 +174,12 @@ export function Hotbar({ s }: { s: Session }) {
   );
 
   // Number keys 1–= activate slots on the active layer; Ctrl+Scroll cycles layers 1–3.
+  const hudVisible = s.hudConfig.hotbar !== false;
   useEffect(() => {
+    if (!hudVisible) return;
     function onKey(e: KeyboardEvent) {
       if (e.repeat || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (document.querySelector('dialog[open]')) return;
-      if ((e.target as HTMLElement)?.closest('input,select,textarea,[contenteditable=true]')) return;
+      if (inputArbiter.blocksHotbar(e.target)) return;
       const idx = (HOTBAR_CODES as readonly string[]).indexOf(e.code);
       if (idx < 0) return;
       e.preventDefault();
@@ -186,7 +188,7 @@ export function Hotbar({ s }: { s: Session }) {
 
     function onWheel(e: WheelEvent) {
       if (!e.ctrlKey) return;
-      if (document.querySelector('dialog[open]')) return;
+      if (inputArbiter.hasModal()) return;
       e.preventDefault();
       const now = performance.now();
       if (now - lastWheel.current < 80) return;
@@ -201,7 +203,7 @@ export function Hotbar({ s }: { s: Session }) {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('wheel', onWheel);
     };
-  }, [activateSlot, activeLayer, profileKey]);
+  }, [activateSlot, activeLayer, profileKey, hudVisible]);
 
   const activeBuffs = Object.entries(sheet?.active ?? {})
     .filter(([, sec]) => sec > 0)
@@ -408,6 +410,8 @@ export function Hotbar({ s }: { s: Session }) {
       </button>
     );
   }
+
+  if (!hudVisible) return null;
 
   return (
     <div className="hb-anchor" role="region" aria-label="Action hotbar">

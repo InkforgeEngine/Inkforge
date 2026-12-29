@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { BookOpen, Check, Circle, Crosshair, Heart, X } from 'lucide-react';
 import type { Session } from './engine/session';
 import type { EngineViewport } from './engine/viewport';
+import { inputArbiter } from './ui/inputArbiter';
 import './playhud.css';
 
 function pickPrimaryPool(pools: Record<string, { current: number; max: number }> | undefined) {
@@ -80,36 +81,57 @@ export function PlayHud({ s, view }: { s: Session; view: EngineViewport }) {
   }, [s, view, targetEntity?.id]);
 
   useEffect(() => {
+    if (!s.dialogue) {
+      inputArbiter.pop('builtin:dialogue');
+      return;
+    }
+    inputArbiter.push({
+      id: 'builtin:dialogue',
+      kind: 'modal',
+      dismissible: true,
+      restoreFocus: true,
+      onDismiss: () => s.closeDialogue(),
+    });
+    return () => inputArbiter.pop('builtin:dialogue');
+  }, [s, Boolean(s.dialogue)]);
+
+  useEffect(() => {
+    if (!s.journalOpen) {
+      inputArbiter.pop('builtin:journal');
+      return;
+    }
+    inputArbiter.push({
+      id: 'builtin:journal',
+      kind: 'non-modal-panel',
+      dismissible: true,
+      onDismiss: () => {
+        if (s.journalOpen) s.toggleJournal();
+      },
+    });
+    return () => inputArbiter.pop('builtin:journal');
+  }, [s, s.journalOpen]);
+
+  useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.repeat || e.defaultPrevented) return;
-      if (document.querySelector('dialog[open]')) return;
-      if ((e.target as HTMLElement)?.closest('input,select,textarea,[contenteditable=true]')) return;
+      if (inputArbiter.hasNativeDialog() || inputArbiter.isTypingTarget(e.target)) return;
 
-      if (e.key === 'Escape') {
-        if (s.dialogue) {
-          e.preventDefault();
-          s.closeDialogue();
-          return;
-        }
-        if (s.journalOpen) {
-          e.preventDefault();
-          s.toggleJournal();
-          return;
-        }
+      if (s.dialogue && hud.dialogue !== false && /^[0-9]$|^[-=]$/.test(e.key)) {
+        const idx = /^[1-9]$/.test(e.key) ? Number(e.key) - 1 : -1;
+        const choice = idx >= 0 ? s.dialogue.choices[idx] : undefined;
+        e.preventDefault();
+        if (choice?.enabled) s.chooseDialogue(choice.id);
         return;
       }
 
-      if (s.dialogue && hud.dialogue !== false && /^[1-9]$/.test(e.key)) {
-        const idx = Number(e.key) - 1;
-        const choice = s.dialogue.choices[idx];
-        if (choice?.enabled) {
-          e.preventDefault();
-          s.chooseDialogue(choice.id);
-        }
-        return;
-      }
-
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyJ' && hud.journal !== false) {
+      if (
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.code === 'KeyJ' &&
+        hud.journal !== false &&
+        !inputArbiter.blocksGameplayHotkeys(e.target)
+      ) {
         e.preventDefault();
         s.toggleJournal();
       }
