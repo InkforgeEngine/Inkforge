@@ -122,6 +122,10 @@ export class UiStore {
         return undefined;
       },
     });
+    return this.defineCompiled(compiled);
+  }
+
+  defineCompiled(compiled: UiDocument): string {
     this.docCounter += 1;
     const id = `doc_${this.docCounter}`;
     this.runtimeDocs.set(id, compiled);

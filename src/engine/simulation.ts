@@ -33,6 +33,12 @@ import {
 import type { Zone, Destination } from './world';
 import type { Point } from './terrain';
 import { PlayerDataStore, type PlayerDataScope } from './gameplay/playerData';
+import { UiManager, type UiOpenParams } from './ui/manager';
+import type {
+  UiActionContract,
+  UiActionRequest,
+  UiControlMessage,
+} from '../ui/declarative/contracts';
 import { applyNpcRepresentationDefault, applyNpcRepresentationDefaults } from './gameplay/appearance';
 import { GameKeyStore } from './gameplay/gameKeys';
 import {
@@ -187,6 +193,16 @@ export interface ExecutionContext {
   onDialogueView?: (actorId: string, view: DialogueView | null) => void;
   onJournalView?: (actorId: string, view: JournalView) => void;
   onHudConfig?: (cfg: HudConfig) => void;
+  onUiControl?: (target: 'all' | string, msg: UiControlMessage) => void;
+  onLocalUiControl?: (
+    msg: UiControlMessage,
+    handlers?: {
+      onAction?: (action: string, payload?: Record<string, unknown>) => void;
+      onClose?: () => void;
+    },
+  ) => void;
+  resolveUiActions?: (docRef: string) => Readonly<Record<string, UiActionContract>> | undefined;
+  checkUiProximity?: (actorId: string, entityId: string) => boolean;
   onChat?: (msg: ChatMessage, recipient?: string) => void;
   onDeployableChanged?: (record: DeployableRecord | null, id: string) => void;
   initialDeployables?: DeployableRecord[];
@@ -233,6 +249,7 @@ export class Simulation {
   hudConfig: HudConfig = {};
   private factions = new Map<string, Set<string>>();
   readonly animations: AnimationController;
+  readonly ui: UiManager;
   readonly locomotion = new LocomotionTracker();
   private rpgCatalog?: Catalog;
   private triggers = new Set<string>();
@@ -298,6 +315,20 @@ export class Simulation {
           }
         }
         this.context.onAnimationChanged?.(entityId, snapshot);
+      },
+    });
+    this.ui = new UiManager({
+      onControl: (target, message) => {
+        if (this.context.side === 'client') {
+          this.context.onLocalUiControl?.(message);
+        } else {
+          this.context.onUiControl?.(target, message);
+        }
+      },
+      resolveActions: this.context.resolveUiActions,
+      checkProximity: this.context.checkUiProximity,
+      onClientClose: (ownerKey, handle, actorId) => {
+        if (!this.disposed) this.dispatch('gui_closed', ownerKey, handle, actorId);
       },
     });
     const remembered = [
@@ -591,7 +622,36 @@ export class Simulation {
   }
 
   playerLeft(actorId: string): void {
+    this.ui.playerLeft(actorId);
     if (!this.disposed && actorId) this.dispatch('player_left', actorId);
+  }
+
+  getUiSnapshot(actorId: string, serverNowMs = Date.now()) {
+    return this.ui.snapshotForPlayer(actorId, serverNowMs);
+  }
+
+  handleUiAction(
+    actorId: string,
+    req: UiActionRequest,
+    checkProximity?: (actorId: string, entityId: string) => boolean,
+  ): boolean {
+    const res = this.ui.handleAction(actorId, req, checkProximity);
+    if (!res.ok) {
+      this.log(`[GUI] Rejected action from ${actorId}: ${res.error}`);
+      return false;
+    }
+    if (!this.disposed) {
+      this.dispatch('gui_action', res.ownerKey, res.handle, actorId, res.action, JSON.stringify(res.payload));
+    }
+    return true;
+  }
+
+  handleUiClientClose(actorId: string, instanceId: string, generation: number): void {
+    this.ui.handleClientClose(actorId, instanceId, generation);
+  }
+
+  getHudConfig(): HudConfig {
+    return { ...this.hudConfig };
   }
 
   exportNpcState(): Record<string, SavedNpcState> {
@@ -1503,6 +1563,71 @@ export class Simulation {
         this.context.onFeedback?.({ text: String(a ?? ''), ...opts });
         return true;
       }
+      case 'gui_open': {
+        const ownerKey = String(a ?? '');
+        const spec = safeJsonParse<Record<string, unknown>>(b);
+        if (!ownerKey || !spec || typeof spec.docRef !== 'string') return undefined;
+        const mode: 'hud' | 'modal' = spec.mode === 'hud' ? 'hud' : 'modal';
+        const authoritative = this.context.side !== 'client';
+        const target =
+          typeof spec.target === 'string' && spec.target ? spec.target : 'all';
+        const openParams: UiOpenParams = {
+          ownerKey,
+          ...(id && id !== '__world__' && !id.startsWith('__mod__:') ? { ownerEntityId: id } : {}),
+          docRef: spec.docRef,
+          ...(typeof spec.name === 'string' && spec.name ? { name: spec.name } : {}),
+          mode,
+          ...(typeof spec.anchor === 'string' ? { anchor: spec.anchor as UiOpenParams['anchor'] } : {}),
+          ...(typeof spec.dismissible === 'boolean' ? { dismissible: spec.dismissible } : {}),
+          ...(typeof spec.passive === 'boolean' ? { passive: spec.passive } : {}),
+          ...(typeof spec.order === 'number' ? { order: spec.order } : {}),
+          target: authoritative ? target : (this.context.localActorId ?? 'player:local'),
+          ...(typeof spec.joinSync === 'boolean' ? { joinSync: spec.joinSync } : {}),
+          ...(typeof spec.entityId === 'string' && spec.entityId ? { entityId: spec.entityId } : {}),
+          ...(spec.proximityPolicy === 'none' || spec.proximityPolicy === 'open-only' || spec.proximityPolicy === 'continuous'
+            ? { proximityPolicy: spec.proximityPolicy }
+            : {}),
+          ...(spec.state && typeof spec.state === 'object' && !Array.isArray(spec.state)
+            ? { state: spec.state as Record<string, unknown> }
+            : {}),
+          authoritative,
+        };
+        const res = this.ui.open(openParams, Date.now());
+        if (!res.ok) {
+          this.log(`[GUI] Open rejected: ${res.error}`);
+          return undefined;
+        }
+        return res.instance.handle;
+      }
+      case 'gui_patch': {
+        const ownerKey = String(a ?? '');
+        const handle = String(b ?? '');
+        const delta = safeJsonParse<Record<string, unknown>>(c);
+        if (!ownerKey || !handle || !delta) return false;
+        const res = this.ui.patch(handle, ownerKey, delta, Date.now());
+        if (!res.ok) this.log(`[GUI] Patch rejected: ${res.error}`);
+        return res.ok;
+      }
+      case 'gui_set': {
+        const ownerKey = String(a ?? '');
+        const handle = String(b ?? '');
+        const state = safeJsonParse<Record<string, unknown>>(c);
+        if (!ownerKey || !handle || !state) return false;
+        const res = this.ui.set(handle, ownerKey, state, Date.now());
+        if (!res.ok) this.log(`[GUI] Set rejected: ${res.error}`);
+        return res.ok;
+      }
+      case 'gui_close': {
+        const ownerKey = String(a ?? '');
+        const handle = String(b ?? '');
+        if (!ownerKey || !handle) return false;
+        return this.ui.close(handle, ownerKey);
+      }
+      case 'gui_close_all': {
+        const ownerKey = String(a ?? '');
+        if (!ownerKey) return 0;
+        return this.ui.closeOwnedBy(ownerKey);
+      }
       case 'get':
         if (
           e &&
@@ -2230,6 +2355,7 @@ export class Simulation {
       for (const id of [...removed].reverse()) {
         this.transientEntities.delete(id);
         this.animations.clearEntity(id, 'destroy');
+        this.ui.closeOwnedByEntity(id);
         this.locomotion.clearEntity(id);
         this.actorVitals.delete('npc:' + id);
         if (this.deployables.delete(id)) {
@@ -2331,11 +2457,14 @@ export class Simulation {
     for (const id of this.animations.getAllActiveEntityIds()) {
       if (!this.scene.nodes.has(id)) {
         this.animations.clearEntity(id, 'destroy');
+        this.ui.closeOwnedByEntity(id);
       } else if (!this.scene.enabled.has(id)) {
         this.animations.clearEntity(id, 'disable');
+        this.ui.closeOwnedByEntity(id);
       }
     }
     this.animations.tick(dt, (id) => this.scene.nodes.has(id) && this.scene.enabled.has(id));
+    this.ui.tick(Date.now());
     const start = performance.now();
     (this.context.clock ?? localClock).tickClock(dt);
     this.dispatch('tick', true, dt);
@@ -2389,6 +2518,7 @@ export class Simulation {
     this.unsubPd?.();
     for (const fn of this.keyUnsubs) fn();
     this.keyUnsubs = [];
+    this.ui.dispose();
     this.ai.clear();
     this.navDirector?.dispose();
     (this.context.clock ?? localClock).clearClock();

@@ -33,6 +33,8 @@ export type Welcome = {
   exits: string[];
   capabilities: Capabilities;
 };
+import type { UiControlMessage } from '../../../src/ui/declarative/contracts';
+
 export type WorldStatus = 'online' | 'closing' | 'maintenance';
 export type Control =
   | Welcome
@@ -45,6 +47,7 @@ export type Control =
   | { op: 'dialogue'; view: DialogueView | null }
   | { op: 'journal'; view: JournalView }
   | { op: 'hud'; config: HudConfig }
+  | { op: 'ui'; message: UiControlMessage }
   | { op: 'chat'; message: ChatMessage }
   | {
       op: 'playerAppearance';

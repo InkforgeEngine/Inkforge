@@ -72,6 +72,8 @@ import {
   removeLocalRepresentation,
 } from '../resources/project';
 import { extractUiDocumentDependencies } from '../ui/declarative/compiler';
+import { ClientUiRuntime } from '../ui/declarative/runtime';
+import type { UiActionContract, UiControlMessage } from '../ui/declarative/contracts';
 import {
   parseResourceRestrictions,
   reference,
@@ -277,6 +279,18 @@ export class Session extends EventTarget {
     this.history = new History(access, options.undoLimit);
     this.snap = options.defaultSnap ?? false;
     this.scene = new SceneData(zone.entities);
+    this.uiRuntime = new ClientUiRuntime({
+      resources: this.resources,
+      sendAction: (req) => {
+        if (this.remote) this.remote.sendUiAction(req);
+        else this.sim?.handleUiAction('player:local', req);
+      },
+      sendClose: (instanceId, generation) => {
+        if (this.remote) this.remote.sendUiClose(instanceId, generation);
+        else this.sim?.handleUiClientClose('player:local', instanceId, generation);
+      },
+      onError: (msg) => this.log(msg),
+    });
     this.loadLocalResources(zone);
     if (this.mode !== 'editor') this.run(zone);
   }
@@ -456,6 +470,7 @@ export class Session extends EventTarget {
   private feedbackSeq = 0;
   private chatMessageSeq = 0;
   private feedbackTimers: ReturnType<typeof setTimeout>[] = [];
+  readonly uiRuntime: ClientUiRuntime;
   get characterSheet(): Sheet | undefined {
     return this.remote ? this.remote.sheet : this.localSheet;
   }
@@ -541,6 +556,18 @@ export class Session extends EventTarget {
   setHudConfig(cfg: HudConfig) {
     this.hudConfig = { ...cfg };
     this.notify();
+  }
+  handleUiControl(msg: UiControlMessage) {
+    this.uiRuntime.handleControl(msg);
+  }
+  private resolveUiActionsFromZone(docRef: string): Readonly<Record<string, UiActionContract>> | undefined {
+    const local = this.zone.uiResources?.find((entry) => entry.id === docRef);
+    if (!local) return undefined;
+    try {
+      return extractUiDocumentDependencies(local.value, local.id).actions;
+    } catch {
+      return undefined;
+    }
   }
   chooseDialogue(choiceId: string) {
     if (this.remote) this.remote.chooseDialogue(choiceId);
@@ -780,6 +807,9 @@ export class Session extends EventTarget {
       onDialogueView: (_actor, view) => this.setDialogueView(view),
       onJournalView: (_actor, view) => this.setJournalView(view),
       onHudConfig: (cfg) => this.setHudConfig(cfg),
+      onUiControl: (_target, msg) => this.uiRuntime.handleControl(msg),
+      onLocalUiControl: (msg, handlers) => this.uiRuntime.handleLocalControl(msg, handlers),
+      resolveUiActions: (docRef) => this.resolveUiActionsFromZone(docRef),
       onChat: (msg) => this.handleChatMessage(msg),
       allowRestricted: (id, script) =>
         zone === this.zone &&
@@ -818,6 +848,7 @@ export class Session extends EventTarget {
     this.runtimePlacement = undefined;
     this.chatBubbles = [];
     inputArbiter.reset();
+    this.uiRuntime.reset();
     this.resetUI();
   }
   realm?: RealmSession;
@@ -1663,6 +1694,7 @@ export class Session extends EventTarget {
       onFeedback: (evt) => this.handleFeedbackEvent(evt),
       onAudio: (evt) => this.handleAudioEvent(evt),
       onHudConfig: (cfg) => this.setHudConfig(cfg),
+      onLocalUiControl: (msg, handlers) => this.uiRuntime.handleLocalControl(msg, handlers),
       onChat: (msg) => this.handleChatMessage(msg),
     }));
   }

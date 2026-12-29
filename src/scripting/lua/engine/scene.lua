@@ -429,9 +429,16 @@ local function property(id, slot, name, sender, value)
     end
 end
 
+local guiOwners = {}
+local guiOwnerSeq = 0
+
 local function cleanup(i)
     for sub in pairs(subscriptions) do if sub.owner == i then subscriptions[sub] = nil end end
     for n, r in pairs(requests) do if r.owner == i then requests[n] = nil end end
+    if i.guiKey then
+        host("gui_close_all", i.id, i.guiKey)
+        guiOwners[i.guiKey] = nil
+    end
 end
 
 -- ==================== Engine Primitives (PlayerData, GameKeys, Conditions, AI) ====================
@@ -1312,27 +1319,102 @@ local Audio = {
     end,
 }
 
-local GUI = {
-    SetHud = function(cfg)
-        return host("gui_set_hud", "", jsonEncode(sanitizeValue(cfg or {}))) == true
-    end,
-    GetHud = function()
-        return jsonDecode(host("gui_get_hud", "")) or {}
-    end,
-    Feedback = function(text, optsOrX, y, z, kind)
-        local opts
-        if type(optsOrX) == "table" then
-            opts = sanitizeValue(optsOrX)
-        elseif type(optsOrX) == "number" then
-            opts = { x = optsOrX, y = tonumber(y) or 0, z = tonumber(z) or 0, kind = kind }
-        elseif type(optsOrX) == "string" then
-            opts = { kind = optsOrX }
-        else
-            opts = {}
+local function makeGui(i)
+    if not i.guiKey then
+        guiOwnerSeq = guiOwnerSeq + 1
+        i.guiKey = tostring(i.id or "__world__") .. ":" .. tostring(i.name or "script") .. ":" .. tostring(guiOwnerSeq)
+    end
+    local ownerKey = i.guiKey
+    local bucket = { owner = i, actions = {}, closes = {} }
+    guiOwners[ownerKey] = bucket
+
+    local function openWithMode(mode, docRef, opts, target)
+        if type(docRef) ~= "string" or docRef == "" then return nil end
+        opts = type(opts) == "table" and opts or {}
+        local spec = {
+            docRef = docRef,
+            mode = mode,
+            target = target or opts.audience or opts.target or "all",
+        }
+        if type(opts.instance) == "string" then spec.name = opts.instance end
+        if type(opts.name) == "string" then spec.name = opts.name end
+        if type(opts.anchor) == "string" then spec.anchor = opts.anchor end
+        if type(opts.dismissible) == "boolean" then spec.dismissible = opts.dismissible end
+        if type(opts.passive) == "boolean" then spec.passive = opts.passive end
+        if type(opts.order) == "number" then spec.order = opts.order end
+        if type(opts.joinSync) == "boolean" then spec.joinSync = opts.joinSync end
+        if type(opts.entity) == "string" then spec.entityId = opts.entity
+        elseif type(opts.entity) == "table" and type(opts.entity.id) == "string" then spec.entityId = opts.entity.id
         end
-        return host("gui_feedback", "", tostring(text or ""), jsonEncode(opts)) == true
-    end,
-}
+        if type(opts.proximity) == "string" then spec.proximityPolicy = opts.proximity end
+        if type(opts.state) == "table" then spec.state = sanitizeValue(opts.state) end
+        local handle = host("gui_open", i.id, ownerKey, jsonEncode(spec))
+        if handle and type(opts.onAction) == "function" then
+            bucket.actions[handle] = opts.onAction
+        end
+        if handle and type(opts.onClose) == "function" then
+            bucket.closes[handle] = opts.onClose
+        end
+        return handle
+    end
+
+    return {
+        SetHud = function(cfg)
+            return host("gui_set_hud", "", jsonEncode(sanitizeValue(cfg or {}))) == true
+        end,
+        GetHud = function()
+            return jsonDecode(host("gui_get_hud", "")) or {}
+        end,
+        Feedback = function(text, optsOrX, y, z, kind)
+            local opts
+            if type(optsOrX) == "table" then
+                opts = sanitizeValue(optsOrX)
+            elseif type(optsOrX) == "number" then
+                opts = { x = optsOrX, y = tonumber(y) or 0, z = tonumber(z) or 0, kind = kind }
+            elseif type(optsOrX) == "string" then
+                opts = { kind = optsOrX }
+            else
+                opts = {}
+            end
+            return host("gui_feedback", "", tostring(text or ""), jsonEncode(opts)) == true
+        end,
+        Mount = function(docRef, opts)
+            return openWithMode("hud", docRef, opts, nil)
+        end,
+        Open = function(targetOrDoc, docOrOpts, maybeOpts)
+            if type(docOrOpts) == "string" then
+                local target = targetOrDoc
+                if type(target) == "table" and type(target.id) == "string" then target = target.id end
+                return openWithMode("modal", docOrOpts, maybeOpts, target)
+            end
+            return openWithMode("modal", targetOrDoc, docOrOpts, nil)
+        end,
+        Patch = function(handle, delta)
+            if type(handle) ~= "string" or type(delta) ~= "table" then return false end
+            return host("gui_patch", i.id, ownerKey, handle, jsonEncode(sanitizeValue(delta))) == true
+        end,
+        Set = function(handle, state)
+            if type(handle) ~= "string" or type(state) ~= "table" then return false end
+            return host("gui_set", i.id, ownerKey, handle, jsonEncode(sanitizeValue(state))) == true
+        end,
+        OnAction = function(handle, fn)
+            if type(handle) ~= "string" or type(fn) ~= "function" then return false end
+            bucket.actions[handle] = fn
+            return true
+        end,
+        Close = function(handle)
+            if type(handle) ~= "string" then return false end
+            bucket.actions[handle] = nil
+            bucket.closes[handle] = nil
+            return host("gui_close", i.id, ownerKey, handle) == true
+        end,
+        CloseAll = function()
+            bucket.actions = {}
+            bucket.closes = {}
+            return host("gui_close_all", i.id, ownerKey)
+        end,
+    }
+end
 
 local character, systemOwner, makeEnv
 local function getSystemEnv()
@@ -1414,7 +1496,7 @@ makeEnv = function(i)
         tostring = tostring, tonumber = tonumber, type = type, pcall = pcall, xpcall = xpcall,
         setmetatable = setmetatable, getmetatable = getmetatable, rawequal = rawequal,
         print = log, math = copy(math), table = copy(table), string = copy(string), utf8 = copy(utf8),
-        World = world, Clock = clock, GUI = GUI,
+        World = world, Clock = clock, GUI = i.restricted and nil or makeGui(i),
         Json = { encode = jsonEncode, decode = jsonDecode },
         json = { encode = jsonEncode, decode = jsonDecode },
         ServerOnly = function(fn)
@@ -2048,6 +2130,22 @@ local commands = {
         end
         for _, sub in pairs(copy(speakListeners)) do
             invoke(sub.owner, sub.fn, "AI.OnDialogueSpoken", evt)
+        end
+    end,
+    gui_action = function(ownerKey, handle, actorId, action, payloadJson)
+        local bucket = guiOwners[ownerKey]
+        if not bucket or not bucket.owner or bucket.owner.dead then return end
+        local fn = bucket.actions[handle]
+        if type(fn) ~= "function" then return end
+        local payload = jsonDecode(payloadJson) or {}
+        invoke(bucket.owner, fn, "GUI.OnAction", tostring(actorId or ""), tostring(action or ""), payload, handle)
+    end,
+    gui_closed = function(ownerKey, handle, actorId)
+        local bucket = guiOwners[ownerKey]
+        if not bucket or not bucket.owner or bucket.owner.dead then return end
+        local fn = bucket.closes[handle]
+        if type(fn) == "function" then
+            invoke(bucket.owner, fn, "GUI.OnClose", tostring(actorId or ""), handle)
         end
     end,
     tick = function(isFixed, dt)
