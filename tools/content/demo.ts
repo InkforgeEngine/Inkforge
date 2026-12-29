@@ -49,14 +49,25 @@ const propsDir = join(packsRoot, 'fantasy-props');
 const villageDir = join(packsRoot, 'medieval-village');
 const salvageDir = join(packsRoot, 'coop-salvage');
 const demoDir = join(packsRoot, 'contentdemo');
+const behaviorsDir = join(packsRoot, 'inkforge-behaviors');
+const fantasyFuncDir = join(packsRoot, 'fantasy-functional');
+const medievalFuncDir = join(packsRoot, 'medieval-functional');
+const salvageFuncDir = join(packsRoot, 'salvage-functional');
 const propsLib = await loadLibrary(propsDir);
 const villageLib = await loadLibrary(villageDir);
 const salvageLib = await loadLibrary(salvageDir);
 await loadLibrary(demoDir);
+await loadLibrary(behaviorsDir);
+const fantasyFuncLib = await loadLibrary(fantasyFuncDir);
+const medievalFuncLib = await loadLibrary(medievalFuncDir);
+const salvageFuncLib = await loadLibrary(salvageFuncDir);
 const prefabs = new Map<string, Prefab>([
   ...Object.entries(propsLib.prefabs ?? {}),
   ...Object.entries(villageLib.prefabs ?? {}),
   ...Object.entries(salvageLib.prefabs ?? {}),
+  ...Object.entries(fantasyFuncLib.prefabs ?? {}),
+  ...Object.entries(medievalFuncLib.prefabs ?? {}),
+  ...Object.entries(salvageFuncLib.prefabs ?? {}),
 ]);
 
 function sourcePrefab(id: string): Prefab {
@@ -92,6 +103,10 @@ zone.libraryRefs = [
   'medievalvillage:shared/library',
   'salvage:shared/library',
   'contentdemo:shared/library',
+  'behaviors:shared/library',
+  'fantasyfunc:shared/library',
+  'medievalfunc:shared/library',
+  'salvagefunc:shared/library',
 ];
 zone.camera = { distance: 18, pitch: 22, yaw: 0, min: 3, max: 39 };
 zone.spawns = { start: { x: 15, y: 0, z: 22 } };
@@ -562,6 +577,44 @@ addEntity(
   'contentdemo:prefabs/pickup_ceramic_shard',
   { x: 13.0, y: 0, z: 21.5 },
   'Ceramic Shard Pickup',
+);
+
+// Reusable functional prefabs powered by behaviors:shared (separate from raw source packs).
+addEntity('medievalfunc:prefabs/doors/oak_door_round', { x: 10.2, y: 0, z: 14.0 }, 'Workshop Door');
+addEntity(
+  'medievalfunc:prefabs/windows/shutters_wide_round',
+  { x: 12.0, y: 0, z: 14.0 },
+  'Workshop Shutters',
+);
+addEntity(
+  'fantasyfunc:prefabs/containers/apple_crate',
+  { x: 11.0, y: 0, z: 15.6 },
+  'Yard Apple Crate',
+);
+addEntity(
+  'fantasyfunc:prefabs/destructibles/clay_vase',
+  { x: 10.2, y: 0, z: 19.6 },
+  'Clay Vase',
+);
+addEntity(
+  'fantasyfunc:prefabs/workstations/smithing_anvil',
+  { x: 20.2, y: 0, z: 16.5 },
+  'Smithing Anvil',
+);
+addEntity(
+  'fantasyfunc:prefabs/lighting/wall_torch',
+  { x: 16.0, y: 1.4, z: 14.2 },
+  'Workshop Wall Torch',
+);
+addEntity(
+  'fantasyfunc:prefabs/containers/treasure_chest',
+  { x: 20.2, y: 0, z: 18.2 },
+  'Reusable Treasure Chest',
+);
+addEntity(
+  'salvagefunc:prefabs/destructibles/antique_mantel_clock',
+  { x: 19.0, y: 0, z: 17.5 },
+  'Salvageable Mantel Clock',
 );
 
 mkdirSync(dirname(output), { recursive: true });

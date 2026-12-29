@@ -1,0 +1,96 @@
+name: Salvageable Antique Mantel Clock
+nodes:
+  - id: sf_clock_root
+    name: Salvageable Mantel Clock
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    interactive: true
+    interactions:
+      - id: break
+        label: Strike Clock
+    tags:
+      - functional
+      - pack/salvagefunc
+      - category/destructibles
+      - family/antique_mantel_clock
+    scripts:
+      - script: behaviors:scripts/destructible
+        props:
+          persistKey: ""
+          intactChild: Intact
+          crackedChild: Cracked
+          brokenChild: Broken
+          maxHp: 30
+          crackedRatio: 0.5
+          hostileFaction: destructible
+          hitDamage: 15
+          allowInteractBreak: true
+          breakLabel: Strike Clock
+          salvageLabel: Salvage Parts
+          repairLabel: Repair Clock
+          salvageItem: ""
+          salvageCount: 1
+          brokenSalvageItem: slv_antique_mantel_clock_broken
+          brokenSalvageCount: 1
+          requiredToolItem: ""
+          allowRepair: true
+          repairItem: slv_ceramic_shard
+          repairCount: 1
+          respawnSeconds: 0
+          soundFreq: 185
+    wires: []
+  - id: sf_clock_intact
+    parent: sf_clock_root
+    name: Intact
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    mesh: salvage:models/SM_Loot_AntiqueMantelClock_Intact.gltf
+    tags: []
+    scripts: []
+    wires: []
+  - id: sf_clock_cracked
+    parent: sf_clock_root
+    name: Cracked
+    enabled: false
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    mesh: salvage:models/SM_Loot_AntiqueMantelClock_Cracked.gltf
+    tags: []
+    scripts: []
+    wires: []
+  - id: sf_clock_broken
+    parent: sf_clock_root
+    name: Broken
+    enabled: false
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    mesh: salvage:models/SM_Loot_AntiqueMantelClock_Broken.gltf
+    tags: []
+    scripts: []
+    wires: []

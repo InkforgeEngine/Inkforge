@@ -1,0 +1,23 @@
+format: 1
+id: medievalfunc:shared
+revision: "1"
+title: Medieval Village Functional Prefabs
+description: Exportable functional prefab compositions for Medieval Village MegaKit powered by behaviors:shared. Contains zero vendor mesh bytes.
+requires:
+  - id: engine:foundation
+    revision: "1"
+resources:
+  - id: medievalfunc:shared/library
+    revision: "1"
+    kind: library
+    audience: client
+    file: library.yaml
+    dependencies:
+      - id: behaviors:shared/library
+        revision: "1"
+      - id: medievalvillage:models/Door_1_Round.gltf
+        revision: "1"
+      - id: medievalvillage:models/WindowShutters_Wide_Round_Closed.gltf
+        revision: "1"
+      - id: medievalvillage:models/WindowShutters_Wide_Round_Open.gltf
+        revision: "1"

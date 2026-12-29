@@ -1780,7 +1780,27 @@ export class ContentRepository {
         }
         if (input.audience === 'client') {
           const projectedLib = clientLibrary(lib);
-          if (JSON.stringify(projectedLib) !== JSON.stringify(lib)) {
+          let hasServerDep = false;
+          for (const dep of dependencies) {
+            if (dep.id.startsWith('engine:')) continue;
+            const aud = knownAudience.get(dep.id);
+            if (aud !== undefined) {
+              if (aud === 'server') {
+                hasServerDep = true;
+                break;
+              }
+              continue;
+            }
+            try {
+              if (this.exactDescriptorSystem(dep.id, dep.revision).audience === 'server') {
+                hasServerDep = true;
+                break;
+              }
+            } catch {
+              // Dependency validation reports unknown dependencies below.
+            }
+          }
+          if (JSON.stringify(projectedLib) !== JSON.stringify(lib) || hasServerDep) {
             rawAudience = 'server';
             const projectionBytes = new TextEncoder().encode(
               JSON.stringify(projectedLib),
@@ -2377,6 +2397,34 @@ export class ContentRepository {
         );
       }
     }
+    const parsedLibraries = new Map<string, GameLibrary | null>();
+    const libraryProvides = (reqKind: string, reqId: string): boolean => {
+      if (reqKind !== 'script' && reqKind !== 'prefab') return false;
+      for (const candidate of dependencies) {
+        if (candidate.id.startsWith('engine:')) continue;
+        const rev = this.revisionRow(candidate.id, candidate.revision);
+        if (!rev || rev.kind !== 'library') continue;
+        const cacheKey = `${rev.id}@${rev.revision}`;
+        let parsed = parsedLibraries.get(cacheKey);
+        if (parsed === undefined) {
+          try {
+            const raw = new TextDecoder('utf-8', { fatal: true }).decode(this.readStoredBlob(rev.sha256));
+            parsed = parseLibrary(raw);
+          } catch {
+            parsed = null;
+          }
+          parsedLibraries.set(cacheKey, parsed);
+        }
+        if (!parsed) continue;
+        if (reqKind === 'script' && parsed.scripts && Object.hasOwn(parsed.scripts, reqId)) {
+          return true;
+        }
+        if (reqKind === 'prefab' && parsed.prefabs && Object.hasOwn(parsed.prefabs, reqId)) {
+          return true;
+        }
+      }
+      return false;
+    };
     for (const required of options.requiredDependencies ?? []) {
       const dep = dependencies.find((entry) => entry.id === required.id);
       if (required.id.startsWith('engine:')) {
@@ -2391,6 +2439,9 @@ export class ContentRepository {
       }
       const depRevision = dep ? this.revisionRow(dep.id, dep.revision) : undefined;
       if (!dep || !depRevision) {
+        if (!required.pin && libraryProvides(required.kind, required.id)) {
+          continue;
+        }
         throw new GatewayError(
           400,
           'missing_dependency',

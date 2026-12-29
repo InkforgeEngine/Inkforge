@@ -21,7 +21,16 @@ import type { ContentActor } from '../packages/gateway/content';
 
 const root = resolve(import.meta.dir, '../..');
 const packsDir = join(root, 'content/packs');
-const requiredPacks = ['fantasy-props', 'medieval-village', 'coop-salvage', 'contentdemo'];
+const requiredPacks = [
+  'fantasy-props',
+  'medieval-village',
+  'coop-salvage',
+  'contentdemo',
+  'inkforge-behaviors',
+  'fantasy-functional',
+  'medieval-functional',
+  'salvage-functional',
+];
 const packsAvailable = requiredPacks.every((slug) =>
   existsSync(join(packsDir, slug, 'pack.yaml')),
 );
@@ -58,7 +67,7 @@ test.skipIf(!packsAvailable)(
       expect(migration.diagnostics).toEqual([]);
       expect(migration.packs).toBe(requiredPacks.length);
       expect(migration.worlds).toBe(1);
-      expect(migration.resources).toBe(202 + 375 + 206 + 2);
+      expect(migration.resources).toBe(202 + 375 + 206 + 2 + 4);
 
       const operator: ContentActor = {
         account: '@test-operator',

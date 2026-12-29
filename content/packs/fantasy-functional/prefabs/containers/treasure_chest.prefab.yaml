@@ -1,0 +1,69 @@
+name: Functional Treasure Chest
+nodes:
+  - id: ff_treasure_chest_root
+    name: Functional Treasure Chest
+    enabled: true
+    transform:
+      x: 0
+      y: 0
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    mesh: fantasyprops:models/Chest_Wood.gltf
+    interactive: true
+    interactions:
+      - id: open
+        label: Open Chest
+    tags:
+      - functional
+      - pack/fantasyfunc
+      - category/containers
+    scripts:
+      - script: behaviors:scripts/container
+        props:
+          persistKey: ""
+          capacity: 8
+          lootTable: contentdemo:loot/chest
+          grantItem: ""
+          grantCount: 1
+          requiresItem: ""
+          requiresCount: 1
+          consumeItem: true
+          loreKey: ""
+          label: Open Chest
+          closeLabel: Close Chest
+          emptyLabel: Empty Chest
+          lockedLabel: Locked Chest
+          openAnim: Chest_Open
+          closeAnim: Chest_Close
+          openedAnim: Chest_Opened
+          closedAnim: Chest_Closed
+          fullChild: ""
+          emptyChild: ""
+          toggleOpenClose: true
+          respawnSeconds: 0
+    wires: []
+  - id: ff_treasure_chest_solid
+    parent: ff_treasure_chest_root
+    name: Chest Collision
+    enabled: true
+    transform:
+      x: 0
+      y: 0.693
+      z: 0
+      pitch: 0
+      yaw: 0
+      roll: 0
+      scale: 1
+    solid:
+      width: 1.276
+      height: 0.715
+      depth: 0.755
+      color: "#8a7f70"
+      hidden: true
+    tags:
+      - collision
+    scripts: []
+    wires: []

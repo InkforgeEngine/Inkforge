@@ -195,6 +195,10 @@ describe('prepared content packs', () => {
       'medievalvillage:shared/library',
       'salvage:shared/library',
       'contentdemo:shared/library',
+      'behaviors:shared/library',
+      'fantasyfunc:shared/library',
+      'medievalfunc:shared/library',
+      'salvagefunc:shared/library',
     ]);
     expect(Object.keys(zone.prefabs).length).toBe(15);
     expect(zone.prefabs['contentdemo:prefabs/animated_chest']).toBeDefined();

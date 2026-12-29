@@ -1,0 +1,25 @@
+format: 1
+id: salvagefunc:shared
+revision: "1"
+title: Co-op Salvage Functional Prefabs
+description: Functional prefab compositions referencing export-restricted salvage:shared models and behaviors:shared. Inherits export restriction from salvage:shared via its dependency closure; contains zero vendor mesh bytes.
+requires:
+  - id: engine:foundation
+    revision: "1"
+resources:
+  - id: salvagefunc:shared/library
+    revision: "1"
+    kind: library
+    audience: client
+    file: library.yaml
+    dependencies:
+      - id: behaviors:shared/library
+        revision: "1"
+      - id: salvage:models/SM_Loot_AntiqueMantelClock_Intact.gltf
+        revision: "1"
+      - id: salvage:models/SM_Loot_AntiqueMantelClock_Cracked.gltf
+        revision: "1"
+      - id: salvage:models/SM_Loot_AntiqueMantelClock_Broken.gltf
+        revision: "1"
+      - id: salvage:models/SM_Loot_BrassCompass.gltf
+        revision: "1"

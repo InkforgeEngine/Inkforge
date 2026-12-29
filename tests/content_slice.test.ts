@@ -32,7 +32,16 @@ const stdlibModules: Record<string, string> = {};
   }
 })('src/scripting/lua');
 
-const PACK_SLUGS = ['fantasy-props', 'medieval-village', 'coop-salvage', 'contentdemo'];
+const PACK_SLUGS = [
+  'fantasy-props',
+  'medieval-village',
+  'coop-salvage',
+  'contentdemo',
+  'inkforge-behaviors',
+  'fantasy-functional',
+  'medieval-functional',
+  'salvage-functional',
+];
 const packsExist = PACK_SLUGS.every((slug) => existsSync(join('content/packs', slug, 'pack.yaml')));
 
 async function loadLibraries(): Promise<GameLibrary[]> {
