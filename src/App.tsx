@@ -24,6 +24,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
   useSyncExternalStore(settingsManager.subscribe, () => settingsManager.version);
   const editing = s.mode === 'editor';
   const playActive = !editing && !s.loading && (!s.realm || !!s.remote || s.mode === 'playtest');
+  const showSessionBadge = s.mode === 'playtest' || (s.mode === 'runtime' && !!s.realm);
   useEffect(() => {
     function shortcuts(e: KeyboardEvent) {
       if (e.repeat || e.defaultPrevented || document.querySelector('dialog[open]')) return;
@@ -120,6 +121,16 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
               Stop playtest <kbd>Esc</kbd>
             </button>
           ) : null}
+          {showSessionBadge && (
+            <div className="session-badge" role="status">
+              <span>{s.mode === 'playtest' ? 'Playtest' : 'Hosted'}</span>
+              <span className="session-badge-detail">
+                {s.mode === 'runtime' && s.realm?.gateway.name
+                  ? `${s.realm.gateway.name} · ${s.zone.name}`
+                  : s.zone.name}
+              </span>
+            </div>
+          )}
         </>
       )}
       {s.consoleOpen && s.mode === 'playtest' && access.can('developer.console') && (

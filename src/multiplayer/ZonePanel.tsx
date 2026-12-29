@@ -169,7 +169,8 @@ export function ZonePanel({
             </div>
             <p className="zone-stats">
               <Server size={14} />
-              {w.node || 'On demand'} · {w.players} playing · {w.editors} editing · r{w.revision}
+              {w.node || 'On demand'} · {w.players} playing · {w.editors} editing ·{' '}
+              <span title="Current saved world revision">World revision r{w.revision}</span>
             </p>
             {w.state === 'closing' && (
               <p>
@@ -261,7 +262,9 @@ export function ZonePanel({
                     <p>
                       {confirm === 'restart'
                         ? 'Save and disconnect players, then reload the saved zone. If validation fails, it stays offline.'
-                        : 'Players will be saved and disconnected when maintenance begins.'}
+                        : confirm === 'schedule'
+                          ? 'Only this zone will go offline when the delay ends. Players will be saved and disconnected at that time.'
+                          : 'Only this zone will go offline. Players will be saved and disconnected when maintenance begins.'}
                     </p>
                     {confirm === 'schedule' && (
                       <label>

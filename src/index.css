@@ -138,6 +138,37 @@ select option {
 .entry:hover {
   background: #202832;
 }
+.session-badge {
+  position: absolute;
+  top: 72px;
+  right: 26px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 40px));
+  padding: 5px 9px;
+  border: 1px solid #ffffff24;
+  border-radius: 7px;
+  background: #13212b9c;
+  color: #e9eaee;
+  font-size: 10px;
+  line-height: 1.2;
+  pointer-events: none;
+  backdrop-filter: blur(10px);
+}
+.session-badge > span:first-child {
+  color: var(--gold);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+}
+.session-badge-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 kbd {
   font: 500 11px system-ui;
   color: inherit;
