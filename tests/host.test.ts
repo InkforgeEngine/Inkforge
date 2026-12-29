@@ -24,6 +24,12 @@ async function drain(stream: ReadableStream<Uint8Array> | undefined, output: str
   }
 }
 
+function expectPortAvailable(port: number) {
+  const probe = Bun.serve({ hostname: '127.0.0.1', port, fetch: () => new Response() });
+  expect(probe.port).toBe(port);
+  probe.stop(true);
+}
+
 afterEach(async () => {
   for (const proc of procList.splice(0)) {
     if (proc.exitCode === null) proc.kill('SIGTERM');
@@ -165,8 +171,10 @@ test('host scaffolds loopback source services and preserves staged world edits o
   staged.name = 'Preserved local edit';
   await Bun.write(worldFile, encode(staged));
   await writeFile(join(dir, 'data', 'keep.txt'), 'persistent');
-  host.proc.kill('SIGTERM');
-  await host.proc.exited;
+  host.proc.stdin.write('stop\n');
+  expect(await host.proc.exited).toBe(0);
+  expectPortAvailable(port);
+  expectPortAvailable(port + 1);
   procList.splice(procList.indexOf(host.proc), 1);
 
   host = startHost();
@@ -187,6 +195,38 @@ test('host scaffolds loopback source services and preserves staged world edits o
   });
   expect(persistedContent.ok).toBe(true);
   expect((await persistedContent.json()).publishedRevision).toBeTruthy();
+  const existingRealm = await readFile(join(dir, 'realm.json'), 'utf8');
+  const existingWorld = await readFile(worldFile);
+  host.proc.stdin.write('stop\n');
+  expect(await host.proc.exited).toBe(0);
+  expectPortAvailable(port);
+  expectPortAvailable(port + 1);
+  procList.splice(procList.indexOf(host.proc), 1);
+
+  const otherWorld = join(root, 'public/mill.inkforge');
+  const conflict = Bun.spawn(
+    [process.execPath, join(root, 'tools/host.ts'), otherWorld, '--dir', dir, '--port', String(port)],
+    { cwd: root, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
+  );
+  procList.push(conflict);
+  const conflictText = await new Response(conflict.stderr).text();
+  expect(await conflict.exited).not.toBe(0);
+  expect(conflictText).toContain('already belongs to world');
+  expect(conflictText).toContain('Use a separate --dir');
+  expect(await readFile(join(dir, 'realm.json'), 'utf8')).toBe(existingRealm);
+  expect(await readFile(worldFile)).toEqual(existingWorld);
+  procList.splice(procList.indexOf(conflict), 1);
+
+  const portConflict = Bun.spawn(
+    [process.execPath, join(root, 'tools/host.ts'), input, '--dir', dir, '--port', String(port + 2)],
+    { cwd: root, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
+  );
+  procList.push(portConflict);
+  const portConflictText = await new Response(portConflict.stderr).text();
+  expect(await portConflict.exited).not.toBe(0);
+  expect(portConflictText).toContain(`existing host uses gateway port ${port}`);
+  expect(await readFile(join(dir, 'realm.json'), 'utf8')).toBe(existingRealm);
+  procList.splice(procList.indexOf(portConflict), 1);
 }, 90000);
 
 test('separate host directories keep different worlds and account stores isolated', async () => {
@@ -195,7 +235,7 @@ test('separate host directories keep different worlds and account stores isolate
   dirs.push(firstDir, secondDir);
   const cases = [
     { input: join(root, 'public/beacon-rush.inkforge'), dir: firstDir },
-    { input: join(root, 'public/mill.inkforge'), dir: secondDir },
+    { input: join(root, 'public/cinderworks.inkforge'), dir: secondDir },
   ];
   const ports = [
     24000 + Math.floor(Math.random() * 12000),
@@ -246,4 +286,20 @@ test('host rejects public or wildcard LAN addresses before staging', async () =>
     expect(await new Response(proc.stderr).text()).toContain('private IPv4');
     expect(await proc.exited).not.toBe(0);
   }
+});
+
+test('host reports a missing source world with its requested path', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inkforge-host-missing-'));
+  dirs.push(dir);
+  const missing = join(dir, 'missing.inkforge');
+  const proc = Bun.spawn(
+    [process.execPath, join(root, 'tools/host.ts'), missing, '--dir', join(dir, 'host')],
+    { cwd: root, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
+  );
+  procList.push(proc);
+  const error = await new Response(proc.stderr).text();
+  expect(await proc.exited).not.toBe(0);
+  expect(error).toContain(`World file not found: ${missing}`);
+  expect(await Bun.file(join(dir, 'host', 'realm.json')).exists()).toBe(false);
+  procList.splice(procList.indexOf(proc), 1);
 });

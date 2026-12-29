@@ -62,7 +62,11 @@ let port = requestedPort ?? 7310;
 const realmPath = join(dir, 'realm.json');
 let priorRealm: Deployment | undefined;
 if (existsSync(realmPath)) {
-  priorRealm = JSON.parse(await readFile(realmPath, 'utf8')) as Deployment;
+  try {
+    priorRealm = JSON.parse(await readFile(realmPath, 'utf8')) as Deployment;
+  } catch (error) {
+    throw Error(`Invalid realm configuration at ${realmPath}: ${(error as Error).message}`);
+  }
   const priorZone = priorRealm.nodes?.[0]?.zones?.[0];
   if (
     priorRealm.host !== host ||
@@ -71,7 +75,10 @@ if (existsSync(realmPath)) {
     priorZone?.id !== sourceZone.id ||
     priorZone.file !== worldFile
   ) {
-    throw Error(`Conflicting realm configuration already exists: ${realmPath}`);
+    const existingWorld = priorRealm.start || priorZone?.id || 'unknown';
+    throw Error(
+      `Host directory ${dir} already belongs to world "${existingWorld}". Use a separate --dir for "${sourceZone.id}".`,
+    );
   }
   if (requestedPort !== undefined && requestedPort !== priorRealm.port)
     throw Error(`The existing host uses gateway port ${priorRealm.port}; omit --port or use that port.`);
@@ -216,7 +223,8 @@ process.on('SIGINT', stop);
 process.on('SIGTERM', stop);
 const winner = await gateway.exited.then((code) => ({ child: 'Gateway', code }));
 if (!stopping) {
+  if (winner.code === 0) process.exit(0);
   console.error(`${winner.child} exited with code ${winner.code}; stopping local host.`);
-  process.exitCode = winner.code || 1;
+  process.exitCode = winner.code ?? 1;
   process.exit();
 }
