@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { diskCache } from '../desktop/cache';
 import { DownloadCache } from '../src/resources/cache';
+import { centerSolidNodes } from '../tools/content/prepare';
 import {
   collection,
   discover,
@@ -42,6 +43,38 @@ const draft = (name: string, source: string, dependencies: Ref[] = []): Draft =>
   dependencies,
 });
 const starter = () => decode(Bun.file('public/starter.inkforge'));
+
+test('download cache gives each coalesced caller its own deadline', async () => {
+  const source = await publish(ref('deadline'), [draft('asset', 'deadline bytes')]);
+  const descriptor = source.catalog.resources[0]!;
+  const cache = new DownloadCache(async (action) => ({ limit: 1024, used: 0, count: 0 }));
+  const expected = new Blob(['deadline bytes']);
+  let release!: (value: Blob) => void;
+  let downloads = 0;
+  const flight = new Promise<Blob>((resolve) => (release = resolve));
+  const download = () => {
+    downloads++;
+    return flight;
+  };
+
+  const short = cache.fetch(descriptor, download, 10);
+  const long = cache.fetch(descriptor, download, 1000);
+  await expect(short).rejects.toThrow(/timed out after 10 ms/);
+  const later = cache.fetch(descriptor, download, 1000);
+  expect(downloads).toBe(1);
+  release(expected);
+  await expect(long).resolves.toBe(expected);
+  await expect(later).resolves.toBe(expected);
+});
+
+test('content collider centers include source glTF offsets', () => {
+  const bounds = { min: [3, 0, -4] as [number, number, number], max: [7, 2, 2] as [number, number, number] };
+  const centered = centerSolidNodes(
+    [{ x: -0.5, y: 2, z: 0.25, solid: { width: 1, height: 1, depth: 1, color: '#000' } }],
+    bounds,
+  );
+  expect(centered[0]).toMatchObject({ x: 4.5, y: 2, z: -0.75 });
+});
 
 test('catalog validation, collisions, cycle detection and atomic failure', async () => {
   for (const id of ['thing', '../a', 'x:foo/../bar', 'a:b:c', 'a:/x', 'a:C:\\x'])
