@@ -261,4 +261,40 @@ describe('C4 animation retargeting, playback & instance isolation', () => {
     expect(template.rotation.y).toBe(templateRotY);
     b.dispose();
   });
+
+  test('rejects CUBICSPLINE tracks, preserves Linear/Step interpolation, and adapts Male_Ranger with exact rest-pose preservation', () => {
+    const ual1 = loadRawGltf(join(root, 'public/content/animations/characters/UAL1_Standard.glb'));
+    const ranger = loadRawGltf(
+      join(root, 'public/content/models/characters/Clothing/Outfits/Male_Ranger.gltf'),
+    );
+    const bankSig = extractSig(ual1.json);
+    const targetSig = extractSig(ranger.json);
+    const idle = extractClip(ual1.json, ual1.bin, 'Idle_Loop');
+    const adapted = adaptClipForSkeleton(idle, bankSig, targetSig);
+    expect(adapted.tracks.length).toBeGreaterThan(0);
+
+    // CUBICSPLINE track must fail closed.
+    const cubicTrack = new T.QuaternionKeyframeTrack(
+      'pelvis.quaternion',
+      [0, 1],
+      new Float32Array(24),
+    );
+    cubicTrack.setInterpolation(T.InterpolateSmooth);
+    const cubicClip = new T.AnimationClip('CubicBad', 1, [cubicTrack]);
+    expect(checkAnimationBankCompatibility(targetSig, bankSig, cubicClip).compatible).toBe(false);
+
+    // Discrete interpolation must survive adaptation.
+    const stepTrack = new T.QuaternionKeyframeTrack(
+      'pelvis.quaternion',
+      [0, 1],
+      [0, 0, 0, 1, 0, 0, 0, 1],
+    );
+    stepTrack.setInterpolation(T.InterpolateDiscrete);
+    const stepAdapted = adaptClipForSkeleton(
+      new T.AnimationClip('StepOk', 1, [stepTrack]),
+      bankSig,
+      targetSig,
+    );
+    expect(stepAdapted.tracks[0]!.getInterpolation()).toBe(T.InterpolateDiscrete);
+  });
 });

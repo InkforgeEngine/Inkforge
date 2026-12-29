@@ -740,10 +740,28 @@ export function createModelInstance(asset: LoadedModelAsset): ModelInstance {
     } else if (typeof options.phase === 'number' && Number.isFinite(options.phase) && options.phase >= 0) {
       nextAction.time = loop && clip.duration > 0 ? options.phase % clip.duration : options.phase;
     }
-    if (activeAction && !sameClip && fadeIn > 0 && !options.hold) {
+    if (options.hold || fadeIn === 0) {
+      // Stop any prior cross-fading actions so interrupted blends cannot leak into the next clip.
+      for (const existing of [activeAction]) {
+        if (existing && existing !== nextAction) existing.stop();
+      }
+      if (!sameClip) mixer.stopAllAction();
+      if (!sameClip || options.restart !== false) nextAction.reset();
+    } else if (activeAction && !sameClip && fadeIn > 0) {
       nextAction.crossFadeFrom(activeAction, fadeIn, false);
-    } else if (activeAction && !sameClip) {
-      activeAction.stop();
+    }
+    nextAction.enabled = true;
+    nextAction.setLoop(loop ? T.LoopRepeat : T.LoopOnce, loop ? Infinity : 1);
+    nextAction.clampWhenFinished = !loop || options.hold === true;
+    nextAction.setEffectiveTimeScale(options.hold ? 0 : speed);
+    nextAction.setEffectiveWeight(1);
+    if (options.hold) {
+      nextAction.time =
+        typeof options.phase === 'number' && Number.isFinite(options.phase)
+          ? Math.min(clip.duration, Math.max(0, options.phase))
+          : clip.duration;
+    } else if (typeof options.phase === 'number' && Number.isFinite(options.phase) && options.phase >= 0) {
+      nextAction.time = loop && clip.duration > 0 ? options.phase % clip.duration : options.phase;
     }
     nextAction.play();
     // Apply pose immediately for held snapshots so frame 0 renders the final pose.
@@ -834,7 +852,10 @@ export class ModelAssetCache {
     return result;
   }
 
-  async loadAnimationProfile(ref: string): Promise<AnimationProfile> {
+  async loadAnimationProfile(ref: string): Promise<{
+    profile: AnimationProfile;
+    bankRefs: ReadonlyMap<string, Ref>;
+  }> {
     const descriptor = this.resources.describe(ref);
     if (descriptor.kind !== 'animation-profile') {
       throw Error(`Resource ${ref} is not an animation-profile`);
@@ -842,9 +863,21 @@ export class ModelAssetCache {
     const key = `${descriptor.id}@${descriptor.revision}#${descriptor.sha256 ?? ''}`;
     let pending = this.animationProfiles.get(key);
     if (!pending) {
-      pending = this.resources
-        .read(descriptor)
-        .then(async (blob) => parseAnimationProfilePayload(await blob.text(), ref));
+      pending = this.resources.read(descriptor).then(async (blob) => {
+        const profile = parseAnimationProfilePayload(await blob.text(), ref);
+        const bankRefs = new Map<string, Ref>();
+        for (const clip of profile.clips) {
+          if (!clip.bank || clip.bank.startsWith('engine:') || bankRefs.has(clip.bank)) continue;
+          try {
+            const bankId = resolveResourceId(clip.bank);
+            const pin = descriptor.dependencies.find((dep) => dep.id === bankId);
+            if (pin) bankRefs.set(clip.bank, pin);
+          } catch {
+            // Leave unpinned locators to fall back to resolver lookup.
+          }
+        }
+        return { profile, bankRefs };
+      });
       this.animationProfiles.set(key, pending);
       void pending.catch(() => {
         if (this.animationProfiles.get(key) === pending) this.animationProfiles.delete(key);
@@ -866,14 +899,16 @@ export class ModelAssetCache {
       throw Error(`Animation clip "${clipName}" not found in ${bank.ref.id}`);
     }
     if (bank.key === target.key) return clip;
+    if (bank.skeletons.length !== 1 || target.skeletons.length !== 1) {
+      throw Error(
+        `Cannot adapt external clip "${clipName}": expected exactly one skeleton on bank and target (got ${bank.skeletons.length} and ${target.skeletons.length})`,
+      );
+    }
     const cacheKey = `${bank.key}::${target.key}::${clipName}`;
     const hit = this.adaptedClips.get(cacheKey);
     if (hit) return hit;
-    const bankSig = bank.skeletons[0];
-    const targetSig = target.skeletons[0];
-    if (!bankSig || !targetSig) {
-      throw Error(`Cannot adapt external clip "${clipName}": missing skeleton signature`);
-    }
+    const bankSig = bank.skeletons[0]!;
+    const targetSig = target.skeletons[0]!;
     const adapted = adaptClipForSkeleton(clip, bankSig, targetSig);
     this.adaptedClips.set(cacheKey, adapted);
     if (this.adaptedClips.size > this.maxEntries * 8) {
@@ -883,7 +918,10 @@ export class ModelAssetCache {
   }
 
   private readonly regionSets = new Map<string, Promise<ModelRegionSet>>();
-  private readonly animationProfiles = new Map<string, Promise<AnimationProfile>>();
+  private readonly animationProfiles = new Map<
+    string,
+    Promise<{ profile: AnimationProfile; bankRefs: ReadonlyMap<string, Ref> }>
+  >();
   private readonly adaptedClips = new Map<string, T.AnimationClip>();
   private readonly entries = new Map<string, CacheEntry>();
   private readonly loader: ModelLoader;
@@ -1077,6 +1115,12 @@ export class ModelAssetCache {
     }
     for (const entry of [...this.entries.values()]) {
       if (entry.descriptor.id === target) this.evictEntry(entry);
+    }
+    for (const key of [...this.animationProfiles.keys()]) {
+      if (key.startsWith(`${target}@`)) this.animationProfiles.delete(key);
+    }
+    for (const key of [...this.adaptedClips.keys()]) {
+      if (key.includes(`${target}@`)) this.adaptedClips.delete(key);
     }
   }
 

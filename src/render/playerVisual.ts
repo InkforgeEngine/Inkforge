@@ -1,7 +1,11 @@
 import * as T from 'three';
 import type { ModelRepresentation } from '../engine/representation';
 import type { ModelAssetCache } from './modelCache';
-import { CharacterVisual } from './characterVisual';
+import {
+  CharacterVisual,
+  type CharacterAnimationDiagnostics,
+  type CharacterAnimationRequest,
+} from './characterVisual';
 
 /**
  * Shared local/remote player representation view. The procedural/Yam avatar
@@ -50,6 +54,18 @@ export class PlayerAvatarView {
     });
   }
 
+  applyAnimation(request: CharacterAnimationRequest | undefined): void {
+    if (!request) {
+      this.visual?.clearAnimation(true);
+      return;
+    }
+    this.visual?.applyAnimation(request);
+  }
+
+  clearAnimation(): void {
+    this.visual?.clearAnimation(true);
+  }
+
   get modelState():
     | {
         state: 'fallback' | 'idle' | 'loading' | 'ready' | 'failed';
@@ -59,11 +75,13 @@ export class PlayerAvatarView {
         meshes?: number;
         materials?: number;
         textureFingerprints?: readonly string[];
+        animation?: CharacterAnimationDiagnostics;
       }
     | undefined {
     if (!this.visual) return { state: 'fallback', parts: 0 };
     return {
       state: this.visual.state,
+      animation: this.visual.animationDiagnostics,
       ...(this.visual.baseAsset
         ? {
             key: this.visual.baseAsset.key,

@@ -12,6 +12,7 @@ import {
   resolveAnimationClipSpec,
   type AnimationProfile,
 } from '../engine/animation/profile';
+import type { Ref } from '../resources/catalog';
 import {
   checkModelSkeletonCompatibility,
   createModelInstance,
@@ -322,10 +323,12 @@ export class CharacterVisual {
   private regions: readonly ModelRegion[] = [];
   private animationProfile?: AnimationProfile;
   private animationProfileRef?: string;
+  private animationBankRefs: ReadonlyMap<string, Ref> = new Map();
   private desiredAnimation?: CharacterAnimationRequest;
   private animSerial = 0;
   private bankLeases = new Map<string, ModelLease>();
   private lastAppliedAnimKey?: string;
+  private isDefaultAnim = false;
   private activeAnimState?: {
     state: string;
     clip: string;
@@ -396,29 +399,39 @@ export class CharacterVisual {
     const animKey =
       request.revision !== undefined
         ? `${request.revision}:${request.state}:${request.playing !== false}:${request.hold === true}`
-        : undefined;
-    if (
-      animKey &&
-      animKey === this.lastAppliedAnimKey &&
-      this.activeAnimState &&
-      !this.animError
-    ) {
-      return;
-    }
+        : `${request.state}:${request.loop === true}:${request.playing !== false}:${request.hold === true}`;
+    // Deduplicate unconditionally on animKey so pending async bank loads or
+    // failed clips never livelock or spam errors every render frame.
+    if (animKey === this.lastAppliedAnimKey) return;
+    this.isDefaultAnim = false;
     this.desiredAnimation = request;
-    if (animKey) this.lastAppliedAnimKey = animKey;
+    this.lastAppliedAnimKey = animKey;
     const serial = ++this.animSerial;
     if (!this.base || this.base.instance.disposed || this.disposed) return;
     void this.resolveAndPlayAnimation(serial, request);
   }
 
-  clearAnimation(): void {
+  clearAnimation(restoreDefault = false): void {
     this.animSerial++;
     this.desiredAnimation = undefined;
     this.lastAppliedAnimKey = undefined;
     this.activeAnimState = undefined;
     this.animError = undefined;
+    this.isDefaultAnim = false;
     this.base?.instance.stopClip();
+    if (restoreDefault && this.animationProfile?.default && this.base && !this.base.instance.disposed) {
+      this.isDefaultAnim = true;
+      const serial = ++this.animSerial;
+      void this.resolveAndPlayAnimation(serial, {
+        state: this.animationProfile.default,
+        loop: true,
+        restart: false,
+      });
+    }
+  }
+
+  get hasDefaultAnimation(): boolean {
+    return this.isDefaultAnim;
   }
 
   private async resolveAndPlayAnimation(
@@ -447,7 +460,8 @@ export class CharacterVisual {
       } else {
         let lease = this.bankLeases.get(resolved.bank);
         if (!lease) {
-          const acquired = await this.cache.acquire(resolved.bank);
+          const bankTarget = this.animationBankRefs.get(resolved.bank) ?? resolved.bank;
+          const acquired = await this.cache.acquire(bankTarget);
           if (this.disposed || serial !== this.animSerial || this.base !== base) {
             acquired.release();
             return;
@@ -485,6 +499,8 @@ export class CharacterVisual {
     } catch (error) {
       if (this.disposed || serial !== this.animSerial) return;
       this.animError = (error as Error).message;
+      this.activeAnimState = undefined;
+      this.base?.instance.stopClip();
       this.log(`animation ${request.state}: ${this.animError}`);
     }
   }
@@ -541,6 +557,16 @@ export class CharacterVisual {
   }
 
   private clearAll(): void {
+    this.animSerial++;
+    for (const lease of this.bankLeases.values()) lease.release();
+    this.bankLeases.clear();
+    this.animationProfile = undefined;
+    this.animationProfileRef = undefined;
+    this.animationBankRefs = new Map();
+    this.activeAnimState = undefined;
+    this.lastAppliedAnimKey = undefined;
+    this.animError = undefined;
+    this.isDefaultAnim = false;
     for (const key of [...this.parts.keys()]) this.disposePart(key);
     this.partRequests.clear();
     this.partErrorsByKey.clear();
@@ -549,6 +575,48 @@ export class CharacterVisual {
     this.regions = [];
     this.root.clear();
     this.bumpRevision();
+  }
+
+  private syncAnimationProfile(generation: number, ref: string | undefined): void {
+    if (ref === this.animationProfileRef) return;
+    for (const lease of this.bankLeases.values()) lease.release();
+    this.bankLeases.clear();
+    this.animationBankRefs = new Map();
+    this.lastAppliedAnimKey = undefined;
+    if (!ref) {
+      this.animationProfile = undefined;
+      this.animationProfileRef = undefined;
+      if (this.desiredAnimation) this.applyAnimation(this.desiredAnimation);
+      else this.clearAnimation();
+      return;
+    }
+    this.animationProfileRef = ref;
+    void this.cache
+      .loadAnimationProfile(ref)
+      .then(({ profile, bankRefs }) => {
+        if (this.disposed || generation !== this.generation || this.animationProfileRef !== ref) return;
+        this.animationProfile = profile;
+        this.animationBankRefs = bankRefs;
+        this.lastAppliedAnimKey = undefined;
+        if (this.desiredAnimation) {
+          this.applyAnimation(this.desiredAnimation);
+        } else if (profile.default) {
+          this.isDefaultAnim = true;
+          const serial = ++this.animSerial;
+          void this.resolveAndPlayAnimation(serial, {
+            state: profile.default,
+            loop: true,
+            restart: false,
+          });
+        }
+      })
+      .catch((error) => {
+        if (this.disposed || generation !== this.generation || this.animationProfileRef !== ref) return;
+        this.animError = `animation profile ${ref}: ${(error as Error).message}`;
+        this.log(this.animError);
+        this.lastAppliedAnimKey = undefined;
+        if (this.desiredAnimation) this.applyAnimation(this.desiredAnimation);
+      });
   }
 
   private currentPartConfigs(rep: ModelRepresentation | undefined): Map<string, ModelPart> {
@@ -740,6 +808,7 @@ export class CharacterVisual {
       this.state = 'ready';
       this.error = undefined;
       this.syncParts(generation, normalized, this.base);
+      this.syncAnimationProfile(generation, normalized.animationProfile);
       this.bumpRevision();
       return { state: 'ready', partErrors: [...this.partErrors] };
     }
@@ -781,33 +850,7 @@ export class CharacterVisual {
     this.root.add(instance.root);
     this.state = 'ready';
     this.syncParts(generation, normalized, this.base);
-    if (normalized.animationProfile) {
-      this.animationProfileRef = normalized.animationProfile;
-      void this.cache
-        .loadAnimationProfile(normalized.animationProfile)
-        .then((profile) => {
-          if (this.disposed || generation !== this.generation) return;
-          this.animationProfile = profile;
-          this.lastAppliedAnimKey = undefined;
-          if (this.desiredAnimation) {
-            this.applyAnimation(this.desiredAnimation);
-          } else if (profile.default) {
-            this.applyAnimation({ state: profile.default, loop: true, restart: false });
-          }
-        })
-        .catch((error) => {
-          if (this.disposed || generation !== this.generation) return;
-          this.animError = `animation profile ${normalized.animationProfile}: ${(error as Error).message}`;
-          this.log(this.animError);
-          this.lastAppliedAnimKey = undefined;
-          if (this.desiredAnimation) this.applyAnimation(this.desiredAnimation);
-        });
-    } else {
-      this.animationProfile = undefined;
-      this.animationProfileRef = undefined;
-      this.lastAppliedAnimKey = undefined;
-      if (this.desiredAnimation) this.applyAnimation(this.desiredAnimation);
-    }
+    this.syncAnimationProfile(generation, normalized.animationProfile);
     this.bumpRevision();
     return { state: this.state, partErrors: [...this.partErrors] };
   }

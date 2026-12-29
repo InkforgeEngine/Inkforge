@@ -245,7 +245,7 @@ export class Visuals {
   setEntityAnimation(id: string, request: CharacterAnimationRequest | undefined): void {
     if (!request) {
       this.animRequests.delete(id);
-      this.resourceObjects.get(id)?.visual?.clearAnimation();
+      this.resourceObjects.get(id)?.visual?.clearAnimation(true);
       return;
     }
     this.animRequests.set(id, request);
@@ -367,8 +367,12 @@ export class Visuals {
       record.visual?.applyAnimation(explicitAnim);
     } else if (e.clip && record.visual?.animationDiagnostics.activeState !== e.clip) {
       record.visual?.applyAnimation({ state: e.clip, loop: true, restart: false });
-    } else if (!e.clip && record.visual?.animationDiagnostics.activeState) {
-      record.visual?.clearAnimation();
+    } else if (
+      !e.clip &&
+      record.visual?.animationDiagnostics.activeState &&
+      !record.visual.hasDefaultAnimation
+    ) {
+      record.visual.clearAnimation(true);
     }
   }
   private removeResourceVisual(id: string): void {
@@ -376,6 +380,7 @@ export class Visuals {
     if (!record) return;
     record.disposed = true;
     this.resourceObjects.delete(id);
+    this.animRequests.delete(id);
     if (record.placeholder) {
       this.disposePlaceholder(record.placeholder);
       record.placeholder = undefined;
@@ -552,6 +557,8 @@ export class Visuals {
   }
   private reset() {
     for (const id of [...this.resourceObjects.keys()]) this.removeResourceVisual(id);
+    this.animRequests.clear();
+    this.lastSyncTime = undefined;
     for (const child of this.root.children) if (child instanceof T.InstancedMesh) child.dispose();
     this.root.clear();
     this.objects.clear();

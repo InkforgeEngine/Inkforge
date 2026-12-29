@@ -29,11 +29,16 @@ export function GatewayModelPreview({
   const instanceRef = useRef<ModelInstance | undefined>(undefined);
   const visualRef = useRef<CharacterVisual | undefined>(undefined);
   const playingRef = useRef(true);
-  const [clips, setClips] = useState<Array<{ name: string; duration: number }>>([]);
+  const stoppedRef = useRef(false);
+  const turntableRef = useRef(false);
+  const elapsedRef = useRef(0);
+  const [clips, setClips] = useState<Array<{ name: string; duration: number; label?: string }>>([]);
   const [selectedClip, setSelectedClip] = useState('');
   const [playing, setPlaying] = useState(true);
+  const [turntable, setTurntable] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [clipDuration, setClipDuration] = useState(0);
+  const [warning, setWarning] = useState('');
   const [state, setState] = useState<{
     status: 'loading' | 'ready' | 'error';
     error?: string;
@@ -45,6 +50,10 @@ export function GatewayModelPreview({
   }, [playing]);
 
   useEffect(() => {
+    turntableRef.current = turntable;
+  }, [turntable]);
+
+  useEffect(() => {
     let disposed = false;
     let renderer: T.WebGLRenderer | undefined;
     let cache: ModelAssetCache | undefined;
@@ -53,9 +62,11 @@ export function GatewayModelPreview({
     let visual: CharacterVisual | undefined;
     let frame = 0;
     let lastTime: number | undefined;
-    let accumElapsed = 0;
     let uiTick = 0;
+    elapsedRef.current = 0;
+    stoppedRef.current = false;
     setState({ status: 'loading' });
+    setWarning('');
     setClips([]);
     setSelectedClip('');
     setElapsed(0);
@@ -76,17 +87,17 @@ export function GatewayModelPreview({
       sun.position.set(4, 6, 5);
       scene.add(sun);
       cache = new ModelAssetCache(preview.resources);
-      // Always wrap an independently owned instance inside a local pivot so
-      // cached templates and shared immutable resources are never mutated.
+      // Wrap an independently owned instance inside a local pivot so cached
+      // templates and shared immutable resources are never mutated.
       const pivot = new T.Group();
       let bounds: T.Box3;
-      let clipList: Array<{ name: string; duration: number }> = [];
+      let clipList: Array<{ name: string; duration: number; label?: string }> = [];
       if (preview.revision.kind === 'representation') {
         const text = await (await preview.resources.read(preview.root)).text();
         if (disposed) return;
         const representation = parseRepresentationPayload(text, id);
         visual = new CharacterVisual(cache, (message) => {
-          if (!disposed) setState({ status: 'error', error: message });
+          if (!disposed) setWarning(message);
         });
         const result = await visual.setRepresentation(representation);
         if (disposed) return;
@@ -94,10 +105,26 @@ export function GatewayModelPreview({
         visualRef.current = visual;
         pivot.add(visual.root);
         bounds = visual.bounds() ?? new T.Box3();
-        clipList = [...(visual.baseAsset?.clips.values() ?? [])].map((c) => ({
-          name: c.name,
-          duration: c.duration,
-        }));
+        if (representation.animationProfile) {
+          try {
+            const loaded = await cache.loadAnimationProfile(representation.animationProfile);
+            clipList = loaded.profile.clips.map((c) => {
+              const duration =
+                !c.bank || c.bank === representation.base
+                  ? visual!.baseAsset?.clips.get(c.clip)?.duration ?? 0
+                  : 0;
+              return { name: c.id, label: `${c.id} → ${c.clip}`, duration };
+            });
+          } catch (error) {
+            if (!disposed) setWarning(`Animation profile: ${(error as Error).message}`);
+          }
+        }
+        if (!clipList.length) {
+          clipList = [...(visual.baseAsset?.clips.values() ?? [])].map((c) => ({
+            name: c.name,
+            duration: c.duration,
+          }));
+        }
       } else {
         lease = await cache.acquire(preview.root);
         if (disposed) {
@@ -128,23 +155,25 @@ export function GatewayModelPreview({
         if (instance) instance.playClip(clipList[0]!.name, { loop: true });
         else visual?.applyAnimation({ state: clipList[0]!.name, loop: true });
       }
-      const spin = (time: number) => {
+      const tick = (time: number) => {
         if (disposed) return;
         const dt = lastTime === undefined ? 0 : Math.min(0.1, Math.max(0, (time - lastTime) / 1000));
         lastTime = time;
-        pivot.rotation.y = Math.sin(time / 1800) * 0.35;
-        if (playingRef.current && dt > 0) {
+        if (turntableRef.current) {
+          pivot.rotation.y = Math.sin(time / 1800) * 0.35;
+        }
+        if (playingRef.current && !stoppedRef.current && dt > 0) {
           instance?.update(dt);
           visual?.update(dt);
-          accumElapsed += dt;
-          if (++uiTick % 4 === 0) {
-            setElapsed(accumElapsed);
+          elapsedRef.current += dt;
+          if (++uiTick % 3 === 0) {
+            setElapsed(elapsedRef.current);
           }
         }
         renderer?.render(scene, camera);
-        frame = requestAnimationFrame(spin);
+        frame = requestAnimationFrame(tick);
       };
-      frame = requestAnimationFrame(spin);
+      frame = requestAnimationFrame(tick);
       if (!disposed) setState({ status: 'ready', revision: preview.revision });
     };
     void run().catch((error) => {
@@ -168,6 +197,8 @@ export function GatewayModelPreview({
 
   const playClipByName = (name: string) => {
     const info = clips.find((c) => c.name === name);
+    elapsedRef.current = 0;
+    stoppedRef.current = false;
     setSelectedClip(name);
     setClipDuration(info?.duration ?? 0);
     setElapsed(0);
@@ -180,6 +211,26 @@ export function GatewayModelPreview({
     if (activeInstance) activeInstance.playClip(name, { loop: true });
     else activeVisual?.applyAnimation({ state: name, loop: true, restart: true });
   };
+
+  const togglePlayPause = () => {
+    if (stoppedRef.current) {
+      playClipByName(selectedClip);
+      return;
+    }
+    setPlaying((p) => !p);
+  };
+
+  const stopPreview = () => {
+    stoppedRef.current = true;
+    elapsedRef.current = 0;
+    setPlaying(false);
+    setElapsed(0);
+    activeInstance?.stopClip();
+    activeVisual?.clearAnimation();
+  };
+
+  const displayDuration =
+    clipDuration > 0 ? clipDuration : activeVisual?.animationDiagnostics.duration ?? 0;
 
   return (
     <div className="gateway-preview" data-state={state.status}>
@@ -199,6 +250,11 @@ export function GatewayModelPreview({
           {state.error}
         </p>
       )}
+      {warning && state.status === 'ready' && (
+        <p className="ai-help model-representation-warning" role="status">
+          {warning}
+        </p>
+      )}
       <canvas
         style={{ maxWidth: '100%', height: 'auto' }}
         ref={canvasRef}
@@ -206,39 +262,46 @@ export function GatewayModelPreview({
         height={260}
         aria-label="Gateway model preview"
       />
-      {state.status === 'ready' && clips.length > 0 && (
+      {state.status === 'ready' && (
         <div className="row gateway-preview-controls">
-          <select
-            aria-label="Preview clip"
-            value={selectedClip}
-            onChange={(e) => playClipByName(e.target.value)}
-          >
-            {clips.map((clip) => (
-              <option key={clip.name} value={clip.name}>
-                {clip.name} ({clip.duration.toFixed(2)}s)
-              </option>
-            ))}
-          </select>
-          <button type="button" onClick={() => setPlaying((p) => !p)}>
-            {playing ? 'Pause' : 'Play'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPlaying(false);
-              setElapsed(0);
-              activeInstance?.stopClip();
-              activeVisual?.clearAnimation();
-            }}
-          >
-            Stop
-          </button>
-          <button type="button" onClick={() => playClipByName(selectedClip)}>
-            Restart
-          </button>
-          <small>
-            {clipDuration > 0 ? `${(elapsed % clipDuration).toFixed(2)}s / ${clipDuration.toFixed(2)}s` : ''}
-          </small>
+          {clips.length > 0 && (
+            <>
+              <select
+                aria-label="Preview clip"
+                value={selectedClip}
+                onChange={(e) => playClipByName(e.target.value)}
+              >
+                {clips.map((clip) => (
+                  <option key={clip.name} value={clip.name}>
+                    {clip.label ?? clip.name}
+                    {clip.duration > 0 ? ` (${clip.duration.toFixed(2)}s)` : ''}
+                  </option>
+                ))}
+              </select>
+              <button type="button" onClick={togglePlayPause}>
+                {playing && !stoppedRef.current ? 'Pause' : 'Play'}
+              </button>
+              <button type="button" onClick={stopPreview}>
+                Stop
+              </button>
+              <button type="button" onClick={() => playClipByName(selectedClip)}>
+                Restart
+              </button>
+              <small>
+                {displayDuration > 0
+                  ? `${(elapsed % displayDuration).toFixed(2)}s / ${displayDuration.toFixed(2)}s`
+                  : `${elapsed.toFixed(2)}s`}
+              </small>
+            </>
+          )}
+          <label>
+            <input
+              type="checkbox"
+              checked={turntable}
+              onChange={(e) => setTurntable(e.target.checked)}
+            />{' '}
+            Turntable
+          </label>
         </div>
       )}
       {state.status === 'ready' && state.revision?.kind === 'model' && (

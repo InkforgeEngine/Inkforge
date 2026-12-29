@@ -134,6 +134,8 @@ export class EngineViewport {
   private lantern = new T.PointLight(0xffbd78, 13, 6.8, 1.85);
   private avatar: T.Group;
   private avatarView: PlayerAvatarView;
+  private syncedAnimatedEntities = new Set<string>();
+  private replicaLastPos = new Map<number, T.Vector3>();
   private lastStats = performance.now();
   private frames = 0;
   private time = 0;
@@ -893,9 +895,18 @@ export class EngineViewport {
       this.avatarView.setRepresentation(s.playerAppearance ?? null);
       this.avatarView.update(dt);
       const p = sim.player;
-      if (this.lastPlayer.distanceToSquared(p as T.Vector3) > 0.00001) {
+      const movedDistSq = this.lastPlayer.distanceToSquared(p as T.Vector3);
+      if (movedDistSq > 0.00001) {
         this.avatar.rotation.y = Math.atan2(this.lastPlayer.x - p.x, this.lastPlayer.z - p.z);
         s.playerYaw = this.avatar.rotation.y;
+      }
+      const localSpeed = dt > 0 ? Math.sqrt(movedDistSq) / dt : 0;
+      if (localSpeed > 4.2) {
+        this.avatarView.applyAnimation({ state: 'run', loop: true, restart: false });
+      } else if (localSpeed > 0.15) {
+        this.avatarView.applyAnimation({ state: 'walk', loop: true, restart: false });
+      } else {
+        this.avatarView.applyAnimation({ state: 'idle', loop: true, restart: false });
       }
       this.lastPlayer.copy(p);
       if (s.remote && Math.hypot(this.avatar.position.x - p.x, this.avatar.position.z - p.z) < 2)
@@ -912,6 +923,7 @@ export class EngineViewport {
         this.scene.remove(view.root);
         view.dispose();
         this.replicas.delete(id);
+        this.replicaLastPos.delete(id);
       }
     if (players)
       for (const [id, p] of players) {
@@ -922,9 +934,21 @@ export class EngineViewport {
           );
           view.root.position.copy(p);
           this.replicas.set(id, view);
+          this.replicaLastPos.set(id, new T.Vector3(p.x, p.y, p.z));
           this.scene.add(view.root);
         }
+        const prevPos = this.replicaLastPos.get(id);
+        const replicaSpeed =
+          prevPos && dt > 0 ? Math.hypot(p.x - prevPos.x, p.z - prevPos.z) / dt : 0;
+        prevPos?.set(p.x, p.y, p.z);
         view.setRepresentation(s.remote?.appearances.get(id) ?? null);
+        if (replicaSpeed > 4.2) {
+          view.applyAnimation({ state: 'run', loop: true, restart: false });
+        } else if (replicaSpeed > 0.15) {
+          view.applyAnimation({ state: 'walk', loop: true, restart: false });
+        } else {
+          view.applyAnimation({ state: 'idle', loop: true, restart: false });
+        }
         view.update(dt);
         view.root.position.lerp(
           p,
@@ -2180,27 +2204,33 @@ export class EngineViewport {
       }
     }
     this.visuals.setDungeonView(s.sim ? 'interior' : s.dungeonView);
+    const nextAnimated = new Set<string>();
+    const perfNow = performance.now();
     if (s.remote) {
       for (const [entityId, anim] of s.remote.entityAnimations) {
-        this.visuals.setEntityAnimation(
-          entityId,
-          anim.active && anim.clip
-            ? {
-                state: anim.clip,
-                revision: anim.revision,
-                loop: anim.loop,
-                playing: anim.playing,
-                hold: anim.hold,
-                speed: anim.speed,
-                phase: anim.phase,
-                fadeIn: anim.fade,
-              }
-            : undefined,
-        );
+        if (!anim.active || !anim.clip) continue;
+        nextAnimated.add(entityId);
+        const receivedAt = s.remote.entityAnimationTimestamps.get(entityId) ?? perfNow;
+        const speed = anim.speed ?? 1;
+        const drift =
+          anim.playing && !anim.hold ? Math.max(0, (perfNow - receivedAt) / 1000) * speed : 0;
+        const phase =
+          anim.hold || anim.phase === undefined ? undefined : anim.phase + drift;
+        this.visuals.setEntityAnimation(entityId, {
+          state: anim.clip,
+          revision: anim.revision,
+          loop: anim.loop,
+          playing: anim.playing,
+          hold: anim.hold,
+          speed: anim.speed,
+          ...(phase !== undefined ? { phase } : {}),
+          fadeIn: anim.fade,
+        });
       }
     } else if (s.sim?.isAuthoritative) {
       for (const snap of s.sim.getActiveAnimations()) {
         if (!snap.active || !snap.stateId) continue;
+        nextAnimated.add(snap.entityId);
         this.visuals.setEntityAnimation(snap.entityId, {
           state: snap.stateId,
           revision: snap.revision,
@@ -2208,11 +2238,17 @@ export class EngineViewport {
           playing: snap.playing,
           hold: snap.hold,
           speed: snap.speed,
-          phase: snap.phase,
+          ...(snap.hold || snap.phaseOmitted ? {} : { phase: snap.phase }),
           fadeIn: snap.fadeIn,
         });
       }
     }
+    for (const prevId of this.syncedAnimatedEntities) {
+      if (!nextAnimated.has(prevId)) {
+        this.visuals.setEntityAnimation(prevId, undefined);
+      }
+    }
+    this.syncedAnimatedEntities = nextAnimated;
     this.visuals.sync(s.graph, this.time);
     this.overlays();
     if (!s.sim) this.drawMarkers?.();

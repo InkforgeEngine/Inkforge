@@ -107,14 +107,34 @@ export function checkAnimationBankCompatibility(
     for (const track of clip.tracks) {
       const parsed = trackTargetName(track.name);
       if (!parsed) continue;
-      if (parsed.property === 'quaternion' && !targetIndex.has(parsed.node)) {
+      if (track.getInterpolation() === T.InterpolateSmooth) {
+        return {
+          compatible: false,
+          reason: `clip "${clip.name}" uses unsupported CUBICSPLINE interpolation on track "${track.name}"`,
+        };
+      }
+      const stride = parsed.property === 'quaternion' ? 4 : 3;
+      if (
+        (parsed.property === 'quaternion' || parsed.property === 'position') &&
+        track.values.length !== track.times.length * stride
+      ) {
+        return {
+          compatible: false,
+          reason: `clip "${clip.name}" has mismatched keyframe count on track "${track.name}"`,
+        };
+      }
+      if (
+        (parsed.property === 'quaternion' ||
+          (parsed.property === 'position' && parsed.node === 'pelvis')) &&
+        !targetIndex.has(parsed.node)
+      ) {
         unresolved.push(parsed.node);
       }
     }
     if (unresolved.length) {
       return {
         compatible: false,
-        reason: `clip "${clip.name}" has unresolved rotation track target(s): ${unresolved.slice(0, 5).join(', ')}`,
+        reason: `clip "${clip.name}" has unresolved track target(s): ${unresolved.slice(0, 5).join(', ')}`,
         unresolvedTracks: unresolved,
       };
     }
@@ -199,15 +219,37 @@ export function adaptClipForSkeleton(
       const bankLen = Math.hypot(br[0], br[1], br[2]);
       const targetLen = Math.hypot(tr[0], tr[1], tr[2]);
       const heightRatio =
-        bankLen > 1e-4 ? Math.min(2, Math.max(0.5, targetLen / bankLen)) : 1;
+        bankLen > 1e-4 && targetLen > 1e-4
+          ? Math.min(2, Math.max(0.5, targetLen / bankLen))
+          : 1;
+      const parentName = targetSig.parentNames[ti] ?? null;
+      const wtParentInv = (parentName ? targetWorld.get(parentName) ?? identity : identity)
+        .clone()
+        .invert();
+      const wbParent = parentName ? bankWorld.get(parentName) ?? identity : identity;
+      const deltaBasis = wtParentInv.multiply(wbParent).normalize();
+      const delta = new T.Vector3();
       const src = track.values;
       const dst = new Float32Array(src.length);
       for (let i = 0; i < src.length; i += 3) {
-        dst[i] = tr[0] + (src[i]! - br[0]) * heightRatio;
-        dst[i + 1] = tr[1] + (src[i + 1]! - br[1]) * heightRatio;
-        dst[i + 2] = tr[2] + (src[i + 2]! - br[2]) * heightRatio;
+        delta
+          .set(
+            (src[i]! - br[0]) * heightRatio,
+            (src[i + 1]! - br[1]) * heightRatio,
+            (src[i + 2]! - br[2]) * heightRatio,
+          )
+          .applyQuaternion(deltaBasis);
+        dst[i] = tr[0] + delta.x;
+        dst[i + 1] = tr[1] + delta.y;
+        dst[i + 2] = tr[2] + delta.z;
       }
-      outTracks.push(new T.VectorKeyframeTrack(track.name, Float32Array.from(track.times), dst));
+      const posTrack = new T.VectorKeyframeTrack(
+        track.name,
+        Float32Array.from(track.times),
+        dst,
+      );
+      posTrack.setInterpolation(track.getInterpolation());
+      outTracks.push(posTrack);
       continue;
     }
 
@@ -242,11 +284,18 @@ export function adaptClipForSkeleton(
         dst[i + 2] = q.z;
         dst[i + 3] = q.w;
       }
-      outTracks.push(
-        new T.QuaternionKeyframeTrack(track.name, Float32Array.from(track.times), dst),
+      const quatTrack = new T.QuaternionKeyframeTrack(
+        track.name,
+        Float32Array.from(track.times),
+        dst,
       );
+      quatTrack.setInterpolation(track.getInterpolation());
+      outTracks.push(quatTrack);
     }
   }
 
+  if (!outTracks.length) {
+    throw Error(`Adapted clip "${clip.name}" contains no compatible animation tracks`);
+  }
   return new T.AnimationClip(clip.name, clip.duration, outTracks);
 }
