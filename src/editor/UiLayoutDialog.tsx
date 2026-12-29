@@ -446,9 +446,9 @@ export function UiLayoutDialog({
         </div>
       </header>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1.15fr 1fr', gap: 14, minHeight: 420, overflow: 'hidden' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.15fr) minmax(0, 1fr)', gap: 14, minHeight: 420, overflow: 'hidden' }}>
         {/* Left: Structured + YAML authoring */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflow: 'auto', paddingRight: 4 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflow: 'auto', paddingRight: 4, minWidth: 0 }}>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
             <button
               type="button"
@@ -838,7 +838,7 @@ export function UiLayoutDialog({
         </div>
 
         {/* Right: Isolated live preview */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, borderLeft: '1px solid rgba(255,255,255,0.1)', paddingLeft: 12 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, borderLeft: '1px solid rgba(255,255,255,0.1)', paddingLeft: 12, minWidth: 0 }}>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
             <strong style={{ fontSize: 12 }}>Isolated Preview</strong>
             <select
@@ -856,26 +856,27 @@ export function UiLayoutDialog({
           </div>
           <div
             style={{
+              position: 'relative',
+              width: '100%',
+              minWidth: 0,
               height: 290,
               background: '#0b1017',
               border: '1px solid rgba(255,255,255,0.12)',
               borderRadius: 6,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
               overflow: 'hidden',
             }}
           >
             <div
               style={{
-                position: 'relative',
+                position: 'absolute',
+                left: '50%',
+                top: '50%',
                 width: res.width,
                 height: res.height,
-                transform: `scale(${previewScale})`,
+                transform: `translate(-50%, -50%) scale(${previewScale})`,
                 transformOrigin: 'center center',
                 background: 'linear-gradient(180deg, #1b2d3e 0%, #101c28 100%)',
                 border: '1px dashed rgba(255,198,118,0.35)',
-                flex: 'none',
                 display: 'flex',
                 alignItems:
                   previewInstance?.mode === 'modal'
@@ -914,9 +915,9 @@ export function UiLayoutDialog({
             aria-label="Mock state JSON"
             value={mockStateText}
             onChange={(e) => setMockStateText(e.target.value)}
-            rows={4}
+            rows={6}
             spellCheck={false}
-            style={{ fontFamily: 'Consolas, monospace', fontSize: 11, background: '#0c1018', color: '#eef1f6', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 6, padding: 6 }}
+            style={{ minHeight: 118, fontFamily: 'Consolas, monospace', fontSize: 11, background: '#0c1018', color: '#eef1f6', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 6, padding: 6 }}
           />
           <div style={{ fontSize: 11, color: '#9fb0c3', maxHeight: 62, overflowY: 'auto' }}>
             {actionLog.length === 0 ? 'Preview actions are isolated from live gameplay.' : actionLog.map((line, i) => <div key={i}>{line}</div>)}
