@@ -1,4 +1,5 @@
-import { version } from '../Server/packages/shared/protocol';
+import { Network } from '../Server/packages/shared/network';
+import { Op, Writer, version } from '../Server/packages/shared/protocol';
 import { afterEach, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -58,7 +59,7 @@ async function untilHealthy(port: number, proc: Bun.Subprocess, output: string[]
 test('host scaffolds loopback source services and preserves staged world edits on restart', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'inkforge-host-'));
   dirs.push(dir);
-  const input = join(root, 'public/beacon-rush.inkforge');
+  const input = join(root, 'public/cinderworks.inkforge');
   const zone = await decode(Bun.file(input));
   const worldFile = join(dir, 'worlds', `${zone.id}.inkforge`);
   await mkdir(logDir, { recursive: true });
@@ -126,44 +127,60 @@ test('host scaffolds loopback source services and preserves staged world edits o
       method: 'POST',
       headers: { Authorization: `Bearer ${auth.session}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        id: 'hostcheck:scripts/sample', kind: 'script', audience: 'server',
-        sha256, title: 'Host workflow sample', publish: true,
+        id: 'hostcheck:scripts/sample',
+        kind: 'script',
+        audience: 'server',
+        sha256,
+        title: 'Host workflow sample',
+        publish: true,
       }),
     });
   };
   expect((await uploadScript('return { version = 1 }')).ok).toBe(true);
   expect((await uploadScript('return { version = 2 }')).ok).toBe(true);
-  const route = (await fetch(`http://127.0.0.1:${port}/enter`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${auth.session}` },
-  }).then((response) => response.json())) as { ticket: string; endpoint: string; zone: string };
-  expect(route.zone).toBe(zone.id);
-  const joined = await new Promise<{ op: string; zone?: string }>((resolve, reject) => {
+  // Use the normal player protocol to complete a shift, then query the record after restart.
+  const play = async (session: string, actions: string[], expected: string) => {
+    const response = await fetch(`http://127.0.0.1:${port}/enter`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${session}` },
+    });
+    expect(response.ok).toBe(true);
+    const route = (await response.json()) as { ticket: string; endpoint: string; zone: string };
+    expect(route.zone).toBe(zone.id);
+    const net = new Network('client', zone.entities, () => {});
+    const id = net.ids.get(zone.entities.find((e) => e.name === 'Crucible')!.id)!;
     const socket = new WebSocket(route.endpoint.replace(/^http/, 'ws') + '/play');
-    const timer = setTimeout(() => {
-      socket.close();
-      reject(Error('Studio play socket timed out'));
-    }, 15000);
-    socket.onopen = () => socket.send(JSON.stringify({ version, ticket: route.ticket }));
-    socket.onmessage = ({ data }) => {
-      if (typeof data !== 'string') return;
-      const message = JSON.parse(data);
-      if (message.op === 'zone') {
-        clearTimeout(timer);
+    const messages: string[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => {
         socket.close();
-        resolve(message);
-      } else if (message.op === 'error') {
-        clearTimeout(timer);
-        socket.close();
-        reject(Error(message.reason));
-      }
-    };
-    socket.onerror = () => {
-      clearTimeout(timer);
-      reject(Error('Studio play socket failed'));
-    };
-  });
-  expect(joined).toMatchObject({ op: 'zone', zone: zone.id });
+        reject(Error('No expected gameplay response: ' + messages.join(' / ')));
+      }, 10000);
+      socket.onopen = () => socket.send(JSON.stringify({ version, ticket: route.ticket }));
+      socket.onmessage = ({ data }) => {
+        if (typeof data !== 'string') return;
+        const message = JSON.parse(data);
+        if (message.op === 'zone') {
+          expect(message.zone).toBe(zone.id);
+          socket.send(new Writer(Op.Ready).finish());
+          for (const action of actions) socket.send(new Writer(Op.Use).u32(id).str(action, 64).finish());
+        } else if (message.op === 'chat') {
+          messages.push(message.message.text);
+          if (message.message.text.includes(expected)) socket.close();
+        } else if (message.op === 'error') {
+          socket.close();
+          reject(Error(message.reason));
+        }
+      };
+      socket.onclose = () => {
+        clearTimeout(timeout);
+        if (messages.some((text) => text.includes(expected))) resolve();
+        else reject(Error('Play connection closed before ' + expected));
+      };
+      socket.onerror = () => reject(Error('Studio play socket failed'));
+    });
+  };
+  await play(auth.session, ['stoke', 'vent', 'cast', 'cast', 'cast', 'cast'], 'Contract won!');
   const realm = JSON.parse(await readFile(join(dir, 'realm.json'), 'utf8'));
   expect(realm.host).toBe('127.0.0.1');
   expect(realm.port).toBe(port);
@@ -187,12 +204,16 @@ test('host scaffolds loopback source services and preserves staged world edits o
   expect(returning.ok).toBe(true);
   const returningSession = (await returning.json()).session;
   expect(returningSession).toBeTruthy();
+  await play(returningSession, ['orders'], 'Contracts won: 1');
   expect((await decode(Bun.file(worldFile))).name).toBe('Preserved local edit');
   expect(await readFile(join(dir, 'data', 'keep.txt'), 'utf8')).toBe('persistent');
   expect(await readFile(join(dir, 'server.yaml'), 'utf8')).toContain('level: debug');
-  const persistedContent = await fetch(`http://127.0.0.1:${port}/content/resources/hostcheck%3Ascripts%2Fsample`, {
-    headers: { Authorization: `Bearer ${returningSession}` },
-  });
+  const persistedContent = await fetch(
+    `http://127.0.0.1:${port}/content/resources/hostcheck%3Ascripts%2Fsample`,
+    {
+      headers: { Authorization: `Bearer ${returningSession}` },
+    },
+  );
   expect(persistedContent.ok).toBe(true);
   expect((await persistedContent.json()).publishedRevision).toBeTruthy();
   const existingRealm = await readFile(join(dir, 'realm.json'), 'utf8');
@@ -237,16 +258,21 @@ test('separate host directories keep different worlds and account stores isolate
     { input: join(root, 'public/beacon-rush.inkforge'), dir: firstDir },
     { input: join(root, 'public/cinderworks.inkforge'), dir: secondDir },
   ];
-  const ports = [
-    24000 + Math.floor(Math.random() * 12000),
-    40000 + Math.floor(Math.random() * 12000),
-  ];
+  const ports = [24000 + Math.floor(Math.random() * 12000), 40000 + Math.floor(Math.random() * 12000)];
   await mkdir(logDir, { recursive: true });
   const logFile = join(logDir, `host-isolation-${Date.now()}.log`);
   await writeFile(logFile, '');
   const hosts = cases.map(({ input, dir }, index) => {
     const proc = Bun.spawn(
-      [process.execPath, join(root, 'tools/host.ts'), input, '--dir', dir, '--port', String(ports[index])],
+      [
+        process.execPath,
+        join(root, 'tools/host.ts'),
+        input,
+        '--dir',
+        dir,
+        '--port',
+        String(ports[index]),
+      ],
       { cwd: root, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
     );
     procList.push(proc);
@@ -255,19 +281,23 @@ test('separate host directories keep different worlds and account stores isolate
     void drain(proc.stderr, output, logFile);
     return { proc, output };
   });
-  const zones = await Promise.all(hosts.map(async (host, index) => {
-    const health = (await untilHealthy(ports[index], host.proc, host.output)) as { zones?: string[] };
-    expect(health.zones).toHaveLength(1);
-    return health.zones![0];
-  }));
+  const zones = await Promise.all(
+    hosts.map(async (host, index) => {
+      const health = (await untilHealthy(ports[index], host.proc, host.output)) as { zones?: string[] };
+      expect(health.zones).toHaveLength(1);
+      return health.zones![0];
+    }),
+  );
   expect(zones[0]).not.toBe(zones[1]);
   const firstAccount = await fetch(`http://127.0.0.1:${ports[0]}/register`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: 'isolateda', password: 'host-check-password-42' }),
   });
   expect(firstAccount.ok).toBe(true);
   const secondLogin = await fetch(`http://127.0.0.1:${ports[1]}/login`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: 'isolateda', password: 'host-check-password-42' }),
   });
   expect(secondLogin.ok).toBe(false);
