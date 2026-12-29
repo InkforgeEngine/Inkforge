@@ -1009,7 +1009,14 @@ export class Session extends EventTarget {
       this.clearAuthoringState();
       return;
     }
-    const packageKinds = new Set(['library', 'rpg', 'ai', 'representation']);
+    const packageKinds = new Set([
+      'library',
+      'rpg',
+      'ai',
+      'representation',
+      'model-regions',
+      'animation-profile',
+    ]);
     const referenced = referencedAuthoringResourceIds(this.zone);
     const catalog = connection.catalog;
     const catalogById = new Map<string, Descriptor>();

@@ -152,23 +152,25 @@ export async function hydrateAuthoringResources(
       // creators hydrate the authoritative library; client-only editors fall back
       // to its published client projection when access is denied or missing.
       let resolved: Ref | undefined;
-      try {
-        const detail = await gateway.detail(libId);
-        const published = detail.publishedRevision
-          ? detail.revisions.find(
-              (entry) => entry.revision === detail.publishedRevision && entry.state === 'published',
-            )
-          : undefined;
-        if (published) {
-          resolved = {
-            id: published.id,
-            revision: published.revision,
-            ...(published.sha256 ? { sha256: published.sha256 } : {}),
-          };
+      if (typeof gateway.detail === 'function') {
+        try {
+          const detail = await gateway.detail(libId);
+          const published = detail.publishedRevision
+            ? detail.revisions.find(
+                (entry) => entry.revision === detail.publishedRevision && entry.state === 'published',
+              )
+            : undefined;
+          if (published) {
+            resolved = {
+              id: published.id,
+              revision: published.revision,
+              ...(published.sha256 ? { sha256: published.sha256 } : {}),
+            };
+          }
+        } catch (error) {
+          const status = (error as GatewayContentError)?.status;
+          if (status !== 403 && status !== 404) throw error;
         }
-      } catch (error) {
-        const status = (error as GatewayContentError)?.status;
-        if (status !== 403 && status !== 404) throw error;
       }
       const fallback = resolved ?? clientRef(`${libId}.client`);
       if (fallback && !effectiveRefs.some((entry) => entry.id === fallback.id)) {
