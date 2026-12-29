@@ -17,6 +17,7 @@ export type Kind =
   | 'representation'
   | 'model-regions'
   | 'animation-profile'
+  | 'ui'
   | 'ai'
   | 'rpg';
 export type Audience = 'client' | 'server';
@@ -176,6 +177,7 @@ const kinds: Kind[] = [
   'representation',
   'model-regions',
   'animation-profile',
+  'ui',
   'ai',
   'rpg',
 ];

@@ -4,10 +4,12 @@ import { effectiveZone, librariesFor } from './engine/gameplay/library';
 import type { InteractionOption } from './engine/simulation';
 import type { Session } from './engine/session';
 import type { EngineViewport } from './engine/viewport';
+import { inputArbiter } from './ui/inputArbiter';
 import './hotbar.css';
 
 export function InteractionPrompt({ s }: { s: Session; view: EngineViewport }) {
   useSyncExternalStore(s.subscribe, () => s.version);
+  useSyncExternalStore(inputArbiter.subscribe, inputArbiter.getSnapshot, inputArbiter.getSnapshot);
   const libs = librariesFor(s.active);
   const eff = useMemo(() => effectiveZone(s.active), [s.active, libs]);
   const source = sourceFor(eff);
@@ -15,11 +17,11 @@ export function InteractionPrompt({ s }: { s: Session; view: EngineViewport }) {
 
   const [options, setOptions] = useState<InteractionOption[]>([]);
   const [selectedIdx, setSelectedIdx] = useState(0);
-  const [suppressed, setSuppressed] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const optionsRef = useRef<InteractionOption[]>([]);
   const signatureRef = useRef('');
-  const hidden = suppressed || Boolean(s.dialogue);
+  const hudEnabled = s.hudConfig.interactions !== false;
+  const hidden = !hudEnabled || Boolean(s.dialogue) || inputArbiter.hasModal();
 
   useEffect(() => {
     optionsRef.current = options;
@@ -28,9 +30,6 @@ export function InteractionPrompt({ s }: { s: Session; view: EngineViewport }) {
   // Poll nearby interactive entities at ~10Hz; only re-render when options meaningfully change.
   useEffect(() => {
     const poll = () => {
-      const blocked =
-        Boolean(s.dialogue) || Boolean(document.querySelector('dialog[open], .char-panel'));
-      setSuppressed((prev) => (prev === blocked ? prev : blocked));
       if (!s.sim) {
         if (signatureRef.current) {
           signatureRef.current = '';
@@ -69,8 +68,7 @@ export function InteractionPrompt({ s }: { s: Session; view: EngineViewport }) {
     if (!options.length || hidden) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (s.dialogue || document.querySelector('dialog[open], .char-panel')) return;
-      if ((e.target as HTMLElement)?.closest('input,select,textarea,[contenteditable=true]')) return;
+      if (s.dialogue || inputArbiter.blocksGameplayHotkeys(e.target)) return;
 
       if (e.code === 'KeyE') {
         const chosen = options[selectedIdx] ?? options[0];

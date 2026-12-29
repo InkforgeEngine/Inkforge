@@ -15,7 +15,9 @@ import type { SavedNpcState } from '../../../src/engine/ai/types';
 import { createClock } from '../../../src/scripting/clock';
 import type { EngineBridge, EngineGlobals, EngineEvents } from '../../../src/scripting/runtime';
 import { ENGINE_INFO } from '../../../src/config';
-import { channel as encodeChannel, Network } from '@inkforge/shared/network';
+import { channel as encodeChannel, Network, UI_CHANNEL } from '@inkforge/shared/network';
+import { extractUiDocumentDependencies } from '../../../src/ui/declarative/compiler';
+import type { UiActionContract, UiActionRequest } from '../../../src/ui/declarative/contracts';
 import { can, type Access } from '@inkforge/shared/permissions';
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -359,12 +361,14 @@ export class World {
     } finally {
       this.reloading = false;
     }
+    // Dispose old simulation BEFORE notifying players on newSim so old close packets
+    // cannot collide with newSim's freshly opened instances at generation 1.
+    oldSim?.dispose();
+    oldBridge?.close();
     for (const [account, data] of preservedRealm) {
       this.playerData.hydrateActor(account, data, 'realm');
       this.sim.playerJoined(account);
     }
-    oldSim?.dispose();
-    oldBridge?.close();
   }
 
   private saveNpcState() {
@@ -591,6 +595,18 @@ export class World {
           if (participant) this.onAiDiagnosticRequest?.(participant, event, rec);
           return true;
         }
+        if (name === UI_CHANNEL) {
+          if (event === 'action') {
+            this.sim.handleUiAction(sender, rec as unknown as UiActionRequest);
+          } else if (
+            event === 'close' &&
+            typeof rec.instanceId === 'string' &&
+            Number.isInteger(rec.generation)
+          ) {
+            this.sim.handleUiClientClose(sender, rec.instanceId, rec.generation as number);
+          }
+          return true;
+        }
         return false;
       },
     );
@@ -650,6 +666,31 @@ export class World {
       onHudConfig: (config) => {
         const msg = JSON.stringify({ op: 'hud', config });
         for (const p of this.peers.values()) p.sendControl(msg);
+      },
+      onUiControl: (target, message) => {
+        const msg = JSON.stringify({ op: 'ui', message });
+        if (target === 'all') {
+          for (const p of this.peers.values()) p.sendControl(msg);
+        } else {
+          this.peers.get(target)?.sendControl(msg);
+        }
+      },
+      checkUiProximity: (actorId, entityId) => {
+        const peer = this.peers.get(actorId);
+        return Boolean(peer && this.nearby(peer, entityId));
+      },
+      resolveUiActions: (docRef) => {
+        const indexed = this.content.uiActions?.get(docRef);
+        if (indexed) return indexed;
+        const local = zone.uiResources?.find((entry) => entry.id === docRef);
+        if (!local) return undefined;
+        try {
+          return extractUiDocumentDependencies(local.value, local.id).actions as Readonly<
+            Record<string, UiActionContract>
+          >;
+        } catch {
+          return undefined;
+        }
       },
       onAnimationChanged: (entityId, snapshot) => {
         // Coalesce multiple transitions for the same entity within a single tick.
@@ -1016,6 +1057,19 @@ export class World {
     }
     this.dirty.add(p.avatar.id);
     this.sim.playerJoined(p.grant.account);
+    const hudCfg = this.sim.getHudConfig();
+    if (Object.keys(hudCfg).length > 0) {
+      p.sendControl(JSON.stringify({ op: 'hud', config: hudCfg }));
+    }
+    const uiSnapshot = this.sim.getUiSnapshot(p.grant.account, Date.now());
+    if (uiSnapshot.length > 0) {
+      p.sendControl(
+        JSON.stringify({
+          op: 'ui',
+          message: { op: 'snapshot', serverNowMs: Date.now(), instances: uiSnapshot },
+        }),
+      );
+    }
     p.send(new Writer(Op.Sync).finish());
   }
   private isMenuTravelEligible(key: string, dest: Destination): boolean {
@@ -1154,8 +1208,17 @@ export class World {
       }
       default:
         if (r.op === Op.Call && !p.can('server.interact')) return;
-        if (r.op === Op.Channel && !p.can('server.channels')) return;
-        this.net.receive(r, p.grant.account, (id) => this.nearby(p, id));
+        this.net.receive(
+          r,
+          p.grant.account,
+          (id) => this.nearby(p, id),
+          (name) => {
+            if (name === UI_CHANNEL || name === 'ink:dialogue' || name === 'ink:journal') {
+              return p.can('server.interact') || p.can('server.channels');
+            }
+            return p.can('server.channels');
+          },
+        );
     }
   }
   private reloading = false;

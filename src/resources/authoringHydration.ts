@@ -762,5 +762,8 @@ export function referencedAuthoringResourceIds(zone: Zone): Set<string> {
       // Invalid RPG text is reported by existing validation.
     }
   }
+  for (const ui of zone.uiResources ?? []) {
+    for (const dep of ui.dependencies) add(dep.id);
+  }
   return out;
 }

@@ -23,6 +23,7 @@ import { AdminModal, hasAnyAdminPermission } from './admin/AdminModal';
 import { Grants } from './AccessPanel';
 import { RealmLogin } from './RealmLogin';
 import { ZonePanel, editZone } from './ZonePanel';
+import { inputArbiter } from '../ui/inputArbiter';
 import './menu.css';
 
 const tabs = { Travel: Compass, Dimensions: Box, Zones: Map, Account: UserRound, Admin: Shield };
@@ -68,8 +69,14 @@ export function MultiplayerMenu({ s, view }: { s: Session; view: EngineViewport 
   }, [opened, realm, realm?.capabilities]);
   useEffect(() => {
     const escape = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || document.querySelector('dialog[open]'))
+      if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || inputArbiter.hasNativeDialog())
         return;
+      if (s.runtimePlacement) return;
+      const outcome = inputArbiter.handleEscape();
+      if (outcome === 'dismissed') {
+        e.preventDefault();
+        return;
+      }
       e.preventDefault();
       view.releaseInput();
       pause.current?.showModal();

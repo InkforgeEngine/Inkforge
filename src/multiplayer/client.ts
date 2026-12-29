@@ -10,7 +10,8 @@ import {
   AI_DIAG_CHANNEL,
   type AiDiagnosticServerMessage,
 } from '../engine/ai/diagnosticsContract';
-import { channel as encodeChannel, Network } from '../../Server/packages/shared/network';
+import { channel as encodeChannel, Network, UI_CHANNEL } from '../../Server/packages/shared/network';
+import type { UiActionRequest } from '../ui/declarative/contracts';
 import type { MaintenanceRequest, WorldSummary } from '../../Server/packages/shared/authoring';
 import {
   Reader,
@@ -355,6 +356,8 @@ export class Multiplayer {
             this.session.setJournalView(c.view);
           } else if (c.op === 'hud') {
             this.session.setHudConfig(c.config);
+          } else if (c.op === 'ui') {
+            this.session.handleUiControl(c.message);
           } else if (c.op === 'chat') {
             this.session.handleChatMessage(c.message);
           } else if (c.op === 'playerAppearance') {
@@ -639,14 +642,24 @@ export class Multiplayer {
     this.session.playerAppearance = this.playerAppearance;
     this.send(new Writer(Op.Ready).finish());
   }
-  private send(data: Uint8Array<ArrayBuffer>) {
+  private send(data: Uint8Array<ArrayBuffer>, allowInteractChannel = false) {
     if (
-      (data[1] === Op.Channel && !this.can('server.channels')) ||
+      (data[1] === Op.Channel &&
+        !this.can('server.channels') &&
+        !(allowInteractChannel && this.can('server.interact'))) ||
       ((data[1] === Op.Use || data[1] === Op.Call) && !this.can('server.interact'))
     )
       return;
     if (this.ws?.readyState === 1 && this.ws.bufferedAmount < 262144) this.ws.send(data);
     else this.session.leave('Connection stalled');
+  }
+  sendUiAction(req: UiActionRequest) {
+    if (!this.ready) return;
+    this.send(encodeChannel(UI_CHANNEL, 'action', req), true);
+  }
+  sendUiClose(instanceId: string, generation: number) {
+    if (!this.ready) return;
+    this.send(encodeChannel(UI_CHANNEL, 'close', { instanceId, generation }), true);
   }
   private packet(r: Reader) {
     const sim = this.sim!,

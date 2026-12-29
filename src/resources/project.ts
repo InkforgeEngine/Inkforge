@@ -18,7 +18,9 @@ import {
   type LocalAnimationProfile,
   type LocalModelRegions,
   type LocalRepresentation,
+  type LocalUiResource,
 } from '../engine/world';
+import { extractUiDocumentDependencies } from '../ui/declarative/compiler';
 import {
   validateAnimationProfile,
   type AnimationProfile,
@@ -111,6 +113,81 @@ export function removeLocalModelRegions(resources: Resources, id: string) {
 }
 
 const localAnimationProfiles = new WeakMap<Resources, Map<string, LocalAnimationProfile>>();
+const localUiResources = new WeakMap<Resources, Map<string, LocalUiResource>>();
+
+/** Mount portable local declarative UI resources with exact dependency pins. */
+export function mountLocalUiResources(
+  resources: Resources,
+  records: readonly LocalUiResource[],
+  replaceExisting = false,
+) {
+  let known = localUiResources.get(resources);
+  if (!known) localUiResources.set(resources, (known = new Map()));
+  for (const raw of records) {
+    const id = resourceId(raw.id);
+    if (!/^project:ui\/[A-Za-z0-9_-]{1,128}$/.test(id)) {
+      throw Error('Invalid local UI resource ID');
+    }
+    if (known.has(id) && !replaceExisting) continue;
+    extractUiDocumentDependencies(raw.value, id);
+    const dependencies = raw.dependencies.map(reference);
+    const requires = new Map<string, Ref>();
+    for (const dep of dependencies) {
+      const target = resources.describe(dep);
+      const owner = resources.catalogFor(target);
+      if (!owner) throw Error(`UI dependency collection unavailable for ${dep.id}`);
+      requires.set(owner.id, reference({ id: owner.id, revision: owner.revision }));
+    }
+    const blob = new Blob([raw.value], { type: 'text/yaml' });
+    const descriptor: Descriptor = {
+      id,
+      revision: raw.revision,
+      sha256: raw.sha256,
+      size: blob.size,
+      kind: 'ui',
+      audience: 'client',
+      dependencies,
+      ...(raw.restrictions?.length ? { restrictions: raw.restrictions } : {}),
+      ...(raw.restrictionProvenance?.length
+        ? { restrictionProvenance: raw.restrictionProvenance }
+        : {}),
+    };
+    const catalogId = resourceId('project:ui-catalog/' + id.slice('project:ui/'.length));
+    const source = collection(
+      {
+        format: 1,
+        id: catalogId,
+        revision: raw.revision,
+        requires: [...requires.values()],
+        resources: [descriptor],
+      },
+      async () => blob,
+    );
+    if (resources.catalog(catalogId)) resources.replace(source);
+    else resources.mount(source);
+    known.set(id, {
+      id,
+      revision: raw.revision,
+      sha256: raw.sha256,
+      title: raw.title,
+      dependencies,
+      value: raw.value,
+      ...(raw.restrictions?.length ? { restrictions: raw.restrictions } : {}),
+      ...(raw.restrictionProvenance?.length
+        ? { restrictionProvenance: raw.restrictionProvenance }
+        : {}),
+    });
+  }
+}
+
+export function localUiResourceSnapshot(resources: Resources): LocalUiResource[] {
+  return [...(localUiResources.get(resources)?.values() ?? [])];
+}
+
+export function removeLocalUiResource(resources: Resources, id: string) {
+  resources.unmount(resourceId('project:ui-catalog/' + id.slice('project:ui/'.length)));
+  localUiResources.get(resources)?.delete(id);
+}
 
 /** Mount portable local animation-profile resources with exact bank dependency pins. */
 export function mountLocalAnimationProfiles(
@@ -693,7 +770,8 @@ type Definition =
   | { kind: 'texture'; value: string }
   | { kind: 'representation'; value: ModelRepresentation | null }
   | { kind: 'model-regions'; value: ModelRegionSet }
-  | { kind: 'animation-profile'; value: AnimationProfile };
+  | { kind: 'animation-profile'; value: AnimationProfile }
+  | { kind: 'ui'; value: string };
 async function definition({ descriptor: d, data }: Resolved): Promise<Definition> {
   if (d.kind === 'texture') return { kind: d.kind, value: await texture(data) };
   const source = await data.text();
@@ -730,6 +808,12 @@ async function definition({ descriptor: d, data }: Resolved): Promise<Definition
       return {
         kind: d.kind,
         value: validateAnimationProfile(parse(source, { maxAliasCount: 30 }), d.id),
+      };
+    case 'ui':
+      extractUiDocumentDependencies(source, d.id);
+      return {
+        kind: d.kind,
+        value: source,
       };
     default:
       throw Error('A zone is not an asset');
@@ -833,6 +917,7 @@ export async function importContent(zone: Content, resources: Resources, root: R
       case 'representation':
       case 'model-regions':
       case 'animation-profile':
+      case 'ui':
         if (!item.value) throw Error('Invalid ' + item.kind + ' resource ' + id);
         break;
     }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Session } from './engine/session';
 import type { EngineViewport } from './engine/viewport';
+import { inputArbiter } from './ui/inputArbiter';
 import './chat.css';
 
 export function ChatPanel({ s, view }: { s: Session; view: EngineViewport }) {
@@ -34,12 +35,36 @@ export function ChatPanel({ s, view }: { s: Session; view: EngineViewport }) {
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages.length]);
 
+  useEffect(() => {
+    setDraft('');
+    setFocused(false);
+    inputRef.current?.blur();
+  }, [s.zone.id]);
+
+  useEffect(() => {
+    if (!focused) {
+      inputArbiter.pop('builtin:chat-input');
+      return;
+    }
+    inputArbiter.push({
+      id: 'builtin:chat-input',
+      kind: 'keyboard-control',
+      dismissible: true,
+      onDismiss: () => {
+        setDraft('');
+        setFocused(false);
+        inputRef.current?.blur();
+        view.element.focus();
+      },
+    });
+    return () => inputArbiter.pop('builtin:chat-input');
+  }, [focused, view]);
+
   // Enter opens chat; / opens pre-filled with a command prefix.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.repeat || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (document.querySelector('dialog[open]')) return;
-      if ((e.target as HTMLElement)?.closest('input,select,textarea,[contenteditable=true]')) return;
+      if (inputArbiter.blocksChatShortcut(e.target)) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         setFocused(true);

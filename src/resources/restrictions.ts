@@ -437,7 +437,7 @@ export interface EmbeddedLocalResource {
   readonly id: Ref['id'];
   readonly revision: string;
   readonly sha256: string;
-  readonly kind: 'model-regions' | 'animation-profile' | 'representation';
+  readonly kind: 'model-regions' | 'animation-profile' | 'representation' | 'ui';
   readonly dependencies: readonly Ref[];
   readonly restrictions?: readonly ResourceRestriction[];
   readonly restrictionProvenance?: readonly ResourceRestrictionProvenance[];
@@ -540,6 +540,14 @@ export interface ZonePolicySource {
     readonly restrictions?: readonly ResourceRestriction[];
     readonly restrictionProvenance?: readonly ResourceRestrictionProvenance[];
   }[];
+  readonly uiResources?: readonly {
+    readonly id: Ref['id'];
+    readonly revision: string;
+    readonly sha256: string;
+    readonly dependencies: readonly Ref[];
+    readonly restrictions?: readonly ResourceRestriction[];
+    readonly restrictionProvenance?: readonly ResourceRestrictionProvenance[];
+  }[];
   readonly assets?: Readonly<Record<string, unknown>>;
   readonly prefabs?: Readonly<Record<string, unknown>>;
   readonly scripts?: Readonly<Record<string, unknown>>;
@@ -626,6 +634,17 @@ export function evaluateZoneExportPolicy(
       revision: record.revision,
       sha256: record.sha256,
       kind: 'representation' as const,
+      dependencies: record.dependencies,
+      ...(record.restrictions?.length ? { restrictions: record.restrictions } : {}),
+      ...(record.restrictionProvenance?.length
+        ? { restrictionProvenance: record.restrictionProvenance }
+        : {}),
+    })),
+    ...(zone.uiResources ?? []).map((record) => ({
+      id: record.id,
+      revision: record.revision,
+      sha256: record.sha256,
+      kind: 'ui' as const,
       dependencies: record.dependencies,
       ...(record.restrictions?.length ? { restrictions: record.restrictions } : {}),
       ...(record.restrictionProvenance?.length

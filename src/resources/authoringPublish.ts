@@ -170,6 +170,8 @@ function allocId(
                   ? 'model-regions'
                 : kind === 'animation-profile'
                   ? 'animation-profiles'
+                : kind === 'ui'
+                  ? 'ui'
                 : kind === 'rpg'
                   ? 'rpg'
                   : kind === 'ai'
@@ -189,7 +191,7 @@ function allocId(
                 kind === 'animation-profile' ||
                 kind === 'ai'
               ? '.json'
-              : kind === 'rpg'
+              : kind === 'rpg' || kind === 'ui'
                 ? '.yaml'
                 : '';
   const basePath = path

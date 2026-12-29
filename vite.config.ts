@@ -49,7 +49,20 @@ function engineContentIndexPlugin() {
 
 export default defineConfig(() => ({
   build: { outDir: 'app' },
-  server: { watch: { ignored: ['**/app/**', '**/build/**', '**/dist/**', '**/output/**'] } },
+  server: {
+    watch: {
+      ignored: [
+        '**/app/**',
+        '**/build/**',
+        '**/dist/**',
+        '**/output/**',
+        '**/.local/**',
+        '**/Server/**',
+        '**/tests/**',
+        '**/docs/**',
+      ],
+    },
+  },
   optimizeDeps: { exclude: ['webluabridge'], include: ['wasmoon', '@zip.js/zip.js'] },
   plugins: [
     engineContentIndexPlugin(),

@@ -40,8 +40,63 @@ body,
 .hud {
   pointer-events: none;
 }
-.engine-ui > * {
+.engine-ui > *:not([data-ui-anchor]):not([data-ui-modal-host]) {
   pointer-events: auto;
+}
+[data-ui-anchor] {
+  position: fixed;
+  display: flex;
+  gap: 10px;
+  z-index: 13;
+  pointer-events: none;
+  max-width: calc(100vw - 36px);
+  max-height: calc(100vh - 120px);
+}
+[data-ui-anchor] > [data-ui-panel]:not([data-ui-passive='true']) {
+  pointer-events: auto;
+}
+[data-ui-anchor='viewport-top'] {
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  flex-direction: column;
+  align-items: center;
+}
+[data-ui-anchor='viewport-left'] {
+  top: 50%;
+  left: 18px;
+  transform: translateY(-50%);
+  flex-direction: column;
+  align-items: flex-start;
+}
+[data-ui-anchor='viewport-right'] {
+  top: 50%;
+  right: 18px;
+  transform: translateY(-50%);
+  flex-direction: column;
+  align-items: flex-end;
+}
+[data-ui-anchor='viewport-bottom'] {
+  bottom: 92px;
+  left: 50%;
+  transform: translateX(-50%);
+  flex-direction: column;
+  align-items: center;
+}
+@media (max-width: 1280px), (max-height: 760px) {
+  [data-ui-anchor='viewport-top'] {
+    top: 10px;
+    max-width: calc(100vw - 24px);
+  }
+  [data-ui-anchor='viewport-left'] {
+    left: 12px;
+  }
+  [data-ui-anchor='viewport-right'] {
+    right: 12px;
+  }
+  [data-ui-anchor='viewport-bottom'] {
+    bottom: 78px;
+  }
 }
 .boot {
   display: flex;
@@ -203,8 +258,12 @@ kbd {
   height: 16px;
 }
 .toast {
-  bottom: 112px;
-  padding: 11px 18px;
+  bottom: 18px;
+  right: 18px;
+  left: auto;
+  transform: none;
+  max-width: min(380px, calc(100vw - 36px));
+  padding: 10px 15px;
   white-space: normal;
   z-index: 22;
 }

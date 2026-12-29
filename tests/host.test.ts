@@ -2,26 +2,30 @@ import { Network } from '../Server/packages/shared/network';
 import { Op, Writer, version } from '../Server/packages/shared/protocol';
 import { afterEach, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { decode, encode } from '../src/engine/world';
 
 const root = resolve(import.meta.dir, '..');
 const procList: Bun.Subprocess[] = [];
+const drainList: Promise<void>[] = [];
 const dirs: string[] = [];
-const logDir = join(root, '.local');
 
 async function drain(stream: ReadableStream<Uint8Array> | undefined, output: string[], logFile: string) {
   if (!stream) return;
   const reader = stream.getReader();
   const decoder = new TextDecoder();
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    const chunk = decoder.decode(value, { stream: true });
-    output.push(chunk);
-    await appendFile(logFile, chunk);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = decoder.decode(value, { stream: true });
+      output.push(chunk);
+      await appendFile(logFile, chunk).catch(() => {});
+    }
+  } catch {
+    // Process exited and closed stdout/stderr.
   }
 }
 
@@ -36,7 +40,8 @@ afterEach(async () => {
     if (proc.exitCode === null) proc.kill('SIGTERM');
     await proc.exited.catch(() => {});
   }
-  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 10 });
+  await Promise.allSettled(drainList.splice(0));
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 async function untilHealthy(port: number, proc: Bun.Subprocess, output: string[]) {
@@ -62,8 +67,7 @@ test('host scaffolds loopback source services and preserves staged world edits o
   const input = join(root, 'public/cinderworks.inkforge');
   const zone = await decode(Bun.file(input));
   const worldFile = join(dir, 'worlds', `${zone.id}.inkforge`);
-  await mkdir(logDir, { recursive: true });
-  const logFile = join(logDir, `host-${zone.id}-${Date.now()}.log`);
+  const logFile = join(dir, `host-${zone.id}-${Date.now()}.log`);
   await writeFile(logFile, '');
   const port = 24000 + Math.floor(Math.random() * 30000);
   const startHost = () => {
@@ -78,8 +82,8 @@ test('host scaffolds loopback source services and preserves staged world edits o
     );
     procList.push(proc);
     const output: string[] = [];
-    void drain(proc.stdout, output, logFile);
-    void drain(proc.stderr, output, logFile);
+    drainList.push(drain(proc.stdout, output, logFile));
+    drainList.push(drain(proc.stderr, output, logFile));
     return { proc, output };
   };
 
@@ -259,8 +263,7 @@ test('separate host directories keep different worlds and account stores isolate
     { input: join(root, 'public/cinderworks.inkforge'), dir: secondDir },
   ];
   const ports = [24000 + Math.floor(Math.random() * 12000), 40000 + Math.floor(Math.random() * 12000)];
-  await mkdir(logDir, { recursive: true });
-  const logFile = join(logDir, `host-isolation-${Date.now()}.log`);
+  const logFile = join(firstDir, `host-isolation-${Date.now()}.log`);
   await writeFile(logFile, '');
   const hosts = cases.map(({ input, dir }, index) => {
     const proc = Bun.spawn(
@@ -277,8 +280,8 @@ test('separate host directories keep different worlds and account stores isolate
     );
     procList.push(proc);
     const output: string[] = [];
-    void drain(proc.stdout, output, logFile);
-    void drain(proc.stderr, output, logFile);
+    drainList.push(drain(proc.stdout, output, logFile));
+    drainList.push(drain(proc.stderr, output, logFile));
     return { proc, output };
   });
   const zones = await Promise.all(

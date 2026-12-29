@@ -32,7 +32,7 @@ In Studio, press **F2** to open the editor. Select **West signal** and open **Lu
 
 In **Studio → F2 → Zone → New Beacon Rush**, choose **Playtest** and press **E** at the center stone. Follow the four paths and press **E** at each outer stone before the 45 seconds run out. Play alone or split the route with friends. A win or timeout resets the stones for another round.
 
-Press **Esc**, select **Start** and change **seconds** in the Inspector to tune the time limit. Open **Lua → Rush.lua** to change the rules. The script finds the four stones by name, so you can move them freely. Keep their names or update the script too.
+Press **Esc**, select **Start** and change **seconds** in the Inspector to tune the time limit. Open **Lua → Rush.lua** to change the rules. The script finds every stone under Objectives automatically, so you can move, rename, add, or remove stones freely.
 
 After the two Bun install commands above, host the included version from the repository root.
 

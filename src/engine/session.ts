@@ -66,9 +66,16 @@ import {
   mountLocalAnimationProfiles,
   removeLocalModelRegions,
   removeLocalAnimationProfile,
+  mountLocalUiResources,
+  removeLocalUiResource,
   mountLocalRepresentations,
   removeLocalRepresentation,
 } from '../resources/project';
+import { extractUiDocumentDependencies } from '../ui/declarative/compiler';
+import { ClientUiRuntime } from '../ui/declarative/runtime';
+import type { UiActionContract, UiControlMessage } from '../ui/declarative/contracts';
+import { clearSight } from './surfaces';
+import { interactionRadius } from '../../Server/packages/shared/protocol';
 import {
   parseResourceRestrictions,
   reference,
@@ -94,6 +101,7 @@ import type {
   ContentVisibility,
 } from '../../Server/packages/shared/content';
 import { History, Modes, type Mode, type Grant } from './access';
+import { inputArbiter } from '../ui/inputArbiter';
 import {
   syncLandmarks,
   type Zone,
@@ -102,6 +110,7 @@ import {
   type LocalModelRegions,
   type LocalAnimationProfile,
   type LocalRepresentation,
+  type LocalUiResource,
   localAppearanceDigest,
 } from './world';
 import { SceneData, instantiate, uid, type Entity, type Prefab } from './scene';
@@ -247,6 +256,7 @@ export class Session extends EventTarget {
   private localRegionRecords = new Map<string, LocalModelRegions>();
   private localAnimationProfileRecords = new Map<string, LocalAnimationProfile>();
   private localRepresentationRecords = new Map<string, LocalRepresentation>();
+  private localUiRecords = new Map<string, LocalUiResource>();
   constructor(
     public zone: Zone,
     public access: Modes,
@@ -271,6 +281,18 @@ export class Session extends EventTarget {
     this.history = new History(access, options.undoLimit);
     this.snap = options.defaultSnap ?? false;
     this.scene = new SceneData(zone.entities);
+    this.uiRuntime = new ClientUiRuntime({
+      resources: this.resources,
+      sendAction: (req) => {
+        if (this.remote) this.remote.sendUiAction(req);
+        else this.sim?.handleUiAction('player:local', req);
+      },
+      sendClose: (instanceId, generation) => {
+        if (this.remote) this.remote.sendUiClose(instanceId, generation);
+        else this.sim?.handleUiClientClose('player:local', instanceId, generation);
+      },
+      onError: (msg) => this.log(msg),
+    });
     this.loadLocalResources(zone);
     if (this.mode !== 'editor') this.run(zone);
   }
@@ -279,6 +301,7 @@ export class Session extends EventTarget {
     this.localRegionRecords.clear();
     this.localAnimationProfileRecords.clear();
     this.localRepresentationRecords.clear();
+    this.localUiRecords.clear();
     for (const record of zone.modelRegionResources ?? []) {
       this.localRegionRecords.set(record.id, record);
       try {
@@ -303,6 +326,14 @@ export class Session extends EventTarget {
         this.logs.push(`Local representation ${record.id}: ${(error as Error).message}`);
       }
     }
+    for (const record of zone.uiResources ?? []) {
+      this.localUiRecords.set(record.id, record);
+      try {
+        mountLocalUiResources(this.resources, [record], true);
+      } catch (error) {
+        this.logs.push(`Local UI resource ${record.id}: ${(error as Error).message}`);
+      }
+    }
   }
 
   private persistLocalResources(zone = this.zone) {
@@ -320,6 +351,11 @@ export class Session extends EventTarget {
       zone.representationResources = [...this.localRepresentationRecords.values()];
     } else {
       delete zone.representationResources;
+    }
+    if (this.localUiRecords.size) {
+      zone.uiResources = [...this.localUiRecords.values()];
+    } else {
+      delete zone.uiResources;
     }
   }
   get active() {
@@ -436,6 +472,8 @@ export class Session extends EventTarget {
   private feedbackSeq = 0;
   private chatMessageSeq = 0;
   private feedbackTimers: ReturnType<typeof setTimeout>[] = [];
+  readonly uiRuntime: ClientUiRuntime;
+  private readonly uiActionsCache = new Map<string, Readonly<Record<string, UiActionContract>>>();
   get characterSheet(): Sheet | undefined {
     return this.remote ? this.remote.sheet : this.localSheet;
   }
@@ -489,6 +527,8 @@ export class Session extends EventTarget {
     };
     this.feedback = [...this.feedback.slice(-24), item];
     const timer = setTimeout(() => {
+      const idx = this.feedbackTimers.indexOf(timer);
+      if (idx >= 0) this.feedbackTimers.splice(idx, 1);
       this.feedback = this.feedback.filter((f) => f.id !== id);
       this.notify();
     }, 1150);
@@ -519,6 +559,33 @@ export class Session extends EventTarget {
   setHudConfig(cfg: HudConfig) {
     this.hudConfig = { ...cfg };
     this.notify();
+  }
+  handleUiControl(msg: UiControlMessage) {
+    this.uiRuntime.handleControl(msg);
+  }
+  private preloadUiActions() {
+    this.uiActionsCache.clear();
+    for (const desc of this.resources.listAll('ui')) {
+      void this.resources
+        .read(desc)
+        .then(async (blob) => {
+          const parsed = extractUiDocumentDependencies(await blob.text(), desc.id);
+          this.uiActionsCache.set(`${desc.id}@${desc.revision}`, parsed.actions);
+          if (!this.uiActionsCache.has(desc.id)) this.uiActionsCache.set(desc.id, parsed.actions);
+        })
+        .catch(() => undefined);
+    }
+  }
+  private resolveUiActionsFromZone(docRef: string): Readonly<Record<string, UiActionContract>> | undefined {
+    const cached = this.uiActionsCache.get(docRef);
+    if (cached) return cached;
+    const local = this.active.uiResources?.find((entry) => entry.id === docRef);
+    if (!local) return undefined;
+    try {
+      return extractUiDocumentDependencies(local.value, local.id).actions;
+    } catch {
+      return undefined;
+    }
   }
   chooseDialogue(choiceId: string) {
     if (this.remote) this.remote.chooseDialogue(choiceId);
@@ -744,6 +811,7 @@ export class Session extends EventTarget {
         })
         .catch(() => undefined);
     }
+    this.preloadUiActions();
     this.sim = new Simulation(instance(runtimeZone), this.bridge, this.bootstrap, this.log, spawn, {
       side: 'standalone',
       playerData: store,
@@ -758,6 +826,24 @@ export class Session extends EventTarget {
       onDialogueView: (_actor, view) => this.setDialogueView(view),
       onJournalView: (_actor, view) => this.setJournalView(view),
       onHudConfig: (cfg) => this.setHudConfig(cfg),
+      onUiControl: (_target, msg) => this.uiRuntime.handleControl(msg),
+      onLocalUiControl: (msg, handlers) => this.uiRuntime.handleLocalControl(msg, handlers),
+      resolveUiActions: (docRef) => this.resolveUiActionsFromZone(docRef),
+      checkUiProximity: (_actorId, entityId) => {
+        if (!this.sim || !this.sim.scene.nodes.has(entityId)) return false;
+        const pos = this.sim.scene.position(entityId);
+        const p = this.sim.player;
+        return (
+          Math.hypot(pos.x - p.x, pos.z - p.z) <= interactionRadius &&
+          clearSight(
+            this.sim.scene,
+            { x: p.x, y: p.y + 1.4, z: p.z },
+            { x: pos.x, y: pos.y + 1, z: pos.z },
+            0,
+            entityId,
+          )
+        );
+      },
       onChat: (msg) => this.handleChatMessage(msg),
       allowRestricted: (id, script) =>
         zone === this.zone &&
@@ -782,9 +868,21 @@ export class Session extends EventTarget {
     this.characterError = '';
     this.selectedWeapon = undefined;
     this.dialogue = null;
+    this.journal = [];
+    this.journalOpen = false;
+    this.hudConfig = {};
+    this.actorVitals.clear();
+    for (const t of this.feedbackTimers) clearTimeout(t);
+    this.feedbackTimers = [];
+    this.feedback = [];
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.message = '';
     this.targetId = '';
     this.runtimePlacement = undefined;
     this.chatBubbles = [];
+    inputArbiter.reset();
+    this.uiRuntime.reset();
     this.resetUI();
   }
   realm?: RealmSession;
@@ -1627,8 +1725,10 @@ export class Session extends EventTarget {
       interact,
       stdlibModules: getStdlibModules(),
       projectWorld: (x, y, z) => this.projectWorld?.(x, y, z),
+      onFeedback: (evt) => this.handleFeedbackEvent(evt),
       onAudio: (evt) => this.handleAudioEvent(evt),
       onHudConfig: (cfg) => this.setHudConfig(cfg),
+      onLocalUiControl: (msg, handlers) => this.uiRuntime.handleLocalControl(msg, handlers),
       onChat: (msg) => this.handleChatMessage(msg),
     }));
   }
@@ -1934,6 +2034,82 @@ export class Session extends EventTarget {
     this.persistLocalResources(zone);
     this.notify();
     return id;
+  }
+
+  /** Persist a reusable local declarative UI resource and return its mounted resource ID. */
+  async upsertUiResource(
+    source: string,
+    title = 'UI layout',
+    existingId?: string,
+    options: { restrictions?: readonly ResourceRestriction[] } = {},
+  ): Promise<string> {
+    this.access.edit('editor.entities');
+    this.access.edit('editor.save');
+    if (this.remoteAuthor) {
+      throw Error('Local UI resources cannot be saved in a remote authoring session');
+    }
+    const zone = this.zone;
+    const id = resourceId(existingId ?? 'project:ui/' + crypto.randomUUID());
+    if (!/^project:ui\/[A-Za-z0-9_-]{1,128}$/.test(id)) {
+      throw Error('Invalid local UI resource ID');
+    }
+    if (existingId && !this.localUiRecords.has(id)) {
+      throw Error('Unknown local UI resource ' + id);
+    }
+    const parsed = extractUiDocumentDependencies(source, id);
+    const dependencies = new Map<string, Ref>();
+    for (const depId of [...parsed.textures, ...parsed.imports]) {
+      if (depId.startsWith('engine:')) continue;
+      let descriptor: Descriptor;
+      try {
+        descriptor = this.resources.describe(depId);
+      } catch {
+        throw Error(`UI dependency "${depId}" is not a mounted resource`);
+      }
+      dependencies.set(descriptor.id, reference(descriptor));
+    }
+    const previous = this.localUiRecords.get(id);
+    const policy = this.localDeclaredPolicy(previous, options.restrictions);
+    const blobSha = await sha256(new Blob([source], { type: 'text/yaml' }));
+    const revisionDigest = policy.restrictions?.length
+      ? await localAppearanceDigest(source, policy.restrictions, policy.restrictionProvenance)
+      : blobSha;
+    const record: LocalUiResource = {
+      id,
+      revision: revisionDigest,
+      sha256: blobSha,
+      title,
+      dependencies: [...dependencies.values()],
+      value: source,
+      ...policy,
+    };
+    if (this.zone !== zone) throw Error('Zone changed while saving UI resource');
+    try {
+      mountLocalUiResources(this.resources, [record], true);
+    } catch (error) {
+      if (previous) mountLocalUiResources(this.resources, [previous], true);
+      else removeLocalUiResource(this.resources, id);
+      throw error;
+    }
+    this.localUiRecords.set(id, record);
+    this.uiActionsCache.set(id, parsed.actions);
+    this.uiActionsCache.set(`${id}@${record.revision}`, parsed.actions);
+    this.persistLocalResources(zone);
+    this.notify();
+    return id;
+  }
+
+  /** Remove a local declarative UI resource from the active zone. */
+  removeUiResource(id: string): void {
+    this.access.edit('editor.entities');
+    this.access.edit('editor.save');
+    if (this.remoteAuthor) {
+      throw Error('Local UI resources cannot be removed in a remote authoring session');
+    }
+    if (!this.localUiRecords.delete(id)) return;
+    removeLocalUiResource(this.resources, id);
+    this.persistLocalResources(this.zone);
+    this.notify();
   }
 
   /** Persist a reusable local representation and return its mounted resource ID. */

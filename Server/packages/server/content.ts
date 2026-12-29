@@ -32,7 +32,9 @@ import {
   parseRepresentationPayload,
   parseModelRegionsPayload,
   parseRpgPayload,
+  parseUiResourcePayload,
 } from '../../../src/resources/authoringSchemas';
+import type { UiActionContract } from '../../../src/ui/declarative/contracts';
 import type { AnimationProfile } from '../../../src/engine/animation/profile';
 import { clientZone, importContent, validatePrefab } from '../../../src/resources/project';
 import { openAssetPack, orderCollections } from '../../../src/resources/directory';
@@ -1092,6 +1094,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     scriptDigests.set(id, await sha256(new Blob([script.source])));
   }
   const animationProfiles = new Map<string, AnimationProfile>();
+  const uiActions = new Map<string, Readonly<Record<string, UiActionContract>>>();
   const modelClipDurations = new Map<string, Record<string, number>>();
   const registerModelDurations = (descriptor: Descriptor, handle?: string) => {
     const clips = descriptor.capabilities?.gltf?.clips;
@@ -1125,6 +1128,20 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
       // Invalid profile diagnostics are already recorded above.
     }
   }
+  for (const descriptor of resources.listAll('ui')) {
+    try {
+      const parsed = parseUiResourcePayload(
+        await (await resources.read(descriptor)).text(),
+        descriptor.id,
+      );
+      const handle = manifestBindings?.handlesByRef.get(`${descriptor.id}@${descriptor.revision}`);
+      uiActions.set(`${descriptor.id}@${descriptor.revision}`, parsed.actions);
+      if (!uiActions.has(descriptor.id)) uiActions.set(descriptor.id, parsed.actions);
+      if (handle) uiActions.set(handle, parsed.actions);
+    } catch {
+      // Invalid UI diagnostics are already recorded above.
+    }
+  }
   if (diagnostics.length) {
     throw new ValidationError(`Validation failed for world "${config.id}"`, diagnostics);
   }
@@ -1146,6 +1163,7 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
     appearanceDefault,
     runtimeBindings: manifestBindings,
     animationProfiles,
+    uiActions,
     modelClipDurations,
   };
 }

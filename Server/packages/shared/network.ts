@@ -1,6 +1,7 @@
 import { check, Op, Reader, Writer, type Field, type Scalar } from './protocol';
 import type { Entity } from '../../../src/engine/scene';
 import { AI_DIAG_CHANNEL } from '../../../src/engine/ai/diagnosticsContract';
+export const UI_CHANNEL = 'ink:ui';
 type Declaration = {
   ServerMethods?: Record<string, Field[]>;
   ClientMethods?: Record<string, Field[]>;
@@ -83,6 +84,9 @@ export class Network {
     if (side === 'server' && channels && Object.hasOwn(channels, AI_DIAG_CHANNEL)) {
       throw Error(`Reserved system channel "${AI_DIAG_CHANNEL}" cannot be configured by authored content`);
     }
+    if (side === 'server' && channels && Object.hasOwn(channels, UI_CHANNEL)) {
+      throw Error(`Reserved system channel "${UI_CHANNEL}" cannot be configured by authored content`);
+    }
     // Clone zone channel declarations so internal system-channel registration never
     // mutates configuration reused across world reloads.
     this.channels = Object.fromEntries(
@@ -97,6 +101,8 @@ export class Network {
       this.allowSystemChannel(AI_DIAG_CHANNEL, 'list');
       this.allowSystemChannel(AI_DIAG_CHANNEL, 'subscribe');
       this.allowSystemChannel(AI_DIAG_CHANNEL, 'unsubscribe');
+      this.allowSystemChannel(UI_CHANNEL, 'action');
+      this.allowSystemChannel(UI_CHANNEL, 'close');
     }
   }
   bind(id: string, index: number) {
@@ -125,6 +131,7 @@ export class Network {
   }
   allowChannel(name: string, event: string) {
     check(name !== AI_DIAG_CHANNEL, `Reserved system channel "${AI_DIAG_CHANNEL}" is not available to authored scripts`);
+    check(name !== UI_CHANNEL, `Reserved system channel "${UI_CHANNEL}" is not available to authored scripts`);
     this.allowSystemChannel(name, event);
   }
   host = (id: string, op: string, slot: number, name: string, ...args: any[]) => {
@@ -133,14 +140,15 @@ export class Network {
     if (!isWorld) check(index);
     if (op === 'allow') {
       check(name !== AI_DIAG_CHANNEL, `Reserved system channel "${AI_DIAG_CHANNEL}" is not available to authored scripts`);
+      check(name !== UI_CHANNEL, `Reserved system channel "${UI_CHANNEL}" is not available to authored scripts`);
       if (this.side === 'server') this.allowChannel(name, String(args[0]));
       return true;
     }
     if (
-      name === AI_DIAG_CHANNEL &&
+      (name === AI_DIAG_CHANNEL || name === UI_CHANNEL) &&
       (op === 'emit' || op === 'request' || op === 'reply')
     ) {
-      check(false, `Reserved system channel "${AI_DIAG_CHANNEL}" is not available to authored scripts`);
+      check(false, `Reserved system channel "${name}" is not available to authored scripts`);
     }
     if (op === 'expose') {
       check(!isWorld);
@@ -210,7 +218,12 @@ export class Network {
             );
         });
   }
-  receive(r: Reader, sender: string, allowed: (id: string) => boolean) {
+  receive(
+    r: Reader,
+    sender: string,
+    allowed: (id: string) => boolean,
+    canChannel?: (name: string) => boolean,
+  ) {
     if (r.op === Op.Channel) {
       const name = r.str(64),
         event = r.str(64),
@@ -219,6 +232,7 @@ export class Network {
         data = JSON.parse(r.str(8192));
       r.end();
       check(valid(name) && valid(event));
+      if (canChannel && !canChannel(name)) return;
       validate(data);
       if (this.side === 'server')
         check(!response && Object.hasOwn(this.channels, name) && this.channels[name].includes(event));

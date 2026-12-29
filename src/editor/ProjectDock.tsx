@@ -26,6 +26,7 @@ import { reference, type Descriptor } from '../resources/catalog';
 import type { ContentResourceSummary } from '../../Server/packages/shared/content';
 import { labelFromId } from './ResourcePicker';
 import { RepresentationDialog } from './RepresentationDialog';
+import { UiLayoutDialog } from './UiLayoutDialog';
 import { copyToSharedLibrary } from './sharedLibraryClient';
 import type { TerrainLayer } from '../engine/terrain';
 import { UploadFiles, nameFor } from './fields';
@@ -59,10 +60,11 @@ type TileItem =
   | { kind: 'prefab'; id: string; label: string; fullPath: string; badge: string; shared?: boolean }
   | { kind: 'model'; id: string; label: string; fullPath: string; badge: string; shared?: boolean }
   | { kind: 'script'; id: string; label: string; fullPath: string; badge: string; dirty: boolean; shared?: boolean }
+  | { kind: 'ui'; id: string; label: string; fullPath: string; badge: string }
   | { kind: 'material'; id: string; index: number; layer: TerrainLayer; label: string; tint: string; badge: string }
   | { kind: 'palette'; id: string; label: string; tint: string; badge: string; shared?: boolean };
 
-type TileMenu = { x: number; y: number; item: Exclude<TileItem, { kind: 'folder' | 'material' | 'palette' }> };
+type TileMenu = { x: number; y: number; item: Exclude<TileItem, { kind: 'folder' | 'material' | 'palette' | 'ui' }> };
 
 export function ProjectDock({
   s,
@@ -92,6 +94,7 @@ export function ProjectDock({
   const sharedLibs = librariesFor(z) ?? [];
   const [projectFolder, setProjectFolder] = useState('');
   const [editingRepresentation, setEditingRepresentation] = useState(false);
+  const [editingUi, setEditingUi] = useState<string | null | undefined>(undefined);
   const [catalogFolder, setCatalogFolder] = useState('');
   const [extraFolders, setExtraFolders] = useState<string[]>([]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['']));
@@ -144,6 +147,7 @@ export function ProjectDock({
     for (const p of Object.values(eff.prefabs)) out.push(joinVirtualPath('Prefabs', p.name));
     for (const id of Object.keys(eff.assets)) out.push(joinVirtualPath('Models', id));
     for (const id of Object.keys(eff.scripts)) out.push(joinVirtualPath('Scripts', id));
+    for (const ui of z.uiResources ?? []) out.push(joinVirtualPath('UI', ui.title || ui.id));
     for (const m of eff.library.palette ?? []) {
       out.push(`Materials/Palette/${m.name}`);
     }
@@ -153,7 +157,7 @@ export function ProjectDock({
       out.push(`Materials/${label}/${m.name}`);
     }
     return out;
-  }, [eff.prefabs, eff.assets, eff.scripts, eff.library.palette, eff.library.surfaces]);
+  }, [eff.prefabs, eff.assets, eff.scripts, z.uiResources, eff.library.palette, eff.library.surfaces]);
 
   const projectTree = useMemo(
     () =>
@@ -357,6 +361,19 @@ export function ProjectDock({
       }
     }
 
+    for (const ui of z.uiResources ?? []) {
+      const label = ui.title || baseName(ui.id);
+      if (q ? label.toLowerCase().includes(q) || ui.id.toLowerCase().includes(q) : matchFolder('UI')) {
+        out.push({
+          kind: 'ui',
+          id: ui.id,
+          label,
+          fullPath: ui.id,
+          badge: 'ui',
+        });
+      }
+    }
+
     if (q || projectFolder === 'Materials/Palette') {
       const localPalIds = new Set((z.library.palette ?? []).map((m) => m.id));
       for (const m of eff.library.palette ?? []) {
@@ -392,7 +409,7 @@ export function ProjectDock({
       }
     }
     return out;
-  }, [projectTree, projectFolder, query, z.prefabs, z.assets, z.scripts, z.library.palette, z.library.surfaces, s.drafts]);
+  }, [projectTree, projectFolder, query, z.prefabs, z.assets, z.scripts, z.uiResources, z.library.palette, z.library.surfaces, s.drafts]);
 
   const catalogItems = useMemo(() => {
     const q = catalogQuery.trim().toLowerCase();
@@ -447,6 +464,8 @@ export function ProjectDock({
       } else {
         s.toast(`Pinned material ${pinned.id} (rev ${pinned.revision})`);
       }
+    } else if (pinned.kind === 'ui') {
+      setEditingUi(pinned.id);
     } else {
       s.toast(`Attached ${pinned.kind} ${pinned.id} by reference (rev ${pinned.revision})`);
     }
@@ -456,6 +475,10 @@ export function ProjectDock({
   const placeGatewayItem = async (item: ContentResourceSummary) => {
     const session = s.gatewayContent;
     if (!session) return;
+    if (item.kind === 'ui') {
+      setEditingUi(item.id);
+      return;
+    }
     if (!item.publishedRevision) {
       s.toast(`Publish ${item.id} before placing it in an environment.`);
       return;
@@ -692,6 +715,13 @@ export function ProjectDock({
       {editingRepresentation && (
         <RepresentationDialog session={s} onClose={() => setEditingRepresentation(false)} />
       )}
+      {editingUi !== undefined && (
+        <UiLayoutDialog
+          session={s}
+          initialId={editingUi ?? undefined}
+          onClose={() => setEditingUi(undefined)}
+        />
+      )}
       {!collapsed && tab === 'Project' && (
         <div className="dock-body">
           <div className="dock-tree">
@@ -701,9 +731,14 @@ export function ProjectDock({
             <div className="dock-toolbar">
               {breadcrumbs('project://', projectFolder, setProjectFolder)}
               {canEditEntities && (
-                <button type="button" onClick={() => setEditingRepresentation(true)}>
-                  <Plus /> Representation
-                </button>
+                <>
+                  <button type="button" onClick={() => setEditingRepresentation(true)}>
+                    <Plus /> Representation
+                  </button>
+                  <button type="button" onClick={() => setEditingUi(null)}>
+                    <Plus /> UI Layout
+                  </button>
+                </>
               )}
               <input
                 type="search"
@@ -779,6 +814,23 @@ export function ProjectDock({
                       <Folder />
                       <span>{item.label}</span>
                       {item.badge && <small>{item.badge}</small>}
+                    </button>
+                  );
+                }
+
+                if (item.kind === 'ui') {
+                  return (
+                    <button
+                      type="button"
+                      key={'ui:' + item.id}
+                      className="dock-tile"
+                      title={`${item.label} (${item.id}) · Double-click to edit`}
+                      onDoubleClick={() => setEditingUi(item.id)}
+                      onClick={() => setEditingUi(item.id)}
+                    >
+                      <LayoutGrid />
+                      <span>{item.label}</span>
+                      <small>{item.badge}</small>
                     </button>
                   );
                 }
@@ -949,6 +1001,7 @@ export function ProjectDock({
                     'script',
                     'library',
                     'representation',
+                    'ui',
                     'model-regions',
                     'ai',
                     'rpg',
