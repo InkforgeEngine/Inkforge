@@ -206,7 +206,19 @@ export async function saveUiLayoutResource(
     const depId = resolveResourceId(depRaw);
     if (depId.startsWith('engine:') || seen.has(depId)) continue;
     seen.add(depId);
-    const descriptor = s.resources.describe(depId);
+    let descriptor;
+    try {
+      descriptor = s.resources.describe(depId);
+    } catch {
+      descriptor = gateway.catalog?.resources.find((entry) => entry.id === depId);
+      if (!descriptor) {
+        await gateway.refreshCatalog().catch(() => undefined);
+        descriptor = gateway.catalog?.resources.find((entry) => entry.id === depId);
+      }
+      if (!descriptor) {
+        throw Error(`Dependency resource "${depId}" is unavailable in local or gateway catalogs.`);
+      }
+    }
     dependencies.push(reference(descriptor));
   }
 

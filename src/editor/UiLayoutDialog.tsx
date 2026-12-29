@@ -269,20 +269,22 @@ export function UiLayoutDialog({
           importYamlMap[path] ? { source: path, yaml: importYamlMap[path] } : undefined,
       });
       const missingDeps: string[] = [];
-      for (const tex of deps.textures) {
-        if (tex.startsWith('engine:')) continue;
+      const hasDep = (depId: string) => {
+        if (depId.startsWith('engine:')) return true;
         try {
-          session.resources.describe(tex);
+          session.resources.describe(depId);
+          return true;
         } catch {
-          missingDeps.push(tex);
+          return Boolean(
+            session.gatewayContent?.catalog?.resources.some((entry) => entry.id === depId),
+          );
         }
+      };
+      for (const tex of deps.textures) {
+        if (!hasDep(tex)) missingDeps.push(tex);
       }
       for (const imp of deps.imports) {
-        try {
-          session.resources.describe(imp);
-        } catch {
-          missingDeps.push(imp);
-        }
+        if (!hasDep(imp)) missingDeps.push(imp);
       }
       let exportBlocked = '';
       if (initialId) {
