@@ -1327,9 +1327,13 @@ export function Inspector({
           <OverrideReset s={s} e={e} path={['representation']} label="representation" />
           <OverrideReset s={s} e={e} path={['representationRef']} label="representation reference" />
       </div>
-      {e.mesh && s.zone.assets[e.mesh]?.kind === 'yam' && (
+      {(e.mesh || e.representation?.base) && (
         <div className={hasOverride(e, ['clip']) ? 'prefab-override-field' : ''}>
-          <Field label="Clip" value={e.clip ?? ''} set={(clip) => tryEdit(() => s.edit({ clip }))} />
+          <Field
+            label={e.representation?.animationProfile ? 'Animation state' : 'Clip'}
+            value={e.clip ?? ''}
+            set={(clip) => tryEdit(() => s.edit({ clip: clip || undefined }))}
+          />
           <OverrideReset s={s} e={e} path={['clip']} label="clip" />
         </div>
       )}

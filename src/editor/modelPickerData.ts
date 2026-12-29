@@ -177,3 +177,39 @@ export function modelEntriesFromEngineIndex(index: {
   }
   return modelEntriesFromDescriptors(descriptors, { group: 'Engine content' });
 }
+
+export interface AnimationBankEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly animationOnly: boolean;
+  readonly jointCount: number;
+  readonly clips: readonly { name: string; duration: number | null }[];
+}
+
+/**
+ * List glTF/GLB resources that expose animation clips, including `animationOnly`
+ * banks. Placeable model pickers remain unchanged (excluding `animationOnly`).
+ */
+export function animationBankEntriesFromDescriptors(
+  descriptors: readonly Descriptor[],
+): AnimationBankEntry[] {
+  const out: AnimationBankEntry[] = [];
+  for (const descriptor of descriptors) {
+    if (descriptor.kind !== 'model') continue;
+    const gltf = descriptor.capabilities?.gltf;
+    if (!gltf || !gltf.clips.length) continue;
+    const clips = gltf.clips
+      .filter((c): c is { name: string; duration: number | null; channels: number } => Boolean(c.name))
+      .map((c) => ({ name: c.name, duration: c.duration }));
+    if (!clips.length) continue;
+    out.push({
+      id: descriptor.id,
+      label: pickerLabel(descriptor.id),
+      animationOnly: gltf.capabilities.animationOnly,
+      jointCount: gltf.capabilities.jointCount,
+      clips,
+    });
+  }
+  out.sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+  return out;
+}

@@ -244,6 +244,20 @@ function RepresentationForm({
       regionItems.set(descriptor.id, { id: descriptor.id, name: labelFromId(descriptor.id), subtitle: descriptor.id });
     }
   }
+  const animationProfileItems = new Map<string, PickerItem>();
+  for (const descriptor of [
+    ...session.resources.listAll('animation-profile'),
+    ...(session.gatewayContent?.catalog?.resources ?? []),
+  ]) {
+    if (descriptor.kind === 'animation-profile') {
+      animationProfileItems.set(descriptor.id, {
+        id: descriptor.id,
+        name: labelFromId(descriptor.id),
+        subtitle: descriptor.id,
+      });
+    }
+  }
+  const animationProfile = value?.animationProfile;
   const [requested, setRequested] = useState(false);
   const [meshes, setMeshes] = useState<BaseMesh[]>();
   const [loadError, setLoadError] = useState('');
@@ -457,6 +471,22 @@ function RepresentationForm({
             setEditing(null);
           }}>New region</button>
           {regionLoadError && <p className="ai-help model-representation-error" role="alert">{regionLoadError}</p>}
+          <ResourcePicker
+            compact
+            label="Animation profile"
+            value={animationProfile}
+            placeholder="None (embedded clips only)"
+            items={[...animationProfileItems.values()]}
+            onChange={(id) => {
+              const next = { ...(value ?? {}), base, parts };
+              if (id) next.animationProfile = id;
+              else delete next.animationProfile;
+              commit(next);
+            }}
+          />
+          <p className="ai-help">
+            Optional semantic animation profile. Unprofiled glTF models can still play embedded clips directly by name.
+          </p>
         </>
       )}
       {needsMeshes && !meshes && (
