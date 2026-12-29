@@ -1481,6 +1481,7 @@ makeEnv = function(i)
     end
     local clock = {
         now = function() return Clock.now() end,
+        epochMs = function() return math.floor((host("epoch", "") or 0) * 1000) end,
         after = function(s, fn) return timer(false, s, fn) end,
         every = function(s, fn) return timer(true, s, fn) end,
         onTick = function(fn)
