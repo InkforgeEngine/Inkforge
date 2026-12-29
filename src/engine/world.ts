@@ -140,6 +140,17 @@ export interface LocalAnimationProfile {
   restrictionProvenance?: readonly ResourceRestrictionProvenance[];
 }
 
+export interface LocalUiResource {
+  id: ResourceId;
+  revision: string;
+  sha256: string;
+  title: string;
+  dependencies: Ref[];
+  value: string;
+  restrictions?: readonly ResourceRestriction[];
+  restrictionProvenance?: readonly ResourceRestrictionProvenance[];
+}
+
 /**
  * Revision digest for an embedded local resource. Unrestricted records keep
  * the historical value-only digest so existing saved zones reopen unchanged.
@@ -165,6 +176,7 @@ async function validateLocalResources(data: Zone) {
     ['model-regions', data.modelRegionResources],
     ['animation-profiles', data.animationProfileResources],
     ['representations', data.representationResources],
+    ['ui', data.uiResources],
   ] as const) {
     if (records === undefined) continue;
     if (!Array.isArray(records) || records.length > 4096) throw Error('Invalid local resources');
@@ -195,6 +207,13 @@ async function validateLocalResources(data: Zone) {
         record.dependencies = record.dependencies.map(reference);
         if (record.dependencies.some((dep: Ref) => !dep.sha256)) throw Error('Missing local dependency digest');
         record.value = value;
+      } else if ('dependencies' in record && kind === 'ui') {
+        if (typeof record.value !== 'string' || !record.value.trim() ||
+            !Array.isArray(record.dependencies) || record.dependencies.length > 512 ||
+            typeof record.title !== 'string' || record.title.length > 512)
+          throw Error('Invalid local UI resource');
+        record.dependencies = record.dependencies.map(reference);
+        if (record.dependencies.some((dep: Ref) => !dep.sha256)) throw Error('Missing local dependency digest');
       } else throw Error('Invalid local resource kind');
       const restrictions = parseResourceRestrictions(
         record.restrictions,
@@ -226,6 +245,7 @@ export interface Zone {
   modelRegionResources?: LocalModelRegions[];
   animationProfileResources?: LocalAnimationProfile[];
   representationResources?: LocalRepresentation[];
+  uiResources?: LocalUiResource[];
   imports?: Record<string, Ref>;
   id: string;
   name: string;

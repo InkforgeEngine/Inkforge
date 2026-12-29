@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import type { UiPanelNode } from '../../ui/declarative/compiler';
+import { isSafeUiImageUrl, isPlainRecord } from '../../ui/declarative/contracts';
 import { uiStore, type UiPanelInstance } from '../../ui/declarative/store';
 import { LuaCodeEditor } from './LuaCodeEditor';
 
@@ -381,6 +382,56 @@ function DeclarativeTabs({ instance, node }: NodeProps) {
   );
 }
 
+function formatTimerSeconds(remainingSec: number, precision: 'seconds' | 'tenths'): string {
+  const clamped = Math.max(0, remainingSec);
+  if (precision === 'tenths' && clamped < 10) {
+    return `${clamped.toFixed(1)}s`;
+  }
+  const total = Math.ceil(clamped);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return mins > 0 ? `${mins}:${String(secs).padStart(2, '0')}` : `${secs}s`;
+}
+
+function DeclarativeTimer({ instance, node }: NodeProps) {
+  const endsAtMs = asNumber(uiStore.resolveProp(instance, node, 'endsAtMs'));
+  const remainingProp = asNumber(uiStore.resolveProp(instance, node, 'remainingSec'));
+  const label = uiStore.resolveProp<string>(instance, node, 'label');
+  const warnAtSec = asNumber(uiStore.resolveProp(instance, node, 'warnAtSec'));
+  const precision = asString(uiStore.resolveProp(instance, node, 'precision'), 'seconds') === 'tenths'
+    ? 'tenths'
+    : 'seconds';
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    if (endsAtMs === undefined) return;
+    const intervalMs = precision === 'tenths' ? 100 : 250;
+    const timer = window.setInterval(() => setTick((t) => t + 1), intervalMs);
+    return () => window.clearInterval(timer);
+  }, [endsAtMs, precision]);
+
+  const remaining =
+    endsAtMs !== undefined
+      ? Math.max(0, (endsAtMs - uiStore.getServerNowMs()) / 1000)
+      : Math.max(0, remainingProp ?? 0);
+  const warning = warnAtSec !== undefined && remaining <= warnAtSec && remaining > 0;
+
+  return (
+    <div
+      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-mono tabular-nums ${
+        warning
+          ? 'bg-rose-950/70 border-rose-400/60 text-rose-200'
+          : 'bg-[#0e1522]/85 border-white/[0.12] text-[#eef1f6]'
+      }`}
+    >
+      {label ? <span className="font-sans text-[11px] text-[#9fb0c3]">{String(label)}</span> : null}
+      <strong className={warning ? 'text-rose-200' : 'text-[#ffc676]'}>
+        {formatTimerSeconds(remaining, precision)}
+      </strong>
+    </div>
+  );
+}
+
 export function UiPanelNodeView({ instance, node }: NodeProps) {
   const visible = uiStore.resolveProp(instance, node, 'visible');
   if (visible === false) return null;
@@ -493,10 +544,12 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
     }
 
     case 'image': {
-      const src = asString(uiStore.resolveProp(instance, node, 'src'), '');
+      const resource = asString(uiStore.resolveProp(instance, node, 'resource'), '');
+      const rawSrc = resource ? uiStore.resolveResourceUrl(resource) ?? '' : asString(uiStore.resolveProp(instance, node, 'src'), '');
+      const safeSrc = rawSrc && isSafeUiImageUrl(rawSrc) ? rawSrc : '';
       const alt = asString(uiStore.resolveProp(instance, node, 'alt'), '');
-      return src ? (
-        <img src={src} alt={alt} style={sizeStyle(props)} className="rounded object-contain" />
+      return safeSrc ? (
+        <img src={safeSrc} alt={alt} style={sizeStyle(props)} className="rounded object-contain" />
       ) : null;
     }
 
@@ -505,11 +558,68 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
       return <span className="inline-flex items-center text-[#f3b649]">{renderUiIcon(name, 'w-4 h-4')}</span>;
     }
 
+    case 'badge': {
+      const text = asString(uiStore.resolveProp(instance, node, 'text'), '');
+      const icon = uiStore.resolveProp(instance, node, 'icon');
+      const variant = asString(uiStore.resolveProp(instance, node, 'variant'), 'neutral');
+      const variantCls =
+        variant === 'gold' || variant === 'accent'
+          ? 'bg-[#ffc676]/15 border-[#ffc676]/45 text-[#ffd592]'
+          : variant === 'danger'
+          ? 'bg-rose-500/20 border-rose-400/50 text-rose-200'
+          : variant === 'success'
+          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+          : 'bg-white/[0.08] border-white/[0.15] text-[#e5ebf2]';
+      return (
+        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium ${variantCls}`}>
+          {icon ? renderUiIcon(icon, 'w-3 h-3') : null}
+          <span>{text}</span>
+        </span>
+      );
+    }
+
+    case 'progress': {
+      const label = uiStore.resolveProp<string>(instance, node, 'label');
+      const value = asNumber(uiStore.resolveProp(instance, node, 'value')) ?? 0;
+      const max = Math.max(0.0001, asNumber(uiStore.resolveProp(instance, node, 'max')) ?? 100);
+      const warnAt = asNumber(uiStore.resolveProp(instance, node, 'warnAt'));
+      const variant = asString(uiStore.resolveProp(instance, node, 'variant'), 'accent');
+      const pct = Math.max(0, Math.min(100, (value / max) * 100));
+      const isWarning = warnAt !== undefined && value >= warnAt;
+      const barCls = isWarning || variant === 'danger'
+        ? 'bg-rose-500'
+        : variant === 'success'
+        ? 'bg-emerald-400'
+        : 'bg-[#ffc676]';
+      return (
+        <div className="flex flex-col gap-1 w-full min-w-[140px]">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="text-[#c5d0dc]">{label ? String(label) : ''}</span>
+            <span className="font-mono tabular-nums text-[#eef1f6]">
+              {Math.round(value * 100) / 100} / {Math.round(max * 100) / 100}
+            </span>
+          </div>
+          <div className="h-2.5 w-full rounded-full bg-white/[0.08] border border-white/[0.08] overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-[width] duration-150 ${barCls}`}
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+        </div>
+      );
+    }
+
+    case 'timer':
+      return <DeclarativeTimer instance={instance} node={node} />;
+
     case 'button': {
       const label = asString(uiStore.resolveProp(instance, node, 'label'), 'Button');
       const variant = asString(uiStore.resolveProp(instance, node, 'variant'), 'secondary');
       const disabled = asBoolean(uiStore.resolveProp(instance, node, 'disabled'), false);
       const onPress = asString(uiStore.resolveProp(instance, node, 'onPress'), 'press');
+      const action = uiStore.resolveProp<string>(instance, node, 'action');
+      const rawPayload = uiStore.resolveProp(instance, node, 'payload');
+      const payload = isPlainRecord(rawPayload) ? rawPayload : undefined;
       const variantCls =
         variant === 'primary'
           ? 'bg-[#e8a838] hover:bg-[#f3b649] text-[#111723] font-semibold'
@@ -522,7 +632,12 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
         <button
           type="button"
           disabled={disabled}
-          onClick={() => uiStore.emitEvent(instance, node.path, onPress)}
+          onClick={() => {
+            if (typeof action === 'string' && action.trim()) {
+              uiStore.emitAction(instance, action.trim(), payload);
+            }
+            uiStore.emitEvent(instance, node.path, onPress, payload);
+          }}
           className={`px-3 py-1.5 rounded text-xs transition-colors disabled:opacity-50 ${variantCls}`}
         >
           {label}
@@ -679,7 +794,7 @@ export function UiPanelNodeView({ instance, node }: NodeProps) {
 }
 
 export function UiPanelRoot({ instance }: { instance: UiPanelInstance }) {
-  const passive = instance.document.root.props.passive === true;
+  const passive = instance.passive || instance.document.root.props.passive === true;
   return (
     <div
       data-ui-panel={instance.id}

@@ -15,6 +15,7 @@ import {
   parseAnimationProfilePayload,
   type AnimationProfile,
 } from '../engine/animation/profile';
+import { extractUiDocumentDependencies } from '../ui/declarative/compiler';
 import {
   parseAiDefinitions,
   type AiDefinitions,
@@ -308,6 +309,15 @@ function libraryReferences(library: GameLibrary, id: string): RequiredResource[]
   });
 }
 
+export function parseUiResourcePayload(raw: string, id = 'ui') {
+  const info = extractUiDocumentDependencies(raw, id);
+  if (!info.hasPanel) {
+    // Component-only libraries are valid ui resources (imported by other ui documents).
+    return info;
+  }
+  return info;
+}
+
 /** Derive exact dependency IDs from an authored payload without executing it. */
 export function payloadRequiredReferences(
   kind: Kind,
@@ -345,6 +355,16 @@ export function payloadRequiredReferences(
       const profile = parseAnimationProfileResourcePayload(text(bytes, id), id);
       for (const bank of animationProfileBankReferences(profile)) {
         required.push({ id: resolveResourceId(bank), kind: 'model', field: 'animation-profile.bank' });
+      }
+      break;
+    }
+    case 'ui': {
+      const ui = parseUiResourcePayload(text(bytes, id), id);
+      for (const tex of ui.textures) {
+        required.push({ id: resolveResourceId(tex), kind: 'texture', field: 'ui.image' });
+      }
+      for (const imp of ui.imports) {
+        required.push({ id: resolveResourceId(imp), kind: 'ui', field: 'ui.import' });
       }
       break;
     }

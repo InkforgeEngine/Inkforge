@@ -10,6 +10,7 @@ import {
   UI_ANCHORS,
   type UiAnchorName,
 } from './catalog';
+import { validateUiActionPayload } from './contracts';
 
 export interface UiDefineOptions {
   source?: string;
@@ -21,10 +22,15 @@ export interface UiOpenOptions {
   anchor?: UiAnchorName;
   modal?: boolean;
   dismissible?: boolean;
+  passive?: boolean;
   order?: number;
+  generation?: number;
+  authoritative?: boolean;
+  initialState?: Record<string, unknown>;
   get?: (key: string) => unknown;
   set?: (key: string, value: unknown) => void;
   onEvent?: (path: string, event: string, value?: unknown) => void;
+  onAction?: (action: string, payload?: Record<string, unknown>) => void;
   onClose?: () => void;
 }
 
@@ -36,12 +42,17 @@ export interface UiPanelInstance {
   readonly anchor?: UiAnchorName;
   readonly modal: boolean;
   readonly dismissible: boolean;
+  readonly passive: boolean;
   readonly order: number;
+  readonly generation: number;
+  readonly authoritative: boolean;
+  replicatedState: Record<string, unknown>;
   readonly localState: Map<string, Record<string, unknown>>;
   readonly focusedPaths: Set<string>;
   readonly get?: (key: string) => unknown;
   readonly set?: (key: string, value: unknown) => void;
   readonly onEvent?: (path: string, event: string, value?: unknown) => void;
+  readonly onAction?: (action: string, payload?: Record<string, unknown>) => void;
   readonly onClose?: () => void;
 }
 
@@ -65,6 +76,24 @@ export class UiStore {
   private docCounter = 0;
   private panelCounter = 0;
   private revision = 0;
+  private serverClockOffsetMs = 0;
+  private resourceUrlResolver?: (resourceId: string) => string | undefined;
+
+  setServerClockOffset(offsetMs: number): void {
+    this.serverClockOffsetMs = Number.isFinite(offsetMs) ? offsetMs : 0;
+  }
+
+  getServerNowMs(): number {
+    return Date.now() + this.serverClockOffsetMs;
+  }
+
+  setResourceUrlResolver(fn?: (resourceId: string) => string | undefined): void {
+    this.resourceUrlResolver = fn;
+  }
+
+  resolveResourceUrl(resourceId: string): string | undefined {
+    return this.resourceUrlResolver?.(resourceId);
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -145,8 +174,17 @@ export class UiStore {
 
     const rootModalProp = document.root.props.modal;
     const modal = mode === 'modal' ? (options.modal ?? (typeof rootModalProp === 'boolean' ? rootModalProp : true)) : false;
-    const dismissible = mode === 'modal' ? (options.dismissible ?? true) : false;
+    const dismissible =
+      mode === 'modal' ? (options.dismissible ?? document.meta.dismissible ?? true) : false;
+    const passive =
+      mode === 'anchor'
+        ? (options.passive ?? document.meta.passive ?? document.root.props.passive === true)
+        : false;
     const order = typeof options.order === 'number' && Number.isFinite(options.order) ? options.order : 0;
+    const generation = typeof options.generation === 'number' && Number.isFinite(options.generation)
+      ? options.generation
+      : 1;
+    const authoritative = options.authoritative === true;
 
     this.panelCounter += 1;
     const id = `panel_${this.panelCounter}`;
@@ -161,12 +199,17 @@ export class UiStore {
       anchor,
       modal,
       dismissible,
+      passive,
       order,
+      generation,
+      authoritative,
+      replicatedState: options.initialState ? { ...options.initialState } : {},
       localState,
       focusedPaths: new Set<string>(),
       get: options.get,
       set: options.set,
       onEvent: options.onEvent,
+      onAction: options.onAction,
       onClose: options.onClose,
     };
 
@@ -276,16 +319,36 @@ export class UiStore {
     return UI_ANCHORS;
   }
 
+  patchState(panelId: string, delta: Record<string, unknown>, generation?: number): boolean {
+    const instance = this.instances.get(panelId);
+    if (!instance) return false;
+    if (generation !== undefined && instance.generation !== generation) return false;
+    Object.assign(instance.replicatedState, delta);
+    this.notify();
+    return true;
+  }
+
+  setState(panelId: string, nextState: Record<string, unknown>, generation?: number): boolean {
+    const instance = this.instances.get(panelId);
+    if (!instance) return false;
+    if (generation !== undefined && instance.generation !== generation) return false;
+    instance.replicatedState = { ...nextState };
+    this.notify();
+    return true;
+  }
+
   resolveValue(instance: UiPanelInstance, value: unknown, scope: string): unknown {
     if (isUiValue(value)) {
       if (value.kind === 'bind') {
-        if (!instance.get) return undefined;
-        try {
-          return instance.get(value.key);
-        } catch (err) {
-          console.error(`[GUI] get('${value.key}') failed on '${instance.id}':`, err);
-          return undefined;
+        if (instance.get) {
+          try {
+            return instance.get(value.key);
+          } catch (err) {
+            console.error(`[GUI] get('${value.key}') failed on '${instance.id}':`, err);
+            return undefined;
+          }
         }
+        return instance.replicatedState[value.key];
       }
       return instance.localState.get(scope)?.[value.key];
     }
@@ -351,6 +414,36 @@ export class UiStore {
     }
   }
 
+  emitAction(instance: UiPanelInstance, action: string, payload?: Record<string, unknown>): boolean {
+    const contract = Object.hasOwn(instance.document.actions, action)
+      ? instance.document.actions[action]
+      : undefined;
+    let validated: Record<string, unknown> = payload ?? {};
+    if (contract) {
+      const check = validateUiActionPayload(contract, payload);
+      if (!check.ok) {
+        console.warn(`[GUI] Rejected action '${action}' on '${instance.id}': ${check.error}`);
+        return false;
+      }
+      validated = check.value;
+    } else if (Object.keys(instance.document.actions).length > 0) {
+      console.warn(`[GUI] Rejected undeclared action '${action}' on '${instance.id}'`);
+      return false;
+    }
+    if (instance.onAction) {
+      try {
+        instance.onAction(action, validated);
+      } catch (err) {
+        console.error(`[GUI] onAction('${action}') failed on '${instance.id}':`, err);
+        return false;
+      }
+    }
+    if (action === 'close' && this.instances.has(instance.id)) {
+      this.close(instance.id);
+    }
+    return true;
+  }
+
   setFocused(instance: UiPanelInstance, path: string, focused: boolean): void {
     if (focused) instance.focusedPaths.add(path);
     else instance.focusedPaths.delete(path);
@@ -368,6 +461,7 @@ export class UiStore {
     this.runtimeDocs.clear();
     this.docCounter = 0;
     this.panelCounter = 0;
+    this.serverClockOffsetMs = 0;
     this.notify();
   }
 }

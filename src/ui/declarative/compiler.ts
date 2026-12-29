@@ -1,4 +1,15 @@
 import { parse } from 'yaml';
+import { isUiAnchor, type UiAnchorName } from './catalog';
+import {
+  FORBIDDEN_UI_KEYS,
+  UI_ACTION_FIELD_TYPES,
+  UI_BUDGETS,
+  isSafeUiImageUrl,
+  type UiActionContract,
+  type UiActionFieldSpec,
+  type UiActionFieldType,
+  type UiDocumentMeta,
+} from './contracts';
 
 export class UiCompilerError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -19,6 +30,9 @@ export const UI_PANEL_TYPES = [
   'text',
   'image',
   'icon',
+  'badge',
+  'progress',
+  'timer',
   'button',
   'input',
   'textarea',
@@ -37,15 +51,29 @@ export const UI_PANEL_TYPES = [
 export type UiPanelType = typeof UI_PANEL_TYPES[number];
 
 const KNOWN_PANEL_TYPES = new Set<string>(UI_PANEL_TYPES);
-const TOP_LEVEL_KEYS = new Set(['imports', 'components', 'panel']);
+const TOP_LEVEL_KEYS = new Set([
+  'format',
+  'mode',
+  'anchor',
+  'dismissible',
+  'passive',
+  'title',
+  'actions',
+  'imports',
+  'components',
+  'panel',
+]);
 const PANEL_KEYS = new Set(['type', 'use', 'id', 'props', 'args', 'children', 'slots', 'state']);
 const NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+const RESOURCE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._/-]+$/;
+const ACTION_FIELD_TYPE_SET = new Set<string>(UI_ACTION_FIELD_TYPES);
 
 export const UI_LIMITS = {
-  MAX_NODES: 2048,
-  MAX_DEPTH: 32,
-  MAX_COMPONENTS: 128,
-  MAX_YAML_CHARS: 512 * 1024,
+  MAX_NODES: UI_BUDGETS.MAX_MODAL_NODES,
+  MAX_HUD_NODES: UI_BUDGETS.MAX_HUD_NODES,
+  MAX_DEPTH: UI_BUDGETS.MAX_DEPTH,
+  MAX_COMPONENTS: UI_BUDGETS.MAX_COMPONENTS,
+  MAX_YAML_CHARS: UI_BUDGETS.MAX_YAML_CHARS,
   MAX_KEY_LENGTH: 96,
   MAX_ID_LENGTH: 64,
 } as const;
@@ -89,9 +117,18 @@ export interface UiPanelNode {
   state: Record<string, unknown>;
 }
 
+export interface UiDocumentDependencies {
+  readonly textures: readonly string[];
+  readonly imports: readonly string[];
+}
+
 export interface UiDocument {
   source: string;
   root: UiPanelNode;
+  meta: UiDocumentMeta;
+  actions: Readonly<Record<string, UiActionContract>>;
+  dependencies: UiDocumentDependencies;
+  nodeCount: number;
 }
 
 export interface ResolvedUiImport {
@@ -112,6 +149,7 @@ export type UiImportResolver =
 export interface CompileUiOptions {
   source?: string;
   imports?: UiImportResolver;
+  maxNodes?: number;
 }
 
 interface RawPanel {
@@ -138,6 +176,9 @@ interface DocumentParts {
   panel?: RawPanel;
   source: string;
   importsMap: Record<string, string>;
+  meta: UiDocumentMeta;
+  actions: Record<string, UiActionContract>;
+  hasDeclaredActions: boolean;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -190,12 +231,224 @@ function parseValue(value: unknown, location: string, allowReferences: boolean):
   return value;
 }
 
+function assertSafeKey(key: string, location: string): void {
+  if (FORBIDDEN_UI_KEYS.has(key)) {
+    throw new UiCompilerError(`${location}: forbidden key '${key}'.`);
+  }
+}
+
+function assertNoForbiddenKeys(value: unknown, location: string): void {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      assertNoForbiddenKeys(value[i], `${location}[${i}]`);
+    }
+    return;
+  }
+  if (isPlainObject(value)) {
+    for (const key of Object.keys(value)) {
+      assertSafeKey(key, location);
+      assertNoForbiddenKeys(value[key], `${location}/${key}`);
+    }
+  }
+}
+
+function parseMeta(parsed: Record<string, unknown>, source: string): UiDocumentMeta {
+  let format: 1 = 1;
+  if (parsed.format !== undefined && parsed.format !== null) {
+    if (parsed.format !== 1) {
+      throw new UiCompilerError(`${source}: 'format' must be 1.`);
+    }
+    format = 1;
+  }
+  let mode: 'hud' | 'modal' | undefined;
+  if (parsed.mode !== undefined && parsed.mode !== null) {
+    if (parsed.mode !== 'hud' && parsed.mode !== 'modal') {
+      throw new UiCompilerError(`${source}: 'mode' must be 'hud' or 'modal'.`);
+    }
+    mode = parsed.mode;
+  }
+  let anchor: UiAnchorName | undefined;
+  if (parsed.anchor !== undefined && parsed.anchor !== null) {
+    if (typeof parsed.anchor !== 'string' || !isUiAnchor(parsed.anchor)) {
+      throw new UiCompilerError(`${source}: invalid 'anchor' '${String(parsed.anchor)}'.`);
+    }
+    anchor = parsed.anchor;
+  }
+  let dismissible: boolean | undefined;
+  if (parsed.dismissible !== undefined && parsed.dismissible !== null) {
+    if (typeof parsed.dismissible !== 'boolean') {
+      throw new UiCompilerError(`${source}: 'dismissible' must be a boolean.`);
+    }
+    dismissible = parsed.dismissible;
+  }
+  let passive: boolean | undefined;
+  if (parsed.passive !== undefined && parsed.passive !== null) {
+    if (typeof parsed.passive !== 'boolean') {
+      throw new UiCompilerError(`${source}: 'passive' must be a boolean.`);
+    }
+    passive = parsed.passive;
+  }
+  let title: string | undefined;
+  if (parsed.title !== undefined && parsed.title !== null) {
+    if (typeof parsed.title !== 'string' || parsed.title.length > 128) {
+      throw new UiCompilerError(`${source}: 'title' must be a string (max 128 chars).`);
+    }
+    title = parsed.title;
+  }
+  return {
+    format,
+    ...(mode !== undefined ? { mode } : {}),
+    ...(anchor !== undefined ? { anchor } : {}),
+    ...(dismissible !== undefined ? { dismissible } : {}),
+    ...(passive !== undefined ? { passive } : {}),
+    ...(title !== undefined ? { title } : {}),
+  };
+}
+
+function parseActionFieldSpec(raw: unknown, location: string): UiActionFieldSpec {
+  if (typeof raw === 'string') {
+    if (!ACTION_FIELD_TYPE_SET.has(raw)) {
+      throw new UiCompilerError(`${location}: unknown action field type '${raw}'.`);
+    }
+    return { type: raw as UiActionFieldType };
+  }
+  if (!isPlainObject(raw)) {
+    throw new UiCompilerError(`${location}: action field spec must be a type string or mapping.`);
+  }
+  const type = raw.type;
+  if (typeof type !== 'string' || !ACTION_FIELD_TYPE_SET.has(type)) {
+    throw new UiCompilerError(`${location}: 'type' must be one of ${UI_ACTION_FIELD_TYPES.join(', ')}.`);
+  }
+  const spec: {
+    type: UiActionFieldType;
+    required?: boolean;
+    min?: number;
+    max?: number;
+    maxLength?: number;
+    enum?: (string | number | boolean)[];
+  } = { type: type as UiActionFieldType };
+  if (raw.required !== undefined) {
+    if (typeof raw.required !== 'boolean') {
+      throw new UiCompilerError(`${location}: 'required' must be a boolean.`);
+    }
+    spec.required = raw.required;
+  }
+  if (raw.min !== undefined) {
+    if (typeof raw.min !== 'number' || !Number.isFinite(raw.min)) {
+      throw new UiCompilerError(`${location}: 'min' must be a finite number.`);
+    }
+    spec.min = raw.min;
+  }
+  if (raw.max !== undefined) {
+    if (typeof raw.max !== 'number' || !Number.isFinite(raw.max)) {
+      throw new UiCompilerError(`${location}: 'max' must be a finite number.`);
+    }
+    spec.max = raw.max;
+  }
+  if (raw.maxLength !== undefined) {
+    if (typeof raw.maxLength !== 'number' || !Number.isInteger(raw.maxLength) || raw.maxLength < 0) {
+      throw new UiCompilerError(`${location}: 'maxLength' must be a non-negative integer.`);
+    }
+    spec.maxLength = raw.maxLength;
+  }
+  if (raw.enum !== undefined) {
+    if (!Array.isArray(raw.enum) || raw.enum.length === 0 || raw.enum.length > 64) {
+      throw new UiCompilerError(`${location}: 'enum' must be a non-empty array (max 64 values).`);
+    }
+    if (raw.enum.some((v) => !['string', 'number', 'boolean'].includes(typeof v))) {
+      throw new UiCompilerError(`${location}: 'enum' values must be string, number, or boolean.`);
+    }
+    spec.enum = [...raw.enum] as (string | number | boolean)[];
+  }
+  return spec;
+}
+
+function parseActions(raw: unknown, source: string): Record<string, UiActionContract> {
+  const result: Record<string, UiActionContract> = {};
+  if (raw === undefined || raw === null) return result;
+  if (!Array.isArray(raw)) {
+    throw new UiCompilerError(`${source}: 'actions' must be a sequence.`);
+  }
+  if (raw.length > UI_BUDGETS.MAX_ACTIONS) {
+    throw new UiCompilerError(`${source}: too many actions (max ${UI_BUDGETS.MAX_ACTIONS}).`);
+  }
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    const loc = `${source}/actions[${i}]`;
+    if (!isPlainObject(entry)) {
+      throw new UiCompilerError(`${loc}: action entry must be a mapping.`);
+    }
+    const id = optionalString(entry, 'id', loc);
+    if (!id || !NAME_PATTERN.test(id)) {
+      throw new UiCompilerError(`${loc}: action 'id' must match ${NAME_PATTERN.source}.`);
+    }
+    assertSafeKey(id, loc);
+    if (Object.hasOwn(result, id)) {
+      throw new UiCompilerError(`${loc}: duplicate action id '${id}'.`);
+    }
+    const payload: Record<string, UiActionFieldSpec> = {};
+    if (entry.payload !== undefined && entry.payload !== null) {
+      if (!isPlainObject(entry.payload)) {
+        throw new UiCompilerError(`${loc}/payload: must be a mapping.`);
+      }
+      const fieldKeys = Object.keys(entry.payload);
+      if (fieldKeys.length > UI_BUDGETS.MAX_ACTION_FIELDS) {
+        throw new UiCompilerError(
+          `${loc}/payload: too many fields (max ${UI_BUDGETS.MAX_ACTION_FIELDS}).`,
+        );
+      }
+      for (const fieldKey of fieldKeys) {
+        assertSafeKey(fieldKey, `${loc}/payload`);
+        if (!NAME_PATTERN.test(fieldKey)) {
+          throw new UiCompilerError(`${loc}/payload: invalid field name '${fieldKey}'.`);
+        }
+        payload[fieldKey] = parseActionFieldSpec(entry.payload[fieldKey], `${loc}/payload/${fieldKey}`);
+      }
+    }
+    result[id] = { id, payload };
+  }
+  return result;
+}
+
+function collectNodeDependencies(
+  node: RawPanel,
+  textures: Set<string>,
+  actions: Record<string, UiActionContract>,
+  hasDeclaredActions: boolean,
+): void {
+  if (node.type === 'image') {
+    const res = node.props.resource;
+    if (typeof res === 'string' && RESOURCE_ID_PATTERN.test(res.trim())) {
+      textures.add(res.trim());
+    }
+    const src = node.props.src;
+    if (typeof src === 'string' && !isSafeUiImageUrl(src)) {
+      throw new UiCompilerError(`${node.location}: unsafe image src '${src}'.`);
+    }
+  }
+  if (hasDeclaredActions && typeof node.props.action === 'string') {
+    const actionId = node.props.action.trim();
+    if (!Object.hasOwn(actions, actionId)) {
+      throw new UiCompilerError(`${node.location}: undeclared action '${actionId}'.`);
+    }
+  }
+  for (const child of node.children) {
+    collectNodeDependencies(child, textures, actions, hasDeclaredActions);
+  }
+  for (const list of Object.values(node.slots)) {
+    for (const item of list) {
+      collectNodeDependencies(item, textures, actions, hasDeclaredActions);
+    }
+  }
+}
+
 function parseMap(value: unknown, location: string, allowReferences: boolean): Record<string, unknown> {
   if (!isPlainObject(value)) {
     throw new UiCompilerError(`${location}: expected a mapping.`);
   }
   const result: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) {
+    assertSafeKey(k, location);
     if (k.length > UI_LIMITS.MAX_KEY_LENGTH) {
       throw new UiCompilerError(`${location}: key '${k}' is too long.`);
     }
@@ -367,13 +620,32 @@ class Loader {
 
   constructor(private readonly importResolver?: UiImportResolverFn) {}
 
-  compileRoot(yamlText: string, source: string): UiDocument {
+  compileRoot(yamlText: string, source: string, maxNodesOverride?: number): UiDocument {
     this.stack.push(source);
     try {
       const parts = this.build(yamlText, source, true);
-      const expander = new Expander(parts.components, source);
+      const maxNodes =
+        maxNodesOverride ??
+        (parts.meta.mode === 'hud' ? UI_BUDGETS.MAX_HUD_NODES : UI_BUDGETS.MAX_MODAL_NODES);
+      const expander = new Expander(parts.components, source, maxNodes);
       const root = expander.expandRoot(parts.panel!);
-      return { source, root };
+      const textures = new Set<string>();
+      const imports = new Set<string>();
+      for (const imp of Object.values(parts.importsMap)) {
+        if (RESOURCE_ID_PATTERN.test(imp)) imports.add(imp);
+      }
+      collectCompiledDependencies(root, textures, parts.actions, parts.hasDeclaredActions);
+      return {
+        source,
+        root,
+        meta: parts.meta,
+        actions: parts.actions,
+        dependencies: {
+          textures: [...textures].sort(),
+          imports: [...imports].sort(),
+        },
+        nodeCount: expander.nodeCount,
+      };
     } finally {
       this.stack.pop();
     }
@@ -400,6 +672,7 @@ class Loader {
     if (!isPlainObject(parsed)) {
       throw new UiCompilerError(`${source}: the document root must be a mapping.`);
     }
+    assertNoForbiddenKeys(parsed, source);
 
     for (const key of Object.keys(parsed)) {
       if (!TOP_LEVEL_KEYS.has(key)) {
@@ -407,6 +680,9 @@ class Loader {
       }
     }
 
+    const meta = parseMeta(parsed, source);
+    const hasDeclaredActions = parsed.actions !== undefined && parsed.actions !== null;
+    const actions = parseActions(parsed.actions, source);
     const components: Record<string, RawPanel> = {};
     const importsMap: Record<string, string> = {};
 
@@ -452,7 +728,7 @@ class Loader {
       throw new UiCompilerError(`${source}: missing 'panel'.`);
     }
 
-    return { components, panel: root, source, importsMap };
+    return { components, panel: root, source, importsMap, meta, actions, hasDeclaredActions };
   }
 
   private loadAlias(alias: string, importPath: string, importer: string): DocumentParts {
@@ -497,9 +773,14 @@ class Expander {
   private readonly componentStack: string[] = [];
   private nodes = 0;
 
+  get nodeCount(): number {
+    return this.nodes;
+  }
+
   constructor(
     private readonly components: Record<string, RawPanel>,
     private readonly source: string,
+    private readonly maxNodes: number,
   ) {}
 
   expandRoot(root: RawPanel): UiPanelNode {
@@ -517,8 +798,8 @@ class Expander {
     isComponentRoot: boolean,
   ): UiPanelNode {
     this.nodes += 1;
-    if (this.nodes > UI_LIMITS.MAX_NODES) {
-      throw new UiCompilerError(`${this.source}: UI exceeds ${UI_LIMITS.MAX_NODES} nodes.`);
+    if (this.nodes > this.maxNodes) {
+      throw new UiCompilerError(`${this.source}: UI exceeds ${this.maxNodes} nodes.`);
     }
     if (depth > UI_LIMITS.MAX_DEPTH) {
       throw new UiCompilerError(`${raw.location}: UI nesting exceeds ${UI_LIMITS.MAX_DEPTH} levels.`);
@@ -612,6 +893,33 @@ class Expander {
   }
 }
 
+function collectCompiledDependencies(
+  node: UiPanelNode,
+  textures: Set<string>,
+  actions: Record<string, UiActionContract>,
+  hasDeclaredActions: boolean,
+): void {
+  if (node.type === 'image') {
+    const res = node.props.resource;
+    if (typeof res === 'string' && RESOURCE_ID_PATTERN.test(res.trim())) {
+      textures.add(res.trim());
+    }
+    const src = node.props.src;
+    if (typeof src === 'string' && !isSafeUiImageUrl(src)) {
+      throw new UiCompilerError(`${node.path}: unsafe image src '${src}'.`);
+    }
+  }
+  if (hasDeclaredActions && typeof node.props.action === 'string') {
+    const actionId = node.props.action.trim();
+    if (!Object.hasOwn(actions, actionId)) {
+      throw new UiCompilerError(`${node.path}: undeclared action '${actionId}'.`);
+    }
+  }
+  for (const child of node.children) {
+    collectCompiledDependencies(child, textures, actions, hasDeclaredActions);
+  }
+}
+
 /**
  * Compile a declarative YAML UI document into an expanded `UiDocument` tree.
  * Pure and framework-free so it can run in browser, desktop, and Node tests.
@@ -628,7 +936,90 @@ export function compileUiDocument(yamlText: string, options: CompileUiOptions = 
       : importsOption
       ? (alias: string) => (Object.hasOwn(importsOption, alias) ? importsOption[alias] : undefined)
       : undefined;
-  return new Loader(resolver).compileRoot(yamlText, source);
+  return new Loader(resolver).compileRoot(yamlText, source, options.maxNodes);
+}
+
+/**
+ * Statically validate a UI resource YAML document and extract its external `texture` and `ui`
+ * import dependencies without requiring imported documents to be mounted yet.
+ */
+export function extractUiDocumentDependencies(
+  yamlText: string,
+  sourceId = '<ui>',
+): {
+  textures: string[];
+  imports: string[];
+  meta: UiDocumentMeta;
+  actions: Record<string, UiActionContract>;
+  hasPanel: boolean;
+} {
+  if (typeof yamlText !== 'string' || !yamlText.trim()) {
+    throw new UiCompilerError(`${sourceId}: UI YAML source must be a non-empty string.`);
+  }
+  if (yamlText.length > UI_LIMITS.MAX_YAML_CHARS) {
+    throw new UiCompilerError(`${sourceId}: UI document exceeds ${UI_LIMITS.MAX_YAML_CHARS} characters.`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = parse(yamlText);
+  } catch (err) {
+    throw new UiCompilerError(`${sourceId}: ${err instanceof Error ? err.message : String(err)}`, {
+      cause: err,
+    });
+  }
+  if (!isPlainObject(parsed)) {
+    throw new UiCompilerError(`${sourceId}: the document root must be a mapping.`);
+  }
+  assertNoForbiddenKeys(parsed, sourceId);
+  for (const key of Object.keys(parsed)) {
+    if (!TOP_LEVEL_KEYS.has(key)) {
+      throw new UiCompilerError(`${sourceId}: unknown key '${key}'.`);
+    }
+  }
+  const meta = parseMeta(parsed, sourceId);
+  const hasDeclaredActions = parsed.actions !== undefined && parsed.actions !== null;
+  const actions = parseActions(parsed.actions, sourceId);
+  const imports = new Set<string>();
+  if (parsed.imports !== undefined && parsed.imports !== null) {
+    if (!isPlainObject(parsed.imports)) {
+      throw new UiCompilerError(`${sourceId}: 'imports' must be a mapping of alias to path.`);
+    }
+    for (const [alias, rawPath] of Object.entries(parsed.imports)) {
+      if (!NAME_PATTERN.test(alias)) {
+        throw new UiCompilerError(`${sourceId}: import alias '${alias}' is not a valid name.`);
+      }
+      if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        throw new UiCompilerError(`${sourceId}: import '${alias}' must be a resource ID or path.`);
+      }
+      const trimmed = rawPath.trim();
+      if (RESOURCE_ID_PATTERN.test(trimmed)) imports.add(trimmed);
+    }
+  }
+  const textures = new Set<string>();
+  if (parsed.components !== undefined && parsed.components !== null) {
+    if (!isPlainObject(parsed.components)) {
+      throw new UiCompilerError(`${sourceId}: 'components' must be a mapping.`);
+    }
+    for (const [name, rawComp] of Object.entries(parsed.components)) {
+      if (!NAME_PATTERN.test(name)) {
+        throw new UiCompilerError(`${sourceId}: component name '${name}' is not valid.`);
+      }
+      const comp = parsePanel(rawComp, `${sourceId}/components/${name}`, false);
+      collectNodeDependencies(comp, textures, actions, hasDeclaredActions);
+    }
+  }
+  const hasPanel = parsed.panel !== undefined && parsed.panel !== null;
+  if (hasPanel) {
+    const root = parsePanel(parsed.panel, `${sourceId}/panel`, false);
+    collectNodeDependencies(root, textures, actions, hasDeclaredActions);
+  }
+  return {
+    textures: [...textures].sort(),
+    imports: [...imports].sort(),
+    meta,
+    actions,
+    hasPanel,
+  };
 }
 
 /** Check whether a YAML document declares a root `panel` (vs. a component-only library). */

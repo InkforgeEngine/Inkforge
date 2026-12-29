@@ -36,6 +36,7 @@ import {
   parseRepresentationPayload,
   parseModelRegionsPayload,
   parseAnimationProfileResourcePayload,
+  parseUiResourcePayload,
   parseRpgPayload,
   payloadRequiredReferences,
 } from '../../../src/resources/authoringSchemas';
@@ -93,6 +94,7 @@ const CONTENT_KINDS: readonly Kind[] = [
   'representation',
   'model-regions',
   'animation-profile',
+  'ui',
   'ai',
   'rpg',
 ];
@@ -1143,6 +1145,16 @@ export class ContentRepository {
         parseAnimationProfileResourcePayload(this.requirePayloadText(bytes, id), id);
       } catch (error) {
         throw new GatewayError(400, 'invalid_animation_profile', (error as Error).message);
+      }
+    }
+    if (kind === 'ui') {
+      if (audience !== 'client') {
+        throw new GatewayError(400, 'invalid_ui_audience', `UI resource ${id} must have audience "client"`);
+      }
+      try {
+        parseUiResourcePayload(this.requirePayloadText(bytes, id), id);
+      } catch (error) {
+        throw new GatewayError(400, 'invalid_ui', (error as Error).message);
       }
     }
     if (kind === 'ai') {
@@ -2564,7 +2576,7 @@ export class ContentRepository {
   private passive(kind: Kind, audience: string, deps: readonly Ref[], seen = new Set<string>()) {
     if (
       audience !== 'client' ||
-      !['binary', 'texture', 'model', 'prefab', 'representation', 'model-regions', 'animation-profile', 'material', 'content'].includes(kind)
+      !['binary', 'texture', 'model', 'prefab', 'representation', 'model-regions', 'animation-profile', 'ui', 'material', 'content'].includes(kind)
     )
       throw forbidden('Only passive client assets are permitted');
     for (const dep of deps) {

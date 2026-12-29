@@ -66,9 +66,12 @@ import {
   mountLocalAnimationProfiles,
   removeLocalModelRegions,
   removeLocalAnimationProfile,
+  mountLocalUiResources,
+  removeLocalUiResource,
   mountLocalRepresentations,
   removeLocalRepresentation,
 } from '../resources/project';
+import { extractUiDocumentDependencies } from '../ui/declarative/compiler';
 import {
   parseResourceRestrictions,
   reference,
@@ -103,6 +106,7 @@ import {
   type LocalModelRegions,
   type LocalAnimationProfile,
   type LocalRepresentation,
+  type LocalUiResource,
   localAppearanceDigest,
 } from './world';
 import { SceneData, instantiate, uid, type Entity, type Prefab } from './scene';
@@ -248,6 +252,7 @@ export class Session extends EventTarget {
   private localRegionRecords = new Map<string, LocalModelRegions>();
   private localAnimationProfileRecords = new Map<string, LocalAnimationProfile>();
   private localRepresentationRecords = new Map<string, LocalRepresentation>();
+  private localUiRecords = new Map<string, LocalUiResource>();
   constructor(
     public zone: Zone,
     public access: Modes,
@@ -280,6 +285,7 @@ export class Session extends EventTarget {
     this.localRegionRecords.clear();
     this.localAnimationProfileRecords.clear();
     this.localRepresentationRecords.clear();
+    this.localUiRecords.clear();
     for (const record of zone.modelRegionResources ?? []) {
       this.localRegionRecords.set(record.id, record);
       try {
@@ -304,6 +310,14 @@ export class Session extends EventTarget {
         this.logs.push(`Local representation ${record.id}: ${(error as Error).message}`);
       }
     }
+    for (const record of zone.uiResources ?? []) {
+      this.localUiRecords.set(record.id, record);
+      try {
+        mountLocalUiResources(this.resources, [record], true);
+      } catch (error) {
+        this.logs.push(`Local UI resource ${record.id}: ${(error as Error).message}`);
+      }
+    }
   }
 
   private persistLocalResources(zone = this.zone) {
@@ -321,6 +335,11 @@ export class Session extends EventTarget {
       zone.representationResources = [...this.localRepresentationRecords.values()];
     } else {
       delete zone.representationResources;
+    }
+    if (this.localUiRecords.size) {
+      zone.uiResources = [...this.localUiRecords.values()];
+    } else {
+      delete zone.uiResources;
     }
   }
   get active() {
@@ -1949,6 +1968,81 @@ export class Session extends EventTarget {
     this.persistLocalResources(zone);
     this.notify();
     return id;
+  }
+
+  /** Persist a reusable local declarative UI resource and return its mounted resource ID. */
+  async upsertUiResource(
+    source: string,
+    title = 'UI layout',
+    existingId?: string,
+    options: { restrictions?: readonly ResourceRestriction[] } = {},
+  ): Promise<string> {
+    this.access.edit('editor.entities');
+    this.access.edit('editor.save');
+    if (this.remoteAuthor) {
+      throw Error('Local UI resources cannot be saved in a remote authoring session');
+    }
+    const zone = this.zone;
+    const id = resourceId(existingId ?? 'project:ui/' + crypto.randomUUID());
+    if (!/^project:ui\/[A-Za-z0-9_-]{1,128}$/.test(id)) {
+      throw Error('Invalid local UI resource ID');
+    }
+    if (existingId && !this.localUiRecords.has(id)) {
+      throw Error('Unknown local UI resource ' + id);
+    }
+    const parsed = extractUiDocumentDependencies(source, id);
+    const dependencies = new Map<string, Ref>();
+    for (const depId of [...parsed.textures, ...parsed.imports]) {
+      if (depId.startsWith('engine:')) continue;
+      let descriptor: Descriptor;
+      try {
+        descriptor = this.resources.describe(depId);
+      } catch {
+        throw Error(`UI dependency "${depId}" is not a mounted resource`);
+      }
+      dependencies.set(descriptor.id, reference(descriptor));
+    }
+    const previous = this.localUiRecords.get(id);
+    const policy = this.localDeclaredPolicy(previous, options.restrictions);
+    const digest = await localAppearanceDigest(
+      source,
+      policy.restrictions,
+      policy.restrictionProvenance,
+    );
+    const record: LocalUiResource = {
+      id,
+      revision: digest,
+      sha256: digest,
+      title,
+      dependencies: [...dependencies.values()],
+      value: source,
+      ...policy,
+    };
+    if (this.zone !== zone) throw Error('Zone changed while saving UI resource');
+    try {
+      mountLocalUiResources(this.resources, [record], true);
+    } catch (error) {
+      if (previous) mountLocalUiResources(this.resources, [previous], true);
+      else removeLocalUiResource(this.resources, id);
+      throw error;
+    }
+    this.localUiRecords.set(id, record);
+    this.persistLocalResources(zone);
+    this.notify();
+    return id;
+  }
+
+  /** Remove a local declarative UI resource from the active zone. */
+  removeUiResource(id: string): void {
+    this.access.edit('editor.entities');
+    this.access.edit('editor.save');
+    if (this.remoteAuthor) {
+      throw Error('Local UI resources cannot be removed in a remote authoring session');
+    }
+    if (!this.localUiRecords.delete(id)) return;
+    removeLocalUiResource(this.resources, id);
+    this.persistLocalResources(this.zone);
+    this.notify();
   }
 
   /** Persist a reusable local representation and return its mounted resource ID. */
