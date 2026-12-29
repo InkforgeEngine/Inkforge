@@ -37,7 +37,8 @@ import {
   type Input,
   type WorldStatus,
 } from '@inkforge/shared/protocol';
-import { nodePacket } from '@inkforge/shared/entity';
+import { animPacket, nodePacket } from '@inkforge/shared/entity';
+import type { AnimationStateSnapshot } from '../../../src/engine/animation/controller';
 import type { Grant, State, ZoneConfig } from '@inkforge/shared/deployment';
 import { AI_DIAG_CHANNEL } from '../../../src/engine/ai/diagnosticsContract';
 import type { Collection, Ref } from '../../../src/resources/catalog';
@@ -193,6 +194,7 @@ export class World {
   private index = new Map<string, number>();
   private serial = 0;
   private latest = new Map<number, Packet>();
+  private dirtyAnims = new Map<string, AnimationStateSnapshot>();
   private authored = 0;
   private net!: Network;
   sim!: Simulation;
@@ -328,6 +330,7 @@ export class World {
       this.content = newContent;
       this.latest.clear();
       this.dirty.clear();
+      this.dirtyAnims.clear();
       this.spatial = new Sectors(64);
       this.graph = undefined;
       this.visualGeneration++;
@@ -630,6 +633,10 @@ export class World {
         const msg = JSON.stringify({ op: 'hud', config });
         for (const p of this.peers.values()) p.sendControl(msg);
       },
+      onAnimationChanged: (entityId, snapshot) => {
+        // Coalesce multiple transitions for the same entity within a single tick.
+        this.dirtyAnims.set(entityId, snapshot);
+      },
       initialDeployables,
       onDeployableChanged: (rec, id) => {
         if (!rec) depDel.run(zone.id, id);
@@ -854,6 +861,7 @@ export class World {
       for (const [id, n] of this.index)
         if (!scene.nodes.has(id)) {
           this.index.delete(id);
+          this.dirtyAnims.delete(id);
           const packet = new Writer(Op.Destroy).u32(n).finish();
           if (n <= this.authored) this.latest.set(n, packet);
           else this.latest.delete(n);
@@ -896,6 +904,26 @@ export class World {
       this.broadcast(update);
     }
     scene.changed.clear();
+    if (this.dirtyAnims.size) {
+      for (const [id, snap] of this.dirtyAnims) {
+        const n = this.index.get(id);
+        if (!n) continue;
+        this.broadcast(
+          animPacket({
+            index: n,
+            revision: snap.revision,
+            active: snap.active,
+            playing: snap.playing,
+            loop: snap.loop,
+            hold: snap.hold,
+            ...(snap.active && snap.stateId ? { clip: snap.stateId } : {}),
+            ...(snap.active ? { speed: snap.speed, phase: snap.phase, fade: snap.fadeIn } : {}),
+            ...(snap.active && snap.duration !== undefined ? { duration: snap.duration } : {}),
+          }),
+        );
+      }
+      this.dirtyAnims.clear();
+    }
   }
   private graph?: Simulation['scene'];
   private nearby(p: Participant, id: string) {
@@ -928,6 +956,23 @@ export class World {
     p.ready = true;
     for (const packet of this.latest.values()) p.send(packet);
     this.net.snapshot(p.send);
+    for (const snap of this.sim.getActiveAnimations()) {
+      const n = this.index.get(snap.entityId);
+      if (!n) continue;
+      p.send(
+        animPacket({
+          index: n,
+          revision: snap.revision,
+          active: snap.active,
+          playing: snap.playing,
+          loop: snap.loop,
+          hold: snap.hold,
+          ...(snap.active && snap.stateId ? { clip: snap.stateId } : {}),
+          ...(snap.active ? { speed: snap.speed, phase: snap.phase, fade: snap.fadeIn } : {}),
+          ...(snap.active && snap.duration !== undefined ? { duration: snap.duration } : {}),
+        }),
+      );
+    }
     this.dirty.add(p.avatar.id);
     this.sim.playerJoined(p.grant.account);
     p.send(new Writer(Op.Sync).finish());

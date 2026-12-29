@@ -12,7 +12,7 @@ import type { Ref } from '../../../src/resources/catalog';
 import type { AiDiagnosticServerMessage } from '../../../src/engine/ai/diagnosticsContract';
 import type { Access } from './permissions';
 export type Capabilities = Pick<Access, 'roles' | 'effective'>;
-export const version = 5;
+export const version = 6;
 export const step = 1 / 20;
 export const interactionRadius = 7;
 export const maxPacket = 16384;
@@ -77,6 +77,7 @@ export enum Op {
   Sync,
   Character,
   Chat,
+  Anim,
 }
 export type Field = 'bool' | 'int' | 'float' | 'string';
 export type Scalar = number | string | boolean;

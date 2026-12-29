@@ -32,7 +32,7 @@ import {
   type Route,
   type WorldStatus,
 } from '../../Server/packages/shared/protocol';
-import { readNode } from '../../Server/packages/shared/entity';
+import { readAnim, readNode, type AnimPacketData } from '../../Server/packages/shared/entity';
 import { engineContentMismatch } from '../resources/engineContent';
 import type { DownloadCache } from '../resources/cache';
 import type { Session } from '../engine/session';
@@ -221,6 +221,19 @@ export class Multiplayer {
     }
   >();
   private entityAppearanceSerial = 0;
+  readonly entityAnimations = new Map<string, AnimPacketData>();
+  private animationListeners = new Set<
+    (entityId: string, state: AnimPacketData | undefined) => void
+  >();
+
+  onEntityAnimation(fn: (entityId: string, state: AnimPacketData | undefined) => void): () => void {
+    this.animationListeners.add(fn);
+    return () => this.animationListeners.delete(fn);
+  }
+
+  private emitEntityAnimation(entityId: string, state: AnimPacketData | undefined): void {
+    for (const fn of this.animationListeners) fn(entityId, state);
+  }
   exits: string[] = [];
   notice?: {
     message: string;
@@ -550,6 +563,8 @@ export class Multiplayer {
   private wait() {
     this.releaseAllAppearances();
     this.clearEntityAppearances();
+    this.entityAnimations.clear();
+    this.animationListeners.clear();
     this.notice = undefined;
     this.sheet = undefined;
     this.ready = false;
@@ -684,7 +699,29 @@ export class Multiplayer {
         r.end();
         if (key) {
           this.clearEntityVisual(key);
+          this.entityAnimations.delete(key);
+          this.emitEntityAnimation(key, undefined);
           sim.replicate([], [key]);
+        }
+        break;
+      }
+      case Op.Anim: {
+        const anim = readAnim(r);
+        const key = net.keys.get(anim.index);
+        if (!key) break;
+        const prev = this.entityAnimations.get(key);
+        if (prev && anim.revision < prev.revision) break;
+        if (!anim.active) {
+          this.entityAnimations.delete(key);
+          this.emitEntityAnimation(key, undefined);
+        } else {
+          this.entityAnimations.set(key, anim);
+          this.emitEntityAnimation(key, anim);
+        }
+        const node = sim.scene.nodes.get(key);
+        if (node) {
+          node.clip = anim.active ? anim.clip : undefined;
+          sim.scene.refresh(key);
         }
         break;
       }
@@ -762,6 +799,8 @@ export class Multiplayer {
     this.generation++;
     this.releaseAllAppearances();
     this.clearEntityAppearances();
+    this.entityAnimations.clear();
+    this.animationListeners.clear();
     this.ready = false;
     this.token = undefined;
     this.emitDiagEvent('disconnected');

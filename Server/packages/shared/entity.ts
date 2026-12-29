@@ -1,5 +1,156 @@
 import type { Entity, InteractionAction } from '../../../src/engine/scene';
+import {
+  ANIMATION_MAX_CLIP_NAME_LENGTH,
+  ANIMATION_MAX_FADE,
+  ANIMATION_MAX_SPEED,
+  ANIMATION_MIN_FADE,
+  ANIMATION_MIN_SPEED,
+} from '../../../src/engine/animation/profile';
 import { Op, Reader, Writer, check } from './protocol';
+
+export const AnimFlag = {
+  Active: 1 << 0,
+  Playing: 1 << 1,
+  Loop: 1 << 2,
+  Hold: 1 << 3,
+  HasSpeed: 1 << 4,
+  HasPhase: 1 << 5,
+  HasDuration: 1 << 6,
+  HasFade: 1 << 7,
+} as const;
+
+export interface AnimPacketData {
+  readonly index: number;
+  readonly revision: number;
+  readonly active: boolean;
+  readonly playing: boolean;
+  readonly loop: boolean;
+  readonly hold: boolean;
+  readonly clip?: string;
+  readonly speed?: number;
+  readonly phase?: number;
+  readonly duration?: number;
+  readonly fade?: number;
+}
+
+/**
+ * Bounded server -> client animation state transition packet (Op.Anim).
+ * Never streams bone transforms or raw frame-by-frame time.
+ */
+export function animPacket(data: AnimPacketData): Uint8Array<ArrayBuffer> {
+  check(Number.isInteger(data.index) && data.index >>> 0 === data.index, 'Invalid anim node index');
+  check(
+    Number.isInteger(data.revision) && data.revision >>> 0 === data.revision,
+    'Invalid anim revision',
+  );
+  let flags = 0;
+  if (data.active) {
+    flags |= AnimFlag.Active;
+    check(
+      typeof data.clip === 'string' &&
+        data.clip.length > 0 &&
+        data.clip.length <= ANIMATION_MAX_CLIP_NAME_LENGTH,
+      'Invalid anim clip name',
+    );
+  }
+  if (data.playing) flags |= AnimFlag.Playing;
+  if (data.loop) flags |= AnimFlag.Loop;
+  if (data.hold) flags |= AnimFlag.Hold;
+  if (data.active && data.speed !== undefined) {
+    check(
+      Number.isFinite(data.speed) &&
+        data.speed >= ANIMATION_MIN_SPEED &&
+        data.speed <= ANIMATION_MAX_SPEED,
+      'Invalid anim speed',
+    );
+    flags |= AnimFlag.HasSpeed;
+  }
+  if (data.active && data.phase !== undefined) {
+    check(Number.isFinite(data.phase) && data.phase >= 0 && data.phase <= 36000, 'Invalid anim phase');
+    flags |= AnimFlag.HasPhase;
+  }
+  if (data.active && data.duration !== undefined) {
+    check(
+      Number.isFinite(data.duration) && data.duration >= 0 && data.duration <= 36000,
+      'Invalid anim duration',
+    );
+    flags |= AnimFlag.HasDuration;
+  }
+  if (data.active && data.fade !== undefined) {
+    check(
+      Number.isFinite(data.fade) &&
+        data.fade >= ANIMATION_MIN_FADE &&
+        data.fade <= ANIMATION_MAX_FADE,
+      'Invalid anim fade',
+    );
+    flags |= AnimFlag.HasFade;
+  }
+  const w = new Writer(Op.Anim, 64).u32(data.index).u32(data.revision).u8(flags);
+  if (flags & AnimFlag.Active) w.str(data.clip!, ANIMATION_MAX_CLIP_NAME_LENGTH);
+  if (flags & AnimFlag.HasSpeed) w.f32(data.speed!);
+  if (flags & AnimFlag.HasPhase) w.f32(data.phase!);
+  if (flags & AnimFlag.HasDuration) w.f32(data.duration!);
+  if (flags & AnimFlag.HasFade) w.f32(data.fade!);
+  return w.finish();
+}
+
+export function readAnim(r: Reader): AnimPacketData {
+  const index = r.u32();
+  const revision = r.u32();
+  const flags = r.u8();
+  const active = Boolean(flags & AnimFlag.Active);
+  const playing = Boolean(flags & AnimFlag.Playing);
+  const loop = Boolean(flags & AnimFlag.Loop);
+  const hold = Boolean(flags & AnimFlag.Hold);
+  const hasSpeed = Boolean(flags & AnimFlag.HasSpeed);
+  const hasPhase = Boolean(flags & AnimFlag.HasPhase);
+  const hasDuration = Boolean(flags & AnimFlag.HasDuration);
+  const hasFade = Boolean(flags & AnimFlag.HasFade);
+  if (!active) {
+    check(
+      !playing && !loop && !hold && !hasSpeed && !hasPhase && !hasDuration && !hasFade,
+      'Inactive Op.Anim packet must not carry playback flags',
+    );
+  }
+  const clip = active ? r.str(ANIMATION_MAX_CLIP_NAME_LENGTH) : undefined;
+  if (active) check(clip!.length > 0, 'Empty anim clip name');
+  const speed = hasSpeed ? r.f32() : undefined;
+  if (speed !== undefined) {
+    check(
+      Number.isFinite(speed) && speed >= ANIMATION_MIN_SPEED && speed <= ANIMATION_MAX_SPEED,
+      'Invalid anim speed',
+    );
+  }
+  const phase = hasPhase ? r.f32() : undefined;
+  if (phase !== undefined) {
+    check(Number.isFinite(phase) && phase >= 0 && phase <= 36000, 'Invalid anim phase');
+  }
+  const duration = hasDuration ? r.f32() : undefined;
+  if (duration !== undefined) {
+    check(Number.isFinite(duration) && duration >= 0 && duration <= 36000, 'Invalid anim duration');
+  }
+  const fade = hasFade ? r.f32() : undefined;
+  if (fade !== undefined) {
+    check(
+      Number.isFinite(fade) && fade >= ANIMATION_MIN_FADE && fade <= ANIMATION_MAX_FADE,
+      'Invalid anim fade',
+    );
+  }
+  r.end();
+  return {
+    index,
+    revision,
+    active,
+    playing,
+    loop,
+    hold,
+    ...(clip !== undefined ? { clip } : {}),
+    ...(speed !== undefined ? { speed } : {}),
+    ...(phase !== undefined ? { phase } : {}),
+    ...(duration !== undefined ? { duration } : {}),
+    ...(fade !== undefined ? { fade } : {}),
+  };
+}
 
 // Never serialize the original node. Attachments, overrides and author data may be private.
 export function nodePacket(
