@@ -19,6 +19,9 @@ import {
   mountLocalAnimationProfiles,
   removeLocalAnimationProfile,
 } from '../src/resources/project';
+import { hydrateAuthoringResources } from '../src/resources/authoringHydration';
+import { makeZone } from '../src/engine/world';
+import type { GatewayContentSession } from '../src/resources/gatewayContent';
 import { Resources } from '../src/resources/resolver';
 import {
   reference,
@@ -369,5 +372,54 @@ describe('animation-profile schema & resolution', () => {
 
     removeLocalAnimationProfile(resources, record.id);
     expect(() => resources.describe(record.id)).toThrow();
+  });
+
+  test('hydrateAuthoringResources resolves animation profiles via libraryRefs without mutating resourceRefs', async () => {
+    const profileBlob = new Blob([JSON.stringify({ format: 1, clips: [] })]);
+    const profileSha = await sha256(profileBlob);
+    const profileDesc: Descriptor = {
+      id: resourceId('contentdemo:animations/character_ual.json'),
+      revision: '1',
+      sha256: profileSha,
+      kind: 'animation-profile',
+      audience: 'client',
+      size: profileBlob.size,
+      dependencies: [],
+    };
+    const libDesc: Descriptor = {
+      id: resourceId('contentdemo:shared/library'),
+      revision: '1',
+      sha256: '2'.repeat(64),
+      kind: 'library',
+      audience: 'server',
+      size: 128,
+      dependencies: [reference(profileDesc)],
+    };
+    const resources = new Resources();
+    const resolvedRefs: string[] = [];
+    const fakeGateway = {
+      catalog: { resources: [libDesc, profileDesc] },
+      async resolveAuthoringRefs(refs: readonly { id: string }[]) {
+        resolvedRefs.push(...refs.map((r) => r.id));
+        resources.mount({
+          catalog: { format: 1, id: resourceId('gateway:authoring-pins'), revision: 'pin1', requires: [], resources: [profileDesc] },
+          read: async () => profileBlob,
+        }, { hidden: true });
+        return {
+          descriptors: [libDesc, profileDesc],
+          read: async (ref: { id: string }) =>
+            ref.id === libDesc.id
+              ? new Blob([JSON.stringify({ version: 1, id: libDesc.id, name: 'Demo' })])
+              : profileBlob,
+        };
+      },
+    } as unknown as GatewayContentSession;
+    const zone = makeZone('Test', { surfaces: [], images: {} });
+    zone.libraryRefs = ['contentdemo:shared/library'];
+    expect(zone.resourceRefs).toBeUndefined();
+    const hydrated = await hydrateAuthoringResources(zone, resources, fakeGateway);
+    expect(resolvedRefs).toContain('contentdemo:shared/library');
+    expect(hydrated.descriptors.has('contentdemo:animations/character_ual.json@1')).toBe(true);
+    expect(zone.resourceRefs).toBeUndefined();
   });
 });

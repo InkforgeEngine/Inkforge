@@ -577,6 +577,16 @@ export class CharacterVisual {
     this.bumpRevision();
   }
 
+  /** Retry a previously failed profile load once authoring hydration mounts the resource. */
+  retryFailedAnimationProfile(): void {
+    if (this.disposed || !this.base || !this.animError || !this.animationProfileRef) return;
+    if (this.animationProfileRef === '__inline_preview__') return;
+    const ref = this.animationProfileRef;
+    this.animationProfileRef = undefined;
+    this.animError = undefined;
+    this.syncAnimationProfile(this.generation, ref);
+  }
+
   /** Apply an unsaved/in-memory animation profile directly (used by Studio's live profile preview). */
   setInlineAnimationProfile(profile: AnimationProfile | undefined, bankRefs: ReadonlyMap<string, Ref> = new Map()): void {
     for (const lease of this.bankLeases.values()) lease.release();

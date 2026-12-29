@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { origin, instantiate, entity, type Entity, type Prefab } from '../../src/engine/scene';
-import { makeDimension, encode } from '../../src/engine/world';
+import { makeDimension, decode, encode } from '../../src/engine/world';
 import { parseLibrary, resolvePackLibrary, type GameLibrary } from '../../src/engine/gameplay/library';
 import { starterMaterials } from '../../src/project/starter';
 
@@ -65,9 +65,14 @@ function sourcePrefab(id: string): Prefab {
   return found;
 }
 
+const starterZone = await decode(Bun.file(join('public', 'starter.inkforge')));
+const starterImages: Record<string, string> = {};
+if (starterZone.library?.images?.['field.svg']) {
+  starterImages['field.svg'] = starterZone.library.images['field.svg'];
+}
 const zone = makeDimension(
   "Artisan's Yard",
-  { surfaces: starterMaterials(), images: {} },
+  { surfaces: starterMaterials(), images: starterImages },
   'exterior',
   32,
 );

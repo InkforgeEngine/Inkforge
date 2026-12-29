@@ -358,6 +358,12 @@ export class Visuals {
       record.signature = key;
       record.representation = representation;
       this.applyResourceRepresentation(record, e);
+    } else if (
+      representation.animationProfile &&
+      record.visual?.animationDiagnostics.error &&
+      this.models?.hasResource(representation.animationProfile)
+    ) {
+      record.visual.retryFailedAnimationProfile();
     }
     record.root.visible = s.enabled.has(e.id);
     record.root.matrix.copy(s.world.get(e.id)!);

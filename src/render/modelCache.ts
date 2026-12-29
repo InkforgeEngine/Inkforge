@@ -824,6 +824,15 @@ export function createModelInstance(asset: LoadedModelAsset): ModelInstance {
  * distinct keys and explicitly invalidated entries are released after leases end.
  */
 export class ModelAssetCache {
+  hasResource(ref: string): boolean {
+    try {
+      this.resources.describe(ref);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async loadRegionSet(ref: string, base: string): Promise<ModelRegionSet> {
     const descriptor = this.resources.describe(ref);
     if (descriptor.kind !== 'model-regions') throw Error(`Resource ${ref} is not a model region set`);

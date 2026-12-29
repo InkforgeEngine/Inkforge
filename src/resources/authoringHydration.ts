@@ -128,6 +128,21 @@ export async function hydrateAuthoringResources(
 ): Promise<HydratedAuthoringResources> {
   resources.clearPreferredExact();
   const refs = zone.resourceRefs ?? [];
+  const effectiveRefs: Ref[] = [...refs];
+  if (gateway && zone.libraryRefs?.length) {
+    const catalogResources = gateway.catalog?.resources ?? [];
+    for (const libId of zone.libraryRefs) {
+      if (effectiveRefs.some((entry) => entry.id === libId)) continue;
+      const match = catalogResources.find((entry) => entry.id === libId);
+      if (match) {
+        effectiveRefs.push({
+          id: match.id,
+          revision: match.revision,
+          ...(match.sha256 ? { sha256: match.sha256 } : {}),
+        });
+      }
+    }
+  }
   const empty = (): HydratedAuthoringResources => ({
     descriptors: new Map(),
     descriptorsByLogical: new Map(),
@@ -136,12 +151,12 @@ export async function hydrateAuthoringResources(
     refsByHandle: new Map(),
     renderLibraries: [],
   });
-  if (!gateway || !refs.length) {
+  if (!gateway || !effectiveRefs.length) {
     clearResourceLibraries(zone);
     return empty();
   }
   // Inspector edits still need the previous exact sources while the refresh awaits I/O.
-  const closure = await gateway.resolveAuthoringRefs(refs, pocket);
+  const closure = await gateway.resolveAuthoringRefs(effectiveRefs, pocket);
   const descriptors = new Map<string, Descriptor>();
   const descriptorsByLogical = new Map<string, Descriptor[]>();
   const refsById = new Map<string, Ref[]>();

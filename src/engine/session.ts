@@ -1048,8 +1048,20 @@ export class Session extends EventTarget {
       }
       stack.delete(key);
     };
-    for (const ref of refs) cover(ref);
-    const pinned = new Set<string>(refs.map((ref) => ref.id));
+    const libRoots: Ref[] = [];
+    for (const libId of this.zone.libraryRefs ?? []) {
+      if (refs.some((ref) => ref.id === libId)) continue;
+      const match = catalogById.get(libId);
+      if (match) {
+        libRoots.push({
+          id: match.id,
+          revision: match.revision,
+          ...(match.sha256 ? { sha256: match.sha256 } : {}),
+        });
+      }
+    }
+    for (const ref of [...refs, ...libRoots]) cover(ref);
+    const pinned = new Set<string>([...refs.map((ref) => ref.id), ...libRoots.map((ref) => ref.id)]);
     if (canPin) {
       for (const id of referenced) {
         if (pinned.has(id) || covered.has(id)) continue;
@@ -1071,7 +1083,7 @@ export class Session extends EventTarget {
       else delete this.zone.resourceRefs;
       this.emitRemoteDelta({ kind: 'resourceRefs', refs });
     }
-    const refKey = refs
+    const refKey = [...refs, ...libRoots]
       .map((ref) => `${ref.id}@${ref.revision}@${ref.sha256 ?? ''}`)
       .sort()
       .join('|');
@@ -1079,7 +1091,7 @@ export class Session extends EventTarget {
     if (!options.force && !refsChanged && hydratedKey === this.authoringHydratedKey) {
       return;
     }
-    if (!refs.length) {
+    if (!refs.length && !libRoots.length) {
       this.clearAuthoringState();
       this.authoringHydratedKey = hydratedKey;
       if (refsChanged) this.notify();

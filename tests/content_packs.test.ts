@@ -218,6 +218,7 @@ describe('prepared content packs', () => {
     expect(zone.ai?.behaviours?.yard_patrol).toBeDefined();
     expect(zone.ai?.behaviours?.yard_appraiser).toBeDefined();
     expect(zone.terrain.heights.every((height) => height === 0)).toBe(true);
+    expect(zone.library?.images?.['field.svg']).toBeDefined();
     expect(zone.narrative).toBeUndefined();
   });
 });
