@@ -38,9 +38,15 @@ export function AuthoringReferenceBadge({
           kind === 'script' ? !!lib.scripts?.[id] : !!lib.prefabs?.[id],
         )
       : undefined;
+  const awaitingLibraryHydration =
+    isExternalRef &&
+    !pinned &&
+    !hasStandaloneDescriptor &&
+    !!s.zone.libraryRefs?.length &&
+    !s.authoringHydration;
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (!gateway || !isExternalRef || libraryProvider) {
+    if (!gateway || !isExternalRef || libraryProvider || awaitingLibraryHydration) {
       setDetail(undefined);
       return;
     }
@@ -56,7 +62,7 @@ export function AuthoringReferenceBadge({
     return () => {
       active = false;
     };
-  }, [gateway, id, isExternalRef, libraryProvider, s.version, s.zone.resourceRefs]);
+  }, [gateway, id, isExternalRef, libraryProvider, awaitingLibraryHydration, s.authoringHydration, s.version, s.zone.resourceRefs]);
   if (!isExternalRef) {
     return null;
   }
