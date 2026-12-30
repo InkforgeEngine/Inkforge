@@ -11,6 +11,10 @@ import {
   type ModelRepresentation,
 } from '../engine/representation';
 import {
+  parseRigCalibrationPayload,
+  type RigCalibration,
+} from '../engine/animation/calibration';
+import {
   animationProfileBankReferences,
   parseAnimationProfilePayload,
   type AnimationProfile,
@@ -95,6 +99,13 @@ export function parseModelRegionsPayload(source: string, id: string) {
   return validateModelRegionSet(raw, id);
 }
 
+export function parseRigCalibrationResourcePayload(
+  source: string,
+  id: string,
+): RigCalibration {
+  return parseRigCalibrationPayload(source, id);
+}
+
 export function parseAnimationProfileResourcePayload(
   source: string,
   id: string,
@@ -176,6 +187,13 @@ function appearanceReferences(
       field: `${field}.regionSet`,
       regionBase: resolveResourceId(value.base!),
       targets: (value.parts ?? []).flatMap(part => part.replaces ?? []).filter(id => !id.startsWith('mesh:')),
+    });
+  }
+  if (value.rigCalibration) {
+    out.push({
+      id: resolveResourceId(value.rigCalibration),
+      kind: 'rig-calibration',
+      field: `${field}.rigCalibration`,
     });
   }
   if (value.animationProfile) {
@@ -349,6 +367,10 @@ export function payloadRequiredReferences(
     case 'model-regions': {
       const regions = parseModelRegionsPayload(text(bytes, id), id);
       required.push({ id: resolveResourceId(regions.base), kind: 'model', field: 'model-regions.base' });
+      break;
+    }
+    case 'rig-calibration': {
+      parseRigCalibrationResourcePayload(text(bytes, id), id);
       break;
     }
     case 'animation-profile': {

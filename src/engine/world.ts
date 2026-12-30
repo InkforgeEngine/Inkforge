@@ -14,6 +14,7 @@ import { parseAiDefinitions, validateAiEntityFields, type AiDefinitions } from '
 import type { ConversationDef, EncounterDef, NarrativeDef } from './gameplay/library';
 import { validatePrefabPin, diffEntityOverrides, validatePrefabOverrides } from './prefab';
 import { validateModelRepresentation, validateModelRegionSet, type ModelRepresentation, type ModelRegionSet } from './representation';
+import { validateRigCalibration, type RigCalibration } from './animation/calibration';
 import { validateAnimationProfile, type AnimationProfile } from './animation/profile';
 import {
   parseResourceRestrictions,
@@ -129,6 +130,17 @@ export interface LocalRepresentation {
   restrictionProvenance?: readonly ResourceRestrictionProvenance[];
 }
 
+export interface LocalRigCalibration {
+  id: ResourceId;
+  revision: string;
+  sha256: string;
+  title: string;
+  dependencies: Ref[];
+  value: RigCalibration;
+  restrictions?: readonly ResourceRestriction[];
+  restrictionProvenance?: readonly ResourceRestrictionProvenance[];
+}
+
 export interface LocalAnimationProfile {
   id: ResourceId;
   revision: string;
@@ -174,6 +186,7 @@ async function validateLocalResources(data: Zone) {
   const seen = new Set<string>();
   for (const [kind, records] of [
     ['model-regions', data.modelRegionResources],
+    ['rig-calibrations', data.rigCalibrationResources],
     ['animation-profiles', data.animationProfileResources],
     ['representations', data.representationResources],
     ['ui', data.uiResources],
@@ -191,6 +204,14 @@ async function validateLocalResources(data: Zone) {
         record.value = validateModelRegionSet(record.value);
         if (!record.baseRef.sha256 || record.baseRef.id !== record.value.base)
           throw Error('Invalid local model regions base');
+      } else if ('dependencies' in record && kind === 'rig-calibrations') {
+        const value = validateRigCalibration(record.value);
+        if (!Array.isArray(record.dependencies) || record.dependencies.length > 512 ||
+            typeof record.title !== 'string' || record.title.length > 512)
+          throw Error('Invalid local rig calibration');
+        record.dependencies = record.dependencies.map(reference);
+        if (record.dependencies.some((dep: Ref) => !dep.sha256)) throw Error('Missing local dependency digest');
+        record.value = value;
       } else if ('dependencies' in record && kind === 'animation-profiles') {
         const value = validateAnimationProfile(record.value);
         if (!Array.isArray(record.dependencies) || record.dependencies.length > 512 ||
@@ -251,6 +272,7 @@ export interface Zone {
   /** Exact shared resource references hydrated at load time, never copied into the authored document. */
   resourceRefs?: Ref[];
   modelRegionResources?: LocalModelRegions[];
+  rigCalibrationResources?: LocalRigCalibration[];
   animationProfileResources?: LocalAnimationProfile[];
   representationResources?: LocalRepresentation[];
   uiResources?: LocalUiResource[];

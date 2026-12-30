@@ -436,4 +436,164 @@ describe('animation-profile schema & resolution', () => {
     );
     expect(normalizeModelPickerId(undefined)).toBeUndefined();
   });
+
+  test('validates and round-trips calibration and adjustments, rejects invalid values', () => {
+    const profile = validateAnimationProfile({
+      format: 1,
+      default: 'idle',
+      calibration: {
+        boneMap: { mixamo_LeftHand: 'hand_l' },
+        restOffsets: { upperarm_l: { z: -15 } },
+        pelvisScale: 1.1,
+        pelvisOffset: { y: -0.05 },
+      },
+      adjustments: {
+        groups: {
+          fingers: { motionScale: 0.35 },
+          hands: { rotation: { x: 5 } },
+        },
+        bones: {
+          index_02_l: { motionScale: 0.5 },
+        },
+      },
+      clips: [
+        {
+          id: 'idle',
+          bank: 'engine:animations/characters/UAL1_Standard.glb',
+          clip: 'Idle_Loop',
+          loop: true,
+          adjustments: {
+            groups: { fingers: { motionScale: 0.25 } },
+            bones: { pinky_01_r: { mask: true } },
+          },
+        },
+        {
+          id: 'attack',
+          bank: 'engine:animations/characters/UAL2_Standard.glb',
+          clip: 'Sword_Regular_A',
+        },
+      ],
+    });
+    const roundTripped = parseAnimationProfilePayload(serializeAnimationProfile(profile));
+    expect(roundTripped).toEqual(profile);
+
+    // Clip adjustments merge over profile adjustments while calibration flows through.
+    const idleSpec = resolveAnimationClipSpec(profile, 'idle');
+    expect(idleSpec.calibration).toEqual(profile.calibration);
+    expect(idleSpec.adjustments?.groups?.fingers?.motionScale).toBe(0.25);
+    expect(idleSpec.adjustments?.groups?.hands?.rotation?.x).toBe(5);
+    expect(idleSpec.adjustments?.bones?.index_02_l?.motionScale).toBe(0.5);
+    expect(idleSpec.adjustments?.bones?.pinky_01_r?.mask).toBe(true);
+
+    const attackSpec = resolveAnimationClipSpec(profile, 'attack');
+    expect(attackSpec.adjustments?.groups?.fingers?.motionScale).toBe(0.35);
+
+    // Reject invalid group names, out-of-range numeric bounds, and prototype keys.
+    expect(() =>
+      validateAnimationProfile({
+        format: 1,
+        adjustments: { groups: { wings: { motionScale: 0.5 } } },
+        clips: [],
+      }),
+    ).toThrow(/groups key/);
+    expect(() =>
+      validateAnimationProfile({
+        format: 1,
+        adjustments: { groups: { fingers: { motionScale: 5 } } },
+        clips: [],
+      }),
+    ).toThrow(/motionScale/);
+    expect(() =>
+      validateAnimationProfile({
+        format: 1,
+        calibration: { pelvisScale: 9 },
+        clips: [],
+      }),
+    ).toThrow(/pelvisScale/);
+    expect(() =>
+      validateAnimationProfile({
+        format: 1,
+        calibration: { restOffsets: { hand_l: { x: 200 } } },
+        clips: [],
+      }),
+    ).toThrow(/restOffsets/);
+    expect(() =>
+      validateAnimationProfile(
+        JSON.parse('{"format":1,"calibration":{"boneMap":{"__proto__":"hand_l"}},"clips":[]}'),
+      ),
+    ).toThrow();
+  });
+
+  test('standalone rig-calibration resource validates, merges, mounts locally, and survives zone round-trip', async () => {
+    const {
+      mergeRigCalibration,
+      parseRigCalibrationPayload,
+      serializeRigCalibration,
+      validateRigCalibration,
+    } = await import('../src/engine/animation/calibration');
+    const {
+      localRigCalibrationSnapshot,
+      mountLocalRigCalibrations,
+      removeLocalRigCalibration,
+    } = await import('../src/resources/project');
+    const { decode, encode, localAppearanceDigest } = await import('../src/engine/world');
+
+    const cal = validateRigCalibration({
+      format: 1,
+      name: 'Mixamo to UAL',
+      boneMap: { 'mixamorig:LeftHand': 'hand_l' },
+      restOffsets: { upperarm_l: { z: -12 } },
+      pelvisScale: 1.05,
+      pelvisOffset: { y: -0.02 },
+    });
+    expect(parseRigCalibrationPayload(serializeRigCalibration(cal))).toEqual(cal);
+    expect(() => validateRigCalibration({ format: 2 })).toThrow(/format/);
+    expect(() => validateRigCalibration({ format: 1, pelvisScale: -1 })).toThrow(/pelvisScale/);
+
+    const merged = mergeRigCalibration(cal, {
+      restOffsets: { upperarm_l: { y: 5 }, forearm_l: { x: 10 } },
+      pelvisScale: 1.2,
+    });
+    expect(merged?.boneMap).toEqual({ 'mixamorig:LeftHand': 'hand_l' });
+    expect(merged?.restOffsets).toEqual({
+      upperarm_l: { z: -12, y: 5 },
+      forearm_l: { x: 10 },
+    });
+    expect(merged?.pelvisScale).toBe(1.2);
+    expect(merged?.pelvisOffset).toEqual({ y: -0.02 });
+
+    const rep = validateModelRepresentation({
+      base: 'engine://models/characters/SuperheroBase/Superhero_Female_FullBody.gltf',
+      rigCalibration: 'game:rig-calibrations/mixamo-ual.json',
+      animationProfile: 'game:animations/hero.json',
+    })!;
+    expect(rep.rigCalibration).toBe('game:rig-calibrations/mixamo-ual.json');
+    const encodedRep = new TextEncoder().encode(JSON.stringify(rep)) as Uint8Array<ArrayBuffer>;
+    const required = payloadRequiredReferences('representation', 'game:rep.json', encodedRep);
+    expect(required.some((r) => r.kind === 'rig-calibration' && r.id === 'game:rig-calibrations/mixamo-ual.json')).toBe(true);
+
+    const resources = new Resources();
+    const id = resourceId('project:rig-calibrations/test-rig');
+    const digest = await localAppearanceDigest(cal);
+    const record = {
+      id,
+      revision: digest,
+      sha256: digest,
+      title: 'Test Rig Calibration',
+      dependencies: [],
+      value: cal,
+    };
+    mountLocalRigCalibrations(resources, [record], true);
+    expect(resources.describe(id).kind).toBe('rig-calibration');
+    expect(localRigCalibrationSnapshot(resources).map((r) => r.id)).toEqual([id]);
+
+    const { starter } = await import('../src/project/starter');
+    const zone = await starter();
+    zone.rigCalibrationResources = [record];
+    const roundTrippedZone = await decode(encode(zone));
+    expect(roundTrippedZone.rigCalibrationResources).toEqual([record]);
+
+    removeLocalRigCalibration(resources, id);
+    expect(localRigCalibrationSnapshot(resources)).toEqual([]);
+  });
 });

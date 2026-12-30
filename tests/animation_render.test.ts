@@ -6,7 +6,7 @@ import {
   adaptClipForSkeleton,
   checkAnimationBankCompatibility,
 } from '../src/render/animationRetarget';
-import { createModelInstance, type LoadedModelAsset, type ModelAssetCache } from '../src/render/modelCache';
+import { createModelInstance, ModelAssetCache, type LoadedModelAsset } from '../src/render/modelCache';
 import { CharacterVisual } from '../src/render/characterVisual';
 import { analyzeModelSkeletons, type SkeletonSignature } from '../src/render/skeletonAssembly';
 
@@ -256,6 +256,12 @@ describe('C4 animation retargeting, playback & instance isolation', () => {
     b.update(5.0);
     expect(lidB.quaternion.angleTo(heldQuatB)).toBeLessThan(1e-4);
 
+    const closing = a.playClipAsset(closeClip, { fadeIn: 0.2 })!;
+    a.update(0.1);
+    expect(closing.getEffectiveWeight()).toBeCloseTo(0.5);
+    a.update(0.1);
+    expect(closing.getEffectiveWeight()).toBeCloseTo(1);
+
     // Dispose A; B continues unaffected.
     a.dispose();
     expect(b.disposed).toBe(false);
@@ -360,6 +366,54 @@ describe('C4 animation retargeting, playback & instance isolation', () => {
     visual.dispose();
   });
 
+  test('avatar keeps a pending profile across outfit edits and stays moving between network ticks', async () => {
+    const { PlayerAvatarView } = await import('../src/render/playerVisual');
+    const template = new T.Group();
+    const clips = ['idle', 'walk', 'run'].map((id) => new T.AnimationClip(id, 1, []));
+    const asset = {
+      ref: { id: 'engine:models/avatar.gltf', revision: '1' },
+      template,
+      clips: new Map(clips.map((clip) => [clip.name, { clip }])),
+      skeletons: [],
+    };
+    let resolve!: () => void;
+    const pending = new Promise<void>((done) => { resolve = done; });
+    const cache = {
+      async acquire() { return { asset, release() {} }; },
+      async loadAnimationProfile() {
+        await pending;
+        return {
+          bankRefs: new Map(),
+          profile: { default: 'idle', clips: clips.map(({ name }) => ({ id: name, clip: name })) },
+        };
+      },
+    } as unknown as ModelAssetCache;
+    const view = new PlayerAvatarView(cache, new T.Group());
+    const rep = { base: asset.ref.id, animationProfile: 'vale:shared/character-ual' };
+    view.setRepresentation(rep);
+    await Bun.sleep(0);
+    expect(view.modelState?.state).toBe('ready');
+    view.applyAnimation({ state: 'walk', loop: true });
+    expect(view.modelState?.animation?.activeClip).toBeUndefined();
+    expect(view.modelState?.animation?.error).toBeUndefined();
+    view.setRepresentation({ ...rep, scale: 1.1 });
+    resolve();
+    await Bun.sleep(0);
+    expect(view.modelState?.animation?.activeClip).toBe('walk');
+    for (const [distance, gait] of [[0.1, 'walk'], [0.3, 'run']] as const) {
+      for (let frame = 0; frame < 3; frame++) {
+        view.updateLocomotion(frame === 0 ? distance : 0, 1 / 60, 1 / 20);
+        view.update(1 / 60);
+        expect(view.modelState?.animation?.activeClip).toBe(gait);
+      }
+    }
+    view.updateLocomotion(0, 0.1, 1 / 20);
+    expect(view.modelState?.animation?.activeClip).toBe('idle');
+    view.updateLocomotion(10, 1 / 60);
+    expect(view.modelState?.animation?.activeClip).toBe('idle');
+    view.dispose();
+  });
+
   test('PlayerAvatarView reports canPlayLocomotion false for unprofiled 0-clip base models', async () => {
     const { PlayerAvatarView } = await import('../src/render/playerVisual');
     const template = new T.Group();
@@ -397,5 +451,239 @@ describe('C4 animation retargeting, playback & instance isolation', () => {
     expect(view.canPlayLocomotion).toBe(false);
     expect(logs).toEqual([]);
     view.dispose();
+  });
+
+  test('Layer 2 calibration and Layer 3 adjustments handle boneMap, restOffsets, pelvis, motionScale, rotation, and masking', () => {
+    const ual = loadRawGltf(join(root, 'public/content/animations/characters/UAL1_Standard.glb'));
+    const female = loadRawGltf(
+      join(root, 'public/content/models/characters/SuperheroBase/Superhero_Female_FullBody.gltf'),
+    );
+    const bankSig = extractSig(ual.json);
+    const targetSig = extractSig(female.json);
+    const idle = extractClip(ual.json, ual.bin, 'Idle_Loop');
+
+    // 1. boneMap remaps renamed bank joints to target joints.
+    const renamedBankSig: SkeletonSignature = {
+      ...bankSig,
+      jointNames: bankSig.jointNames.map((n) => (n === 'hand_l' ? 'bank_hand_l' : n)),
+      parentNames: bankSig.parentNames.map((p) => (p === 'hand_l' ? 'bank_hand_l' : p)),
+    };
+    const renamedClip = new T.AnimationClip(
+      idle.name,
+      idle.duration,
+      idle.tracks.map((tr) => {
+        if (tr.name.startsWith('hand_l.')) {
+          const cloned = tr.clone();
+          cloned.name = tr.name.replace(/^hand_l\./, 'bank_hand_l.');
+          return cloned;
+        }
+        return tr;
+      }),
+    );
+    expect(checkAnimationBankCompatibility(targetSig, renamedBankSig, renamedClip).compatible).toBe(false);
+    const mappedCompat = checkAnimationBankCompatibility(targetSig, renamedBankSig, renamedClip, {
+      boneMap: { bank_hand_l: 'hand_l' },
+    });
+    expect(mappedCompat.compatible).toBe(true);
+    const mappedClip = adaptClipForSkeleton(renamedClip, renamedBankSig, targetSig, {
+      calibration: { boneMap: { bank_hand_l: 'hand_l' } },
+    });
+    expect(mappedClip.tracks.some((t) => t.name === 'hand_l.quaternion')).toBe(true);
+    expect(mappedClip.tracks.some((t) => t.name === 'bank_hand_l.quaternion')).toBe(false);
+
+    // 2. restOffsets shifts the retargeted rest orientation of the calibrated joint.
+    const baseAdapted = adaptClipForSkeleton(idle, bankSig, targetSig);
+    const offsetAdapted = adaptClipForSkeleton(idle, bankSig, targetSig, {
+      calibration: { restOffsets: { upperarm_l: { z: 20 } } },
+    });
+    const baseArm = baseAdapted.tracks.find((t) => t.name === 'upperarm_l.quaternion')!;
+    const offsetArm = offsetAdapted.tracks.find((t) => t.name === 'upperarm_l.quaternion')!;
+    const qBaseArm = new T.Quaternion().fromArray(baseArm.values, 0);
+    const qOffsetArm = new T.Quaternion().fromArray(offsetArm.values, 0);
+    expect(qBaseArm.angleTo(qOffsetArm) * (180 / Math.PI)).toBeCloseTo(20, 1);
+
+    // 3. pelvisScale and pelvisOffset adjust displacement and vertical offset.
+    const basePelvis = baseAdapted.tracks.find((t) => t.name === 'pelvis.position')!;
+    const pelvAdapted = adaptClipForSkeleton(idle, bankSig, targetSig, {
+      calibration: { pelvisScale: 1.5, pelvisOffset: { y: -0.1 } },
+    });
+    const adjPelvis = pelvAdapted.tracks.find((t) => t.name === 'pelvis.position')!;
+    const restPelvisY = targetSig.rest[targetSig.jointNames.indexOf('pelvis')]!.position[1];
+    expect(adjPelvis.values[1]! - (restPelvisY - 0.1)).toBeCloseTo(
+      (basePelvis.values[1]! - restPelvisY) * 1.5,
+      4,
+    );
+
+    // 4. Layer 3 adjustments: group motionScale scales finger curl, exact bone overrides group,
+    // rotation applies additive offset, and mask drops the track.
+    const adjusted = adaptClipForSkeleton(idle, bankSig, targetSig, {
+      adjustments: {
+        groups: {
+          fingers: { motionScale: 0.35 },
+          hands: { rotation: { x: 10 } },
+        },
+        bones: {
+          index_02_l: { motionScale: 0.5 },
+          pinky_01_r: { mask: true },
+        },
+      },
+    });
+    const idx2Idx = targetSig.jointNames.indexOf('index_02_l');
+    const idx2Rest = new T.Quaternion(...targetSig.rest[idx2Idx]!.quaternion).normalize();
+    const rawIdx2 = baseAdapted.tracks.find((t) => t.name === 'index_02_l.quaternion')!;
+    const adjIdx2 = adjusted.tracks.find((t) => t.name === 'index_02_l.quaternion')!;
+    const rawIdx2Angle = idx2Rest.angleTo(new T.Quaternion().fromArray(rawIdx2.values, 0));
+    const adjIdx2Angle = idx2Rest.angleTo(new T.Quaternion().fromArray(adjIdx2.values, 0));
+    expect(adjIdx2Angle).toBeCloseTo(rawIdx2Angle * 0.5, 2);
+
+    const mid2Idx = targetSig.jointNames.indexOf('middle_02_l');
+    const mid2Rest = new T.Quaternion(...targetSig.rest[mid2Idx]!.quaternion).normalize();
+    const rawMid2 = baseAdapted.tracks.find((t) => t.name === 'middle_02_l.quaternion')!;
+    const adjMid2 = adjusted.tracks.find((t) => t.name === 'middle_02_l.quaternion')!;
+    const rawMid2Angle = mid2Rest.angleTo(new T.Quaternion().fromArray(rawMid2.values, 0));
+    const adjMid2Angle = mid2Rest.angleTo(new T.Quaternion().fromArray(adjMid2.values, 0));
+    expect(adjMid2Angle).toBeCloseTo(rawMid2Angle * 0.35, 2);
+
+    const rawHand = baseAdapted.tracks.find((t) => t.name === 'hand_l.quaternion')!;
+    const adjHand = adjusted.tracks.find((t) => t.name === 'hand_l.quaternion')!;
+    expect(
+      new T.Quaternion()
+        .fromArray(rawHand.values, 0)
+        .angleTo(new T.Quaternion().fromArray(adjHand.values, 0)) *
+        (180 / Math.PI),
+    ).toBeCloseTo(10, 1);
+
+    expect(adjusted.tracks.some((t) => t.name === 'pinky_01_r.quaternion')).toBe(false);
+  });
+
+  test('ModelAssetCache.getAdaptedClip caches per adjustment signature and supports embedded clips', () => {
+    const ual = loadRawGltf(join(root, 'public/content/animations/characters/UAL1_Standard.glb'));
+    const sig = extractSig(ual.json);
+    const idle = extractClip(ual.json, ual.bin, 'Idle_Loop');
+    const asset: LoadedModelAsset = {
+      ref: { id: 'engine:animations/characters/UAL1_Standard.glb', revision: '1' },
+      key: 'ual1-test',
+      format: 'gltf',
+      template: new T.Group(),
+      animations: [idle],
+      clips: new Map([
+        ['Idle_Loop', { id: 'Idle_Loop', name: 'Idle_Loop', duration: idle.duration, clip: idle }],
+      ]),
+      bounds: new T.Box3(),
+      skeletonCount: 1,
+      skeletons: [sig],
+      skinned: true,
+      disposed: false,
+      dispose() {},
+    };
+    const cache = new ModelAssetCache({} as never);
+    const raw = cache.getAdaptedClip(asset, asset, 'Idle_Loop');
+    const relaxed = cache.getAdaptedClip(asset, asset, 'Idle_Loop', {
+      adjustments: { groups: { fingers: { motionScale: 0.3 } } },
+    });
+    const relaxedHit = cache.getAdaptedClip(asset, asset, 'Idle_Loop', {
+      adjustments: { groups: { fingers: { motionScale: 0.3 } } },
+    });
+    const tight = cache.getAdaptedClip(asset, asset, 'Idle_Loop', {
+      adjustments: { groups: { fingers: { motionScale: 0.8 } } },
+    });
+    expect(raw).toBe(idle);
+    expect(relaxed).not.toBe(idle);
+    expect(relaxedHit).toBe(relaxed);
+    expect(tight).not.toBe(relaxed);
+    cache.dispose();
+  });
+
+  test('CharacterVisual shares one rig-calibration resource across multiple animation profiles', async () => {
+    const ual = loadRawGltf(join(root, 'public/content/animations/characters/UAL1_Standard.glb'));
+    const sig = extractSig(ual.json);
+    const idle = extractClip(ual.json, ual.bin, 'Idle_Loop');
+    const template = buildSkeletonGroup(sig);
+    const asset: LoadedModelAsset = {
+      ref: { id: 'engine:models/test_rig.gltf', revision: '1' },
+      key: 'test-rig-1',
+      format: 'gltf',
+      template,
+      animations: [idle],
+      clips: new Map([
+        ['Idle_Loop', { id: 'Idle_Loop', name: 'Idle_Loop', duration: idle.duration, clip: idle }],
+      ]),
+      bounds: new T.Box3(new T.Vector3(-0.5, 0, -0.5), new T.Vector3(0.5, 1.8, 0.5)),
+      skeletonCount: 1,
+      skeletons: [sig],
+      skinned: true,
+      disposed: false,
+      dispose() {},
+    };
+    const seenOptions: unknown[] = [];
+    const fakeCache = {
+      async acquire() {
+        return { asset, release() {} };
+      },
+      async loadRigCalibration() {
+        return {
+          format: 1 as const,
+          restOffsets: { upperarm_l: { z: 15 } },
+          pelvisOffset: { y: -0.05 },
+        };
+      },
+      async loadAnimationProfile(ref: string) {
+        return {
+          bankRefs: new Map(),
+          profile: {
+            format: 1 as const,
+            default: ref.endsWith('a') ? 'idle_a' : 'idle_b',
+            ...(ref.endsWith('b')
+              ? { calibration: { pelvisOffset: { y: -0.1 } } }
+              : {}),
+            clips: [
+              {
+                id: ref.endsWith('a') ? 'idle_a' : 'idle_b',
+                clip: 'Idle_Loop',
+                loop: true,
+              },
+            ],
+          },
+        };
+      },
+      getAdaptedClip(
+        bank: LoadedModelAsset,
+        target: LoadedModelAsset,
+        clipName: string,
+        options?: Parameters<typeof adaptClipForSkeleton>[3],
+      ) {
+        seenOptions.push(options);
+        return adaptClipForSkeleton(bank.clips.get(clipName)!.clip, bank.skeletons[0]!, target.skeletons[0]!, options);
+      },
+    } as unknown as ModelAssetCache;
+
+    const visual = new CharacterVisual(fakeCache);
+    await visual.setRepresentation({
+      base: 'engine:models/test_rig.gltf',
+      rigCalibration: 'game:rig-calibrations/shared.json',
+      animationProfile: 'game:animations/profile_a',
+    });
+    await Bun.sleep(10);
+    expect(seenOptions.length).toBeGreaterThanOrEqual(1);
+    const firstOpts = seenOptions[seenOptions.length - 1] as {
+      calibration?: { restOffsets?: Record<string, { z?: number }>; pelvisOffset?: { y?: number } };
+    };
+    expect(firstOpts.calibration?.restOffsets?.upperarm_l?.z).toBe(15);
+    expect(firstOpts.calibration?.pelvisOffset?.y).toBe(-0.05);
+
+    // Switch animation profile while keeping the same rigCalibration resource.
+    await visual.setRepresentation({
+      base: 'engine:models/test_rig.gltf',
+      rigCalibration: 'game:rig-calibrations/shared.json',
+      animationProfile: 'game:animations/profile_b',
+    });
+    await Bun.sleep(10);
+    const secondOpts = seenOptions[seenOptions.length - 1] as {
+      calibration?: { restOffsets?: Record<string, { z?: number }>; pelvisOffset?: { y?: number } };
+    };
+    // Base rig calibration restOffsets preserved, per-profile pelvisOffset merged on top.
+    expect(secondOpts.calibration?.restOffsets?.upperarm_l?.z).toBe(15);
+    expect(secondOpts.calibration?.pelvisOffset?.y).toBe(-0.1);
+    visual.dispose();
   });
 });

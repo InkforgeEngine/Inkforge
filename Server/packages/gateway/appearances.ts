@@ -7,6 +7,7 @@ import {
   type Ref,
 } from '../../../src/resources/catalog';
 import {
+  parseRigCalibrationResourcePayload,
   parseAnimationProfileResourcePayload,
   parseModelRegionsPayload,
   parseRepresentationPayload,
@@ -23,6 +24,7 @@ import { badRequest, forbidden, notFound } from './errors';
 export const APPEARANCE_KINDS = new Set<Kind>([
   'model',
   'model-regions',
+  'rig-calibration',
   'animation-profile',
   'texture',
   'material',
@@ -224,6 +226,38 @@ function validateAppearanceAnimationProfile(
   );
 }
 
+function validateAppearanceRigCalibration(
+  content: ContentRepository,
+  representation: ModelRepresentation,
+  dependencies: readonly Ref[],
+): void {
+  if (!representation.rigCalibration || representation.rigCalibration.startsWith('engine:')) {
+    return;
+  }
+  const calId = resolveResourceId(representation.rigCalibration);
+  const calRef = dependencies.find((ref) => ref.id === calId);
+  if (!calRef) {
+    throw badRequest(
+      `Appearance rig calibration ${calId} is not pinned`,
+      'missing_appearance_dependency',
+    );
+  }
+  const calDescriptor = content.exactPublishedDescriptor(
+    undefined,
+    calRef.id,
+    calRef.revision,
+  );
+  if (calDescriptor.kind !== 'rig-calibration' || calDescriptor.audience !== 'client') {
+    throw badRequest(
+      `Appearance dependency ${calId} must be a client-visible rig-calibration resource`,
+    );
+  }
+  parseRigCalibrationResourcePayload(
+    text(content.readRevisionSystem(calRef.id, calRef.revision).bytes, calRef.id),
+    calRef.id,
+  );
+}
+
 /** Validate a gateway `representation` resource revision for character assignment. */
 export function resolveRepresentationAssignment(
   content: ContentRepository,
@@ -276,10 +310,13 @@ export function resolveRepresentationAssignment(
     const expectedKind =
       representation.regionSet && resolveResourceId(representation.regionSet) === ref.id
         ? 'model-regions'
-        : representation.animationProfile &&
-            resolveResourceId(representation.animationProfile) === ref.id
-          ? 'animation-profile'
-          : 'model';
+        : representation.rigCalibration &&
+            resolveResourceId(representation.rigCalibration) === ref.id
+          ? 'rig-calibration'
+          : representation.animationProfile &&
+              resolveResourceId(representation.animationProfile) === ref.id
+            ? 'animation-profile'
+            : 'model';
     if (dep.kind !== expectedKind || dep.audience !== 'client') {
       throw badRequest(
         `Representation dependency ${ref.id}@${ref.revision} must be a client-visible ${expectedKind}`,
@@ -294,6 +331,7 @@ export function resolveRepresentationAssignment(
     );
   }
   validateAppearanceRegionSet(content, representation, canonical);
+  validateAppearanceRigCalibration(content, representation, canonical);
   validateAppearanceAnimationProfile(content, representation, canonical);
   validateModularAppearance(content, representation, canonical, content.engineResources);
   return {
@@ -345,10 +383,13 @@ export function resolveInlineAppearance(
     const expectedKind =
       representation.regionSet && resolveResourceId(representation.regionSet) === ref.id
         ? 'model-regions'
-        : representation.animationProfile &&
-            resolveResourceId(representation.animationProfile) === ref.id
-          ? 'animation-profile'
-          : 'model';
+        : representation.rigCalibration &&
+            resolveResourceId(representation.rigCalibration) === ref.id
+          ? 'rig-calibration'
+          : representation.animationProfile &&
+              resolveResourceId(representation.animationProfile) === ref.id
+            ? 'animation-profile'
+            : 'model';
     if (dep.kind !== expectedKind || dep.audience !== 'client') {
       throw badRequest(
         `Appearance dependency ${ref.id}@${ref.revision} must be a client-visible ${expectedKind}`,

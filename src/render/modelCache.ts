@@ -3,10 +3,14 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { validateModelRegionSet, type ModelRegionSet } from '../engine/representation';
 import {
+  parseRigCalibrationPayload,
+  type RigCalibration,
+} from '../engine/animation/calibration';
+import {
   parseAnimationProfilePayload,
   type AnimationProfile,
 } from '../engine/animation/profile';
-import { adaptClipForSkeleton } from './animationRetarget';
+import { adaptClipForSkeleton, type AdaptClipOptions } from './animationRetarget';
 import {
   reference,
   resolveResourceId,
@@ -736,9 +740,9 @@ export function createModelInstance(asset: LoadedModelAsset): ModelInstance {
         : 0;
     const nextAction = mixer.clipAction(clip);
     const sameClip = activeAction === nextAction;
-    if (!sameClip || options.restart !== false) {
-      nextAction.reset();
-    }
+    const blend = !options.hold && fadeIn > 0;
+    if (!blend && !sameClip) mixer.stopAllAction();
+    if (!sameClip || options.restart !== false) nextAction.reset();
     nextAction.enabled = true;
     nextAction.setLoop(loop ? T.LoopRepeat : T.LoopOnce, loop ? Infinity : 1);
     nextAction.clampWhenFinished = !loop || options.hold === true;
@@ -752,29 +756,8 @@ export function createModelInstance(asset: LoadedModelAsset): ModelInstance {
     } else if (typeof options.phase === 'number' && Number.isFinite(options.phase) && options.phase >= 0) {
       nextAction.time = loop && clip.duration > 0 ? options.phase % clip.duration : options.phase;
     }
-    if (options.hold || fadeIn === 0) {
-      // Stop any prior cross-fading actions so interrupted blends cannot leak into the next clip.
-      for (const existing of [activeAction]) {
-        if (existing && existing !== nextAction) existing.stop();
-      }
-      if (!sameClip) mixer.stopAllAction();
-      if (!sameClip || options.restart !== false) nextAction.reset();
-    } else if (activeAction && !sameClip && fadeIn > 0) {
-      nextAction.crossFadeFrom(activeAction, fadeIn, false);
-    }
-    nextAction.enabled = true;
-    nextAction.setLoop(loop ? T.LoopRepeat : T.LoopOnce, loop ? Infinity : 1);
-    nextAction.clampWhenFinished = !loop || options.hold === true;
-    nextAction.setEffectiveTimeScale(options.hold ? 0 : speed);
-    nextAction.setEffectiveWeight(1);
-    if (options.hold) {
-      nextAction.time =
-        typeof options.phase === 'number' && Number.isFinite(options.phase)
-          ? Math.min(clip.duration, Math.max(0, options.phase))
-          : clip.duration;
-    } else if (typeof options.phase === 'number' && Number.isFinite(options.phase) && options.phase >= 0) {
-      nextAction.time = loop && clip.duration > 0 ? options.phase % clip.duration : options.phase;
-    }
+    // setEffectiveWeight cancels scheduled fades, so schedule the blend last.
+    if (blend && activeAction && !sameClip) nextAction.crossFadeFrom(activeAction, fadeIn, false);
     nextAction.play();
     // Apply pose immediately for held snapshots so frame 0 renders the final pose.
     if (options.hold) {
@@ -873,6 +856,28 @@ export class ModelAssetCache {
     return result;
   }
 
+  async loadRigCalibration(ref: string): Promise<RigCalibration> {
+    const descriptor = this.resources.describe(ref);
+    if (descriptor.kind !== 'rig-calibration') {
+      throw Error(`Resource ${ref} is not a rig-calibration`);
+    }
+    const key = `${descriptor.id}@${descriptor.revision}#${descriptor.sha256 ?? ''}`;
+    let pending = this.rigCalibrations.get(key);
+    if (!pending) {
+      pending = this.resources.read(descriptor).then(async (blob) =>
+        parseRigCalibrationPayload(await blob.text(), ref),
+      );
+      this.rigCalibrations.set(key, pending);
+      void pending.catch(() => {
+        if (this.rigCalibrations.get(key) === pending) this.rigCalibrations.delete(key);
+      });
+      if (this.rigCalibrations.size > this.maxEntries) {
+        this.rigCalibrations.delete(this.rigCalibrations.keys().next().value!);
+      }
+    }
+    return pending;
+  }
+
   async loadAnimationProfile(ref: string): Promise<{
     profile: AnimationProfile;
     bankRefs: ReadonlyMap<string, Ref>;
@@ -914,23 +919,31 @@ export class ModelAssetCache {
     bank: LoadedModelAsset,
     target: LoadedModelAsset,
     clipName: string,
+    options?: AdaptClipOptions,
   ): T.AnimationClip {
     const clip = bank.clips.get(clipName)?.clip;
     if (!clip) {
       throw Error(`Animation clip "${clipName}" not found in ${bank.ref.id}`);
     }
-    if (bank.key === target.key) return clip;
+    const hasOptions = Boolean(options?.calibration || options?.adjustments);
+    if (bank.key === target.key && !hasOptions) return clip;
     if (bank.skeletons.length !== 1 || target.skeletons.length !== 1) {
       throw Error(
-        `Cannot adapt external clip "${clipName}": expected exactly one skeleton on bank and target (got ${bank.skeletons.length} and ${target.skeletons.length})`,
+        `Cannot adapt clip "${clipName}": expected exactly one skeleton on bank and target (got ${bank.skeletons.length} and ${target.skeletons.length})`,
       );
     }
-    const cacheKey = `${bank.key}::${target.key}::${clipName}`;
+    const optionsKey = hasOptions
+      ? JSON.stringify({
+          calibration: options?.calibration,
+          adjustments: options?.adjustments,
+        })
+      : '';
+    const cacheKey = `${bank.key}::${target.key}::${clipName}::${optionsKey}`;
     const hit = this.adaptedClips.get(cacheKey);
     if (hit) return hit;
     const bankSig = bank.skeletons[0]!;
     const targetSig = target.skeletons[0]!;
-    const adapted = adaptClipForSkeleton(clip, bankSig, targetSig);
+    const adapted = adaptClipForSkeleton(clip, bankSig, targetSig, options);
     this.adaptedClips.set(cacheKey, adapted);
     if (this.adaptedClips.size > this.maxEntries * 8) {
       this.adaptedClips.delete(this.adaptedClips.keys().next().value!);
@@ -939,6 +952,7 @@ export class ModelAssetCache {
   }
 
   private readonly regionSets = new Map<string, Promise<ModelRegionSet>>();
+  private readonly rigCalibrations = new Map<string, Promise<RigCalibration>>();
   private readonly animationProfiles = new Map<
     string,
     Promise<{ profile: AnimationProfile; bankRefs: ReadonlyMap<string, Ref> }>
@@ -1137,6 +1151,9 @@ export class ModelAssetCache {
     for (const entry of [...this.entries.values()]) {
       if (entry.descriptor.id === target) this.evictEntry(entry);
     }
+    for (const key of [...this.rigCalibrations.keys()]) {
+      if (key.startsWith(`${target}@`)) this.rigCalibrations.delete(key);
+    }
     for (const key of [...this.animationProfiles.keys()]) {
       if (key.startsWith(`${target}@`)) this.animationProfiles.delete(key);
     }
@@ -1153,6 +1170,7 @@ export class ModelAssetCache {
     for (const entry of this.entries.values()) entry.evicted = true;
     this.entries.clear();
     this.regionSets.clear();
+    this.rigCalibrations.clear();
     this.animationProfiles.clear();
     this.adaptedClips.clear();
   }

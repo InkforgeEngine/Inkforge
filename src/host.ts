@@ -185,6 +185,8 @@ export async function ready(session: Session) {
     engineContent,
   })) as {
     testRealm?: string;
+    verifyVale?: boolean;
+    valePort?: number;
     verifyAuth?: {
       account?: string;
       password?: string;
@@ -198,7 +200,18 @@ export async function ready(session: Session) {
       contentSlice?: boolean;
     };
   };
-  if (verification?.testRealm) {
+  if (verification?.verifyVale) {
+    try {
+      const { checkValeAnimation, exerciseRealm } = await import('../desktop/verifyRealm');
+      const standalone = await checkValeAnimation(session);
+      const hosted = verification.testRealm
+        ? await exerciseRealm(session, verification.testRealm, editor, downloads, { valePort: verification.valePort })
+        : undefined;
+      await client.run('multiplayerResult', { standalone, hosted, editor });
+    } catch (error) {
+      await client.run('multiplayerResult', { error: String(error) });
+    }
+  } else if (verification?.testRealm) {
     try {
       const result = verification.verifyAuth?.contentSlice
         ? await (await import('../desktop/verifyContent')).exerciseContentJoin(
@@ -405,6 +418,7 @@ export const storage = {
     access.edit('editor.save');
     if (
       (z.modelRegionResources?.length ?? 0) +
+      (z.rigCalibrationResources?.length ?? 0) +
       (z.animationProfileResources?.length ?? 0) +
       (z.representationResources?.length ?? 0) +
       Object.keys(z.imports ?? {}).length

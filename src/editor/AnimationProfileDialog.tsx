@@ -16,12 +16,14 @@ import type { ContentVisibility } from '../../Server/packages/shared/content';
 export function AnimationProfileDialog({
   session,
   base,
+  rigCalibration,
   existingId,
   onClose,
   onSaved,
 }: {
   session: Session;
   base: string;
+  rigCalibration?: string;
   existingId?: string;
   onClose: () => void;
   onSaved: (id: string) => void;
@@ -33,6 +35,8 @@ export function AnimationProfileDialog({
   const playingRef = useRef(true);
   const stoppedRef = useRef(false);
   const turntableRef = useRef(false);
+  const showSkeletonRef = useRef(false);
+  const skeletonHelperRef = useRef<T.SkeletonHelper | undefined>(undefined);
   const elapsedRef = useRef(0);
 
   const [title, setTitle] = useState(
@@ -51,6 +55,8 @@ export function AnimationProfileDialog({
   const [elapsed, setElapsed] = useState(0);
   const [playing, setPlaying] = useState(true);
   const [turntable, setTurntable] = useState(false);
+  const [showSkeleton, setShowSkeleton] = useState(false);
+  const [boneNames, setBoneNames] = useState<string[]>([]);
 
   useEffect(() => {
     const dialog = ref.current;
@@ -68,6 +74,13 @@ export function AnimationProfileDialog({
   useEffect(() => {
     turntableRef.current = turntable;
   }, [turntable]);
+
+  useEffect(() => {
+    showSkeletonRef.current = showSkeleton;
+    if (skeletonHelperRef.current) {
+      skeletonHelperRef.current.visible = showSkeleton;
+    }
+  }, [showSkeleton]);
 
   useEffect(() => {
     if (!existingId) return;
@@ -148,6 +161,7 @@ export function AnimationProfileDialog({
     let renderer: T.WebGLRenderer | undefined;
     let cache: ModelAssetCache | undefined;
     let visual: CharacterVisual | undefined;
+    let skeletonHelper: T.SkeletonHelper | undefined;
     let frame = 0;
     let lastTime: number | undefined;
     let uiTick = 0;
@@ -167,14 +181,24 @@ export function AnimationProfileDialog({
       visual = new CharacterVisual(cache, (message) => {
         if (!disposed) setPreviewWarning(message);
       });
-      const result = await visual.setRepresentation({ base });
+      const result = await visual.setRepresentation({
+        base,
+        ...(rigCalibration ? { rigCalibration } : {}),
+      });
       if (disposed) return;
       if (result.state !== 'ready') {
         throw Error(result.error ?? 'Could not load base model for preview');
       }
       visualRef.current = visual;
+      setBoneNames([...(visual.baseInstance?.asset.skeletons[0]?.jointNames ?? [])]);
       const pivot = new T.Group();
       pivot.add(visual.root);
+      if (visual.baseInstance?.asset.skeletons.length) {
+        skeletonHelper = new T.SkeletonHelper(visual.root);
+        skeletonHelper.visible = showSkeletonRef.current;
+        skeletonHelperRef.current = skeletonHelper;
+        pivot.add(skeletonHelper);
+      }
       scene.add(pivot);
       let bounds = visual.bounds() ?? new T.Box3();
       if (bounds.isEmpty()) bounds = new T.Box3(new T.Vector3(-1, 0, -1), new T.Vector3(1, 2, 1));
@@ -182,7 +206,9 @@ export function AnimationProfileDialog({
       const size = bounds.getSize(new T.Vector3());
       const radius = Math.max(0.5, size.length() * 0.5);
       const camera = new T.PerspectiveCamera(42, 480 / 260, 0.01, Math.max(100, radius * 20));
-      camera.position.set(center.x + radius * 1.6, center.y + radius * 0.8, center.z + radius * 2.1);
+      const height = Math.max(0.5, size.y);
+      const dist = height * 1.25;
+      camera.position.set(center.x + dist * 0.55, center.y + height * 0.12, center.z + dist * 0.95);
       camera.lookAt(center);
       const tick = (time: number) => {
         if (disposed) return;
@@ -218,12 +244,14 @@ export function AnimationProfileDialog({
     return () => {
       disposed = true;
       cancelAnimationFrame(frame);
+      skeletonHelperRef.current = undefined;
+      skeletonHelper?.dispose();
       visualRef.current = undefined;
       visual?.dispose();
       cache?.dispose();
       renderer?.dispose();
     };
-  }, [session, base]);
+  }, [session, base, rigCalibration]);
 
   const previewEntry = useMemo(
     () =>
@@ -258,6 +286,9 @@ export function AnimationProfileDialog({
     });
   };
 
+  const calibrationKey = JSON.stringify(profile.calibration ?? null);
+  const adjustmentsKey = JSON.stringify([profile.adjustments ?? null, previewEntry?.adjustments ?? null]);
+
   useEffect(() => {
     if (previewStatus !== 'ready' || !previewEntry) return;
     const visual = visualRef.current;
@@ -280,7 +311,28 @@ export function AnimationProfileDialog({
       restart: true,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [previewStatus, previewEntry?.id, previewEntry?.bank, previewEntry?.clip, previewEntry?.loop, previewEntry?.speed, previewEntry?.onComplete]);
+  }, [previewStatus, previewEntry?.id, previewEntry?.bank, previewEntry?.clip, previewEntry?.loop, previewEntry?.speed, previewEntry?.onComplete, calibrationKey, adjustmentsKey]);
+
+  const scrubPreview = (timeSec: number) => {
+    if (!previewEntry || !visualRef.current) return;
+    const clamped = Math.max(0, previewDuration > 0 ? Math.min(previewDuration, timeSec) : timeSec);
+    setPlaying(false);
+    stoppedRef.current = false;
+    elapsedRef.current = clamped;
+    setElapsed(clamped);
+    const visual = visualRef.current;
+    visual.setInlineAnimationProfile(profileRef.current);
+    visual.applyAnimation({
+      state: previewEntry.id,
+      loop: previewEntry.loop === true,
+      speed: previewEntry.speed ?? 1,
+      phase: clamped,
+      hold: false,
+      fadeIn: 0,
+      restart: true,
+    });
+    visual.update(0);
+  };
 
   const stopPreview = () => {
     stoppedRef.current = true;
@@ -416,7 +468,7 @@ export function AnimationProfileDialog({
             >
               Restart
             </button>
-            <label>
+            <label style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
               <input
                 type="checkbox"
                 checked={turntable}
@@ -424,10 +476,34 @@ export function AnimationProfileDialog({
               />{' '}
               Turntable
             </label>
+            <label style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+              <input
+                type="checkbox"
+                checked={showSkeleton}
+                disabled={!boneNames.length}
+                onChange={(e) => setShowSkeleton(e.target.checked)}
+              />{' '}
+              Skeleton
+            </label>
             <small>
               {elapsed.toFixed(2)}s{previewDuration > 0 ? ` / ${previewDuration.toFixed(2)}s` : ''}
             </small>
           </div>
+          {previewDuration > 0 && (
+            <div className="row">
+              <input
+                type="range"
+                aria-label="Scrub animation timeline"
+                min={0}
+                max={previewDuration}
+                step={0.01}
+                disabled={!previewEntry || previewStatus !== 'ready'}
+                value={Math.min(elapsed, previewDuration)}
+                style={{ width: '100%' }}
+                onChange={(e) => scrubPreview(Number(e.target.value))}
+              />
+            </div>
+          )}
           {previewWarning && (
             <p className="ai-help model-representation-warning" role="status">
               {previewWarning}
@@ -445,6 +521,7 @@ export function AnimationProfileDialog({
           value={profile}
           baseClips={baseClips}
           banks={banks}
+          boneNames={boneNames}
           onChange={setProfile}
           onSave={(validated) => void save(validated)}
         />

@@ -18,6 +18,7 @@ import {
 } from './modelCompatibility';
 import { ModelRegionEditor, type BaseMesh } from './ModelRegionEditor';
 import { AnimationProfileDialog } from './AnimationProfileDialog';
+import { RigCalibrationDialog } from './RigCalibrationDialog';
 import { loadModelRegions, saveModelRegions } from './modelRegionResources';
 import type { ContentVisibility } from '../../Server/packages/shared/content';
 import { ResourceVisibility } from './RepresentationResources';
@@ -205,6 +206,7 @@ function RepresentationForm({
   const [regionLoadError, setRegionLoadError] = useState('');
   const [loadedRegionSet, setLoadedRegionSet] = useState<string>();
   const [editing, setEditing] = useState<ModelRegion | null>();
+  const [calibrationDialogOpen, setCalibrationDialogOpen] = useState<'new' | 'edit' | undefined>();
   const [profileDialogOpen, setProfileDialogOpen] = useState<'new' | 'edit' | undefined>();
   const [visibility, setVisibility] = useState<ContentVisibility>('private');
   const [publish, setPublish] = useState(false);
@@ -246,6 +248,20 @@ function RepresentationForm({
       regionItems.set(descriptor.id, { id: descriptor.id, name: labelFromId(descriptor.id), subtitle: descriptor.id });
     }
   }
+  const rigCalibrationItems = new Map<string, PickerItem>();
+  for (const descriptor of [
+    ...session.resources.listAll('rig-calibration'),
+    ...(session.gatewayContent?.catalog?.resources ?? []),
+  ]) {
+    if (descriptor.kind === 'rig-calibration') {
+      rigCalibrationItems.set(descriptor.id, {
+        id: descriptor.id,
+        name: labelFromId(descriptor.id),
+        subtitle: descriptor.id,
+      });
+    }
+  }
+  const rigCalibration = value?.rigCalibration;
   const animationProfileItems = new Map<string, PickerItem>();
   for (const descriptor of [
     ...session.resources.listAll('animation-profile'),
@@ -475,6 +491,71 @@ function RepresentationForm({
           {regionLoadError && <p className="ai-help model-representation-error" role="alert">{regionLoadError}</p>}
           <ResourcePicker
             compact
+            label="Rig calibration"
+            value={rigCalibration}
+            placeholder="None (use default rig)"
+            missingLabel={(id) =>
+              !session.gatewayContent &&
+              id.includes(':') &&
+              !id.startsWith('engine:') &&
+              !id.startsWith('project:')
+                ? `${labelFromId(id)} (sign in to resolve)`
+                : `${id} (missing)`
+            }
+            items={[...rigCalibrationItems.values()]}
+            onChange={(id) => {
+              const selectCalibration = async () => {
+                setError('');
+                setChecking(true);
+                try {
+                  if (
+                    id &&
+                    session.gatewayContent?.catalog?.resources.some(
+                      (item) => item.id === id && item.kind === 'rig-calibration',
+                    )
+                  ) {
+                    await session.ensureAuthoringResource(id);
+                  }
+                  const next = { ...(value ?? {}), base, parts };
+                  if (id) next.rigCalibration = id;
+                  else delete next.rigCalibration;
+                  commit(next);
+                } catch (reason) {
+                  setError((reason as Error).message);
+                } finally {
+                  setChecking(false);
+                }
+              };
+              void selectCalibration();
+            }}
+          />
+          <div className="row">
+            <button type="button" onClick={() => setCalibrationDialogOpen('new')}>
+              New calibration
+            </button>
+            {rigCalibration && (
+              <button type="button" onClick={() => setCalibrationDialogOpen('edit')}>
+                Edit calibration
+              </button>
+            )}
+          </div>
+          {calibrationDialogOpen && (
+            <RigCalibrationDialog
+              session={session}
+              base={base}
+              existingId={calibrationDialogOpen === 'edit' ? rigCalibration : undefined}
+              onClose={() => setCalibrationDialogOpen(undefined)}
+              onSaved={(id) => {
+                const next = { ...(value ?? {}), base, parts, rigCalibration: id };
+                commit(next);
+              }}
+            />
+          )}
+          <p className="ai-help">
+            Reusable rig calibration (bone map, rest-pose offsets, pelvis scale/offset) shared across characters and animation profiles.
+          </p>
+          <ResourcePicker
+            compact
             label="Animation profile"
             value={animationProfile}
             placeholder="None (embedded clips only)"
@@ -527,6 +608,7 @@ function RepresentationForm({
             <AnimationProfileDialog
               session={session}
               base={base}
+              rigCalibration={rigCalibration}
               existingId={profileDialogOpen === 'edit' ? animationProfile : undefined}
               onClose={() => setProfileDialogOpen(undefined)}
               onSaved={(id) => {

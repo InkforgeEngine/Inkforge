@@ -35,6 +35,7 @@ import {
   parsePrefabPayload as parseSharedPrefabPayload,
   parseRepresentationPayload,
   parseModelRegionsPayload,
+  parseRigCalibrationResourcePayload,
   parseAnimationProfileResourcePayload,
   parseUiResourcePayload,
   parseRpgPayload,
@@ -93,6 +94,7 @@ const CONTENT_KINDS: readonly Kind[] = [
   'library',
   'representation',
   'model-regions',
+  'rig-calibration',
   'animation-profile',
   'ui',
   'ai',
@@ -1138,6 +1140,13 @@ export class ContentRepository {
         parseModelRegionsPayload(this.requirePayloadText(bytes, id), id);
       } catch (error) {
         throw new GatewayError(400, 'invalid_model_regions', (error as Error).message);
+      }
+    }
+    if (kind === 'rig-calibration') {
+      try {
+        parseRigCalibrationResourcePayload(this.requirePayloadText(bytes, id), id);
+      } catch (error) {
+        throw new GatewayError(400, 'invalid_rig_calibration', (error as Error).message);
       }
     }
     if (kind === 'animation-profile') {
@@ -2576,7 +2585,7 @@ export class ContentRepository {
   private passive(kind: Kind, audience: string, deps: readonly Ref[], seen = new Set<string>()) {
     if (
       audience !== 'client' ||
-      !['binary', 'texture', 'model', 'prefab', 'representation', 'model-regions', 'animation-profile', 'ui', 'material', 'content'].includes(kind)
+      !['binary', 'texture', 'model', 'prefab', 'representation', 'model-regions', 'rig-calibration', 'animation-profile', 'ui', 'material', 'content'].includes(kind)
     )
       throw forbidden('Only passive client assets are permitted');
     for (const dep of deps) {

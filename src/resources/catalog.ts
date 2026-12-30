@@ -16,6 +16,7 @@ export type Kind =
   | 'content'
   | 'representation'
   | 'model-regions'
+  | 'rig-calibration'
   | 'animation-profile'
   | 'ui'
   | 'ai'
@@ -176,6 +177,7 @@ const kinds: Kind[] = [
   'content',
   'representation',
   'model-regions',
+  'rig-calibration',
   'animation-profile',
   'ui',
   'ai',

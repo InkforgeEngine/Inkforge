@@ -168,6 +168,8 @@ function allocId(
                 ? 'representations'
                 : kind === 'model-regions'
                   ? 'model-regions'
+                : kind === 'rig-calibration'
+                  ? 'rig-calibrations'
                 : kind === 'animation-profile'
                   ? 'animation-profiles'
                 : kind === 'ui'
@@ -188,6 +190,7 @@ function allocId(
             ? '.json'
             : kind === 'representation' ||
                 kind === 'model-regions' ||
+                kind === 'rig-calibration' ||
                 kind === 'animation-profile' ||
                 kind === 'ai'
               ? '.json'
@@ -555,6 +558,41 @@ async function resolveRegionSetReference(
   return existing.id;
 }
 
+async function resolveRigCalibrationReference(
+  ctx: PlannerContext,
+  value: string,
+  dependencies: PublicationDependency[],
+): Promise<string> {
+  if (value.startsWith('engine:')) return value;
+  const local = ctx.zone.rigCalibrationResources?.find((entry) => entry.id === value);
+  if (local) {
+    const key = localKey('rig-calibration', value);
+    const existing = ctx.steps.get(key);
+    if (existing) {
+      addDependency(dependencies, { stepKey: key });
+      return existing.id;
+    }
+    const id = allocId(ctx, 'rig-calibration', value);
+    registerStep(ctx, key, id, {
+      kind: 'rig-calibration',
+      audience: 'client',
+      bytes: bytesOf(JSON.stringify(local.value)),
+      dependencies: [],
+      ...(local.restrictions?.length ? { restrictions: [...local.restrictions] } : {}),
+      title: local.title,
+      source: `Local rig calibration ${value}`,
+    });
+    addDependency(dependencies, { stepKey: key });
+    return id;
+  }
+  const existing = await lookupExisting(ctx, value);
+  if (!existing || existing.kind !== 'rig-calibration') {
+    throw Error(`Rig calibration "${value}" is unavailable or not a rig-calibration`);
+  }
+  addDependency(dependencies, { ref: asRef(existing) });
+  return existing.id;
+}
+
 async function resolveAnimationProfileReference(
   ctx: PlannerContext,
   value: string,
@@ -634,6 +672,11 @@ async function planLocalPrefab(
         if (node.representation.regionSet) {
           node.representation.regionSet = await resolveRegionSetReference(
             ctx, node.representation.regionSet, dependencies,
+          );
+        }
+        if (node.representation.rigCalibration) {
+          node.representation.rigCalibration = await resolveRigCalibrationReference(
+            ctx, node.representation.rigCalibration, dependencies,
           );
         }
         if (node.representation.animationProfile) {
@@ -1053,6 +1096,14 @@ export async function planRepresentationPublication(
   if (request.regionSet) {
     regionSet = await resolveRegionSetReference(ctx, request.regionSet, dependencies);
   }
+  let rigCalibration: string | undefined;
+  if (request.rigCalibration) {
+    rigCalibration = await resolveRigCalibrationReference(
+      ctx,
+      request.rigCalibration,
+      dependencies,
+    );
+  }
   let animationProfile: string | undefined;
   if (request.animationProfile) {
     animationProfile = await resolveAnimationProfileReference(
@@ -1065,6 +1116,7 @@ export async function planRepresentationPublication(
     base,
     ...(parts.length ? { parts } : {}),
     ...(regionSet ? { regionSet } : {}),
+    ...(rigCalibration ? { rigCalibration } : {}),
     ...(animationProfile ? { animationProfile } : {}),
     offset: request.offset,
     rotation: request.rotation,

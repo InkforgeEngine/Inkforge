@@ -437,7 +437,7 @@ export interface EmbeddedLocalResource {
   readonly id: Ref['id'];
   readonly revision: string;
   readonly sha256: string;
-  readonly kind: 'model-regions' | 'animation-profile' | 'representation' | 'ui';
+  readonly kind: 'model-regions' | 'rig-calibration' | 'animation-profile' | 'representation' | 'ui';
   readonly dependencies: readonly Ref[];
   readonly restrictions?: readonly ResourceRestriction[];
   readonly restrictionProvenance?: readonly ResourceRestrictionProvenance[];
@@ -521,6 +521,14 @@ export interface ZonePolicySource {
     readonly revision: string;
     readonly sha256: string;
     readonly baseRef: Ref;
+    readonly restrictions?: readonly ResourceRestriction[];
+    readonly restrictionProvenance?: readonly ResourceRestrictionProvenance[];
+  }[];
+  readonly rigCalibrationResources?: readonly {
+    readonly id: Ref['id'];
+    readonly revision: string;
+    readonly sha256: string;
+    readonly dependencies: readonly Ref[];
     readonly restrictions?: readonly ResourceRestriction[];
     readonly restrictionProvenance?: readonly ResourceRestrictionProvenance[];
   }[];
@@ -613,6 +621,17 @@ export function evaluateZoneExportPolicy(
       sha256: record.sha256,
       kind: 'model-regions' as const,
       dependencies: [record.baseRef],
+      ...(record.restrictions?.length ? { restrictions: record.restrictions } : {}),
+      ...(record.restrictionProvenance?.length
+        ? { restrictionProvenance: record.restrictionProvenance }
+        : {}),
+    })),
+    ...(zone.rigCalibrationResources ?? []).map((record) => ({
+      id: record.id,
+      revision: record.revision,
+      sha256: record.sha256,
+      kind: 'rig-calibration' as const,
+      dependencies: record.dependencies,
       ...(record.restrictions?.length ? { restrictions: record.restrictions } : {}),
       ...(record.restrictionProvenance?.length
         ? { restrictionProvenance: record.restrictionProvenance }

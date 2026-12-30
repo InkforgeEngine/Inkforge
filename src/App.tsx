@@ -20,12 +20,46 @@ import { Editor } from './editor/Editor';
 import { AiDiagnosticsPanel } from './editor/AiDiagnosticsPanel';
 import { saveSharedLibrary } from './editor/sharedLibraryClient';
 
+const LOADING_CURTAIN_HOLD_MS = 2500;
+const LOADING_CURTAIN_FADE_MS = 350;
+
 function Interface({ s, view }: { s: Session; view: EngineViewport }) {
   useSyncExternalStore(s.subscribe, () => s.version);
   useSyncExternalStore(settingsManager.subscribe, () => settingsManager.version);
   const editing = s.mode === 'editor';
   const playActive = !editing && !s.loading && (!s.realm || !!s.remote || s.mode === 'playtest');
   const showSessionBadge = s.mode === 'playtest' || (s.mode === 'runtime' && !!s.realm);
+  const worldKey = `${s.active.id}:${s.remote ? 'remote' : 'local'}`;
+  const [curtain, setCurtain] = useState<'visible' | 'fading' | 'hidden'>(
+    editing ? 'hidden' : 'visible',
+  );
+  useEffect(() => {
+    if (editing) {
+      setCurtain('hidden');
+      return;
+    }
+    setCurtain('visible');
+    if (s.loading) return;
+    let fadeTimer: number | undefined;
+    const holdTimer = window.setTimeout(() => {
+      setCurtain('fading');
+      fadeTimer = window.setTimeout(() => setCurtain('hidden'), LOADING_CURTAIN_FADE_MS);
+    }, LOADING_CURTAIN_HOLD_MS);
+    return () => {
+      window.clearTimeout(holdTimer);
+      if (fadeTimer !== undefined) window.clearTimeout(fadeTimer);
+    };
+  }, [editing, s.loading, worldKey]);
+  useEffect(() => {
+    if (!editing && curtain === 'visible') {
+      inputArbiter.push({ id: 'loading-curtain', kind: 'system-overlay', restoreFocus: false });
+    } else {
+      inputArbiter.pop('loading-curtain');
+    }
+    return () => {
+      inputArbiter.pop('loading-curtain');
+    };
+  }, [editing, curtain]);
   useEffect(() => {
     function shortcuts(e: KeyboardEvent) {
       if (e.repeat || e.defaultPrevented || inputArbiter.hasNativeDialog()) return;
@@ -161,6 +195,35 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
           {access.can('developer.debug') && <p>{s.diagnostics()}</p>}
           <pre>{s.logs.slice(-40).join('\n') || 'No messages'}</pre>
         </aside>
+      )}
+      {!editing && curtain !== 'hidden' && (
+        <div
+          className="loading-curtain"
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 90,
+            background: '#0c1017',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 10,
+            color: '#e6edf7',
+            transition: `opacity ${LOADING_CURTAIN_FADE_MS}ms ease`,
+            opacity: curtain === 'fading' ? 0 : 1,
+            pointerEvents: curtain === 'visible' ? 'all' : 'none',
+          }}
+        >
+          <Compass size={32} strokeWidth={1.25} />
+          <div style={{ fontSize: 18, fontWeight: 600 }}>
+            {s.active.name || 'Loading world'}
+          </div>
+          <small style={{ opacity: 0.72 }}>
+            {s.loading ? 'Loading zone…' : 'Preparing world…'}
+          </small>
+        </div>
       )}
       {(s.message || s.loading) && (
         <div role="status" className="toast">

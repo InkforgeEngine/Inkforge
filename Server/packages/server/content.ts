@@ -28,6 +28,7 @@ import {
 } from '../../../src/engine/representation';
 import {
   parseAiPayload,
+  parseRigCalibrationResourcePayload,
   parseAnimationProfileResourcePayload,
   parseRepresentationPayload,
   parseModelRegionsPayload,
@@ -231,6 +232,29 @@ async function validateRepresentationReferences(
       }
     } catch (error) {
       diagnostics.push(`${label}.regionSet "${representation.regionSet}": ${(error as Error).message}`);
+    }
+  }
+  if (representation.rigCalibration) {
+    try {
+      const descriptor = resolveResourceReference(
+        resources,
+        representation.rigCalibration,
+        exactDependencies,
+      );
+      if (descriptor.kind !== 'rig-calibration') {
+        diagnostics.push(
+          `${label}.rigCalibration "${representation.rigCalibration}" is a ${descriptor.kind}, not rig-calibration`,
+        );
+      } else {
+        parseRigCalibrationResourcePayload(
+          await (await resources.read(descriptor)).text(),
+          descriptor.id,
+        );
+      }
+    } catch (error) {
+      diagnostics.push(
+        `${label}.rigCalibration "${representation.rigCalibration}": ${(error as Error).message}`,
+      );
     }
   }
   if (representation.animationProfile) {
@@ -764,6 +788,11 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
           );
         } else if (descriptor.kind === 'model-regions') {
           parseModelRegionsPayload(await (await resources.read(descriptor)).text(), descriptor.id);
+        } else if (descriptor.kind === 'rig-calibration') {
+          parseRigCalibrationResourcePayload(
+            await (await resources.read(descriptor)).text(),
+            descriptor.id,
+          );
         } else if (descriptor.kind === 'animation-profile') {
           parseAnimationProfileResourcePayload(
             await (await resources.read(descriptor)).text(),
@@ -970,9 +999,11 @@ export async function prepare(config: ZoneConfig, options: PrepareOptions = {}) 
             const expectedKind =
               representation.regionSet === locator
                 ? 'model-regions'
-                : representation.animationProfile === locator
-                  ? 'animation-profile'
-                  : 'model';
+                : representation.rigCalibration === locator
+                  ? 'rig-calibration'
+                  : representation.animationProfile === locator
+                    ? 'animation-profile'
+                    : 'model';
             if (
               !descriptor ||
               descriptor.kind !== expectedKind ||

@@ -14,6 +14,7 @@ import {
 const APPEARANCE_KINDS = new Set<Kind>([
   'model',
   'model-regions',
+  'rig-calibration',
   'animation-profile',
   'texture',
   'material',
@@ -60,6 +61,7 @@ export function validateRuntimeAppearance(
   for (const locator of [
     representation.base,
     representation.regionSet,
+    representation.rigCalibration,
     representation.animationProfile,
     ...(representation.parts ?? []).map((part) => part.mesh),
   ]) {
@@ -125,15 +127,20 @@ export function validateRuntimeAppearance(
       throw Error(`Runtime appearance dependency ${dep.id}@${dep.revision} is not in its client closure`);
     }
     const regionId = representation.regionSet ? resolveResourceId(representation.regionSet) : undefined;
+    const rigCalibrationId = representation.rigCalibration
+      ? resolveResourceId(representation.rigCalibration)
+      : undefined;
     const animationProfileId = representation.animationProfile
       ? resolveResourceId(representation.animationProfile)
       : undefined;
     const expectedKind =
       dep.id === regionId
         ? 'model-regions'
-        : dep.id === animationProfileId
-          ? 'animation-profile'
-          : 'model';
+        : dep.id === rigCalibrationId
+          ? 'rig-calibration'
+          : dep.id === animationProfileId
+            ? 'animation-profile'
+            : 'model';
     if (target.kind !== expectedKind) {
       throw Error(`Runtime appearance dependency ${dep.id}@${dep.revision} is not a ${expectedKind}`);
     }
@@ -171,6 +178,9 @@ export function rewriteAppearanceRepresentation(
       ...metadata.representation,
       ...(base ? { base } : {}),
       ...(metadata.representation.regionSet ? { regionSet: rewrite(metadata.representation.regionSet) } : {}),
+      ...(metadata.representation.rigCalibration
+        ? { rigCalibration: rewrite(metadata.representation.rigCalibration) }
+        : {}),
       ...(metadata.representation.animationProfile
         ? { animationProfile: rewrite(metadata.representation.animationProfile) }
         : {}),

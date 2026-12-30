@@ -9,6 +9,10 @@ import {
   type ModelRegion,
 } from '../engine/representation';
 import {
+  mergeRigCalibration,
+  type RigCalibration,
+} from '../engine/animation/calibration';
+import {
   resolveAnimationClipSpec,
   type AnimationProfile,
 } from '../engine/animation/profile';
@@ -145,10 +149,33 @@ function baseSkeletonForPart(
   throw Error('Matched base skeleton is unavailable in the model instance');
 }
 
+function boneInversesMatch(
+  partInverses: readonly T.Matrix4[],
+  baseInverses: readonly T.Matrix4[],
+  remap: readonly number[],
+  tolerance = 1e-4,
+): boolean {
+  if (partInverses.length !== remap.length) return false;
+  for (let i = 0; i < remap.length; i++) {
+    const partMatrix = partInverses[i];
+    const baseMatrix = baseInverses[remap[i]!];
+    if (!partMatrix || !baseMatrix) return false;
+    for (let e = 0; e < 16; e++) {
+      if (Math.abs(partMatrix.elements[e]! - baseMatrix.elements[e]!) > tolerance) return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Create a compatible modular skinned part bound to the character's actual
  * matched base skeleton. The part's duplicate armature is never added to the
  * scene. Unsupported multi-skeleton parts are rejected by compatibility.
+ *
+ * When a part's joint order or inverse bind matrices differ from the base
+ * skeleton (such as clothing authored in a slightly shifted bind pose), a
+ * lightweight Skeleton view is created that shares the live base bones while
+ * preserving the part's own boneInverses.
  */
 export function assemblePart(
   baseAsset: LoadedModelAsset,
@@ -170,7 +197,8 @@ export function assemblePart(
     if (object instanceof T.SkinnedMesh && object.skeleton) clonedSkeletons.add(object.skeleton);
   });
   const materials: T.Material[] = [];
-  let temporarySkeleton: T.Skeleton | undefined;
+  const temporarySkeletons: T.Skeleton[] = [];
+  const boundSkeletons = new Map<T.Skeleton, T.Skeleton>();
   let partRoot: T.Group | undefined;
   const disposeClonedSkeletons = () => {
     for (const skeleton of clonedSkeletons) {
@@ -181,19 +209,6 @@ export function assemblePart(
   try {
     materials.push(...cloneMaterialTree(partClone));
     partClone.updateMatrixWorld(true);
-
-    let bindSkeleton = baseSkeleton;
-    if (compatibility.orderMatches === false && compatibility.remap) {
-      const bones = compatibility.remap.map((baseIndex) => baseSkeleton.bones[baseIndex]!);
-      const inverses = compatibility.remap.map(
-        (baseIndex) => baseSkeleton.boneInverses[baseIndex]!.clone(),
-      );
-      if (bones.some((bone) => !bone)) throw Error('Invalid skeleton remap');
-      // Keep the bone objects shared; only the part-order skeleton view is
-      // separate when source skin joint ordering differs from the base skeleton.
-      temporarySkeleton = new T.Skeleton(bones, inverses);
-      bindSkeleton = temporarySkeleton;
-    }
 
     const offset = offsetVector(config.offset);
     const rotation = rotationRadians(config.rotation);
@@ -218,7 +233,38 @@ export function assemblePart(
     for (const material of materials) {
       applyPartTransformShader(material, shaderTransform);
     }
+    const remap = compatibility.remap;
+    const effectiveRemap =
+      remap ?? Array.from({ length: baseSkeleton.bones.length }, (_, index) => index);
     for (const mesh of meshes) {
+      const sourceSkeleton = mesh.skeleton;
+      let bindSkeleton = baseSkeleton;
+      const bindPoseMatches =
+        compatibility.orderMatches !== false &&
+        !!sourceSkeleton &&
+        boneInversesMatch(sourceSkeleton.boneInverses, baseSkeleton.boneInverses, effectiveRemap);
+      if (!bindPoseMatches) {
+        let partSkeleton = sourceSkeleton ? boundSkeletons.get(sourceSkeleton) : undefined;
+        if (!partSkeleton) {
+          // Keep the bone objects shared; create a per-part skeleton view when
+          // source joint ordering or inverse bind matrices differ from base.
+          const bones = remap
+            ? remap.map((baseIndex) => baseSkeleton.bones[baseIndex]!)
+            : [...baseSkeleton.bones];
+          if (bones.some((bone) => !bone)) throw Error('Invalid skeleton remap');
+          const inverses =
+            sourceSkeleton && sourceSkeleton.boneInverses.length === bones.length
+              ? sourceSkeleton.boneInverses.map((matrix) => matrix.clone())
+              : remap
+                ? remap.map((baseIndex) => baseSkeleton.boneInverses[baseIndex]!.clone())
+                : baseSkeleton.boneInverses.map((matrix) => matrix.clone());
+          partSkeleton = new T.Skeleton(bones, inverses);
+          temporarySkeletons.push(partSkeleton);
+          if (sourceSkeleton) boundSkeletons.set(sourceSkeleton, partSkeleton);
+        }
+        bindSkeleton = partSkeleton;
+      }
+
       // The source bind matrix maps raw part vertices into the source model
       // space. Mesh local transforms are intentionally identity: attached
       // skinning cancels them, and the part shader applies the authored
@@ -254,7 +300,8 @@ export function assemblePart(
         disposed = true;
         attachedRoot.removeFromParent();
         for (const material of materials) material.dispose();
-        temporarySkeleton?.dispose();
+        for (const skeleton of temporarySkeletons) skeleton.dispose();
+        temporarySkeletons.length = 0;
         attachedRoot.clear();
         lease?.release();
       },
@@ -262,7 +309,8 @@ export function assemblePart(
   } catch (error) {
     disposeClonedSkeletons();
     for (const material of materials) material.dispose();
-    temporarySkeleton?.dispose();
+    for (const skeleton of temporarySkeletons) skeleton.dispose();
+    temporarySkeletons.length = 0;
     partRoot?.removeFromParent();
     partClone.clear();
     throw error;
@@ -321,6 +369,8 @@ export class CharacterVisual {
   private composition?: ModelComposition;
   private compositionErrors: string[] = [];
   private regions: readonly ModelRegion[] = [];
+  private rigCalibration?: RigCalibration;
+  private rigCalibrationRef?: string;
   private animationProfile?: AnimationProfile;
   private animationProfileRef?: string;
   private animationBankRefs: ReadonlyMap<string, Ref> = new Map();
@@ -357,6 +407,10 @@ export class CharacterVisual {
 
   get baseAsset(): LoadedModelAsset | undefined {
     return this.base?.instance.asset;
+  }
+
+  get profile(): AnimationProfile | undefined {
+    return this.animationProfile;
   }
 
   get hasAnimationProfile(): boolean {
@@ -410,6 +464,9 @@ export class CharacterVisual {
     this.isDefaultAnim = false;
     this.desiredAnimation = request;
     if (!this.base || this.base.instance.disposed || this.disposed) return;
+    // Semantic states need their profile even when the base mesh has already loaded.
+    // syncAnimationProfile replays the latest request once the bank mapping is ready.
+    if (this.animationProfileRef && !this.animationProfile) return;
     this.lastAppliedAnimKey = animKey;
     const serial = ++this.animSerial;
     void this.resolveAndPlayAnimation(serial, request);
@@ -452,6 +509,17 @@ export class CharacterVisual {
     });
     const hold = request.hold === true || request.playing === false;
     try {
+      const effectiveCalibration = mergeRigCalibration(
+        this.rigCalibration,
+        resolved.calibration,
+      );
+      const adaptOptions =
+        effectiveCalibration || resolved.adjustments
+          ? {
+              ...(effectiveCalibration ? { calibration: effectiveCalibration } : {}),
+              ...(resolved.adjustments ? { adjustments: resolved.adjustments } : {}),
+            }
+          : undefined;
       let clipAsset: T.AnimationClip;
       if (!resolved.bank || resolved.bank === base.lease.asset.ref.id) {
         const entry = base.lease.asset.clips.get(resolved.clip);
@@ -460,7 +528,15 @@ export class CharacterVisual {
             `Animation clip "${resolved.clip}" is missing from base model ${base.lease.asset.ref.id}`,
           );
         }
-        clipAsset = entry.clip;
+        clipAsset =
+          adaptOptions && base.lease.asset.skeletons.length === 1
+            ? this.cache.getAdaptedClip(
+                base.lease.asset,
+                base.lease.asset,
+                resolved.clip,
+                adaptOptions,
+              )
+            : entry.clip;
       } else {
         let lease = this.bankLeases.get(resolved.bank);
         if (!lease) {
@@ -473,7 +549,12 @@ export class CharacterVisual {
           lease = acquired;
           this.bankLeases.set(resolved.bank, lease);
         }
-        clipAsset = this.cache.getAdaptedClip(lease.asset, base.lease.asset, resolved.clip);
+        clipAsset = this.cache.getAdaptedClip(
+          lease.asset,
+          base.lease.asset,
+          resolved.clip,
+          adaptOptions,
+        );
       }
       if (this.disposed || serial !== this.animSerial || this.base !== base) return;
       base.instance.playClipAsset(clipAsset, {
@@ -564,6 +645,8 @@ export class CharacterVisual {
     this.animSerial++;
     for (const lease of this.bankLeases.values()) lease.release();
     this.bankLeases.clear();
+    this.rigCalibration = undefined;
+    this.rigCalibrationRef = undefined;
     this.animationProfile = undefined;
     this.animationProfileRef = undefined;
     this.animationBankRefs = new Map();
@@ -591,6 +674,54 @@ export class CharacterVisual {
     this.syncAnimationProfile(this.generation, ref);
   }
 
+  /** Apply an unsaved/in-memory rig calibration directly (used by Studio's live calibration preview). */
+  setInlineRigCalibration(calibration: RigCalibration | undefined): void {
+    this.rigCalibration = calibration;
+    this.rigCalibrationRef = calibration ? '__inline_preview__' : undefined;
+    this.lastAppliedAnimKey = undefined;
+  }
+
+  private syncRigCalibration(generation: number, ref: string | undefined): void {
+    if (ref === this.rigCalibrationRef && (!ref || this.rigCalibration)) return;
+    this.rigCalibration = undefined;
+    this.lastAppliedAnimKey = undefined;
+    if (!ref) {
+      this.rigCalibrationRef = undefined;
+      if (this.desiredAnimation) this.applyAnimation(this.desiredAnimation);
+      else if (this.isDefaultAnim && this.animationProfile?.default) {
+        const serial = ++this.animSerial;
+        void this.resolveAndPlayAnimation(serial, {
+          state: this.animationProfile.default,
+          loop: true,
+          restart: false,
+        });
+      }
+      return;
+    }
+    this.rigCalibrationRef = ref;
+    void this.cache
+      .loadRigCalibration(ref)
+      .then((calibration) => {
+        if (this.disposed || generation !== this.generation || this.rigCalibrationRef !== ref) return;
+        this.rigCalibration = calibration;
+        this.lastAppliedAnimKey = undefined;
+        if (this.desiredAnimation) {
+          this.applyAnimation(this.desiredAnimation);
+        } else if (this.isDefaultAnim && this.animationProfile?.default) {
+          const serial = ++this.animSerial;
+          void this.resolveAndPlayAnimation(serial, {
+            state: this.animationProfile.default,
+            loop: true,
+            restart: false,
+          });
+        }
+      })
+      .catch((error) => {
+        if (this.disposed || generation !== this.generation || this.rigCalibrationRef !== ref) return;
+        this.log(`rig calibration ${ref}: ${(error as Error).message}`);
+      });
+  }
+
   /** Apply an unsaved/in-memory animation profile directly (used by Studio's live profile preview). */
   setInlineAnimationProfile(profile: AnimationProfile | undefined, bankRefs: ReadonlyMap<string, Ref> = new Map()): void {
     for (const lease of this.bankLeases.values()) lease.release();
@@ -603,7 +734,11 @@ export class CharacterVisual {
   }
 
   private syncAnimationProfile(generation: number, ref: string | undefined): void {
-    if (ref === this.animationProfileRef) return;
+    // A same-base outfit edit invalidates the previous generation's pending callback.
+    if (ref === this.animationProfileRef && (!ref || this.animationProfile)) return;
+    this.animSerial++;
+    this.animationProfile = undefined;
+    this.animError = undefined;
     for (const lease of this.bankLeases.values()) lease.release();
     this.bankLeases.clear();
     this.animationBankRefs = new Map();
@@ -833,6 +968,7 @@ export class CharacterVisual {
       this.state = 'ready';
       this.error = undefined;
       this.syncParts(generation, normalized, this.base);
+      this.syncRigCalibration(generation, normalized.rigCalibration);
       this.syncAnimationProfile(generation, normalized.animationProfile);
       this.bumpRevision();
       return { state: 'ready', partErrors: [...this.partErrors] };
@@ -875,6 +1011,7 @@ export class CharacterVisual {
     this.root.add(instance.root);
     this.state = 'ready';
     this.syncParts(generation, normalized, this.base);
+    this.syncRigCalibration(generation, normalized.rigCalibration);
     this.syncAnimationProfile(generation, normalized.animationProfile);
     if (!normalized.animationProfile && this.desiredAnimation) {
       this.applyAnimation(this.desiredAnimation);

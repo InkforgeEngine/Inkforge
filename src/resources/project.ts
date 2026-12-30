@@ -15,12 +15,17 @@ import {
   encode,
   type Zone,
   type Asset,
+  type LocalRigCalibration,
   type LocalAnimationProfile,
   type LocalModelRegions,
   type LocalRepresentation,
   type LocalUiResource,
 } from '../engine/world';
 import { extractUiDocumentDependencies } from '../ui/declarative/compiler';
+import {
+  validateRigCalibration,
+  type RigCalibration,
+} from '../engine/animation/calibration';
 import {
   validateAnimationProfile,
   type AnimationProfile,
@@ -112,6 +117,7 @@ export function removeLocalModelRegions(resources: Resources, id: string) {
   localRegions.get(resources)?.delete(id);
 }
 
+const localRigCalibrations = new WeakMap<Resources, Map<string, LocalRigCalibration>>();
 const localAnimationProfiles = new WeakMap<Resources, Map<string, LocalAnimationProfile>>();
 const localUiResources = new WeakMap<Resources, Map<string, LocalUiResource>>();
 
@@ -187,6 +193,80 @@ export function localUiResourceSnapshot(resources: Resources): LocalUiResource[]
 export function removeLocalUiResource(resources: Resources, id: string) {
   resources.unmount(resourceId('project:ui-catalog/' + id.slice('project:ui/'.length)));
   localUiResources.get(resources)?.delete(id);
+}
+
+/** Mount portable local rig-calibration resources reusable across characters and profiles. */
+export function mountLocalRigCalibrations(
+  resources: Resources,
+  records: readonly LocalRigCalibration[],
+  replaceExisting = false,
+) {
+  let known = localRigCalibrations.get(resources);
+  if (!known) localRigCalibrations.set(resources, (known = new Map()));
+  for (const raw of records) {
+    const id = resourceId(raw.id);
+    if (!/^project:rig-calibrations\/[A-Za-z0-9_-]{1,128}$/.test(id)) {
+      throw Error('Invalid local rig calibration ID');
+    }
+    if (known.has(id) && !replaceExisting) continue;
+    const value = validateRigCalibration(raw.value, id);
+    const dependencies = raw.dependencies.map(reference);
+    const requires = new Map<string, Ref>();
+    for (const dep of dependencies) {
+      const target = resources.describe(dep);
+      const owner = resources.catalogFor(target);
+      if (!owner) throw Error(`Rig calibration dependency collection unavailable for ${dep.id}`);
+      requires.set(owner.id, reference({ id: owner.id, revision: owner.revision }));
+    }
+    const blob = new Blob([JSON.stringify(value)], { type: 'application/json' });
+    const descriptor: Descriptor = {
+      id,
+      revision: raw.revision,
+      sha256: raw.sha256,
+      size: blob.size,
+      kind: 'rig-calibration',
+      audience: 'client',
+      dependencies,
+      ...(raw.restrictions?.length ? { restrictions: raw.restrictions } : {}),
+      ...(raw.restrictionProvenance?.length
+        ? { restrictionProvenance: raw.restrictionProvenance }
+        : {}),
+    };
+    const catalogId = resourceId('project:rig-cals/' + id.slice('project:rig-calibrations/'.length));
+    const source = collection(
+      {
+        format: 1,
+        id: catalogId,
+        revision: raw.revision,
+        requires: [...requires.values()],
+        resources: [descriptor],
+      },
+      async () => blob,
+    );
+    if (resources.catalog(catalogId)) resources.replace(source);
+    else resources.mount(source);
+    known.set(id, {
+      id,
+      revision: raw.revision,
+      sha256: raw.sha256,
+      title: raw.title,
+      dependencies,
+      value,
+      ...(raw.restrictions?.length ? { restrictions: raw.restrictions } : {}),
+      ...(raw.restrictionProvenance?.length
+        ? { restrictionProvenance: raw.restrictionProvenance }
+        : {}),
+    });
+  }
+}
+
+export function localRigCalibrationSnapshot(resources: Resources): LocalRigCalibration[] {
+  return [...(localRigCalibrations.get(resources)?.values() ?? [])];
+}
+
+export function removeLocalRigCalibration(resources: Resources, id: string) {
+  resources.unmount(resourceId('project:rig-cals/' + id.slice('project:rig-calibrations/'.length)));
+  localRigCalibrations.get(resources)?.delete(id);
 }
 
 /** Mount portable local animation-profile resources with exact bank dependency pins. */
@@ -770,6 +850,7 @@ type Definition =
   | { kind: 'texture'; value: string }
   | { kind: 'representation'; value: ModelRepresentation | null }
   | { kind: 'model-regions'; value: ModelRegionSet }
+  | { kind: 'rig-calibration'; value: RigCalibration }
   | { kind: 'animation-profile'; value: AnimationProfile }
   | { kind: 'ui'; value: string };
 async function definition({ descriptor: d, data }: Resolved): Promise<Definition> {
@@ -803,6 +884,11 @@ async function definition({ descriptor: d, data }: Resolved): Promise<Definition
       return {
         kind: d.kind,
         value: validateModelRegionSet(parse(source, { maxAliasCount: 30 })),
+      };
+    case 'rig-calibration':
+      return {
+        kind: d.kind,
+        value: validateRigCalibration(parse(source, { maxAliasCount: 30 }), d.id),
       };
     case 'animation-profile':
       return {
@@ -916,6 +1002,7 @@ export async function importContent(zone: Content, resources: Resources, root: R
       }
       case 'representation':
       case 'model-regions':
+      case 'rig-calibration':
       case 'animation-profile':
       case 'ui':
         if (!item.value) throw Error('Invalid ' + item.kind + ' resource ' + id);

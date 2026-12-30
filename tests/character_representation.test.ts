@@ -687,6 +687,7 @@ test('sample player/NPC representations parse and resolve through zone and share
   expect(lib.npcs.warden_mira?.representation?.parts?.map((p) => p.mesh)).toContain(
     'engine://models/characters/Clothing/Modular_Parts/Female_Ranger_Head_Hood.gltf',
   );
+  expect(lib.player.representation?.rotation?.y).toBe(180);
   expect(lib.player.representation?.regionSet).toBe('vale:shared/female-body-regions');
   expect(lib.npcs.warden_mira?.representation?.regionSet).toBe('vale:shared/female-body-regions');
   expect(lib.npcs.old_miller?.representation?.regionSet).toBe('vale:shared/male-body-regions');
@@ -695,6 +696,7 @@ test('sample player/NPC representations parse and resolve through zone and share
     lib.npcs.warden_mira?.representation,
     lib.npcs.old_miller?.representation,
   ]) {
+    expect(representation?.animationProfile).toBe('vale:shared/character-ual');
     expect(representation?.parts?.find(({ id }) => id === 'body')).toMatchObject({
       mode: 'replace',
       replaces: ['torso'],
@@ -942,6 +944,102 @@ test('assembled parts bind the matched base skeleton and apply per-part transfor
   cache.dispose();
 });
 
+test('assembled parts with shifted bind poses share base bones and preserve part boneInverses', () => {
+  const baseAsset = makeSkinnedAsset('engine:models/base-shift.gltf');
+  const partAsset = makeSkinnedAsset('engine:models/part-shift.gltf', { part: true });
+
+  let baseSkeleton: T.Skeleton | undefined;
+  baseAsset.template.traverse((object) => {
+    if (object instanceof T.SkinnedMesh && object.skeleton) baseSkeleton = object.skeleton;
+  });
+  expect(baseSkeleton).toBeDefined();
+
+  // Shift the part's Head bone by 7 cm to simulate clothing authored in a different bind pose.
+  const headIndex = baseSkeleton!.bones.findIndex((bone) => bone.name === 'Head');
+  expect(headIndex).toBeGreaterThanOrEqual(0);
+  let partSourceSkeleton: T.Skeleton | undefined;
+  let partSourceMesh: T.SkinnedMesh | undefined;
+  partAsset.template.traverse((object) => {
+    if (object instanceof T.SkinnedMesh && object.skeleton) {
+      partSourceMesh = object;
+      partSourceSkeleton = object.skeleton;
+    }
+  });
+  expect(partSourceMesh).toBeDefined();
+  expect(partSourceSkeleton).toBeDefined();
+  const shift = 0.07;
+  partSourceSkeleton!.bones[headIndex]!.position.x += shift;
+  partAsset.template.updateMatrixWorld(true);
+  const partInverses = partSourceSkeleton!.bones.map((bone) => bone.matrixWorld.clone().invert());
+  const shiftedSkeleton = new T.Skeleton(partSourceSkeleton!.bones, partInverses);
+  partSourceMesh!.skeleton = shiftedSkeleton;
+  partSourceMesh!.bind(shiftedSkeleton, new T.Matrix4());
+  (partAsset as { skeletons: LoadedModelAsset['skeletons'] }).skeletons = [
+    checkSkeletonCompatibilitySignature(partAsset.template),
+  ];
+
+  // Record a vertex authored at the part's shifted Head bone rest position.
+  const partHeadRestPos = new T.Vector3().setFromMatrixPosition(
+    partSourceSkeleton!.bones[headIndex]!.matrixWorld,
+  );
+  const baseHeadRestPos = new T.Vector3().setFromMatrixPosition(
+    baseSkeleton!.bones[headIndex]!.matrixWorld,
+  );
+  expect(partHeadRestPos.distanceTo(baseHeadRestPos)).toBeCloseTo(shift, 5);
+
+  const attachment = assemblePart(baseAsset, baseAsset.template, partAsset, {
+    id: 'gloves',
+    mesh: 'engine://models/part-shift.gltf',
+  });
+  const attachedMesh = attachment.meshes[0]!;
+  expect(attachedMesh.skeleton).not.toBe(baseSkeleton!);
+  expect(attachedMesh.skeleton.bones.length).toBe(baseSkeleton!.bones.length);
+  for (let i = 0; i < baseSkeleton!.bones.length; i++) {
+    expect(attachedMesh.skeleton.bones[i]).toBe(baseSkeleton!.bones[i]);
+  }
+  expect(attachedMesh.skeleton.boneInverses[headIndex]!.elements[12]).toBeCloseTo(
+    partInverses[headIndex]!.elements[12]!,
+    5,
+  );
+  expect(attachedMesh.skeleton.boneInverses[headIndex]!.elements[12]).not.toBeCloseTo(
+    baseSkeleton!.boneInverses[headIndex]!.elements[12]!,
+    3,
+  );
+
+  // Skinning a vertex authored in part rest space lands on the live base bone position.
+  const baseHeadBone = baseSkeleton!.bones[headIndex]!;
+  const skinnedWithPartInv = partHeadRestPos
+    .clone()
+    .applyMatrix4(attachedMesh.skeleton.boneInverses[headIndex]!)
+    .applyMatrix4(baseHeadBone.matrixWorld);
+  const skinnedWithBaseInv = partHeadRestPos
+    .clone()
+    .applyMatrix4(baseSkeleton!.boneInverses[headIndex]!)
+    .applyMatrix4(baseHeadBone.matrixWorld);
+  expect(skinnedWithPartInv.distanceTo(baseHeadRestPos)).toBeCloseTo(0, 5);
+  expect(skinnedWithBaseInv.distanceTo(baseHeadRestPos)).toBeCloseTo(shift, 5);
+
+  // Disposing the attachment disposes only the temporary part skeleton, not baseSkeleton.
+  let baseDisposed = 0;
+  let partDisposed = 0;
+  const origBaseDispose = baseSkeleton!.dispose.bind(baseSkeleton!);
+  const origPartDispose = attachedMesh.skeleton.dispose.bind(attachedMesh.skeleton);
+  baseSkeleton!.dispose = () => {
+    baseDisposed++;
+    origBaseDispose();
+  };
+  attachedMesh.skeleton.dispose = () => {
+    partDisposed++;
+    origPartDispose();
+  };
+  attachment.dispose();
+  expect(partDisposed).toBe(1);
+  expect(baseDisposed).toBe(0);
+
+  partAsset.dispose();
+  baseAsset.dispose();
+});
+
 test('part diagnostics clear on replacement/removal and assembly failures release cloned resources', async () => {
   const baseId = 'engine:models/base.gltf';
   const badId = 'engine:models/bad.gltf';
@@ -1162,4 +1260,30 @@ test('repeated shared modular instances release skeletons, material clones and l
   console.log('M5 repeated instances', JSON.stringify({ skeletons, disposedSkeletons, materials, disposedMaterials,
     firstMs: times[0], warmMeanMs: times.slice(1).reduce((a,b) => a+b, 0) / 99, cache: cache.stats() }));
   cache.dispose();
+});
+
+test('trees blocking the player are hidden individually and restored when the camera moves', () => {
+  const zone = { assets: { tree: { kind: 'tree', source: 'tree' } } } as unknown as Zone;
+  const visuals = new Visuals(zone, {} as never, () => {}, new Map([
+    ['tree', () => {
+      const tree = new T.Group();
+      tree.userData.hideWhenObstructing = true;
+      tree.add(new T.Mesh(new T.BoxGeometry(2, 6, 2)));
+      return tree;
+    }],
+  ]));
+  const trees = Array.from({ length: 5 }, (_, i) => entity('Tree', { x: i * 4, y: 0, z: 4 }, 'tree'));
+  const scene = new SceneData(trees);
+  visuals.sync(scene, 0);
+  const batch = visuals.root.children[0] as T.InstancedMesh;
+  const matrix = new T.Matrix4();
+  visuals.clearSightline(new T.Vector3(0, 3, 8), new T.Vector3());
+  batch.getMatrixAt(0, matrix);
+  expect(matrix.determinant()).toBe(0);
+  batch.getMatrixAt(1, matrix);
+  expect(matrix.determinant()).toBe(1);
+  visuals.clearSightline(new T.Vector3(0, 3, -8), new T.Vector3());
+  batch.getMatrixAt(0, matrix);
+  expect(matrix.equals(scene.world.get(trees[0]!.id)!)).toBe(true);
+  visuals.dispose();
 });

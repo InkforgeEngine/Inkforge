@@ -135,6 +135,9 @@ export function rewriteRepresentation(
   };
   if (next.base !== undefined) next.base = rewrite(next.base, 'base');
   if (next.regionSet !== undefined) next.regionSet = rewrite(next.regionSet, 'regionSet');
+  if (next.rigCalibration !== undefined) {
+    next.rigCalibration = rewrite(next.rigCalibration, 'rigCalibration');
+  }
   if (next.animationProfile !== undefined) {
     next.animationProfile = rewrite(next.animationProfile, 'animationProfile');
   }
@@ -183,9 +186,11 @@ export function representationResolver(
       const expectedKind =
         field === 'regionSet'
           ? 'model-regions'
-          : field === 'animationProfile'
-            ? 'animation-profile'
-            : 'model';
+          : field === 'rigCalibration'
+            ? 'rig-calibration'
+            : field === 'animationProfile'
+              ? 'animation-profile'
+              : 'model';
       if (!target || target.kind !== expectedKind ||
           target.audience !== 'client' || (pin.sha256 && target.sha256 !== pin.sha256)) {
         throw Error(`${key}: missing exact client dependency ${id} (${field})`);
@@ -262,6 +267,9 @@ export function logicalAppearanceFromRuntime(
     base: map(representation.base, 'base')!,
     ...(representation.regionSet !== undefined
       ? { regionSet: map(representation.regionSet, 'regionSet')! }
+      : {}),
+    ...(representation.rigCalibration !== undefined
+      ? { rigCalibration: map(representation.rigCalibration, 'rigCalibration')! }
       : {}),
     ...(representation.animationProfile !== undefined
       ? { animationProfile: map(representation.animationProfile, 'animationProfile')! }
@@ -360,7 +368,10 @@ export function rewriteOverrideValue(
     }
     if (
       path.length === 2 &&
-      (path[1] === 'base' || path[1] === 'regionSet' || path[1] === 'animationProfile') &&
+      (path[1] === 'base' ||
+        path[1] === 'regionSet' ||
+        path[1] === 'rigCalibration' ||
+        path[1] === 'animationProfile') &&
       typeof value === 'string'
     ) {
       return rewrite(value, path[1], dependencies);

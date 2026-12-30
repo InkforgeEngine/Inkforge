@@ -501,7 +501,7 @@ export class WorldRepository {
       if (
         !d ||
         d.audience !== 'client' ||
-        !['model', 'model-regions', 'animation-profile', 'material', 'texture', 'binary', 'content'].includes(d.kind) ||
+        !['model', 'model-regions', 'rig-calibration', 'animation-profile', 'material', 'texture', 'binary', 'content'].includes(d.kind) ||
         (ref.sha256 && ref.sha256 !== d.sha256)
       )
         throw badRequest('Invalid engine dependency ' + ref.id);
@@ -523,7 +523,7 @@ export class WorldRepository {
     for (const d of [...manifest.server, ...manifest.client]) {
       if (
         d.audience !== 'client' ||
-        !['model', 'model-regions', 'animation-profile', 'texture', 'material', 'prefab', 'binary', 'content', 'representation'].includes(
+        !['model', 'model-regions', 'rig-calibration', 'animation-profile', 'texture', 'material', 'prefab', 'binary', 'content', 'representation'].includes(
           d.kind,
         )
       )
@@ -946,6 +946,10 @@ export class WorldRepository {
     diagnostics: string[];
   }> {
     const diagnostics: string[] = [];
+    const samplePath = join(options.worldsDir, '.vale-sample.json');
+    const managed: Record<string, string> = existsSync(samplePath)
+      ? JSON.parse(readFileSync(samplePath, 'utf8'))
+      : {};
     const resourceById = new Map<string, Descriptor>();
     let packCount = 0;
     if (existsSync(options.assetsDir)) {
@@ -1055,7 +1059,16 @@ export class WorldRepository {
           worlds++;
           continue;
         }
-        await this.saveRevision({
+        // Only advance a stock world still following its previous import. An
+        // authored publication or a deliberately pinned revision takes priority.
+        const stock = managed['worlds/' + zone.file] === docSha;
+        const pub = this.publicationRow(zone.id);
+        if (stock && pub && (!prior || pub.published_revision !== prior.revision ||
+            pub.active_revision !== prior.revision)) {
+          diagnostics.push('Preserved edited or pinned sample world: ' + zone.id);
+          continue;
+        }
+        const imported = await this.saveRevision({
           worldId: zone.id,
           bytes,
           config: zone,
@@ -1065,6 +1078,7 @@ export class WorldRepository {
           authorizeDeclared: true,
           setActiveIfMissing: true,
         });
+        if (stock && pub) this.activate(zone.id, imported.revision);
         worlds++;
       } catch (error) {
         diagnostics.push(`World ${zone.id}: ${(error as Error).message}`);

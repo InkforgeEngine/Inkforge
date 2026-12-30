@@ -51,6 +51,7 @@ export interface ModelRepresentation {
   base?: string;
   parts?: ModelPart[];
   regionSet?: string;
+  rigCalibration?: string;
   animationProfile?: string;
   offset?: RepresentationOffset;
   rotation?: RepresentationRotation;
@@ -263,12 +264,15 @@ export function validateModelRepresentation(
   if (!plainRecord(raw)) throw Error(`Invalid ${label}`);
   checkKeys(
     raw,
-    ['base', 'parts', 'offset', 'rotation', 'scale', 'regionSet', 'animationProfile'],
+    ['base', 'parts', 'offset', 'rotation', 'scale', 'regionSet', 'rigCalibration', 'animationProfile'],
     label,
   );
   const out: ModelRepresentation = {};
   if (raw.base !== undefined) out.base = validModelLocator(raw.base, `${label}.base`);
   if (raw.regionSet !== undefined) out.regionSet = validModelLocator(raw.regionSet, `${label}.regionSet`);
+  if (raw.rigCalibration !== undefined) {
+    out.rigCalibration = validModelLocator(raw.rigCalibration, `${label}.rigCalibration`);
+  }
   if (raw.animationProfile !== undefined) {
     out.animationProfile = validModelLocator(raw.animationProfile, `${label}.animationProfile`);
   }
@@ -317,6 +321,9 @@ export function resolveEntityRepresentation(
     return {
       base,
       ...(entity.representation.regionSet ? { regionSet: entity.representation.regionSet } : {}),
+      ...(entity.representation.rigCalibration
+        ? { rigCalibration: entity.representation.rigCalibration }
+        : {}),
       ...(entity.representation.animationProfile
         ? { animationProfile: entity.representation.animationProfile }
         : {}),

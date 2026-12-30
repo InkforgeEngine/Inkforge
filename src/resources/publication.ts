@@ -2,6 +2,7 @@ import { decode } from '../engine/world';
 import { parseLibrary, type GameLibrary } from '../engine/gameplay/library';
 import {
   parseAiPayload,
+  parseRigCalibrationResourcePayload,
   parseAnimationProfileResourcePayload,
   parseModelRegionsPayload,
   parseRepresentationPayload,
@@ -118,6 +119,8 @@ export async function stageRevision(source: Collection, dependencies: readonly C
       parseRepresentationPayload(await payloads.get(d.id)!.text(), d.id);
     } else if (d.kind === 'model-regions') {
       parseModelRegionsPayload(await payloads.get(d.id)!.text(), d.id);
+    } else if (d.kind === 'rig-calibration') {
+      parseRigCalibrationResourcePayload(await payloads.get(d.id)!.text(), d.id);
     } else if (d.kind === 'animation-profile') {
       parseAnimationProfileResourcePayload(await payloads.get(d.id)!.text(), d.id);
     } else if (d.kind === 'rpg') {
