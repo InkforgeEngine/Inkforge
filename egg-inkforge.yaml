@@ -54,9 +54,13 @@ scripts:
       for f in gateway server server.yaml realm.json; do test -f "$src/$f"; done
       test -d "$src/runtime"
       test -f "$src/content/index.json"
-      # Seed sample content only on first installation.
-      if [ ! -f /mnt/server/realm.json ]; then
+      # Seed sample content when realm.json is missing or empty.
+      if [ ! -s /mnt/server/realm.json ]; then
+        rm -f /mnt/server/realm.json
         rsync -a --ignore-existing --exclude=gateway.exe --exclude=server.exe "$src/" /mnt/server/
+      fi
+      if [ ! -s /mnt/server/server.yaml ] && [ -f "$src/server.yaml" ]; then
+        cp -a "$src/server.yaml" /mnt/server/server.yaml
       fi
       install -m 755 "$src/gateway" /mnt/server/gateway
       install -m 755 "$src/server" /mnt/server/server
@@ -110,7 +114,7 @@ scripts:
           headers=$(curl -fsSLI --connect-timeout 15 --max-time 60 "$url")
           etag=$(printf '%s\n' "$headers" | awk 'tolower($1) ~ /^http\// {e=""} tolower($1)=="etag:" {$1=""; sub(/^ /, ""); sub(/\r$/, ""); e=$0} END {print e}')
           key="$tag:$etag"
-          if [ -n "$etag" ] && [ -f .inkforge-release ] && [ "$(cat .inkforge-release)" = "$key" ] && [ -f content/index.json ]; then
+          if [ -n "$etag" ] && [ -f .inkforge-release ] && [ "$(cat .inkforge-release)" = "$key" ] && [ -f content/index.json ] && [ -s realm.json ]; then
               echo 'Inkforge release unchanged.'; exit 0
           fi
           curl -fL --retry 3 --connect-timeout 15 --max-time 600 -D "$work/headers" "$url" -o "$work/server.zip"
@@ -135,6 +139,12 @@ scripts:
           fi
           if [ ! -d assets ] && [ -d "$src/assets" ]; then
               cp -a "$src/assets" assets
+          fi
+          if [ ! -s realm.json ] && [ -f "$src/realm.json" ]; then
+              cp -a "$src/realm.json" realm.json
+          fi
+          if [ ! -s server.yaml ] && [ -f "$src/server.yaml" ]; then
+              cp -a "$src/server.yaml" server.yaml
           fi
           etag=$(awk 'tolower($1) ~ /^http\// {e=""} tolower($1)=="etag:" {$1=""; sub(/^ /, ""); sub(/\r$/, ""); e=$0} END {print e}' "$work/headers")
           printf '%s:%s\n' "$tag" "$etag" > "$work/release"

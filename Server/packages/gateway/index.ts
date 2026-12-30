@@ -102,16 +102,79 @@ const log = createLogger(settings.logging.level, {
   bufferSize: 1500,
   onEntry: (entry) => broadcastAdminLog('gateway', entry),
 });
-if (!existsSync(env.realmFile)) {
-  throw Error(`Realm configuration not found: ${env.realmFile}`);
-}
+const DEFAULT_REALM_CONFIG: Deployment = {
+  realm: 'vale',
+  host: '127.0.0.1',
+  port: 7310,
+  database: 'accounts.sqlite',
+  start: 'amberwind',
+  registration: true,
+  pocketDimensions: {
+    templates: {
+      cottage: {
+        name: 'Personal Cottage',
+        preset: 'interior',
+        extent: 32,
+        createPermission: 'space.create.cottage',
+        maxOwned: 1,
+        limits: { entities: 250, scale: 4, scripts: 0, maxAssetBytes: 2097152 },
+      },
+    },
+  },
+  nodes: [
+    {
+      id: 'west',
+      pocketHost: { capacity: 8, idleSeconds: 90 },
+      host: '127.0.0.1',
+      port: 7311,
+      endpoint: 'http://127.0.0.1:7311',
+      zones: [
+        {
+          id: 'amberwind',
+          file: 'amberwind.inkforge',
+          publicExits: ['mill', 'harbor'],
+          channels: { 'world.events': ['inspect'] },
+        },
+        {
+          id: 'mill',
+          file: 'mill.inkforge',
+          publicExits: ['amberwind', 'harbor'],
+          channels: { 'world.events': ['inspect'] },
+        },
+      ],
+    },
+    {
+      id: 'east',
+      host: '127.0.0.1',
+      port: 7312,
+      endpoint: 'http://127.0.0.1:7312',
+      zones: [
+        {
+          id: 'harbor',
+          file: 'harbor.inkforge',
+          publicExits: ['amberwind', 'mill'],
+          channels: { 'world.events': ['inspect'] },
+        },
+      ],
+    },
+  ],
+};
+
 let config: Deployment;
-try {
-  config = await Bun.file(env.realmFile).json();
-} catch (error) {
-  throw Error(
-    `Invalid realm configuration at ${env.realmFile}: ${(error as Error).message}`,
-  );
+const realmRaw = existsSync(env.realmFile) ? await Bun.file(env.realmFile).text() : '';
+if (!realmRaw.trim()) {
+  mkdirSync(dirname(env.realmFile), { recursive: true });
+  writeFileSync(env.realmFile, JSON.stringify(DEFAULT_REALM_CONFIG, null, 2) + '\n');
+  log.info('Realm configuration initialized', env.realmFile);
+  config = structuredClone(DEFAULT_REALM_CONFIG);
+} else {
+  try {
+    config = JSON.parse(realmRaw) as Deployment;
+  } catch (error) {
+    throw Error(
+      `Invalid realm configuration at ${env.realmFile}: ${(error as Error).message}`,
+    );
+  }
 }
 config.nodes.forEach(expandLocations);
 check(config.realm && config.database, 'Missing realm or database');
