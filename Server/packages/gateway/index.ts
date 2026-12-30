@@ -105,7 +105,14 @@ const log = createLogger(settings.logging.level, {
 if (!existsSync(env.realmFile)) {
   throw Error(`Realm configuration not found: ${env.realmFile}`);
 }
-const config: Deployment = await Bun.file(env.realmFile).json();
+let config: Deployment;
+try {
+  config = await Bun.file(env.realmFile).json();
+} catch (error) {
+  throw Error(
+    `Invalid realm configuration at ${env.realmFile}: ${(error as Error).message}`,
+  );
+}
 config.nodes.forEach(expandLocations);
 check(config.realm && config.database, 'Missing realm or database');
 

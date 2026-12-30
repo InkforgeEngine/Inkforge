@@ -63,6 +63,14 @@ scripts:
       mkdir -p /mnt/server/runtime /mnt/server/content /mnt/server/data
       rsync -a "$src/runtime/" /mnt/server/runtime/
       rsync -a "$src/content/" /mnt/server/content/
+      if [ ! -d /mnt/server/worlds ] && [ -d "$src/worlds" ]; then
+        mkdir -p /mnt/server/worlds
+        rsync -a --ignore-existing "$src/worlds/" /mnt/server/worlds/
+      fi
+      if [ ! -d /mnt/server/assets ] && [ -d "$src/assets" ]; then
+        mkdir -p /mnt/server/assets
+        rsync -a --ignore-existing "$src/assets/" /mnt/server/assets/
+      fi
       echo "Inkforge ${tag} installation complete."
       cat > /mnt/server/inkforge-start.sh <<'INKFORGE_START_EOF'
       #!/bin/bash
@@ -122,6 +130,12 @@ scripts:
               rm -rf -- "$f"
               mv "$src/$f" "$f"
           done
+          if [ ! -d worlds ] && [ -d "$src/worlds" ]; then
+              cp -a "$src/worlds" worlds
+          fi
+          if [ ! -d assets ] && [ -d "$src/assets" ]; then
+              cp -a "$src/assets" assets
+          fi
           etag=$(awk 'tolower($1) ~ /^http\// {e=""} tolower($1)=="etag:" {$1=""; sub(/^ /, ""); sub(/\r$/, ""); e=$0} END {print e}' "$work/headers")
           printf '%s:%s\n' "$tag" "$etag" > "$work/release"
           mv "$work/release" .inkforge-release
