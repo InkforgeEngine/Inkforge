@@ -21,6 +21,7 @@
 | <kbd>Enter</kbd> | Chat input (supports `/commands`) |
 | <kbd>`</kbd> (Backquote) | Developer console |
 | <kbd>F2</kbd> | Toggle Studio editor (Studio build only) |
+| <kbd>F8</kbd> | Toggle Network Diagnostics in Studio during play or playtest. Press Esc to close the panel. |
 | <kbd>Esc</kbd> | Close modal, stop Playtest, or Pause menu |
 
 ## Studio Editor

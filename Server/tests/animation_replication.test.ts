@@ -3,9 +3,9 @@ import { animPacket, AnimFlag, readAnim } from '../packages/shared/entity';
 import { Op, Reader, version } from '../packages/shared/protocol';
 import { AnimationController } from '../../src/engine/animation/controller';
 
-describe('Op.Anim protocol v6 codec', () => {
-  test('protocol version is 6 and Op.Anim is 15', () => {
-    expect(version).toBe(6);
+describe('Op.Anim protocol v7 codec', () => {
+  test('movement protocol v7 preserves Op.Anim at 15', () => {
+    expect(version).toBe(7);
     expect(Op.Anim).toBe(15);
   });
 

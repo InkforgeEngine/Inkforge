@@ -10,8 +10,15 @@ import { createClock } from '../../src/scripting/clock';
 
 test('movement frames reject truncation, extra fields, NaN, invalid direction, version and oversize', () => {
   const valid = movement({ seq: 1, x: 0, z: -1 });
-  expect(valid.byteLength).toBe(14);
-  expect(readMove(new Reader(valid))).toEqual({ seq: 1, x: 0, z: -1 });
+  expect(valid.byteLength).toBe(19);
+  expect(readMove(new Reader(valid))).toEqual({ seq: 1, x: 0, z: -1, kind: 'step', epoch: 0 });
+  const held = { seq: 2, x: 1, z: 0, kind: 'direction' as const, epoch: 3 };
+  expect(readMove(new Reader(movement(held)))).toEqual(held);
+  expect(() => readMove(new Reader(movement({ ...held, kind: 'stop' })))).toThrow();
+  expect(() => readMove(new Reader(movement({ ...held, x: 0 })))).toThrow();
+  const unknown = movement(held);
+  unknown[14] = 255;
+  expect(() => readMove(new Reader(unknown))).toThrow();
   for (let i = 0; i < valid.length; i++)
     expect(() => readMove(new Reader(valid.subarray(0, i)))).toThrow();
   expect(() => readMove(new Reader(new Uint8Array([...valid, 0])))).toThrow();

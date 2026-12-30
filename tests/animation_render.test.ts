@@ -406,6 +406,7 @@ describe('C4 animation retargeting, playback & instance isolation', () => {
     resolve();
     await Bun.sleep(0);
     expect(view.modelState?.animation?.activeClip).toBe('walk');
+    view.clearAnimation();
     for (const [distance, gait] of [[0.1, 'walk'], [0.3, 'run']] as const) {
       for (let frame = 0; frame < 3; frame++) {
         view.updateLocomotion(frame === 0 ? distance : 0, 1 / 60, 1 / 20);
@@ -413,10 +414,24 @@ describe('C4 animation retargeting, playback & instance isolation', () => {
         expect(view.modelState?.animation?.activeClip).toBe(gait);
       }
     }
-    view.updateLocomotion(0, 0.1, 1 / 20);
+    const phase = view.modelState!.animation!.elapsed!;
+    // Irregular render frames, including a batched position and a missed
+    // snapshot, must advance the same action once per frame.
+    for (const dt of [0.016, 0.033, 0.086, 0.012, 0.05]) {
+      view.updateLocomotion(dt === 0.086 ? 0.9 : 0, dt, 1 / 20, 6);
+      view.update(dt);
+      expect(view.modelState?.animation?.activeClip).toBe('run');
+    }
+    expect(view.modelState?.animation?.elapsed).toBeCloseTo(phase + 0.197, 5);
+    view.updateLocomotion(0, 0.1, 1 / 20, 0);
+    expect(view.modelState?.animation?.activeClip).toBe('run');
+    view.updateLocomotion(0, 0.08, 1 / 20, 0);
     expect(view.modelState?.animation?.activeClip).toBe('idle');
     view.updateLocomotion(10, 1 / 60);
     expect(view.modelState?.animation?.activeClip).toBe('idle');
+    view.applyAnimation({ state: 'walk', loop: true });
+    view.updateLocomotion(0.3, 1 / 20, 1 / 20, 6);
+    expect(view.modelState?.animation?.activeClip).toBe('walk');
     view.dispose();
   });
 

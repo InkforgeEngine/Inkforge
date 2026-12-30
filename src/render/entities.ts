@@ -1,7 +1,7 @@
 import { stone, type DungeonViewMode } from './stone';
 import { carve } from '../engine/dungeon';
 import * as T from 'three';
-import type { Entity, SceneData } from '../engine/scene';
+import { matrix as entityMatrix, type Entity, type SceneData } from '../engine/scene';
 import type { Zone, Asset } from '../engine/world';
 
 import { parseCompositeSpec } from '../engine/materials';
@@ -19,8 +19,18 @@ import {
   resolveEntityRepresentation,
   type ModelRepresentation,
 } from '../engine/representation';
+import { locomotionClip, VisualGait } from '../engine/animation/locomotion';
+import { step as networkStep } from '../../Server/packages/shared/protocol';
 
 export type Provider = (asset: Asset, e: Entity) => T.Group;
+export interface EntityPresentationSample {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  /** Yaw in radians, matching the multiplayer presentation stream. */
+  readonly yaw: number;
+  readonly speed: number;
+}
 const signatureFor = (e: Entity, mesh: string | undefined) =>
   JSON.stringify([e.dungeon, e.solid, mesh, e.active, e.clip, e.light, e.lightOffsetX, e.lightOffsetY, e.lightOffsetZ]);
 type ResourceVisual = {
@@ -242,6 +252,84 @@ export class Visuals {
   }
   private lastSyncTime?: number;
   private animRequests = new Map<string, CharacterAnimationRequest>();
+  private locomotion = new Map<string, VisualGait>();
+
+  private applyPresentationTransforms(
+    scene: SceneData,
+    dt: number,
+    samples?: ReadonlyMap<string, EntityPresentationSample>,
+  ): void {
+    if (!samples) return;
+    for (const id of this.locomotion.keys()) {
+      const entity = scene.nodes.get(id);
+      if (entity && (!samples.has(id) || !scene.enabled.has(id))) {
+        if (this.locomotion.delete(id) && !entity.clip && !this.animRequests.has(id)) {
+          this.resourceObjects.get(id)?.visual?.clearAnimation(true);
+        }
+      }
+    }
+    // Scene nodes are flattened into render batches. Propagate the sampled
+    // parent matrix to attachments without writing into SceneData.world.
+    const render = (id: string, parent?: T.Matrix4) => {
+      const entity = scene.nodes.get(id);
+      if (!entity || !scene.enabled.has(id)) return;
+      const sample = samples.get(id);
+      const transform = entityMatrix(
+        sample
+          ? {
+              ...entity.transform,
+              x: sample.x,
+              y: sample.y,
+              z: sample.z,
+              yaw: (sample.yaw * 180) / Math.PI,
+            }
+          : entity.transform,
+      );
+      if (parent) transform.premultiply(parent);
+      const object = this.objects.get(id);
+      if (object) {
+        object.matrix.copy(transform);
+        object.matrixWorldNeedsUpdate = true;
+      }
+      const instance = this.instances.get(id);
+      if (instance) {
+        instance.batch.setMatrixAt(instance.index, transform);
+        instance.batch.instanceMatrix.needsUpdate = true;
+        instance.batch.boundingSphere = null;
+      }
+      if (sample) this.updateEntityLocomotion(entity, sample.speed, dt);
+      for (const child of scene.children.get(id) ?? []) render(child, transform);
+    };
+    for (const id of samples.keys()) {
+      const parent = scene.nodes.get(id)?.parent;
+      let ancestor = parent;
+      while (ancestor && !samples.has(ancestor)) ancestor = scene.nodes.get(ancestor)?.parent;
+      if (!ancestor) render(id, parent ? scene.world.get(parent) : undefined);
+    }
+  }
+
+  private updateEntityLocomotion(entity: Entity, speed: number, dt: number): void {
+    if (entity.clip || this.animRequests.has(entity.id)) {
+      this.locomotion.delete(entity.id);
+      return;
+    }
+    if (!Number.isFinite(speed) || speed < 0) return;
+    const record = this.resourceObjects.get(entity.id);
+    const visual = record?.visual;
+    if (!visual || record?.state !== 'ready') return;
+    const gait = this.locomotion.get(entity.id) ?? new VisualGait();
+    this.locomotion.set(entity.id, gait);
+    const state = gait.update(speed, dt, networkStep * 3);
+    const profile = visual.profile;
+    const clip = profile
+      ? locomotionClip(profile, state)
+      : visual.baseAsset?.clips.has(state)
+        ? state
+        : undefined;
+    if (clip) visual.applyAnimation({ state: clip, loop: true, restart: false });
+    else if (visual.animationDiagnostics.activeState && !visual.hasDefaultAnimation)
+      visual.clearAnimation(true);
+  }
 
   setEntityAnimation(id: string, request: CharacterAnimationRequest | undefined): void {
     if (!request) {
@@ -396,7 +484,8 @@ export class Visuals {
     } else if (
       !e.clip &&
       record.visual?.animationDiagnostics.activeState &&
-      !record.visual.hasDefaultAnimation
+      !record.visual.hasDefaultAnimation &&
+      !this.locomotion.has(e.id)
     ) {
       record.visual.clearAnimation(true);
     }
@@ -407,6 +496,7 @@ export class Visuals {
     record.disposed = true;
     this.resourceObjects.delete(id);
     this.animRequests.delete(id);
+    this.locomotion.delete(id);
     if (record.placeholder) {
       this.disposePlaceholder(record.placeholder);
       record.placeholder = undefined;
@@ -429,7 +519,7 @@ export class Visuals {
     this.root.add(o);
     if (proto.userData.animate) this.animated.add(o);
   }
-  sync(s: SceneData, time: number): void {
+  sync(s: SceneData, time: number, sampleEntity?: ReadonlyMap<string, EntityPresentationSample>): void {
     if (s !== this.graph) {
       this.reset();
       this.graph = s;
@@ -489,7 +579,7 @@ export class Visuals {
         if (!e) {
           if (this.instances.has(id)) {
             this.graph = undefined;
-            return this.sync(s, time);
+            return this.sync(s, time, sampleEntity);
           }
           this.removeResourceVisual(id);
           const old = this.objects.get(id);
@@ -503,7 +593,7 @@ export class Visuals {
         if (this.entityRepresentation(e)) {
           if (this.instances.has(id)) {
             this.graph = undefined;
-            return this.sync(s, time);
+            return this.sync(s, time, sampleEntity);
           }
           if (!this.resourceObjects.has(id)) {
             const old = this.objects.get(id);
@@ -522,7 +612,7 @@ export class Visuals {
         if (inst) {
           if (inst.batch.userData.signature !== this.entitySignature(e)) {
             this.graph = undefined;
-            return this.sync(s, time);
+            return this.sync(s, time, sampleEntity);
           }
           inst.batch.setMatrixAt(
             inst.index,
@@ -542,10 +632,13 @@ export class Visuals {
           old.matrixWorldNeedsUpdate = true;
         }
       }
-    for (const id of s.changed) this.obscuring.delete(id);
-    s.changed.clear();
+    // Network presentation is a render-only overlay. SceneData remains the
+    // authoritative local transform used by simulation and collision systems.
     const dt =
       this.lastSyncTime === undefined ? 0 : Math.min(0.25, Math.max(0, time - this.lastSyncTime));
+    this.applyPresentationTransforms(s, dt, sampleEntity);
+    for (const id of s.changed) this.obscuring.delete(id);
+    s.changed.clear();
     this.lastSyncTime = time;
     if (dt > 0) {
       for (const record of this.resourceObjects.values()) {
@@ -628,6 +721,7 @@ export class Visuals {
   private reset() {
     for (const id of [...this.resourceObjects.keys()]) this.removeResourceVisual(id);
     this.animRequests.clear();
+    this.locomotion.clear();
     this.lastSyncTime = undefined;
     for (const child of this.root.children) if (child instanceof T.InstancedMesh) child.dispose();
     this.root.clear();

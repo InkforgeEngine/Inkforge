@@ -159,6 +159,7 @@ export function nodePacket(
   created: boolean,
   appearanceId?: string | null,
   appearanceReset = false,
+  tick = 0,
 ) {
   const t = node.transform;
   const w = new Writer(Op.Node, 128).u32(index).u8(+created);
@@ -196,7 +197,8 @@ export function nodePacket(
     w.str(appearanceId, 128);
   }
   const interactionsJson = node.interactions?.length ? JSON.stringify(node.interactions.slice(0, 16)) : '';
-  w.str(interactionsJson, 1024);
+  // An AI agent need not have an RPG archetype. Keep its authored behaviour private.
+  w.str(interactionsJson, 1024).u32(tick).u8(Number(Boolean(node.npc || node.ai?.enabled)));
   return w.finish();
 }
 
@@ -232,6 +234,8 @@ export function readNode(r: Reader) {
   const appearanceId = visual === 2 ? r.str(128) : visual === 1 ? null : undefined;
   if (typeof appearanceId === 'string') check(/^[A-Za-z0-9_-]{1,128}$/.test(appearanceId));
   const rawInteractions = r.str(1024);
+  const tick = r.u32();
+  const actor = r.field('bool') as boolean;
   r.end();
   let interactions: InteractionAction[] | undefined;
   if (rawInteractions) {
@@ -259,5 +263,5 @@ export function readNode(r: Reader) {
     prefab,
     interactions,
   };
-  return { index, id, patch, appearanceId, appearanceReset };
+  return { index, id, patch, appearanceId, appearanceReset, tick, actor };
 }

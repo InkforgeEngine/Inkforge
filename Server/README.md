@@ -654,6 +654,26 @@ end, {
 
 Commands run in the target world's authoritative simulation via `POST /admin/console` (or the **Console & Logs** tab), enforce `permission` against the caller's live permissions, and return structured output lines.
 
+## Multiplayer movement and diagnostics
+
+Deploy the gateway, game nodes, Player and Studio together. Gameplay protocol **v7** changes the binary layout of Move, Player and Node. Older clients must reconnect with a matching build. Animation messages retain opcode 15.
+
+At 20 Hz the client sends a normalized direction for each predicted WASD step. The server uses the latest direction in a batch and applies at most one movement step per tick. If renewals stall, the direction expires after six steps (300 ms including the initial step). Key release, UI capture and switching modes send an explicit stop that cancels queued movement. Click destinations stay client-side and generate finite steps, including the shorter final step. Teleports invalidate commands already in flight.
+
+The server acknowledges consumed or superseded sequences. It can keep moving with the same acknowledgement while holding a direction. The client replays outstanding steps against the authoritative position and tracks identical renewals already covered by held ticks. Local corrections decay only in the renderer. Relocations and corrections over four metres snap immediately.
+
+Remote players and NPCs share a server-tick playback clock. Each history holds up to 12 samples. Playback starts two ticks behind received time and adapts to arrival jitter up to 400 ms. If snapshots run out, the actor holds the last pose. Collision, interactions and scripts use the latest simulation transforms.
+
+Press **F8** in Studio while connected to a world to open **Network Diagnostics**. The traffic graph shows 12 seconds of incoming and outgoing gameplay WebSocket payload rates, excluding transport headers and asset downloads. The panel refreshes four times per second. Press **Esc** to close it. Offline playtests show a disconnected state.
+
+Compare RTT, jitter, target buffer, pending inputs, acknowledgement and last correction distance while holding a direction, turning, stopping against an obstacle and switching to a click destination. A steady 100 ms RTT can have low jitter. If packets arrive in bursts, the jitter estimate rises even if average RTT stays constant. The developer console also reports these values with `developer.debug`.
+
+Run the deterministic movement and animation checks from the repository root.
+
+```sh
+bun test Server/tests/movement_pipeline.test.ts Server/tests/npc_replication.test.ts tests/multiplayer_presentation.test.ts tests/npc_presentation.test.ts tests/animation_render.test.ts
+```
+
 ## Known limitations and unsupported functionality
 
 - **Editing requires maintenance.** Studio collaborators can edit and save the server copy while players are out. Bring the zone online to validate and activate changes.

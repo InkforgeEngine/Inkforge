@@ -2,8 +2,7 @@ import * as T from 'three';
 import {
   DEFAULT_LOCOMOTION_THRESHOLDS,
   locomotionClip,
-  locomotionState,
-  type LocomotionState,
+  VisualGait,
 } from '../engine/animation/locomotion';
 import type { ModelRepresentation } from '../engine/representation';
 import type { ModelAssetCache } from './modelCache';
@@ -24,8 +23,8 @@ export class PlayerAvatarView {
   private visual?: CharacterVisual;
   private key = '__unset__';
   private generation = 0;
-  private gait: LocomotionState = 'idle';
-  private sinceMove = 0;
+  private gait = new VisualGait();
+  private explicitAnimation = false;
 
   constructor(
     private readonly cache: ModelAssetCache,
@@ -48,9 +47,7 @@ export class PlayerAvatarView {
       return;
     }
     if (!this.visual) {
-      this.visual = new CharacterVisual(this.cache, (message) =>
-        this.log('player · ' + message),
-      );
+      this.visual = new CharacterVisual(this.cache, (message) => this.log('player · ' + message));
       this.root.add(this.visual.root);
     }
     // A pending valid model may hide the fallback, but failed, invalid or
@@ -67,24 +64,22 @@ export class PlayerAvatarView {
   }
 
   /** Network positions arrive in discrete ticks. Keep the gait between packets. */
-  updateLocomotion(distance: number, dt: number, networkStep = 0): void {
+  updateLocomotion(distance: number, dt: number, networkStep = 0, actualSpeed?: number): void {
     if (!(dt > 0)) return;
-    this.sinceMove += dt;
-    if (distance > DEFAULT_LOCOMOTION_THRESHOLDS.teleportDistance) {
-      this.gait = 'idle';
-      this.sinceMove = 0;
-    } else if (distance > 0 || this.sinceMove >= networkStep * 2) {
-      const interval = networkStep ? Math.max(networkStep, this.sinceMove) : dt;
-      this.gait = locomotionState(this.gait, distance / interval);
-      this.sinceMove = 0;
-    }
+    const teleported = distance > DEFAULT_LOCOMOTION_THRESHOLDS.teleportDistance;
+    const speed = actualSpeed ?? distance / (networkStep || dt);
+    const gait = teleported
+      ? this.gait.update(0, dt, 0)
+      : this.gait.update(speed, dt, networkStep * 3, actualSpeed !== undefined);
     if (!this.canPlayLocomotion) return;
+    if (this.explicitAnimation) return;
     const profile = this.visual?.profile;
-    const state = profile ? locomotionClip(profile, this.gait) : this.gait;
-    if (state) this.applyAnimation({ state, loop: true, restart: false });
+    const state = profile ? locomotionClip(profile, gait) : gait;
+    if (state) this.visual?.applyAnimation({ state, loop: true, restart: false });
   }
 
   applyAnimation(request: CharacterAnimationRequest | undefined): void {
+    this.explicitAnimation = Boolean(request);
     if (!request) {
       this.visual?.clearAnimation(true);
       return;
@@ -93,6 +88,7 @@ export class PlayerAvatarView {
   }
 
   clearAnimation(): void {
+    this.explicitAnimation = false;
     this.visual?.clearAnimation(true);
   }
 

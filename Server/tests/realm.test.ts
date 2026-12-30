@@ -341,9 +341,26 @@ resources:
       await Bun.sleep(55);
     }
     await until(() => [...b.remote!.others.values()][0]?.x > x + 1, 'movement replication');
+    // A single WASD command must survive several server ticks even if the
+    // local render loop stalls. Observe real WebSocket replication on peer B.
+    const peer = () => [...b.remote!.others.values()][0];
+    const startRun = peer().x;
+    a.remote!.setDirection(-1, 0);
+    a.remote!.update(0.05);
+    await until(() => peer().moving && peer().x < startRun - 0.5, 'held movement across ticks');
+    a.remote!.setDirection(0, 0);
+    await until(
+      () => !peer().moving && a.remote!.networkDiagnostics.pendingInputs === 0,
+      'replicated key release',
+    );
+    expect(a.remote!.networkDiagnostics.rttMs).toBeGreaterThan(0);
+    expect(a.sim!.player.x).toBeCloseTo(peer().x, 3);
+    const peerKey = 'p:' + peer().id;
+    expect(b.remote!.presentation.sample(peerKey)).toBeDefined();
     const saved = a.sim!.player.x;
     a.leave();
     await until(() => !b.remote!.others.size, 'despawn');
+    expect(b.remote!.presentation.sample(peerKey)).toBeUndefined();
     const c = await client(await enter(url, auth.session), auth.session);
     expect(c.sim!.player.x).toBeCloseTo(saved, 3);
     c.remote!.character();

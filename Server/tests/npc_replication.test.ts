@@ -108,6 +108,8 @@ test('a moving NPC is replicated to an attached participant through World Node p
         if (r.op !== Op.Node) continue;
         const node = readNode(r);
         if (node.index !== expectedIndex) continue;
+        expect(node.actor).toBe(true);
+        expect(node.tick).toBeGreaterThan(0);
         const seen: SeenNode = { index: node.index, id: node.id, transform: node.patch.transform! };
         nodes.push(seen);
         if (!firstNode) firstNode = seen;

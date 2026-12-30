@@ -12,8 +12,10 @@ import type { Ref } from '../../../src/resources/catalog';
 import type { AiDiagnosticServerMessage } from '../../../src/engine/ai/diagnosticsContract';
 import type { Access } from './permissions';
 export type Capabilities = Pick<Access, 'roles' | 'effective'>;
-export const version = 6;
+export const version = 7;
 export const step = 1 / 20;
+/** At 20 Hz a held direction survives up to 300 ms without a renewal. */
+export const intentTimeoutTicks = 6;
 export const interactionRadius = 7;
 export const maxPacket = 16384;
 export type Route = { endpoint: string; ticket: string; zone: string };
@@ -63,8 +65,23 @@ export type Control =
       remainingSeconds?: number;
     }
   | { op: 'error'; reason: string };
-export type Input = { seq: number; x: number; z: number };
-export type Avatar = Point & { id: number; yaw: number; moving: boolean; ack: number };
+export type Input = {
+  seq: number;
+  x: number;
+  z: number;
+  /** A click generates finite steps. Only keyboard directions can be held. */
+  kind?: 'step' | 'direction' | 'stop';
+  /** Server generation invalidating in-flight commands across relocations. */
+  epoch?: number;
+};
+export type Avatar = Point & {
+  id: number;
+  yaw: number;
+  moving: boolean;
+  ack: number;
+  tick: number;
+  epoch: number;
+};
 export enum Op {
   Ready = 1,
   Move,
@@ -81,6 +98,8 @@ export enum Op {
   Character,
   Chat,
   Anim,
+  Ping,
+  Pong,
 }
 export type Field = 'bool' | 'int' | 'float' | 'string';
 export type Scalar = number | string | boolean;
@@ -208,18 +227,34 @@ export class Reader {
     check(this.i === this.view.byteLength);
   }
 }
-export const movement = ({ seq, x, z }: Input) =>
-  new Writer(Op.Move, 14).u32(seq).f32(x).f32(z).finish();
-export function readMove(r: Reader) {
+const kinds = ['step', 'direction', 'stop'] as const;
+export const movement = ({ seq, x, z, kind = 'step', epoch = 0 }: Input) =>
+  new Writer(Op.Move, 19).u32(seq).f32(x).f32(z).u8(kinds.indexOf(kind)).u32(epoch).finish();
+export function readMove(r: Reader): Input {
   const seq = r.u32(),
     x = r.f32(),
-    z = r.f32();
+    z = r.f32(),
+    kind = kinds[r.u8()],
+    epoch = r.u32();
   r.end();
   check(seq > 0 && Math.hypot(x, z) <= 1.000001);
-  return { seq, x, z };
+  check(kind !== undefined);
+  if (kind === 'stop') check(x === 0 && z === 0);
+  if (kind === 'direction') check(Math.hypot(x, z) >= 0.999999);
+  return { seq, x, z, kind, epoch };
 }
-export const player = ({ id, x, y, z, yaw, moving, ack }: Avatar) =>
-  new Writer(Op.Player, 27).u32(id).f32(x).f32(y).f32(z).f32(yaw).u8(+moving).u32(ack).finish();
+export const player = ({ id, x, y, z, yaw, moving, ack, tick, epoch }: Avatar) =>
+  new Writer(Op.Player, 35)
+    .u32(id)
+    .f32(x)
+    .f32(y)
+    .f32(z)
+    .f32(yaw)
+    .u8(+moving)
+    .u32(ack)
+    .u32(tick)
+    .u32(epoch)
+    .finish();
 export function readPlayer(r: Reader): Avatar {
   const p = {
     id: r.u32(),
@@ -229,6 +264,8 @@ export function readPlayer(r: Reader): Avatar {
     yaw: r.f32(),
     moving: r.field('bool') as boolean,
     ack: r.u32(),
+    tick: r.u32(),
+    epoch: r.u32(),
   };
   r.end();
   return p;

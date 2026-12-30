@@ -39,6 +39,8 @@ import type { DownloadCache } from '../resources/cache';
 import type { Session } from '../engine/session';
 import type { Simulation } from '../engine/simulation';
 import { advance } from '../engine/movement';
+import { Presentation } from './presentation';
+import { GameplayTraffic } from './traffic';
 import type { Point } from '../engine/terrain';
 import { DEFAULT_CLIENT_SETTINGS } from '../settingManager';
 
@@ -186,6 +188,45 @@ export class Multiplayer {
   private pending: Input[] = [];
   private elapsed = 0;
   private seq = 0;
+  private epoch = 0;
+  /** A relocation also invalidates physical keys and pointer capture in the viewport. */
+  get movementEpoch() {
+    return this.epoch;
+  }
+  private direction?: { x: number; z: number };
+  private lastAck = 0;
+  private lastTick = -1;
+  private lastDirection?: Input;
+  private blockedDirection?: Input;
+  private coveredThrough = 0;
+  private pingAt = -Infinity;
+  private pings = new Map<number, number>();
+  private nonce = 0;
+  private correctionMeters = 0;
+  private traffic = new GameplayTraffic();
+  private authoritativeMoving = false;
+  readonly presentation = new Presentation();
+  localSpeed = 0;
+  localYaw?: number;
+  get renderPlayer() {
+    return this.sim && this.presentation.local(this.sim.player, this.elapsed / step);
+  }
+  get networkDiagnostics() {
+    const mode: 'idle' | 'direction' | 'click' = this.direction ? 'direction' : this.sim?.goal ? 'click' : 'idle';
+    return {
+      ...this.traffic.snapshot(),
+      ...this.presentation.diagnostics,
+      mode,
+      remotePlayers: this.others.size,
+      authoritativeMoving: this.authoritativeMoving,
+      queuedBytes: this.ws?.bufferedAmount ?? 0,
+      pendingInputs: this.pending.length,
+      sequence: this.seq,
+      acknowledged: this.lastAck,
+      correctionMeters: this.correctionMeters,
+      predictedSpeed: this.localSpeed,
+    };
+  }
   private self = 0;
   private timeout?: ReturnType<typeof setTimeout>;
   private buffered: Uint8Array<ArrayBuffer>[] = [];
@@ -335,6 +376,7 @@ export class Multiplayer {
     ws.onmessage = ({ data }) => {
       if (ws !== this.ws) return;
       try {
+        this.traffic.record('in', data);
         if (typeof data === 'string') {
           const c: Control = JSON.parse(data);
           if (c.op === 'redirect') this.connect(c.route);
@@ -370,6 +412,7 @@ export class Multiplayer {
             });
           else if (c.op === 'access') {
             this.capabilities = c.capabilities;
+            if (!this.can('server.move')) this.cancelMovement();
             if (this.session.realm) this.session.realm.capabilities = c.capabilities;
             this.emitDiagEvent('access_changed');
             this.session.notify();
@@ -564,7 +607,21 @@ export class Multiplayer {
     }
   }
 
+  private resetMovement() {
+    this.traffic = new GameplayTraffic();
+    this.authoritativeMoving = false;
+    this.presentation.reset();
+    this.pending = [];
+    this.direction = this.lastDirection = this.blockedDirection = undefined;
+    this.localYaw = undefined;
+    this.lastTick = -1;
+    this.pingAt = -Infinity;
+    this.pings.clear();
+    this.seq = this.elapsed = this.epoch = this.lastAck = this.coveredThrough = 0;
+    this.localSpeed = this.correctionMeters = 0;
+  }
   private wait() {
+    this.resetMovement();
     this.releaseAllAppearances();
     this.clearEntityAppearances();
     this.entityAnimations.clear();
@@ -617,8 +674,6 @@ export class Multiplayer {
       return;
     }
     const zone = opened.zone;
-    this.seq = this.elapsed = 0;
-    this.pending = [];
     this.exits = w.exits;
     const net = (this.net = new Network('client', zone.entities, (packet) => {
       if (this.net !== net) return;
@@ -650,8 +705,10 @@ export class Multiplayer {
       ((data[1] === Op.Use || data[1] === Op.Call) && !this.can('server.interact'))
     )
       return;
-    if (this.ws?.readyState === 1 && this.ws.bufferedAmount < 262144) this.ws.send(data);
-    else this.session.leave('Connection stalled');
+    if (this.ws?.readyState === 1 && this.ws.bufferedAmount < 262144) {
+      this.ws.send(data);
+      this.traffic.record('out', data);
+    } else this.session.leave('Connection stalled');
   }
   sendUiAction(req: UiActionRequest) {
     if (!this.ready) return;
@@ -665,6 +722,17 @@ export class Multiplayer {
     const sim = this.sim!,
       net = this.net!;
     switch (r.op) {
+      case Op.Pong: {
+        const nonce = r.u32(),
+          tick = r.u32();
+        r.end();
+        const sent = this.pings.get(nonce);
+        if (sent !== undefined) {
+          this.pings.delete(nonce);
+          this.presentation.pong(performance.now() - sent, tick);
+        }
+        break;
+      }
       case Op.Sync:
         r.end();
         clearTimeout(this.timeout);
@@ -676,7 +744,21 @@ export class Multiplayer {
         this.session.notify();
         break;
       case Op.Node: {
-        const { index, id, patch, appearanceId, appearanceReset } = readNode(r);
+        const { index, id, patch, appearanceId, appearanceReset, tick, actor } = readNode(r);
+        const entityId = id ?? net.keys.get(index);
+        if (entityId) {
+          const key = 'n:' + entityId;
+          // Cached join packets may be many ticks old. Start live histories only after Sync.
+          if (this.ready && patch.enabled && actor) {
+            const t = patch.transform;
+            this.presentation.push(
+              key,
+              tick,
+              { x: t.x, y: t.y, z: t.z, yaw: (t.yaw * Math.PI) / 180 },
+              !!id,
+            );
+          } else this.presentation.remove(key);
+        }
         if (id) {
           net.bind(id, index);
           sim.replicate(
@@ -712,6 +794,7 @@ export class Multiplayer {
         const key = net.keys.get(r.u32());
         r.end();
         if (key) {
+          this.presentation.remove('n:' + key);
           this.clearEntityVisual(key);
           this.entityAnimations.delete(key);
           this.entityAnimationTimestamps.delete(key);
@@ -739,20 +822,20 @@ export class Multiplayer {
       }
       case Op.Player: {
         const a = readPlayer(r);
-        if (a.id === this.self) {
-          while (this.pending.length && this.pending[0].seq <= a.ack) this.pending.shift();
-          sim.player = this.pending.reduce((p: Point, input) => this.predict(p, input), {
-            x: a.x,
-            y: a.y,
-            z: a.z,
-          });
-        } else this.others.set(a.id, a);
+        if (a.id === this.self) this.reconcile(a);
+        else {
+          const prior = this.others.get(a.id);
+          if (prior && prior.tick > a.tick) break;
+          this.presentation.push('p:' + a.id, a.tick, a, prior?.epoch !== a.epoch);
+          this.others.set(a.id, a);
+        }
         break;
       }
       case Op.Leave: {
         const id = r.u32();
         r.end();
         this.others.delete(id);
+        this.presentation.remove('p:' + id);
         this.releasePeerAppearance(id);
         this.appearances.delete(id);
         break;
@@ -765,36 +848,124 @@ export class Multiplayer {
     if (!this.ready) return;
     this.send(new Writer(Op.Chat).str(text.slice(0, 512), 512).finish());
   }
+  private reconcile(a: Avatar) {
+    const s = this.sim!,
+      tick = a.tick,
+      reset = this.epoch !== a.epoch;
+    if (tick < this.lastTick || a.ack < this.lastAck) return;
+    this.authoritativeMoving = a.moving;
+    this.presentation.observe(tick);
+    if (reset) {
+      this.epoch = a.epoch;
+      this.direction = this.lastDirection = s.goal = undefined;
+      this.localSpeed = this.elapsed = 0;
+      this.pending = [];
+    }
+    if (reset || (this.lastTick < 0 && this.localYaw === undefined)) this.localYaw = a.yaw;
+    while (this.pending.length && this.pending[0].seq <= a.ack) {
+      const consumed = this.pending.shift()!;
+      this.lastDirection = consumed.kind === 'direction' ? consumed : undefined;
+    }
+    // A server-only obstacle can disagree with the predicted scene. Continue
+    // sending renewals, but suppress the blocked gait until motion resumes.
+    this.blockedDirection = a.moving ? undefined : this.lastDirection;
+    // A held server tick can already represent one identical renewal still in flight.
+    // Keep it pending until acknowledged, but don't integrate that distance twice.
+    if (a.moving && tick > this.lastTick && a.ack === this.lastAck && this.lastDirection) {
+      const next = this.pending.find((i) => i.seq > this.coveredThrough);
+      if (
+        next?.kind === 'direction' &&
+        next.x === this.lastDirection.x &&
+        next.z === this.lastDirection.z
+      )
+        this.coveredThrough = next.seq;
+    }
+    this.lastTick = tick;
+    this.lastAck = a.ack;
+    const before = s.player;
+    s.player = this.pending.reduce(
+      (p: Point, i) => (i.seq <= this.coveredThrough ? p : this.predict(p, i)),
+      { x: a.x, y: a.y, z: a.z },
+    );
+    this.correctionMeters = Math.hypot(
+      before.x - s.player.x,
+      before.y - s.player.y,
+      before.z - s.player.z,
+    );
+    this.presentation.reconcile(before, s.player, reset);
+  }
   private predict(p: Point, i: Input) {
     if (!this.can('server.move')) return p;
     const s = this.sim!;
     return advance(s.zone, s.scene, p, i.x * s.speed * step, i.z * s.speed * step);
   }
-  update(dt: number) {
-    if (!this.ready || !this.sim) return;
-    const s = this.sim;
-    if (!this.can('server.move')) {
-      s.goal = undefined;
+  setDirection(x: number, z: number) {
+    const length = Math.hypot(x, z);
+    if (!length || !Number.isFinite(length)) {
+      if (this.direction) this.cancelMovement();
       return;
     }
+    if (!this.ready || !this.sim || !this.can('server.move')) return;
+    this.sim.goal = undefined;
+    this.direction = { x: x / length, z: z / length };
+  }
+  cancelMovement() {
+    if (this.sim) this.sim.goal = undefined;
+    this.direction = undefined;
+    this.localSpeed = 0;
+    const last = this.pending.at(-1);
+    if (!this.ready || last?.kind === 'stop' || (!last && !this.lastDirection)) return;
+    this.submit('stop', 0, 0);
+  }
+  private submit(kind: Input['kind'], x: number, z: number) {
+    const input = { seq: ++this.seq, x, z, kind, epoch: this.epoch };
+    this.pending.push(input);
+    this.send(movement(input));
+    return input;
+  }
+  update(dt: number) {
+    if (!this.ready || !this.sim) return;
+    this.presentation.advance(dt);
+    const now = performance.now();
+    if (now - this.pingAt >= 1000) {
+      this.pingAt = now;
+      this.pings.set(++this.nonce, now);
+      this.pings.delete(this.nonce - 8);
+      this.send(new Writer(Op.Ping).u32(this.nonce).finish());
+    }
+    const s = this.sim;
+    if (!this.can('server.move')) this.cancelMovement();
     this.elapsed += Math.min(0.15, dt);
-    while (this.elapsed >= step) {
-      this.elapsed -= step;
-      if (this.pending.length >= 16 || !s.goal) continue;
-      const dx = s.goal.x - s.player.x,
-        dz = s.goal.z - s.player.z,
-        dist = Math.hypot(dx, dz);
-      if (dist < 0.001) {
-        s.goal = undefined;
-        continue;
+    while (this.elapsed + 1e-9 >= step) {
+      this.elapsed = Math.max(0, this.elapsed - step);
+      const before = s.player;
+      let input: Input | undefined;
+      // Keep one additional slot for a release even when prediction is saturated.
+      if (this.pending.length < 16) {
+        if (this.direction) input = this.submit('direction', this.direction.x, this.direction.z);
+        else if (s.goal) {
+          const dx = s.goal.x - before.x,
+            dz = s.goal.z - before.z,
+            dist = Math.hypot(dx, dz);
+          if (dist < 0.001) s.goal = undefined;
+          else {
+            const scale = Math.max(dist, s.speed * step);
+            input = this.submit('step', dx / scale, dz / scale);
+          }
+        }
       }
-      const scale = Math.max(dist, s.speed * step);
-      const input = { seq: ++this.seq, x: dx / scale, z: dz / scale };
-      this.pending.push(input);
-      this.send(movement(input));
-      const p = this.predict(s.player, input);
-      if (p === s.player) s.goal = undefined;
-      s.player = p;
+      const after = input ? this.predict(before, input) : before;
+      if (input?.kind === 'step' && after === before) s.goal = undefined;
+      this.localSpeed = Math.hypot(after.x - before.x, after.z - before.z) / step;
+      if (
+        input?.kind === 'direction' &&
+        this.blockedDirection?.x === input.x &&
+        this.blockedDirection.z === input.z
+      )
+        this.localSpeed = 0;
+      if (this.localSpeed) this.localYaw = Math.atan2(before.x - after.x, before.z - after.z);
+      this.presentation.predicted(before, after);
+      s.player = after;
     }
   }
   travel(key: string) {
@@ -803,10 +974,12 @@ export class Multiplayer {
       this.can('server.travel') &&
       (this.exits.includes(key) || /^pd_[a-f0-9-]{36}$/.test(key))
     ) {
+      this.cancelMovement();
       this.send(new Writer(Op.Travel).str(key, 64).finish());
     }
   }
   dispose() {
+    this.resetMovement();
     clearTimeout(this.timeout);
     this.generation++;
     this.releaseAllAppearances();

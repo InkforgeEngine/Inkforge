@@ -38,6 +38,30 @@ export function locomotionClip(profile: AnimationProfile, state: LocomotionState
   return profile.default;
 }
 
+/** Render-only velocity filter shared by player avatars and unowned NPC visuals. */
+export class VisualGait {
+  private state: LocomotionState = 'idle';
+  private speed = 0;
+  private stopped = 0;
+
+  update(speed: number, dt: number, idleGrace: number, smooth = true): LocomotionState {
+    if (speed <= DEFAULT_LOCOMOTION_THRESHOLDS.walkExit) {
+      // A short gap should not produce a run -> walk -> idle sequence.
+      this.stopped += dt;
+      if (this.stopped >= idleGrace) {
+        this.speed = 0;
+        this.state = 'idle';
+      }
+    } else {
+      this.stopped = 0;
+      const alpha = smooth && this.speed > 0 ? 1 - Math.exp(-dt / 0.07) : 1;
+      this.speed += (speed - this.speed) * alpha;
+      this.state = locomotionState(this.state, this.speed);
+    }
+    return this.state;
+  }
+}
+
 interface EntityTrack {
   lastPos: Point;
   state: LocomotionState;

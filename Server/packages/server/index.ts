@@ -25,6 +25,7 @@ import {
   check,
   maxPacket,
   Op,
+  player,
   Reader,
   step,
   version,
@@ -806,8 +807,13 @@ const http = Bun.serve<PlayPeerData | AuthorPeerData>({
         d.budget = Math.min(80, d.budget + (now - d.last) * 0.045) - 1;
         d.last = now;
         check(d.budget >= 0);
-        if (d.busy) return;
         const p = d.player;
+        if (d.busy) {
+          // A failed transfer resumes the same participant. Account for input
+          // sequences in flight so the next valid move cannot look like a gap.
+          if (p?.ready && typeof raw !== 'string') p.world.receive(p, new Reader(raw), true);
+          return;
+        }
         if (!p) {
           check(typeof raw === 'string' && raw.length <= 256);
           const hello = JSON.parse(raw);
@@ -1003,6 +1009,7 @@ async function transfer(ws: PlayPeer, destination: State, adminOverride = false)
   }
   if (d.closed || d.player !== p || !p.ready) return false;
   d.busy = true;
+  p.world.invalidateMovement(p);
   // Snapshot without detaching so a rejected transfer leaves authoritative state in place.
   const playerData = p.world.exportRealmPlayerData(p.grant.account);
   let route: Route;
@@ -1017,6 +1024,9 @@ async function transfer(ws: PlayPeer, destination: State, adminOverride = false)
   } catch (e) {
     d.busy = false;
     if (!d.closed) {
+      // Replication is suppressed while busy. Restore the new epoch and the
+      // final consumed sequence even when the player released all controls.
+      if (d.player === p && p.ready) p.send(player(p.avatar));
       ws.send(
         JSON.stringify({
           op: 'notice',

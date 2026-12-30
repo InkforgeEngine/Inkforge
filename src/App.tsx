@@ -18,6 +18,7 @@ import getBridge, { resetBridge } from './scripting/runtime';
 import { VFS_FILES } from './scripting/vfs';
 import { Editor } from './editor/Editor';
 import { AiDiagnosticsPanel } from './editor/AiDiagnosticsPanel';
+import { NetworkDiagnosticsPanel } from './editor/NetworkDiagnosticsPanel';
 import { saveSharedLibrary } from './editor/sharedLibraryClient';
 
 const LOADING_CURTAIN_HOLD_MS = 2500;
@@ -71,7 +72,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
         return;
       }
       if (e.key === 'Escape' && s.mode === 'playtest') {
-        if (s.runtimePlacement || document.querySelector('.ai-diag-panel')) return;
+        if (s.runtimePlacement || document.querySelector('.ai-diag-panel, .net-diag-panel')) return;
         if (inputArbiter.isTypingTarget(e.target)) {
           const outcome = inputArbiter.handleEscape();
           if (outcome === 'dismissed') e.preventDefault();
@@ -138,7 +139,10 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
               <CharacterPanel s={s} view={view} />
               <InteractionPrompt s={s} view={view} />
               <Hotbar s={s} />
-              <AiDiagnosticsPanel s={s} view={view} />
+              <div className={s.mode === 'playtest' ? 'diagnostic-tools playtest' : 'diagnostic-tools'}>
+                <AiDiagnosticsPanel s={s} view={view} />
+                {s.access.can('editor.access') && <NetworkDiagnosticsPanel s={s} />}
+              </div>
             </>
           )}
           <div className="engine-ui">

@@ -27,6 +27,7 @@ import {
 } from '@inkforge/shared/settings';
 import {
   Op,
+  intentTimeoutTicks,
   Writer,
   Reader,
   player,
@@ -112,6 +113,7 @@ export class Participant {
   ready = false;
   triggers = new Set<string>();
   inputs: Input[] = [];
+  directionIntent?: { x: number; z: number; expiresAt: number };
   seen = new Set<number>();
   authorized = new Set<number>();
   retryInterest = false;
@@ -146,6 +148,8 @@ export class Participant {
       yaw: state.yaw ?? 0,
       moving: false,
       ack: 0,
+      epoch: 0,
+      tick: 0,
     };
   }
   get state(): State {
@@ -218,6 +222,7 @@ export class World {
   private visualRegistrations = new Map<string, Promise<void>>();
   private visualFailures = new Map<string, number>();
   private visualGeneration = 0;
+  private tickNumber = 0;
 
   private constructor(content: Content, options: WorldLoadOptions) {
     this.content = content;
@@ -737,14 +742,8 @@ export class World {
         const p = this.peers.get(account),
           ground = p && support(zone, this.sim.scene, { x, z, y: p.avatar.y });
         if (!p || ground === undefined) return;
-        Object.assign(p.avatar, {
-          x,
-          z,
-          y: ground,
-          ack: p.seq,
-        });
-        p.inputs.length = 0;
-        this.dirty.add(p.avatar.id);
+        Object.assign(p.avatar, { x, z, y: ground });
+        this.invalidateMovement(p);
       },
       travel: (account, key) => {
         const p = this.peers.get(account);
@@ -817,10 +816,8 @@ export class World {
     p.avatar.z = target.z;
     p.avatar.y = grounded ?? target.y;
     if (Number.isFinite(destination.yaw)) p.avatar.yaw = destination.yaw!;
-    p.avatar.moving = false;
-    p.inputs = [];
+    this.invalidateMovement(p);
     this.spatial.put(String(p.avatar.id), { ...p.avatar });
-    this.dirty.add(p.avatar.id);
     p.send(player(p.avatar));
     return true;
   }
@@ -968,11 +965,11 @@ export class World {
         this.index.set(id, n);
         this.net.bind(id, n);
       }
-      const update = nodePacket(n, e, created, appearanceId, appearanceReset);
+      const update = nodePacket(n, e, created, appearanceId, appearanceReset, this.tickNumber);
       this.latest.set(
         n,
         n > this.authored && !created
-          ? nodePacket(n, e, true, appearanceId, appearanceReset)
+          ? nodePacket(n, e, true, appearanceId, appearanceReset, this.tickNumber)
           : update,
       );
       this.broadcast(update);
@@ -1147,7 +1144,20 @@ export class World {
     }
     p.travel(dest);
   }
-  receive(p: Participant, r: Reader) {
+  private stopMovement(p: Participant) {
+    p.inputs.length = 0;
+    p.directionIntent = undefined;
+    p.avatar.ack = p.seq;
+    p.avatar.moving = false;
+    p.avatar.tick = this.tickNumber;
+    this.dirty.add(p.avatar.id);
+  }
+  invalidateMovement(p: Participant) {
+    p.avatar.epoch++;
+    this.stopMovement(p);
+  }
+  receive(p: Participant, r: Reader, transferring = false) {
+    if (transferring && r.op !== Op.Move) return;
     if (!p.ready) {
       check(r.op === Op.Ready);
       r.end();
@@ -1157,9 +1167,37 @@ export class World {
     switch (r.op) {
       case Op.Move: {
         const input = readMove(r);
-        check(input.seq === p.seq + 1 && p.inputs.length < 20);
+        check(input.seq === p.seq + 1);
         p.seq = input.seq;
-        p.inputs.push(input);
+        const kind = input.kind ?? 'step';
+        if (transferring || input.epoch !== p.avatar.epoch) {
+          // A stale epoch is consumed without changing current intent or movement.
+          p.avatar.ack = input.seq;
+          p.avatar.tick = this.tickNumber;
+          this.dirty.add(p.avatar.id);
+        } else if (kind === 'stop') {
+          // Stop has no simulation work; acknowledge immediately so a following
+          // direction or click in this batch can take effect on the next tick.
+          this.stopMovement(p);
+        } else if (kind === 'direction') {
+          const last = p.inputs[p.inputs.length - 1];
+          if (last?.kind === 'direction') {
+            p.inputs[p.inputs.length - 1] = input;
+          } else {
+            check(p.inputs.length < 20);
+            p.inputs.push(input);
+          }
+        } else {
+          p.directionIntent = undefined;
+          check(p.inputs.length < 20);
+          p.inputs.push(input);
+        }
+        break;
+      }
+      case Op.Ping: {
+        const nonce = r.u32();
+        r.end();
+        p.send(new Writer(Op.Pong).u32(nonce).u32(this.tickNumber).finish());
         break;
       }
       case Op.Character: {
@@ -1221,9 +1259,27 @@ export class World {
         );
     }
   }
+  private applyMovement(p: Participant, x: number, z: number) {
+    if (!p.can('server.move')) return;
+    const a = p.avatar;
+    const q = advance(
+      this.sim.zone,
+      this.sim.scene,
+      a,
+      x * this.sim.speed * step,
+      z * this.sim.speed * step,
+    );
+    if (q.x !== a.x || q.z !== a.z) {
+      a.yaw = Math.atan2(a.x - q.x, a.z - q.z);
+      a.moving = true;
+      Object.assign(a, q);
+      this.dirty.add(a.id);
+    }
+  }
   private reloading = false;
   tick() {
     if (this.reloading) return;
+    this.tickNumber++;
     const sim = this.sim;
     for (const p of this.peers.values()) {
       const a = p.avatar,
@@ -1231,16 +1287,24 @@ export class World {
       const old = a.moving;
       a.moving = false;
       if (input) {
-        const q = p.can('server.move')
-          ? advance(sim.zone, sim.scene, a, input.x * sim.speed * step, input.z * sim.speed * step)
-          : a;
-        a.ack = input.seq;
-        if (q.x !== a.x || q.z !== a.z) {
-          a.yaw = Math.atan2(a.x - q.x, a.z - q.z);
-          a.moving = true;
-          Object.assign(a, q);
+        a.ack = Math.max(a.ack, input.seq);
+        const kind = input.kind ?? 'step';
+        if (kind === 'direction') {
+          p.directionIntent = {
+            x: input.x,
+            z: input.z,
+            expiresAt: this.tickNumber + intentTimeoutTicks,
+          };
+        } else {
+          p.directionIntent = undefined;
+          this.applyMovement(p, input.x, input.z);
         }
       }
+      if (!p.can('server.move')) p.directionIntent = undefined;
+      if (p.directionIntent && p.directionIntent.expiresAt <= this.tickNumber)
+        p.directionIntent = undefined;
+      if (p.directionIntent) this.applyMovement(p, p.directionIntent.x, p.directionIntent.z);
+      a.tick = this.tickNumber;
       const grounded = settle(sim.zone, sim.scene, a, step);
       if (grounded !== a) {
         Object.assign(a, grounded);

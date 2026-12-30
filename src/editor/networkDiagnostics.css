@@ -1,0 +1,257 @@
+.diagnostic-tools {
+  position: fixed;
+  top: 26px;
+  right: 26px;
+  display: flex;
+  flex-direction: row-reverse;
+  gap: 8px;
+  z-index: 24;
+}
+.diagnostic-tools.playtest {
+  right: 190px;
+}
+.diagnostic-tools > .entry {
+  position: static;
+}
+.entry.net-diag-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid #ffffff36;
+  color: #e9ebef;
+  background: #13212bcd;
+  border-radius: 8px;
+  padding: 8px 11px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.net-diag-toggle:hover {
+  background: #202832;
+}
+.net-diag-toggle kbd {
+  border: 1px solid #ffffff25;
+  border-radius: 4px;
+  padding: 1px 4px;
+  color: #b8c2d0;
+  font-size: 10px;
+}
+.net-diag-panel {
+  position: fixed;
+  top: 72px;
+  right: 18px;
+  z-index: 25;
+  width: min(390px, calc(100vw - 32px));
+  max-height: calc(100vh - 94px);
+  display: flex;
+  flex-direction: column;
+  background: #15191fef;
+  border: 1px solid #ffffff24;
+  border-radius: 10px;
+  box-shadow: 0 18px 50px #000000a6;
+  color: #e9ebef;
+  font-size: 11px;
+  overflow: hidden;
+  backdrop-filter: blur(16px);
+}
+.inkforge:has(.ai-diag-panel) .net-diag-panel { right: 500px; }
+.net-diag-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 10px 12px 9px;
+  border-bottom: 1px solid #ffffff14;
+  background: #1b2028;
+}
+.net-diag-head strong {
+  display: block;
+  font-size: 13px;
+  color: #f3f5f8;
+}
+.net-diag-status-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  color: #aeb8c6;
+  font-size: 9px;
+  letter-spacing: 0.07em;
+}
+.net-diag-status-row small {
+  margin-left: 4px;
+  color: #7f8b9b;
+  letter-spacing: 0;
+  font-size: 11px;
+}
+.net-diag-status {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.net-diag-status.online {
+  background: #63d5a1;
+  box-shadow: 0 0 8px #63d5a17a;
+}
+.net-diag-status.offline {
+  background: #8b929d;
+}
+.net-diag-close {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border: 1px solid #ffffff22;
+  border-radius: 5px;
+  color: #cbd3de;
+  background: #ffffff0d;
+  cursor: pointer;
+}
+.net-diag-close:hover {
+  background: #ffffff1b;
+}
+.net-diag-empty {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 9px;
+  padding: 30px 22px 33px;
+  text-align: center;
+  color: #8f9aa8;
+}
+.net-diag-empty svg {
+  color: #667486;
+}
+.net-diag-empty strong {
+  color: #e1e6ed;
+  font-size: 12px;
+}
+.net-diag-empty span {
+  max-width: 280px;
+  line-height: 1.5;
+}
+.net-diag-content {
+  padding: 11px 12px 9px;
+  overflow-y: auto;
+}
+.net-diag-traffic {
+  padding-bottom: 10px;
+  border-bottom: 1px solid #ffffff12;
+}
+.net-diag-section-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.net-diag-section-title strong {
+  font-size: 10px;
+  color: #dfe5ed;
+}
+.net-diag-section-title span {
+  color: #778292;
+  font-size: 9px;
+}
+.net-diag-traffic svg {
+  display: block;
+  width: 100%;
+  height: 62px;
+  margin-top: 6px;
+  overflow: visible;
+}
+.net-diag-gridline {
+  fill: none;
+  stroke: #ffffff12;
+  stroke-width: 1;
+}
+.net-diag-incoming,
+.net-diag-outgoing {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.net-diag-incoming {
+  stroke: #66c8ff;
+}
+.net-diag-outgoing {
+  stroke: #c193ff;
+}
+.net-diag-rate-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: #9ca7b5;
+  font-size: 9px;
+}
+.net-diag-rate-legend span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.net-diag-rate-legend i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.net-diag-incoming-dot {
+  background: #66c8ff;
+}
+.net-diag-outgoing-dot {
+  background: #c193ff;
+}
+.net-diag-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1px;
+  margin-top: 9px;
+  overflow: hidden;
+  border: 1px solid #ffffff10;
+  border-radius: 6px;
+  background: #ffffff10;
+}
+.net-diag-metric {
+  min-height: 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 8px;
+  background: #171b22;
+}
+.net-diag-metric span {
+  color: #8792a1;
+  font-size: 9px;
+}
+.net-diag-metric strong {
+  color: #e6ebf2;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.net-diag-metric small {
+  color: #778292;
+  font-size: 9px;
+}
+.net-diag-footer {
+  padding-top: 8px;
+  color: #778292;
+  font-size: 9px;
+}
+@media (max-width: 910px) {
+  .inkforge:has(.net-diag-panel) .ai-diag-panel {
+    max-height: calc(50vh - 70px);
+  }
+  .inkforge:has(.ai-diag-panel) .net-diag-panel {
+    top: calc(50vh + 12px);
+    right: 10px;
+    max-height: calc(50vh - 24px);
+    overflow-y: auto;
+  }
+}
+@media (max-width: 700px) {
+  .diagnostic-tools, .diagnostic-tools.playtest { top: 64px; right: 10px; }
+  .net-diag-panel {
+    top: 110px;
+    right: 10px;
+    width: min(390px, calc(100vw - 20px));
+    max-height: calc(100vh - 125px);
+  }
+  .diagnostic-tools .ai-diag-panel { top: 110px; }
+  .inkforge:has(.net-diag-panel) .ai-diag-panel { max-height: calc(50vh - 110px); }
+}

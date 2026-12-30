@@ -66,6 +66,8 @@ export class EngineViewport {
   private stopped = false;
   private abort = new AbortController();
   private keys = new Set<string>();
+  private inputWasBlocked = false;
+  private movementEpoch = 0;
   private runtime = rig(16, 0.116);
   private editor = rig(29, 0.74);
   private zone?: Zone;
@@ -136,7 +138,6 @@ export class EngineViewport {
   private avatar: T.Group;
   private avatarView: PlayerAvatarView;
   private syncedAnimatedEntities = new Set<string>();
-  private replicaLastPos = new Map<number, T.Vector3>();
   private lastStats = performance.now();
   private frames = 0;
   private time = 0;
@@ -291,12 +292,13 @@ export class EngineViewport {
       { ...opts, passive: false },
     );
     window.addEventListener('keydown', this.key, opts);
-    window.addEventListener('keyup', (e) => this.keys.delete(e.code), opts);
+    window.addEventListener('keyup', (e) => {
+      if (this.keys.delete(e.code) && !this.keys.size) this.session.remote?.setDirection(0, 0);
+    }, opts);
     window.addEventListener(
       'blur',
       () => {
-        this.keys.clear();
-        this.up();
+        this.releaseInput();
       },
       opts,
     );
@@ -429,6 +431,8 @@ export class EngineViewport {
   };
   releaseInput() {
     this.keys.clear();
+    this.session.remote?.cancelMovement();
+    this.rmb = undefined;
     this.up();
     if (this.session.sim) this.session.sim.goal = undefined;
   }
@@ -447,7 +451,7 @@ export class EngineViewport {
     if (inputArbiter.hasNativeDialog()) return;
     const targetEl = e.target as HTMLElement;
     const typing = inputArbiter.isTypingTarget(targetEl);
-    const inDiagPanel = Boolean(targetEl?.closest?.('.ai-diag-panel'));
+    const inDiagPanel = Boolean(targetEl?.closest?.('.ai-diag-panel, .net-diag-panel'));
     if (!typing && !e.metaKey && !e.altKey && e.code === 'F9') {
       const s = this.session;
       if (e.ctrlKey || e.shiftKey) {
@@ -473,8 +477,15 @@ export class EngineViewport {
     if (typing || inDiagPanel || e.ctrlKey || e.metaKey || e.altKey) return;
     if (inputArbiter.blocksGameplayHotkeys(e.target)) return;
     const s = this.session;
-    if (!inputArbiter.blocksMovement(e.target)) this.keys.add(e.code);
     if (e.repeat) return;
+    if (['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code) && !inputArbiter.blocksMovement(e.target)) {
+      if (s.sim && s.remote && !this.keys.size) {
+        s.remote.cancelMovement();
+        this.held = undefined;
+        this.drag = undefined;
+      }
+      this.keys.add(e.code);
+    }
     if (e.code === 'KeyF') this.focus();
     if (e.code === 'Tab' && s.sim) {
       e.preventDefault();
@@ -678,7 +689,8 @@ export class EngineViewport {
           s.sim.interact(pickedId);
         }
         this.drag = undefined;
-      } else {
+      } else if (!inputArbiter.blocksMovement()) {
+        this.prepareClickMovement();
         s.sim.goal = p;
         this.held = { x: e.clientX, y: e.clientY };
       }
@@ -823,11 +835,19 @@ export class EngineViewport {
     else if (d.button === 0) {
       const p = this.hit(e);
       if (s.sim) {
+        if (inputArbiter.blocksMovement()) return;
+        // Dragging updates the same destination without cancelling in-flight steps.
+        if (!this.held) this.prepareClickMovement();
         s.sim.goal = p;
         this.held = { x: e.clientX, y: e.clientY };
       } else if (s.stroke && p) s.paint(p);
     }
   };
+  private prepareClickMovement() {
+    if (!this.session.remote) return;
+    this.keys.clear();
+    this.session.remote.cancelMovement();
+  }
   private pan(x: number, z: number, k: number) {
     const c = this.rig,
       cos = Math.cos(c.yaw),
@@ -880,11 +900,19 @@ export class EngineViewport {
     const s = this.session,
       c = this.rig;
     const moveBlocked = inputArbiter.blocksMovement();
+    const epoch = s.remote?.movementEpoch ?? 0;
+    if ((moveBlocked && !this.inputWasBlocked) || epoch !== this.movementEpoch) this.releaseInput();
+    this.movementEpoch = epoch;
+    this.inputWasBlocked = moveBlocked;
     const x = moveBlocked ? 0 : Number(this.keys.has('KeyD')) - Number(this.keys.has('KeyA')),
       z = moveBlocked ? 0 : Number(this.keys.has('KeyS')) - Number(this.keys.has('KeyW'));
-    if (s.sim && this.held) s.sim.goal = this.hit({ clientX: this.held.x, clientY: this.held.y });
-    if (x || z) {
-      if (s.sim) this.pan(x, z, s.remote ? s.sim.speed * networkStep : Math.max(0.12, s.sim.speed * dt));
+    if (!moveBlocked && s.sim && this.held)
+      s.sim.goal = this.hit({ clientX: this.held.x, clientY: this.held.y });
+    if (s.sim && s.remote) {
+      const cos = Math.cos(c.yaw), sin = Math.sin(c.yaw);
+      s.remote.setDirection(cos * x + sin * z, cos * z - sin * x);
+    } else if (x || z) {
+      if (s.sim) this.pan(x, z, Math.max(0.12, s.sim.speed * dt));
       else this.fly(x, -z, dt * c.distance * 0.74);
     }
     if (s.sim) {
@@ -897,18 +925,19 @@ export class EngineViewport {
         void s.transition(dest);
       }
       this.avatarView.setRepresentation(s.playerAppearance ?? null);
-      const p = sim.player;
+      const p = s.remote?.renderPlayer ?? sim.player;
       const distance = Math.hypot(this.lastPlayer.x - p.x, this.lastPlayer.z - p.z);
-      if (distance > 0.003) {
+      if (s.remote?.localYaw !== undefined) {
+        this.avatar.rotation.y = s.remote.localYaw;
+        s.playerYaw = s.remote.localYaw;
+      } else if (!s.remote && distance > 0.003) {
         this.avatar.rotation.y = Math.atan2(this.lastPlayer.x - p.x, this.lastPlayer.z - p.z);
         s.playerYaw = this.avatar.rotation.y;
       }
-      this.avatarView.updateLocomotion(distance, dt, s.remote ? networkStep : 0);
+      this.avatarView.updateLocomotion(distance, dt, s.remote ? networkStep : 0, s.remote?.localSpeed);
       this.avatarView.update(dt);
       this.lastPlayer.copy(p);
-      if (s.remote && Math.hypot(this.avatar.position.x - p.x, this.avatar.position.z - p.z) < 2)
-        this.avatar.position.lerp(p, 1 - Math.exp(-dt * 36));
-      else this.avatar.position.copy(p);
+      this.avatar.position.copy(p);
       c.focus.lerp(
         new T.Vector3(p.x, p.y + (s.active.terrain.grid.empty ? 1.4 : 2.45), p.z),
         1 - Math.exp(-dt * 14),
@@ -920,7 +949,6 @@ export class EngineViewport {
         this.scene.remove(view.root);
         view.dispose();
         this.replicas.delete(id);
-        this.replicaLastPos.delete(id);
       }
     if (players)
       for (const [id, p] of players) {
@@ -931,22 +959,16 @@ export class EngineViewport {
           );
           view.root.position.copy(p);
           this.replicas.set(id, view);
-          this.replicaLastPos.set(id, new T.Vector3(p.x, p.y, p.z));
           this.scene.add(view.root);
         }
-        const prevPos = this.replicaLastPos.get(id);
-        const distance = prevPos ? Math.hypot(p.x - prevPos.x, p.z - prevPos.z) : 0;
-        prevPos?.set(p.x, p.y, p.z);
+        const sample = s.remote?.presentation.sample(`p:${id}`);
+        const display = sample ?? p;
+        const distance = Math.hypot(display.x - view.root.position.x, display.z - view.root.position.z);
         view.setRepresentation(s.remote?.appearances.get(id) ?? null);
-        view.updateLocomotion(distance, dt, networkStep);
+        view.updateLocomotion(distance, dt, networkStep, sample?.speed);
         view.update(dt);
-        view.root.position.lerp(
-          p,
-          Math.hypot(view.root.position.x - p.x, view.root.position.z - p.z) > 5
-            ? 1
-            : 1 - Math.exp(-dt * 18),
-        );
-        view.root.rotation.y = p.yaw;
+        view.root.position.copy(display);
+        view.root.rotation.y = display.yaw;
       }
     const h = Math.cos(c.pitch) * c.distance;
     this.camera.position
@@ -2126,6 +2148,7 @@ export class EngineViewport {
     const s = this.session,
       a = s.active;
     if (this.lastMode !== s.mode || this.zone !== a) {
+      s.remote?.cancelMovement();
       this.held = undefined;
       this.drag = undefined;
       this.pointer = undefined;
@@ -2239,7 +2262,7 @@ export class EngineViewport {
       }
     }
     this.syncedAnimatedEntities = nextAnimated;
-    this.visuals.sync(s.graph, this.time);
+    this.visuals.sync(s.graph, this.time, s.remote?.presentation.nodeSamples());
     this.visuals.clearSightline(this.camera.position, s.sim ? this.avatar.position : undefined);
     this.overlays();
     if (!s.sim) this.drawMarkers?.();
@@ -2275,6 +2298,10 @@ export class EngineViewport {
         }
       }
       s.stats = `${Math.round(1000 / ms)} fps · ${ms.toFixed(1)} ms · ${info.calls} draws · ${info.triangles.toLocaleString()} tris · ${visible}/${chunks.size} chunks · ${s.graph.nodes.size} entities · ${s.sim?.count ?? 0} scripts · sim ${(s.sim?.timeMS ?? 0).toFixed(2)} ms · Lua ${(s.sim?.luaMS ?? 0).toFixed(2)} ms · mesh ${this.landscape.meshMS.toFixed(1)} ms${navStats}`;
+      const net = s.remote?.networkDiagnostics;
+      if (net) {
+        s.stats += ` · RTT ${net.rttMs.toFixed(0)} ms · jitter ${net.jitterMs.toFixed(1)} ms · buffer ${net.bufferMs.toFixed(0)} ms · inputs ${net.pendingInputs} pending (ack ${net.acknowledged}/${net.sequence}) · correction ${net.correctionMeters.toFixed(3)} m`;
+      }
       this.frames = 0;
       this.lastStats = now;
       if (s.consoleOpen) s.notify();
