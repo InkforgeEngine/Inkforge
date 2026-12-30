@@ -1,4 +1,10 @@
 import * as T from 'three';
+import {
+  DEFAULT_LOCOMOTION_THRESHOLDS,
+  locomotionClip,
+  locomotionState,
+  type LocomotionState,
+} from '../engine/animation/locomotion';
 import type { ModelRepresentation } from '../engine/representation';
 import type { ModelAssetCache } from './modelCache';
 import {
@@ -18,6 +24,8 @@ export class PlayerAvatarView {
   private visual?: CharacterVisual;
   private key = '__unset__';
   private generation = 0;
+  private gait: LocomotionState = 'idle';
+  private sinceMove = 0;
 
   constructor(
     private readonly cache: ModelAssetCache,
@@ -56,6 +64,24 @@ export class PlayerAvatarView {
 
   get canPlayLocomotion(): boolean {
     return Boolean(this.visual?.hasAnimationProfile || (this.visual?.baseAsset?.clips.size ?? 0) > 0);
+  }
+
+  /** Network positions arrive in discrete ticks. Keep the gait between packets. */
+  updateLocomotion(distance: number, dt: number, networkStep = 0): void {
+    if (!(dt > 0)) return;
+    this.sinceMove += dt;
+    if (distance > DEFAULT_LOCOMOTION_THRESHOLDS.teleportDistance) {
+      this.gait = 'idle';
+      this.sinceMove = 0;
+    } else if (distance > 0 || this.sinceMove >= networkStep * 2) {
+      const interval = networkStep ? Math.max(networkStep, this.sinceMove) : dt;
+      this.gait = locomotionState(this.gait, distance / interval);
+      this.sinceMove = 0;
+    }
+    if (!this.canPlayLocomotion) return;
+    const profile = this.visual?.profile;
+    const state = profile ? locomotionClip(profile, this.gait) : this.gait;
+    if (state) this.applyAnimation({ state, loop: true, restart: false });
   }
 
   applyAnimation(request: CharacterAnimationRequest | undefined): void {

@@ -1,7 +1,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { writeEngineContentIndex } from '../src/resources/engineContentNode';
 import { mkdir, copyFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { decode, encode } from '../src/engine/world';
 import type { Deployment } from './packages/shared/deployment';
 import { DEFAULT_SERVER_SETTINGS, stringifyServerSettings } from './packages/shared/settings';
@@ -67,15 +67,33 @@ console.log(
   console.log('Bundled', join(runtimeDir, 'nav-worker.js'));
 }
 
-// Seed shared starter content pack into assets/vale (preserve operator edits on rebuild).
-const valeAssetDir = join(assetsDir, 'vale');
-if (resetSample || !existsSync(join(valeAssetDir, 'pack.yaml'))) {
-  if (existsSync('../public/packs/vale')) {
-    await copyTree('../public/packs/vale', valeAssetDir);
-    console.log('Seeded', valeAssetDir);
+// Track only files the build owns. An unknown or edited file stays operator-owned.
+const samplePath = join(worldsDir, '.vale-sample.json');
+const previous: Record<string, string> = existsSync(samplePath)
+  ? await Bun.file(samplePath).json()
+  : {};
+const managed: Record<string, string> = {};
+async function syncSample(path: string, bytes: Uint8Array) {
+  const file = join(output, path);
+  const next = Bun.SHA256.hash(bytes, 'hex');
+  const current = existsSync(file) ? Bun.SHA256.hash(await Bun.file(file).bytes(), 'hex') : undefined;
+  if (!resetSample && current && current !== next && current !== previous[path]) {
+    console.warn('Preserved custom sample file (differs from bundled version):', file);
+    return;
   }
-} else {
-  console.log('Preserved', valeAssetDir);
+  if (current !== next) {
+    await Bun.write(file, bytes);
+    console.log('Updated', file);
+  }
+  managed[path] = next;
+}
+
+const vale = '../public/packs/vale';
+for (const entry of readdirSync(vale, { recursive: true, withFileTypes: true })) {
+  if (!entry.isFile()) continue;
+  const file = join(entry.parentPath, entry.name);
+  const path = relative(vale, file).replaceAll('\\', '/');
+  await syncSample('assets/vale/' + path, await Bun.file(file).bytes());
 }
 
 // Seed server.yaml once; preserve operator edits across rebuilds.
@@ -87,9 +105,9 @@ if (resetSample || !existsSync(settingsPath)) {
   console.log('Preserved', settingsPath);
 }
 
-// Seed sample realm.json and worlds only when initializing or when --reset-sample is passed.
+// Regenerate stock worlds even when realm.json has already been configured.
 const realmPath = join(output, 'realm.json');
-if (resetSample || !existsSync(realmPath)) {
+{
   const realm: Deployment = await Bun.file('example/realm.json').json();
   const script = async (side: string) =>
     (await Bun.file('example/signal.' + side + '.lua').text()).replaceAll('\r\n', '\n');
@@ -125,19 +143,14 @@ if (resetSample || !existsSync(realmPath)) {
       }
       config.publicExits = Object.keys(z.transitions);
       config.channels = { 'world.events': ['inspect'] };
-      const worldOut = join(worldsDir, config.file);
-      if (resetSample || !existsSync(worldOut)) {
-        await Bun.write(worldOut, encode(z));
-        console.log('Seeded', worldOut);
-      } else {
-        console.log('Preserved', worldOut);
-      }
+      await syncSample('worlds/' + config.file, new Uint8Array(await encode(z).arrayBuffer()));
     }
-  await Bun.write(realmPath, JSON.stringify(realm, null, 2));
-  console.log('Seeded', realmPath);
-} else {
-  console.log('Preserved', realmPath);
+  if (resetSample || !existsSync(realmPath)) {
+    await Bun.write(realmPath, JSON.stringify(realm, null, 2));
+    console.log('Seeded', realmPath);
+  }
 }
+await Bun.write(samplePath, JSON.stringify(managed, null, 2) + '\n');
 
 for (const name of ['gateway', 'server']) {
   const outfile = join(output, name + (target === 'windows' ? '.exe' : ''));

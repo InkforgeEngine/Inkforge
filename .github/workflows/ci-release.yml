@@ -63,8 +63,8 @@ jobs:
           if (Test-Path release-assets) { Remove-Item -Recurse -Force release-assets }
           New-Item -ItemType Directory -Path release-assets | Out-Null
 
-          Compress-Archive -Path 'build/Windows x64/*' -DestinationPath 'release-assets/Inkforge-Player-Windows-x64.zip' -Force
-          Compress-Archive -Path 'build/Studio x64/*' -DestinationPath 'release-assets/Inkforge-Studio-Windows-x64.zip' -Force
+          Compress-Archive -LiteralPath 'build/Windows x64/InkforgeEngine.exe', 'build/Windows x64/neutralino.exe' -DestinationPath 'release-assets/Inkforge-Player-Windows-x64.zip' -Force
+          Compress-Archive -LiteralPath 'build/Studio x64/InkforgeEngine.exe', 'build/Studio x64/neutralino.exe' -DestinationPath 'release-assets/Inkforge-Studio-Windows-x64.zip' -Force
           Compress-Archive -Path 'Server/build/*' -DestinationPath 'release-assets/Inkforge-Server-x64.zip' -Force
 
           $hashes = Get-ChildItem 'release-assets/*.zip' | Sort-Object Name | ForEach-Object {

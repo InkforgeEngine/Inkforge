@@ -103,6 +103,13 @@ test('M7 Amberwind sample content contains authored forager behaviour, profiles,
   const campfire = merged.entities.find((e) => e.name === 'Trailside Campfire')!;
   const berries = merged.entities.find((e) => e.name === 'Wild Berry Bush')!;
   expect(forager.npc).toBeUndefined();
+  for (const villager of [forager, herbalist]) {
+    expect(villager.mesh).toBeUndefined();
+    expect(villager.representation?.animationProfile).toBe('vale:shared/character-ual');
+    expect(villager.interactions).toContainEqual({ id: 'greet', label: 'Greet' });
+    expect(merged.scripts[villager.scripts[0]!.script]).toBeDefined();
+  }
+  expect(merged.assets[berries.mesh!]).toEqual({ kind: 'vale', source: 'berry_bush' });
   expect(forager.ai?.enabled).toBe(true);
   expect(forager.ai?.behaviour).toBe('vale_forager');
   expect(herbalist.npc).toBeUndefined();
@@ -118,6 +125,8 @@ test('M7 Amberwind sample content contains authored forager behaviour, profiles,
     nourishment: 0.82,
   });
   const campfirePrefab = merged.prefabs.campfire?.nodes[0];
+  expect(campfirePrefab?.mesh).toBe(campfire.mesh);
+  expect(merged.assets[campfire.mesh!]).toEqual({ kind: 'vale', source: 'campfire' });
   expect(campfirePrefab?.affordanceProfile).toBe('vale_campfire');
   expect(merged.prefabs.vale_berry_bush?.nodes[0]?.affordanceProfile).toBe('vale_berry_patch');
 });

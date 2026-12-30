@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   reference,
@@ -141,6 +141,7 @@ export class GatewayNodeClient {
 
   private putMemory(sha: string, bytes: Uint8Array<ArrayBuffer>) {
     if (bytes.byteLength > this.maxMemoryBytes) return;
+    this.usedBytes -= this.memory.get(sha)?.size ?? 0;
     this.memory.delete(sha);
     this.memory.set(sha, { bytes, size: bytes.byteLength });
     this.usedBytes += bytes.byteLength;
@@ -167,14 +168,21 @@ export class GatewayNodeClient {
     }
   }
 
-  private writeDisk(sha: string, bytes: Uint8Array<ArrayBuffer>) {
+  private async writeDisk(sha: string, bytes: Uint8Array<ArrayBuffer>) {
     const path = this.cachePath(sha);
-    if (existsSync(path)) return;
     const dir = join(this.cacheDir, sha.slice(0, 2));
     mkdirSync(dir, { recursive: true });
     const tmp = path + '.' + crypto.randomUUID() + '.tmp';
     writeFileSync(tmp, bytes);
-    renameSync(tmp, path);
+    try {
+      renameSync(tmp, path);
+    } catch (error) {
+      // Sibling nodes can publish this same blob concurrently on Windows.
+      // Accept a competing writer only after checking the actual bytes.
+      if (!(await this.readDisk(sha, bytes.byteLength))) throw error;
+    } finally {
+      rmSync(tmp, { force: true });
+    }
   }
 
   /**
@@ -244,7 +252,7 @@ export class GatewayNodeClient {
         throw Error(`Digest mismatch for ${descriptor.id}@${descriptor.revision}`);
       }
       this.metrics.bytesTransferred += bytes.byteLength;
-      this.writeDisk(sha, bytes);
+      await this.writeDisk(sha, bytes);
       this.putMemory(sha, bytes);
       return bytes;
     });

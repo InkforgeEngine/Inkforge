@@ -43,6 +43,7 @@ export class Visuals {
   private resourceSerial = 0;
   private animated = new Set<T.Group>();
   private instances = new Map<string, { batch: T.InstancedMesh; index: number }>();
+  private obscuring = new Set<string>();
   private dungeonView: DungeonViewMode = 'interior';
   private dungeonMaterials = new Map<string, { interior: T.Material; skinned: T.Material }>();
 
@@ -469,6 +470,7 @@ export class Visuals {
         ) {
           const batch = new T.InstancedMesh(m.geometry, m.material, list.length);
           batch.castShadow = batch.receiveShadow = true;
+          batch.userData.hideWhenObstructing = proto.userData.hideWhenObstructing;
           batch.userData.signature = this.entitySignature(list[0]);
           batch.userData.ids = list.map((e) => e.id);
           list.forEach((e, index) => {
@@ -540,6 +542,7 @@ export class Visuals {
           old.matrixWorldNeedsUpdate = true;
         }
       }
+    for (const id of s.changed) this.obscuring.delete(id);
     s.changed.clear();
     const dt =
       this.lastSyncTime === undefined ? 0 : Math.min(0.25, Math.max(0, time - this.lastSyncTime));
@@ -565,6 +568,48 @@ export class Visuals {
       copy(proto, o);
     }
   }
+  /** Hide only the scenery instances between the camera and the player's torso. */
+  clearSightline(camera: T.Vector3, player?: T.Vector3) {
+    const graph = this.graph;
+    if (!graph) return;
+    const hidden = new Set<string>();
+    if (player) {
+      const target = player.clone();
+      target.y += 1.2;
+      const distance = camera.distanceTo(target);
+      const ray = new T.Ray(camera, target.sub(camera).normalize());
+      const bounds = new T.Box3();
+      const hit = new T.Vector3();
+      for (const id of graph.spatial.near(player.x, player.z, distance + 6)) {
+        const object = this.instances.get(id)?.batch ?? this.objects.get(id);
+        if (!object?.userData.hideWhenObstructing || !graph.enabled.has(id)) continue;
+        const mesh = object instanceof T.InstancedMesh ? object : object.children[0];
+        if (!(mesh instanceof T.Mesh)) continue;
+        const geometry = mesh.geometry;
+        if (!geometry.boundingBox) geometry.computeBoundingBox();
+        bounds.copy(geometry.boundingBox!).applyMatrix4(graph.world.get(id)!);
+        if (bounds.containsPoint(camera) ||
+            (ray.intersectBox(bounds, hit) && camera.distanceTo(hit) < distance)) hidden.add(id);
+      }
+    }
+    const setVisible = (id: string, visible: boolean) => {
+      if (!graph.enabled.has(id)) return;
+      const instance = this.instances.get(id);
+      if (instance) {
+        const { batch, index } = instance;
+        batch.setMatrixAt(index, visible ? graph.world.get(id)! : new T.Matrix4().makeScale(0, 0, 0));
+        batch.instanceMatrix.needsUpdate = true;
+        batch.boundingSphere = null;
+      } else {
+        const object = this.objects.get(id);
+        if (object) object.visible = visible;
+      }
+    };
+    for (const id of this.obscuring) if (!hidden.has(id)) setVisible(id, true);
+    for (const id of hidden) if (!this.obscuring.has(id)) setVisible(id, false);
+    this.obscuring = hidden;
+  }
+
   pick(ray: T.Raycaster, interactive = false) {
     for (const hit of ray.intersectObject(this.root, true)) {
       let o: T.Object3D | null = hit.object;
@@ -588,6 +633,7 @@ export class Visuals {
     this.root.clear();
     this.objects.clear();
     this.instances.clear();
+    this.obscuring.clear();
     this.animated.clear();
   }
   dispose() {

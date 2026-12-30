@@ -73,6 +73,7 @@ Each Windows build reads `settings.yaml` and `gateways.json` beside its executab
 | --- | --- |
 | `bun run pack:assets examples/beacons build/beacons.zip` | Build the sample pack for **Library → Mount ZIP pack** |
 | `bun run build:all` | Both Windows desktop builds and Windows and Linux x64 server packages |
+| `bun run smoke:vale` | Verify packaged Studio and Player animations offline and after joining a disposable Vale gateway on Windows |
 | `bun run smoke:multiplayer` | Launch both packaged desktop clients in a temporary realm with ports 7310–7312 free |
 | `bun run smoke:content` | Launch packaged Studio and Player against a disposable gateway hosting the optional content packs with ports 7310–7311 free |
 | `bun run content:demo` | Regenerate `public/content-demo.inkforge` from `tools/content/demo.ts` |
@@ -84,7 +85,7 @@ Each Windows build reads `settings.yaml` and `gateways.json` beside its executab
 | `bun run profile` | Local generation, storage, meshing and simulation measurements |
 | `bun run starter` | Rebuild the bundled example from `src/project/starter.ts`. This overwrites `public/starter.inkforge` |
 
-Launch **InkforgeEngine.exe** from the desired folder. Keep `neutralino.exe` and `resources.neu` beside it. Build the variants sequentially because both use the same packaging directory. The Studio build is for trusted developers. Distribute the runtime variant to players.
+Launch **InkforgeEngine.exe** from the desired folder. Keep the matching `neutralino.exe` beside it. It contains the web client and bundled assets. Build the variants sequentially because both use the same packaging directory. The Studio build is for trusted developers. Distribute the runtime variant to players.
 
 Local development grants editor access. Set `VITE_INKFORGE_EDITOR=0` before starting Vite to verify the denied state. The default production build denies the editor. An explicit `VITE_INKFORGE_EDITOR=1` opts a web build into local authoring. Capabilities control application operations. They provide no account authentication or protection from someone who controls the machine. Open only trusted projects and Lua.
 

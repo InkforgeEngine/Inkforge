@@ -21,6 +21,8 @@ const execDir = dirname(process.execPath);
 if (!url) process.chdir(execDir);
 
 const verify = process.env.INKFORGE_VERIFY === '1';
+const verifyVale = verify && process.env.INKFORGE_VERIFY_VALE === '1';
+const valePort = verifyVale ? Number(process.env.INKFORGE_VALE_PORT) : 0;
 const testRealm = verify && process.env.INKFORGE_TEST_REALM;
 const verifyRoot = verify
   ? (process.env.INKFORGE_VERIFY_DIR ?? join(tmpdir(), 'inkforge-verify-' + process.pid))
@@ -95,6 +97,7 @@ registerMethod('playerdata.save', async (payload: { text?: string }) => {
 });
 
 registerMethod('gateways', async () => {
+  if (valePort) return JSON.stringify([{ name: 'Local Vale', url: 'http://127.0.0.1:' + valePort }]);
   if (development) return null;
   const target = resolveDesktopPath(
     settingsDir,
@@ -146,6 +149,7 @@ if (development || INKFORGE_STUDIO) {
 
 registerMethod('ready', (payload) => {
   if (verify) {
+    if (verifyVale) return { verifyVale: true, valePort, testRealm: testRealm || undefined };
     console.log('INKFORGE_READY ' + JSON.stringify(payload));
     if (testRealm)
       return {
@@ -168,7 +172,7 @@ registerMethod('ready', (payload) => {
   }
   return true;
 });
-if (testRealm)
+if (testRealm || verifyVale)
   registerMethod('multiplayerResult', (payload) => {
     console.log('INKFORGE_MULTIPLAYER ' + JSON.stringify(payload));
     setTimeout(() => void exit('main'), 100);

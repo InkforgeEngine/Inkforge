@@ -5,8 +5,7 @@
 ```text
 build/Windows x64/          # Player distribution
   InkforgeEngine.exe        # Buntralino host executable
-  neutralino.exe            # Neutralino runtime binary
-  resources.neu             # Packaged web client bundle
+  neutralino.exe            # Neutralino runtime with embedded client and assets
   settings.yaml             # Client settings (preserved on rebuild)
   gateways.json             # Gateway endpoints (preserved on rebuild)
   hotbars.json              # Saved hotbar layouts (created at runtime)

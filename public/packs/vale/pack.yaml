@@ -1,22 +1,29 @@
 format: 1
 id: vale:shared
-revision: "1"
+revision: "bundled-1"
+# Gateway publications use numeric revisions in the same client resolver.
 resources:
   - id: vale:shared/library
     kind: library
     audience: client
-    revision: "1"
+    revision: "bundled-1"
     file: library.yaml
     dependencies:
-      - { id: "vale:shared/female-body-regions", revision: "1" }
-      - { id: "vale:shared/male-body-regions", revision: "1" }
+      - { id: "vale:shared/female-body-regions", revision: "bundled-1" }
+      - { id: "vale:shared/male-body-regions", revision: "bundled-1" }
+      - { id: "vale:shared/character-ual", revision: "bundled-1" }
+  - id: vale:shared/character-ual
+    kind: animation-profile
+    audience: client
+    revision: "bundled-1"
+    file: character-ual.json
   - id: vale:shared/female-body-regions
     kind: model-regions
     audience: client
-    revision: "1"
+    revision: "bundled-1"
     file: female-body-regions.json
   - id: vale:shared/male-body-regions
     kind: model-regions
     audience: client
-    revision: "1"
+    revision: "bundled-1"
     file: male-body-regions.json

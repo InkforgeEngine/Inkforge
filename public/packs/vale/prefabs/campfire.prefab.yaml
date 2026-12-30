@@ -11,7 +11,7 @@ nodes:
       yaw: 0
       roll: 0
       scale: 0.75
-    mesh: beacon
+    mesh: vale_campfire
     collider: 0.6
     light: '#ff9d42'
     affordanceProfile: vale_campfire

@@ -21,6 +21,23 @@ export const DEFAULT_LOCOMOTION_THRESHOLDS: LocomotionThresholds = {
   teleportDistance: 5,
 };
 
+export function locomotionState(
+  previous: LocomotionState,
+  speed: number,
+  thresholds = DEFAULT_LOCOMOTION_THRESHOLDS,
+): LocomotionState {
+  if (speed >= thresholds.runEnter || (previous === 'run' && speed > thresholds.runExit)) return 'run';
+  if (speed >= thresholds.walkEnter || (previous !== 'idle' && speed > thresholds.walkExit)) return 'walk';
+  return 'idle';
+}
+
+export function locomotionClip(profile: AnimationProfile, state: LocomotionState) {
+  const match = profile.clips.find((clip) => clip.id === state);
+  if (match) return match.id;
+  if (state === 'run' && profile.clips.some((clip) => clip.id === 'walk')) return 'walk';
+  return profile.default;
+}
+
 interface EntityTrack {
   lastPos: Point;
   state: LocomotionState;
@@ -72,35 +89,8 @@ export class LocomotionTracker {
     const speed = dist > this.thresholds.teleportDistance ? 0 : dist / dt;
     prev.speed = speed;
 
-    let next: LocomotionState = prev.state;
-    if (prev.state === 'idle') {
-      if (speed >= this.thresholds.runEnter) next = 'run';
-      else if (speed >= this.thresholds.walkEnter) next = 'walk';
-    } else if (prev.state === 'walk') {
-      if (speed >= this.thresholds.runEnter) next = 'run';
-      else if (speed <= this.thresholds.walkExit) next = 'idle';
-    } else {
-      if (speed <= this.thresholds.walkExit) next = 'idle';
-      else if (speed <= this.thresholds.runExit) next = 'walk';
-    }
-    prev.state = next;
-
-    // Resolve the best matching semantic state available in the entity's profile.
-    const available = new Set(profile.clips.map((c) => c.id));
-    const chosen =
-      next === 'run'
-        ? available.has('run')
-          ? 'run'
-          : available.has('walk')
-            ? 'walk'
-            : profile.default
-        : next === 'walk'
-          ? available.has('walk')
-            ? 'walk'
-            : profile.default
-          : available.has('idle')
-            ? 'idle'
-            : profile.default;
+    prev.state = locomotionState(prev.state, speed, this.thresholds);
+    const chosen = locomotionClip(profile, prev.state);
     if (!chosen) return;
 
     const current = controller.getState(entityId);

@@ -116,7 +116,7 @@ test('server CLI and path resolution auto-discovers config and isolates world pe
   }
 });
 
-test('Server/build.ts preserves existing server.yaml, realm.json, worlds, assets and data on rebuild', async () => {
+test('Server/build.ts updates stock Vale files while preserving operator edits and data', async () => {
   const prefix = join(tmpdir(), 'inkforge-rebuild-');
   const output = await mkdtemp(prefix);
   const serverRoot = resolve(import.meta.dir, '..');
@@ -142,6 +142,19 @@ test('Server/build.ts preserves existing server.yaml, realm.json, worlds, assets
     await Bun.write(join(output, 'assets', 'custom.txt'), 'keep-asset');
     await Bun.write(join(output, 'data', 'keep.txt'), 'keep-data');
 
+    const hashesPath = join(output, 'worlds', '.vale-sample.json');
+    const original = await Bun.file(hashesPath).json();
+    const baseline = { ...original };
+    // Simulate a previous stock install with older content and one operator edit.
+    const stock = ['worlds/harbor.inkforge', 'assets/vale/character-ual.json'];
+    for (const path of stock) {
+      await Bun.write(join(output, path), 'previous stock');
+      baseline[path] = Bun.SHA256.hash('previous stock', 'hex');
+    }
+    await Bun.write(hashesPath, JSON.stringify(baseline));
+    const custom = join(output, 'assets/vale/scripts/greet.lua');
+    await Bun.write(custom, '-- edited locally');
+
     const second = Bun.spawn([process.execPath, 'build.ts'], {
       cwd: serverRoot,
       env: { ...process.env, INK_OUTPUT_DIR: output },
@@ -149,6 +162,14 @@ test('Server/build.ts preserves existing server.yaml, realm.json, worlds, assets
       stderr: 'pipe',
     });
     expect(await second.exited).toBe(0);
+    const updated = await Bun.file(hashesPath).json();
+    for (const path of stock) {
+      expect(updated[path]).toBe(original[path]);
+      expect(Bun.SHA256.hash(await Bun.file(join(output, path)).bytes(), 'hex')).toBe(original[path]);
+    }
+    expect(await Bun.file(custom).text()).toBe('-- edited locally');
+    expect(updated['assets/vale/scripts/greet.lua']).toBeUndefined();
+    expect(updated['worlds/amberwind.inkforge']).toBeUndefined();
     expect(await Bun.file(join(output, 'server.yaml')).text()).toBe(customYaml);
     expect(await Bun.file(join(output, 'realm.json')).text()).toBe(customRealm);
     expect(await Bun.file(join(output, 'worlds', 'amberwind.inkforge')).text()).toBe('custom-world');

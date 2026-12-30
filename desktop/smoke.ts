@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -7,8 +7,12 @@ const cwd = resolve(studio ? 'build/Studio x64' : 'build/Windows x64');
 const prefix = join(tmpdir(), 'inkforge-smoke-');
 const verifyDir = await mkdtemp(prefix);
 try {
-  const child = Bun.spawn([resolve(cwd, 'InkforgeEngine.exe')], {
-    cwd,
+  // A loose resources.neu or other build leftovers must never mask a packaging failure.
+  for (const file of ['InkforgeEngine.exe', 'neutralino.exe']) {
+    await copyFile(join(cwd, file), join(verifyDir, file));
+  }
+  const child = Bun.spawn([join(verifyDir, 'InkforgeEngine.exe')], {
+    cwd: verifyDir,
     env: { ...process.env, INKFORGE_VERIFY: '1', INKFORGE_VERIFY_DIR: verifyDir },
     stdout: 'pipe',
     stderr: 'inherit',

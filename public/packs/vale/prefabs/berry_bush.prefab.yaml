@@ -11,7 +11,7 @@ nodes:
       yaw: 0
       roll: 0
       scale: 0.8
-    mesh: flowers
+    mesh: vale_berry_bush
     collider: 0.4
     affordanceProfile: vale_berry_patch
     tags:

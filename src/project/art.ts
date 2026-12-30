@@ -75,6 +75,7 @@ export function model(kind: string, active: boolean, material: T.Material) {
   switch (kind) {
     case 'fir':
     case 'spruce': {
+      root.userData.hideWhenObstructing = true;
       const shades =
         kind === 'fir'
           ? ['#1c4940', '#256152', '#367658', '#54905b']
@@ -85,6 +86,7 @@ export function model(kind: string, active: boolean, material: T.Material) {
       break;
     }
     case 'aspen':
+      root.userData.hideWhenObstructing = true;
       cone(wood, 0, 1.25, 0, 0.09, 0.2, 3.3, 6);
       box(wood, -0.44, 1.9, 0, 0.14, 1.6, 0.16, 0.61);
       rock('#d36b24', -0.73, 2.9, 0, 1.12, 1.21, 1.13);
@@ -188,6 +190,37 @@ export function model(kind: string, active: boolean, material: T.Material) {
       box(dark, 0.46, 0.9, 0, 0.055, 1.8, 0.055, -0.09);
       rock(gold, 0.56, 1.86, 0, 0.13, 0.17, 0.13);
       break;
+    case 'berry_bush':
+      rock('#315a37', 0, 0.39, 0, 0.81, 0.55, 0.73);
+      for (let i = 0; i < 7; i++) {
+        const angle = (i * Math.PI * 2) / 7;
+        const x = Math.cos(angle), z = Math.sin(angle);
+        const y = 0.56 + 0.13 * Math.sin(3 * angle);
+        rock(i % 2 ? '#548437' : '#6c9639', x * 0.46, y, z * 0.46, 0.43, 0.4, 0.43);
+        rock('#b51f49', x * 0.81, y + 0.12, z * 0.81, 0.1, 0.1, 0.1);
+        rock('#ef4156', x * 0.73, y + 0.26, z * 0.73, 0.08, 0.08, 0.08);
+      }
+      break;
+    case 'campfire': {
+      for (let i = 0; i < 11; i++) {
+        const angle = (i * Math.PI * 2) / 11;
+        rock(i % 2 ? '#776961' : '#92877c', Math.cos(angle) * 0.87, 0.12,
+          Math.sin(angle) * 0.87, 0.26, 0.19, 0.26, angle);
+      }
+      for (const yaw of [0.5, -0.8, 1.6]) {
+        box(dark, 0, 0.24, 0, 1.6, 0.23, 0.24, 0.18, yaw);
+      }
+      finish();
+      cone('#e75219', 0, 0.59, 0, 0, 0.49, 0.94, 7);
+      cone('#ffad24', -0.14, 0.8, 0.06, 0, 0.32, 1.1, 5);
+      cone('#ffdf62', 0.18, 0.6, 0.17, 0, 0.26, 0.7, 5);
+      const flames = finish();
+      root.userData.animate = (t: number) => {
+        flames.scale.y = 1 + 0.09 * Math.sin(t * 11) + 0.06 * Math.sin(t * 17);
+        flames.rotation.y = 0.18 * Math.sin(t * 7);
+      };
+      break;
+    }
     case 'beacon': {
       cone('#5c5260', 0, 0.15, 0, 0.68, 0.77, 0.42, 6);
       cone('#776978', 0, 0.75, 0, 0.4, 0.55, 1.13, 6);

@@ -1,6 +1,9 @@
 version: 1
 id: vale:shared/library
 name: Amberwind Vale Shared Content
+assets:
+  vale_berry_bush: { kind: vale, source: berry_bush }
+  vale_campfire: { kind: vale, source: campfire }
 ai:
   channels:
     warmth:
@@ -274,6 +277,10 @@ scriptFiles:
     file: scripts/mira.lua
     kind: behaviour
     audience: server
+  vale_greet:
+    file: scripts/greet.lua
+    kind: behaviour
+    audience: server
   vale_miller:
     file: scripts/miller.lua
     kind: behaviour
@@ -308,6 +315,9 @@ rpg: |
     class: warden
     representation:
       base: engine://models/characters/SuperheroBase/Superhero_Female_FullBody.gltf
+      # Player yaw faces -Z, while the Superhero rig faces +Z.
+      rotation: { y: 180 }
+      animationProfile: vale:shared/character-ual
       regionSet: vale:shared/female-body-regions
       parts:
         - id: hair
@@ -384,6 +394,7 @@ rpg: |
       class: warden
       representation:
         base: engine://models/characters/SuperheroBase/Superhero_Female_FullBody.gltf
+        animationProfile: vale:shared/character-ual
         regionSet: vale:shared/female-body-regions
         parts:
           - id: hair
@@ -435,6 +446,7 @@ rpg: |
       class: warden
       representation:
         base: engine://models/characters/SuperheroBase/Superhero_Male_FullBody.gltf
+        animationProfile: vale:shared/character-ual
         regionSet: vale:shared/male-body-regions
         parts:
           - id: hair

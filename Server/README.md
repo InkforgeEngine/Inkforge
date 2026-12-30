@@ -41,7 +41,7 @@ Server/build/
 ```
 
 - **Shared cross-platform layout:** Do not duplicate `runtime/`, `worlds/`, `assets/`, or `data/` per platform. On Linux x64, ensure `./gateway` and `./server` are executable (`chmod +x gateway server`).
-- **Engine content metadata:** `content/index.json` is generated from `public/content/` during `Server/build.ts` rebuilds. Dedicated servers validate bundled `engine:` references from metadata and never serve engine asset binaries; clients carry the bundled bytes. Rebuilds preserve `server.yaml`, `realm.json`, `worlds/`, `assets/` and `data/`. Client/server engine content revisions must match at gameplay admission.
+- **Engine content metadata:** `content/index.json` is generated from `public/content/` during `Server/build.ts` rebuilds. Dedicated servers validate bundled `engine:` references from metadata and never serve engine asset binaries; clients carry the bundled bytes. Rebuilds update unmodified Vale samples and preserve operator edits, configuration and data. Client/server engine content revisions must match at gameplay admission.
 - **World-owned, digest-independent persistence:** Persistent declared Lua properties (`properties`), world-scoped `PlayerData.World` (`world_player_data`), `GameKeys` (`game_keys`), and NPC AI minds (`npc_state`) live in `data/<world-id>/properties.sqlite`. Ordinary edits preserve surviving entity properties across reloads; deleted entities and detached scripts are pruned on activation. Reassigning a world from one server process to another preserves its persisted data automatically.
 - **Realm-owned persistence:** Accounts, character locations, realm-scoped `PlayerData` (`player_data` — inventory, stats, vitals, progression, relationships, lore keys, narrative history carried in the character lease across zones/servers), roles, permission overrides, access audit logs, and `world_lifecycle` maintenance states live in `data/accounts.sqlite` (or the path configured by `realm.json`'s `database` field).
 
@@ -572,8 +572,9 @@ Change `paths.data` in `server.yaml` (relative to `baseDir` or absolute), move t
 ## Build, initialization, updates, and test isolation
 
 - **Build command:** `bun run build:all` (from repo root) or `bun run build windows` / `bun run build linux` (inside `Server/`).
-- **Non-destructive rebuilds:** Rebuilding always updates `gateway(.exe)`, `server(.exe)`, `runtime/glue.wasm`, and `runtime/scene.lua`. It **preserves** existing `server.yaml`, `realm.json`, `worlds/*`, `assets/*`, and `data/*`.
-- **Re-seeding the sample:** Pass `--reset-sample` (`bun run --cwd Server build windows --reset-sample`) only when you explicitly want to overwrite `server.yaml`, `realm.json`, and the sample worlds in `worlds/`.
+- **Sample updates** — The build records the hashes of bundled Vale files in `worlds/.vale-sample.json`. Rebuilds refresh files that still match their recorded hashes. Edited or unrecognized files stay in place with a warning. On restart the gateway advances a managed world only when its active and published revisions still match its previous import. Configuration, other packs, authored worlds and player data remain in place.
+- **Desktop verification** — After `bun run build:all`, run `bun run smoke:vale` on Windows to check player and Mira animation in both packaged clients before and after joining a disposable local realm.
+- **Re-seeding the sample:** Pass `--reset-sample` (`bun run --cwd Server build windows --reset-sample`) only when you explicitly want to overwrite `server.yaml`, `realm.json`, the sample worlds in `worlds/` and bundled files in `assets/vale/`.
 - **Custom output dir:** Set `INK_OUTPUT_DIR` to compile into a separate directory without touching `Server/build/`.
 - **Test isolation:** Automated tests (`bun test`) compile disposable binaries into an OS temp directory via `INK_OUTPUT_DIR` and clean them up automatically. `bun run smoke:multiplayer` creates a disposable temp `server.yaml`, `realm.json`, and `data/` directory and cleans everything up on exit.
 

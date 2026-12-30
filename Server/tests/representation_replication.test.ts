@@ -310,6 +310,8 @@ test('bundled Vale default appearance is admitted, delivered with region sets an
   );
   expect(regionDescriptor).toBeDefined();
   const regionRef = reference(regionDescriptor!);
+  const profile = bundle.manifest.client.find((entry) => entry.id === 'vale:shared/character-ual');
+  expect(profile?.kind).toBe('animation-profile');
   const node = fakeNode(nodeConfig, 'node-key');
   realm.nodes.set(nodeConfig.id, node);
   expect(realm.handle(node, { op: 'ready', version, zones: ['amberwind'] })).toBe(true);
@@ -328,7 +330,7 @@ test('bundled Vale default appearance is admitted, delivered with region sets an
     op: 'establishAppearance',
     lease: grant.lease,
     representation: playerRepresentation,
-    dependencies: [regionRef],
+    dependencies: [regionRef, reference(profile!)],
   }) as { appearanceId: string | null };
   expect(established.appearanceId).toBeTruthy();
 
@@ -398,6 +400,26 @@ test('bundled Vale default appearance is admitted, delivered with region sets an
     expect(state.state).toBe('ready');
     expect(state.error).toBeUndefined();
     expect(state.partErrors).toEqual([]);
+    const waitFor = async (ready: () => boolean) => {
+      const deadline = Date.now() + 3000;
+      while (!ready() && Date.now() < deadline) await Bun.sleep(10);
+      expect(visual.animationDiagnostics.error).toBeUndefined();
+      expect(ready()).toBe(true);
+    };
+    await waitFor(() => visual.hasAnimationProfile);
+    const arm = visual.baseInstance!.root.getObjectByName('upperarm_l')!;
+    const rest = arm.quaternion.clone();
+    for (const [state, clip] of [
+      ['idle', 'Idle_Loop'],
+      ['walk', 'Walk_Loop'],
+      ['run', 'Sprint_Loop'],
+    ] as const) {
+      visual.applyAnimation({ state, loop: true, restart: false });
+      await waitFor(() => visual.animationDiagnostics.activeClip === clip || !!visual.animationDiagnostics.error);
+      visual.update(0.25);
+      expect(arm.quaternion.angleTo(rest)).toBeGreaterThan(0.1);
+      expect(visual.animationDiagnostics).toMatchObject({ activeClip: clip, playing: true, elapsed: 0.25 });
+    }
   } finally {
     visual.dispose();
     cache.dispose();

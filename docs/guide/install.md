@@ -10,7 +10,7 @@ Grab the latest builds from the repository's **Releases** page (`rolling-release
 - `Inkforge-Studio-Windows-x64.zip` — desktop Studio with the world editor enabled.
 - `Inkforge-Server-x64.zip` — Windows and Linux x64 gateway/server executables with `runtime/` and starter assets.
 
-Extract the archive into its own folder. Keep `InkforgeEngine.exe`, `neutralino.exe` and `resources.neu` together in the same directory.
+Extract the archive into its own folder. Keep `InkforgeEngine.exe` and `neutralino.exe` from the same release together. The latter includes the web client and assets.
 
 Double-click **`InkforgeEngine.exe`** to launch directly into **Amberwind Vale** (no server required for offline play).
 

@@ -12,11 +12,37 @@ import {
 import { channel as encodeChannel } from '../Server/packages/shared/network';
 
 export type VerifyAuth = {
+  valePort?: number;
   account?: string;
   password?: string;
   plainAccount?: string;
   plainPassword?: string;
 };
+
+/** Observe two different mixer times in the real desktop WebView. */
+export async function checkValeAnimation(s: Session) {
+  const deadline = performance.now() + 18000;
+  const samples = new Map<string, number>();
+  const moving = new Set<string>();
+  while (performance.now() < deadline) {
+    const mira = [...s.graph.nodes.values()].find((node) => node.name === 'Warden Mira');
+    for (const id of ['local', mira?.id]) {
+      if (!id) continue;
+      const anim = s.modelState?.(id)?.animation;
+      if (anim?.error) throw Error(id + ': ' + anim.error);
+      if (!anim?.playing || !anim.activeClip) continue;
+      if (samples.has(id) && samples.get(id) !== anim.elapsed) moving.add(id);
+      samples.set(id, anim.elapsed);
+    }
+    if (mira && moving.has('local') && moving.has(mira.id)) {
+      return { player: s.modelState?.('local')?.animation?.activeClip,
+        mira: s.modelState?.(mira.id)?.animation?.activeClip };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 80));
+  }
+  throw Error('Vale animation timeout: ' + JSON.stringify(s.modelState?.('local')?.animation) +
+    ' moving=' + [...moving].join(','));
+}
 
 // Run inside the packaged WebView only on a native smoke-test request.
 export async function exerciseRealm(
@@ -26,7 +52,7 @@ export async function exerciseRealm(
   cache: DownloadCache,
   auth: VerifyAuth = {},
 ) {
-  const url = 'http://127.0.0.1:7310';
+  const url = 'http://127.0.0.1:' + (auth.valePort || 7310);
   const health = await (await fetch(url + '/health')).json();
   if (health.realm !== realm) throw Error('Expected a disposable sample realm');
   async function wait(label: string, check: () => unknown, timeoutMs = 12000) {
@@ -230,6 +256,7 @@ export async function exerciseRealm(
   }
   await cache.clear();
   await login(initialAction, 'amberwind');
+  if (auth.valePort) return checkValeAnimation(s);
   await wait('Other avatar', () => s.remote?.others.size === 1);
 
   // Gateway-managed exact resources are hydrated into the real client runtime,

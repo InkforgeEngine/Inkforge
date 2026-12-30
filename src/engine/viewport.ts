@@ -897,23 +897,14 @@ export class EngineViewport {
         void s.transition(dest);
       }
       this.avatarView.setRepresentation(s.playerAppearance ?? null);
-      this.avatarView.update(dt);
       const p = sim.player;
-      const movedDistSq = this.lastPlayer.distanceToSquared(p as T.Vector3);
-      if (movedDistSq > 0.00001) {
+      const distance = Math.hypot(this.lastPlayer.x - p.x, this.lastPlayer.z - p.z);
+      if (distance > 0.003) {
         this.avatar.rotation.y = Math.atan2(this.lastPlayer.x - p.x, this.lastPlayer.z - p.z);
         s.playerYaw = this.avatar.rotation.y;
       }
-      const localSpeed = dt > 0 ? Math.sqrt(movedDistSq) / dt : 0;
-      if (this.avatarView.canPlayLocomotion) {
-        if (localSpeed > 4.2) {
-          this.avatarView.applyAnimation({ state: 'run', loop: true, restart: false });
-        } else if (localSpeed > 0.15) {
-          this.avatarView.applyAnimation({ state: 'walk', loop: true, restart: false });
-        } else {
-          this.avatarView.applyAnimation({ state: 'idle', loop: true, restart: false });
-        }
-      }
+      this.avatarView.updateLocomotion(distance, dt, s.remote ? networkStep : 0);
+      this.avatarView.update(dt);
       this.lastPlayer.copy(p);
       if (s.remote && Math.hypot(this.avatar.position.x - p.x, this.avatar.position.z - p.z) < 2)
         this.avatar.position.lerp(p, 1 - Math.exp(-dt * 36));
@@ -944,19 +935,10 @@ export class EngineViewport {
           this.scene.add(view.root);
         }
         const prevPos = this.replicaLastPos.get(id);
-        const replicaSpeed =
-          prevPos && dt > 0 ? Math.hypot(p.x - prevPos.x, p.z - prevPos.z) / dt : 0;
+        const distance = prevPos ? Math.hypot(p.x - prevPos.x, p.z - prevPos.z) : 0;
         prevPos?.set(p.x, p.y, p.z);
         view.setRepresentation(s.remote?.appearances.get(id) ?? null);
-        if (view.canPlayLocomotion) {
-          if (replicaSpeed > 4.2) {
-            view.applyAnimation({ state: 'run', loop: true, restart: false });
-          } else if (replicaSpeed > 0.15) {
-            view.applyAnimation({ state: 'walk', loop: true, restart: false });
-          } else {
-            view.applyAnimation({ state: 'idle', loop: true, restart: false });
-          }
-        }
+        view.updateLocomotion(distance, dt, networkStep);
         view.update(dt);
         view.root.position.lerp(
           p,
@@ -2258,6 +2240,7 @@ export class EngineViewport {
     }
     this.syncedAnimatedEntities = nextAnimated;
     this.visuals.sync(s.graph, this.time);
+    this.visuals.clearSightline(this.camera.position, s.sim ? this.avatar.position : undefined);
     this.overlays();
     if (!s.sim) this.drawMarkers?.();
     else for (const fn of this.runtimeFrameListeners) fn();

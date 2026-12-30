@@ -9,20 +9,18 @@ Configure [authored locations, pocket templates and hosting capacity](dimensions
 ```text
 build/Windows x64/          # Runtime player distribution
   InkforgeEngine.exe        # Buntralino host executable
-  neutralino.exe            # Neutralino runtime binary
-  resources.neu             # Packaged web client bundle
+  neutralino.exe            # Neutralino runtime with embedded client and assets
   settings.yaml             # Client application settings (seeded once, preserved on rebuild)
   gateways.json             # Multiplayer gateway list and script pins (seeded once, preserved)
 
 build/Studio x64/           # Trusted local authoring host (same layout)
   InkforgeEngine.exe
   neutralino.exe
-  resources.neu
   settings.yaml
   gateways.json
 ```
 
-Keep `InkforgeEngine.exe`, `neutralino.exe`, and `resources.neu` together in the same folder.
+Release archives contain only `InkforgeEngine.exe` and `neutralino.exe`. Replace both together when updating. Without local configuration files, the client uses built-in settings and the bundled gateway list.
 
 ## Settings screen (`Gameplay | Controls | Graphics | Online`)
 
@@ -161,7 +159,7 @@ In the **browser preview** (`bun run dev` / `bun run preview`), `SettingManager`
 
 ## Build, initialization, and test isolation
 
-- `bun run build:desktop` updates `InkforgeEngine.exe`, `neutralino.exe`, and `resources.neu` in `build/Windows x64/`.
+- `bun run build:desktop` updates `InkforgeEngine.exe` and `neutralino.exe` in `build/Windows x64/`.
 - `bun run build:studio` does the same for `build/Studio x64/` with local authoring enabled.
 - Both build scripts seed `gateways.json` and `settings.yaml` **only if missing**, preserving local edits across rebuilds.
 - Desktop smoke tests (`bun desktop/smoke.ts`, `bun desktop/smoke.ts --studio`, `bun run smoke:multiplayer` and `bun run smoke:content`) set `INKFORGE_VERIFY_DIR` to an isolated temporary directory and remove it on exit — they never create `verification/` folders or touch user settings, caches, or saved zones.

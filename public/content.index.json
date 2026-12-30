@@ -3,7 +3,7 @@
   "catalog": {
     "format": 1,
     "id": "engine:content",
-    "revision": "e2899d292bf7650439114b192715f39f8e7eef9bcc08e4667357446f756b4a10",
+    "revision": "8cebb6d3b347e6591a3c7d5f3ad7a905e7ff4380bbd47f850222ff9426e48877",
     "requires": [],
     "resources": [
       {
@@ -837,11 +837,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Female_Peasant_Arms.gltf",
-        "revision": "63fc23042433e8dc36f2c4eedd684e3ff6dab1e392a0fbd055b7e7b3c53179ff",
-        "sha256": "63fc23042433e8dc36f2c4eedd684e3ff6dab1e392a0fbd055b7e7b3c53179ff",
+        "revision": "12320c4d29ca39b805d50294552ce5097dc1e0bafe4bd25a3a32836e754f0574",
+        "sha256": "12320c4d29ca39b805d50294552ce5097dc1e0bafe4bd25a3a32836e754f0574",
         "kind": "model",
         "audience": "client",
-        "size": 24389,
+        "size": 25965,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Female_Peasant_Arms.bin",
@@ -1063,11 +1063,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Female_Peasant_Body.gltf",
-        "revision": "29683aa685ce5658ba31f0a7031880223de92e29795ed079081bc75c5216f10d",
-        "sha256": "29683aa685ce5658ba31f0a7031880223de92e29795ed079081bc75c5216f10d",
+        "revision": "1f925fa1f7029c56962b8973c778dd8866b73ae92e03e7bc282c2f3e373caaaf",
+        "sha256": "1f925fa1f7029c56962b8973c778dd8866b73ae92e03e7bc282c2f3e373caaaf",
         "kind": "model",
         "audience": "client",
-        "size": 24642,
+        "size": 26233,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Female_Peasant_Body.bin",
@@ -1289,11 +1289,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Female_Peasant_Feet.gltf",
-        "revision": "21d01058a19d7ac27c977e59b697fd456ad2dde5b5eb23106a0782001d92165a",
-        "sha256": "21d01058a19d7ac27c977e59b697fd456ad2dde5b5eb23106a0782001d92165a",
+        "revision": "17867f00681118c97c6957e20d1422cb1214f058080176dc7cb0e107aedacb8a",
+        "sha256": "17867f00681118c97c6957e20d1422cb1214f058080176dc7cb0e107aedacb8a",
         "kind": "model",
         "audience": "client",
-        "size": 24827,
+        "size": 26431,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Female_Peasant_Feet.bin",
@@ -1515,11 +1515,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Female_Peasant_Legs.gltf",
-        "revision": "15c44dc0424acebb0e493ea6dc17cc19b23dc88f8557496843823feb69203a04",
-        "sha256": "15c44dc0424acebb0e493ea6dc17cc19b23dc88f8557496843823feb69203a04",
+        "revision": "44820f426a89eaddd617efda19dc5dad4bb3ca71204fd31f1fdbc87098409951",
+        "sha256": "44820f426a89eaddd617efda19dc5dad4bb3ca71204fd31f1fdbc87098409951",
         "kind": "model",
         "audience": "client",
-        "size": 24204,
+        "size": 25767,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Female_Peasant_Legs.bin",
@@ -1741,11 +1741,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Acc_Pauldrons.gltf",
-        "revision": "a27d03672d34bfd192ed41df06c04b2a3db1cb254aae214113a7abf053005122",
-        "sha256": "a27d03672d34bfd192ed41df06c04b2a3db1cb254aae214113a7abf053005122",
+        "revision": "682a3c0c3c7862deaa742cdfb00667cca8591d53448e70a739609b8bd8a79204",
+        "sha256": "682a3c0c3c7862deaa742cdfb00667cca8591d53448e70a739609b8bd8a79204",
         "kind": "model",
         "audience": "client",
-        "size": 25050,
+        "size": 26668,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Acc_Pauldrons.bin",
@@ -1967,11 +1967,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Arms.gltf",
-        "revision": "9ac12f3e286fc4efa4a2e18f9bf0589d1196478cce992e3d01348c59311a67d1",
-        "sha256": "9ac12f3e286fc4efa4a2e18f9bf0589d1196478cce992e3d01348c59311a67d1",
+        "revision": "3d9ad05c3c4de6e3494ec7b1652f96974b87ccb3552f0deaac9e123356fe5b29",
+        "sha256": "3d9ad05c3c4de6e3494ec7b1652f96974b87ccb3552f0deaac9e123356fe5b29",
         "kind": "model",
         "audience": "client",
-        "size": 24197,
+        "size": 25760,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Arms.bin",
@@ -2193,11 +2193,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Arms_Bracer.gltf",
-        "revision": "c9252375e4246852ca5276ce83fbd6be3f5c71301613947d6c0754cbf90b90a7",
-        "sha256": "c9252375e4246852ca5276ce83fbd6be3f5c71301613947d6c0754cbf90b90a7",
+        "revision": "d851cb00b41aab4da3ca135c1a4846f39bc30a81be54670140b76f3d81848fc0",
+        "sha256": "d851cb00b41aab4da3ca135c1a4846f39bc30a81be54670140b76f3d81848fc0",
         "kind": "model",
         "audience": "client",
-        "size": 24879,
+        "size": 26484,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Arms_Bracer.bin",
@@ -2419,11 +2419,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Body.gltf",
-        "revision": "e01a3b7b826221262cc1278dd61c91e593794a24aaa102dadb7f5a6448fbf524",
-        "sha256": "e01a3b7b826221262cc1278dd61c91e593794a24aaa102dadb7f5a6448fbf524",
+        "revision": "08e5250b92c3a83683ae3115f3496180c876851cccc0493520d710e01986a27a",
+        "sha256": "08e5250b92c3a83683ae3115f3496180c876851cccc0493520d710e01986a27a",
         "kind": "model",
         "audience": "client",
-        "size": 24858,
+        "size": 26463,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Body.bin",
@@ -2645,11 +2645,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Body_Belts.gltf",
-        "revision": "6766323c7d2b64eb7d156b40f792d8721c9c893fabd5e9539859221e851dcc09",
-        "sha256": "6766323c7d2b64eb7d156b40f792d8721c9c893fabd5e9539859221e851dcc09",
+        "revision": "06f95c001ae2d4f1c7080c2cdb614d584b3bd28584fe79419c8d71a987191250",
+        "sha256": "06f95c001ae2d4f1c7080c2cdb614d584b3bd28584fe79419c8d71a987191250",
         "kind": "model",
         "audience": "client",
-        "size": 25093,
+        "size": 26712,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Body_Belts.bin",
@@ -2871,11 +2871,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Feet_Boots.gltf",
-        "revision": "a08af9706013c3bbe1b915f3f487bb62542867b595831b30201d877ff9725319",
-        "sha256": "a08af9706013c3bbe1b915f3f487bb62542867b595831b30201d877ff9725319",
+        "revision": "8f9b740d763102c0d869e680c400d8146d4246181e1146aee98d58abe2cccfa2",
+        "sha256": "8f9b740d763102c0d869e680c400d8146d4246181e1146aee98d58abe2cccfa2",
         "kind": "model",
         "audience": "client",
-        "size": 24881,
+        "size": 26486,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Feet_Boots.bin",
@@ -3097,11 +3097,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Feet_Kneepads.gltf",
-        "revision": "3bb4a260427c3d369cc8f53c2544740502eac3c2991c826e12d2d2a7fd093035",
-        "sha256": "3bb4a260427c3d369cc8f53c2544740502eac3c2991c826e12d2d2a7fd093035",
+        "revision": "64390674a4cd400510ece7a74b46786cc0a1e07c262a7f976eeaa1709e56d3a8",
+        "sha256": "64390674a4cd400510ece7a74b46786cc0a1e07c262a7f976eeaa1709e56d3a8",
         "kind": "model",
         "audience": "client",
-        "size": 24863,
+        "size": 26468,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Feet_Kneepads.bin",
@@ -3323,11 +3323,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Head_Hood.gltf",
-        "revision": "f617d4aaef74f7f9c37bba5141fcfc667ef1efa43d2fa6936a61e735712ceee9",
-        "sha256": "f617d4aaef74f7f9c37bba5141fcfc667ef1efa43d2fa6936a61e735712ceee9",
+        "revision": "1ed9fdc4a027815392666f7d8670e7a7accfaa58ca53fc1c89bbdce146412857",
+        "sha256": "1ed9fdc4a027815392666f7d8670e7a7accfaa58ca53fc1c89bbdce146412857",
         "kind": "model",
         "audience": "client",
-        "size": 24149,
+        "size": 25706,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Head_Hood.bin",
@@ -3549,11 +3549,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Legs.gltf",
-        "revision": "8187769b46fe65a3017fe0b347f7e54d8bc0649c70b3f0af668d7ce7e144df47",
-        "sha256": "8187769b46fe65a3017fe0b347f7e54d8bc0649c70b3f0af668d7ce7e144df47",
+        "revision": "7bc99a7f7ddae040f3930ad70bff39b3cad34c8428e2c2b35843777c56352f5a",
+        "sha256": "7bc99a7f7ddae040f3930ad70bff39b3cad34c8428e2c2b35843777c56352f5a",
         "kind": "model",
         "audience": "client",
-        "size": 24830,
+        "size": 26435,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Legs.bin",
@@ -3775,11 +3775,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Male_Peasant_Arms.gltf",
-        "revision": "28920434f313593af43cc242ebf8a432f4cf7b987cc7657e98bd52e83af7ab71",
-        "sha256": "28920434f313593af43cc242ebf8a432f4cf7b987cc7657e98bd52e83af7ab71",
+        "revision": "84b6249ab68d8e96d3e06572b26f4b2c3d1e56391015576dc04a31073ff16bda",
+        "sha256": "84b6249ab68d8e96d3e06572b26f4b2c3d1e56391015576dc04a31073ff16bda",
         "kind": "model",
         "audience": "client",
-        "size": 25872,
+        "size": 27511,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Male_Peasant_Arms.bin",
@@ -4001,11 +4001,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Male_Peasant_Body.gltf",
-        "revision": "f11daed3c49537dadcef0acc9cef74ef63f2b0d8456302c98649fd90113f8a46",
-        "sha256": "f11daed3c49537dadcef0acc9cef74ef63f2b0d8456302c98649fd90113f8a46",
+        "revision": "5ee8511506bb259b7f66189d7a1329d5fd01b56d863f60c70822f9e8ca56ff28",
+        "sha256": "5ee8511506bb259b7f66189d7a1329d5fd01b56d863f60c70822f9e8ca56ff28",
         "kind": "model",
         "audience": "client",
-        "size": 25691,
+        "size": 27317,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Male_Peasant_Body.bin",
@@ -4227,11 +4227,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Male_Peasant_Feet.gltf",
-        "revision": "9089a3d4a988742d6ea77bd9d8efc617b90dde40bd47e64f6bc9100df8f3de98",
-        "sha256": "9089a3d4a988742d6ea77bd9d8efc617b90dde40bd47e64f6bc9100df8f3de98",
+        "revision": "5a2d59a12e71852b0b550b0d2794ae6890c73ebcd820b2d123b8f394be27078f",
+        "sha256": "5a2d59a12e71852b0b550b0d2794ae6890c73ebcd820b2d123b8f394be27078f",
         "kind": "model",
         "audience": "client",
-        "size": 26039,
+        "size": 27691,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Male_Peasant_Feet.bin",
@@ -4453,11 +4453,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Male_Peasant_Legs.gltf",
-        "revision": "b6406e1ba92d36d70f7f9b4e32010f8af234a15a04742ce884ffafdf03006d86",
-        "sha256": "b6406e1ba92d36d70f7f9b4e32010f8af234a15a04742ce884ffafdf03006d86",
+        "revision": "4c7f2601b7061cdec6747352d97b5887837284d0d187bd9517fb190431595dda",
+        "sha256": "4c7f2601b7061cdec6747352d97b5887837284d0d187bd9517fb190431595dda",
         "kind": "model",
         "audience": "client",
-        "size": 25678,
+        "size": 27304,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Male_Peasant_Legs.bin",
@@ -4679,11 +4679,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Acc_Pauldron.gltf",
-        "revision": "2b2b1d12737327f90300963c24bc5b44198305537b68b008e07fa20edcd37398",
-        "sha256": "2b2b1d12737327f90300963c24bc5b44198305537b68b008e07fa20edcd37398",
+        "revision": "67605708d9dfbcdf6c6125534328861c8f58235d725fb93b5c46894c850a412c",
+        "sha256": "67605708d9dfbcdf6c6125534328861c8f58235d725fb93b5c46894c850a412c",
         "kind": "model",
         "audience": "client",
-        "size": 25267,
+        "size": 26865,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Acc_Pauldron.bin",
@@ -4905,11 +4905,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Arms.gltf",
-        "revision": "2562838cd327b0dcdf65951697e679fffcf60801d06d19c2106c299eb135276c",
-        "sha256": "2562838cd327b0dcdf65951697e679fffcf60801d06d19c2106c299eb135276c",
+        "revision": "ee57cf7ea94f43b330d70dbd3e1175af45095188cf1736f928c8cf5d61c421aa",
+        "sha256": "ee57cf7ea94f43b330d70dbd3e1175af45095188cf1736f928c8cf5d61c421aa",
         "kind": "model",
         "audience": "client",
-        "size": 25861,
+        "size": 27500,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Arms.bin",
@@ -5131,11 +5131,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Arms_Bracer.gltf",
-        "revision": "9ced2eacc2ad07dd1e0df707390475d03efab4cc69ec2941cd2ad6fedafc33e3",
-        "sha256": "9ced2eacc2ad07dd1e0df707390475d03efab4cc69ec2941cd2ad6fedafc33e3",
+        "revision": "79c327f37ad365eca0cd9e6211cb89cd4722141b4232f0a29f4e780453ada9af",
+        "sha256": "79c327f37ad365eca0cd9e6211cb89cd4722141b4232f0a29f4e780453ada9af",
         "kind": "model",
         "audience": "client",
-        "size": 25897,
+        "size": 27536,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Arms_Bracer.bin",
@@ -5357,11 +5357,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Body.gltf",
-        "revision": "88f290f1a47c553bd860a8095f482e7c179aa611fc3c282da40e08eeb223aed1",
-        "sha256": "88f290f1a47c553bd860a8095f482e7c179aa611fc3c282da40e08eeb223aed1",
+        "revision": "28c6ec9607777d79dd54ec7284ec093c4a7a2120ecd5da035b34a47e3dbc3bea",
+        "sha256": "28c6ec9607777d79dd54ec7284ec093c4a7a2120ecd5da035b34a47e3dbc3bea",
         "kind": "model",
         "audience": "client",
-        "size": 25689,
+        "size": 27315,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Body.bin",
@@ -5583,11 +5583,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Body_Belts.gltf",
-        "revision": "4aa06cbfd00258c5ce64d8522087ebec26e4778ba26e60b5ff1fe5b248f23838",
-        "sha256": "4aa06cbfd00258c5ce64d8522087ebec26e4778ba26e60b5ff1fe5b248f23838",
+        "revision": "19d9b6fb0dac75970694c23d880ed8ab3f53ef061c7f8f527ddae53a96c7f7ba",
+        "sha256": "19d9b6fb0dac75970694c23d880ed8ab3f53ef061c7f8f527ddae53a96c7f7ba",
         "kind": "model",
         "audience": "client",
-        "size": 25272,
+        "size": 26870,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Body_Belts.bin",
@@ -5809,11 +5809,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Feet_Boots.gltf",
-        "revision": "34ca5bb4dde82065bfb371bdc4d535b2d9da0c97cd3d0447f27f7960ac564445",
-        "sha256": "34ca5bb4dde82065bfb371bdc4d535b2d9da0c97cd3d0447f27f7960ac564445",
+        "revision": "357de80829569057de3af6cce4652b2e7431d87e0265eb26def3219210160be3",
+        "sha256": "357de80829569057de3af6cce4652b2e7431d87e0265eb26def3219210160be3",
         "kind": "model",
         "audience": "client",
-        "size": 25906,
+        "size": 27545,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Feet_Boots.bin",
@@ -6035,11 +6035,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Feet_KneePads.gltf",
-        "revision": "bf9af65374a5b877a9165ce64e3e7b9fb66016e1a3784e7eeca036bbdef19d95",
-        "sha256": "bf9af65374a5b877a9165ce64e3e7b9fb66016e1a3784e7eeca036bbdef19d95",
+        "revision": "691c329cdd73dd27eb44a503531281b7f1ff3010f5d4bcb50313895ecea5419f",
+        "sha256": "691c329cdd73dd27eb44a503531281b7f1ff3010f5d4bcb50313895ecea5419f",
         "kind": "model",
         "audience": "client",
-        "size": 25674,
+        "size": 27300,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Feet_KneePads.bin",
@@ -6261,11 +6261,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Head_Hood.gltf",
-        "revision": "b9a24d70a6bbfa68ed1be76b5e20438dedff7b8b1024f2586ca51680deed23c2",
-        "sha256": "b9a24d70a6bbfa68ed1be76b5e20438dedff7b8b1024f2586ca51680deed23c2",
+        "revision": "88cd1080f98bfba79dd53ac072d169eb85eb2644b595d80a1bdc057ae058ffaa",
+        "sha256": "88cd1080f98bfba79dd53ac072d169eb85eb2644b595d80a1bdc057ae058ffaa",
         "kind": "model",
         "audience": "client",
-        "size": 24987,
+        "size": 26565,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Head_Hood.bin",
@@ -6487,11 +6487,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Legs.gltf",
-        "revision": "f74a50d5be9128ddced386374e82ff69ae038b1cc7ac45ae75551f50b819dc5b",
-        "sha256": "f74a50d5be9128ddced386374e82ff69ae038b1cc7ac45ae75551f50b819dc5b",
+        "revision": "2a59c7a3e70e344d234aeab68cd03e8d23256be7e2522fae97546a78f15616ed",
+        "sha256": "2a59c7a3e70e344d234aeab68cd03e8d23256be7e2522fae97546a78f15616ed",
         "kind": "model",
         "audience": "client",
-        "size": 25679,
+        "size": 27305,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Legs.bin",
@@ -6791,11 +6791,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Outfits/Female_Peasant.gltf",
-        "revision": "867e23a5f8eec581b3ab4983a05c05d0855f0443cef2a1e9ce835738c3b8513c",
-        "sha256": "867e23a5f8eec581b3ab4983a05c05d0855f0443cef2a1e9ce835738c3b8513c",
+        "revision": "f6a31a6b04fe6f6ace773abbeb53d8388ee4987ea6e19a909501a01b0671cbf3",
+        "sha256": "f6a31a6b04fe6f6ace773abbeb53d8388ee4987ea6e19a909501a01b0671cbf3",
         "kind": "model",
         "audience": "client",
-        "size": 32275,
+        "size": 34376,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Outfits/Female_Peasant.bin",
@@ -7017,11 +7017,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Outfits/Female_Ranger.gltf",
-        "revision": "da2ee31cfd2034f92effac20f74d914df976f3f5f6f78e04afc8c5ae446b312e",
-        "sha256": "da2ee31cfd2034f92effac20f74d914df976f3f5f6f78e04afc8c5ae446b312e",
+        "revision": "5c5a8ee804d9644f6c44b0b816299c51fd543887bb760c967ca5f8151891469e",
+        "sha256": "5c5a8ee804d9644f6c44b0b816299c51fd543887bb760c967ca5f8151891469e",
         "kind": "model",
         "audience": "client",
-        "size": 47447,
+        "size": 50541,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Outfits/Female_Ranger.bin",
@@ -7243,11 +7243,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Outfits/Male_Peasant.gltf",
-        "revision": "5fc6a683fbb0de7992f2c5faffdd85b273a9d7efb5573b0397076acbc8ab52a8",
-        "sha256": "5fc6a683fbb0de7992f2c5faffdd85b273a9d7efb5573b0397076acbc8ab52a8",
+        "revision": "3c90390257d4a69a38a220c372cb6304814c81643377d0cd6379d3fdf9e66f9b",
+        "sha256": "3c90390257d4a69a38a220c372cb6304814c81643377d0cd6379d3fdf9e66f9b",
         "kind": "model",
         "audience": "client",
-        "size": 34324,
+        "size": 36529,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Outfits/Male_Peasant.bin",
@@ -7469,11 +7469,11 @@
       },
       {
         "id": "engine:models/characters/Clothing/Outfits/Male_Ranger.gltf",
-        "revision": "51b24467660e7c72c94ab4f2635248f0823322deef8f6f6a1287ddf0a242eaa1",
-        "sha256": "51b24467660e7c72c94ab4f2635248f0823322deef8f6f6a1287ddf0a242eaa1",
+        "revision": "6c5a869c8049738885069a169585219c16ee91a488084196062f07b91939bef1",
+        "sha256": "6c5a869c8049738885069a169585219c16ee91a488084196062f07b91939bef1",
         "kind": "model",
         "audience": "client",
-        "size": 46417,
+        "size": 49418,
         "dependencies": [
           {
             "id": "engine:models/characters/Clothing/Outfits/Male_Ranger.bin",
@@ -11223,8 +11223,8 @@
           "images": 0
         }
       },
-      "sha256": "63fc23042433e8dc36f2c4eedd684e3ff6dab1e392a0fbd055b7e7b3c53179ff",
-      "revision": "63fc23042433e8dc36f2c4eedd684e3ff6dab1e392a0fbd055b7e7b3c53179ff"
+      "sha256": "12320c4d29ca39b805d50294552ce5097dc1e0bafe4bd25a3a32836e754f0574",
+      "revision": "12320c4d29ca39b805d50294552ce5097dc1e0bafe4bd25a3a32836e754f0574"
     },
     "engine:models/characters/Clothing/Modular_Parts/Female_Peasant_Body.bin": {
       "format": "binary",
@@ -11414,8 +11414,8 @@
           "images": 0
         }
       },
-      "sha256": "29683aa685ce5658ba31f0a7031880223de92e29795ed079081bc75c5216f10d",
-      "revision": "29683aa685ce5658ba31f0a7031880223de92e29795ed079081bc75c5216f10d"
+      "sha256": "1f925fa1f7029c56962b8973c778dd8866b73ae92e03e7bc282c2f3e373caaaf",
+      "revision": "1f925fa1f7029c56962b8973c778dd8866b73ae92e03e7bc282c2f3e373caaaf"
     },
     "engine:models/characters/Clothing/Modular_Parts/Female_Peasant_Feet.bin": {
       "format": "binary",
@@ -11605,8 +11605,8 @@
           "images": 0
         }
       },
-      "sha256": "21d01058a19d7ac27c977e59b697fd456ad2dde5b5eb23106a0782001d92165a",
-      "revision": "21d01058a19d7ac27c977e59b697fd456ad2dde5b5eb23106a0782001d92165a"
+      "sha256": "17867f00681118c97c6957e20d1422cb1214f058080176dc7cb0e107aedacb8a",
+      "revision": "17867f00681118c97c6957e20d1422cb1214f058080176dc7cb0e107aedacb8a"
     },
     "engine:models/characters/Clothing/Modular_Parts/Female_Peasant_Legs.bin": {
       "format": "binary",
@@ -11796,8 +11796,8 @@
           "images": 0
         }
       },
-      "sha256": "15c44dc0424acebb0e493ea6dc17cc19b23dc88f8557496843823feb69203a04",
-      "revision": "15c44dc0424acebb0e493ea6dc17cc19b23dc88f8557496843823feb69203a04"
+      "sha256": "44820f426a89eaddd617efda19dc5dad4bb3ca71204fd31f1fdbc87098409951",
+      "revision": "44820f426a89eaddd617efda19dc5dad4bb3ca71204fd31f1fdbc87098409951"
     },
     "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Acc_Pauldrons.bin": {
       "format": "binary",
@@ -11987,8 +11987,8 @@
           "images": 0
         }
       },
-      "sha256": "a27d03672d34bfd192ed41df06c04b2a3db1cb254aae214113a7abf053005122",
-      "revision": "a27d03672d34bfd192ed41df06c04b2a3db1cb254aae214113a7abf053005122"
+      "sha256": "682a3c0c3c7862deaa742cdfb00667cca8591d53448e70a739609b8bd8a79204",
+      "revision": "682a3c0c3c7862deaa742cdfb00667cca8591d53448e70a739609b8bd8a79204"
     },
     "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Arms.bin": {
       "format": "binary",
@@ -12178,8 +12178,8 @@
           "images": 0
         }
       },
-      "sha256": "9ac12f3e286fc4efa4a2e18f9bf0589d1196478cce992e3d01348c59311a67d1",
-      "revision": "9ac12f3e286fc4efa4a2e18f9bf0589d1196478cce992e3d01348c59311a67d1"
+      "sha256": "3d9ad05c3c4de6e3494ec7b1652f96974b87ccb3552f0deaac9e123356fe5b29",
+      "revision": "3d9ad05c3c4de6e3494ec7b1652f96974b87ccb3552f0deaac9e123356fe5b29"
     },
     "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Arms_Bracer.bin": {
       "format": "binary",
@@ -12369,8 +12369,8 @@
           "images": 0
         }
       },
-      "sha256": "c9252375e4246852ca5276ce83fbd6be3f5c71301613947d6c0754cbf90b90a7",
-      "revision": "c9252375e4246852ca5276ce83fbd6be3f5c71301613947d6c0754cbf90b90a7"
+      "sha256": "d851cb00b41aab4da3ca135c1a4846f39bc30a81be54670140b76f3d81848fc0",
+      "revision": "d851cb00b41aab4da3ca135c1a4846f39bc30a81be54670140b76f3d81848fc0"
     },
     "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Body.bin": {
       "format": "binary",
@@ -12560,8 +12560,8 @@
           "images": 0
         }
       },
-      "sha256": "e01a3b7b826221262cc1278dd61c91e593794a24aaa102dadb7f5a6448fbf524",
-      "revision": "e01a3b7b826221262cc1278dd61c91e593794a24aaa102dadb7f5a6448fbf524"
+      "sha256": "08e5250b92c3a83683ae3115f3496180c876851cccc0493520d710e01986a27a",
+      "revision": "08e5250b92c3a83683ae3115f3496180c876851cccc0493520d710e01986a27a"
     },
     "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Body_Belts.bin": {
       "format": "binary",
@@ -12751,8 +12751,8 @@
           "images": 0
         }
       },
-      "sha256": "6766323c7d2b64eb7d156b40f792d8721c9c893fabd5e9539859221e851dcc09",
-      "revision": "6766323c7d2b64eb7d156b40f792d8721c9c893fabd5e9539859221e851dcc09"
+      "sha256": "06f95c001ae2d4f1c7080c2cdb614d584b3bd28584fe79419c8d71a987191250",
+      "revision": "06f95c001ae2d4f1c7080c2cdb614d584b3bd28584fe79419c8d71a987191250"
     },
     "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Feet_Boots.bin": {
       "format": "binary",
@@ -12942,8 +12942,8 @@
           "images": 0
         }
       },
-      "sha256": "a08af9706013c3bbe1b915f3f487bb62542867b595831b30201d877ff9725319",
-      "revision": "a08af9706013c3bbe1b915f3f487bb62542867b595831b30201d877ff9725319"
+      "sha256": "8f9b740d763102c0d869e680c400d8146d4246181e1146aee98d58abe2cccfa2",
+      "revision": "8f9b740d763102c0d869e680c400d8146d4246181e1146aee98d58abe2cccfa2"
     },
     "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Feet_Kneepads.bin": {
       "format": "binary",
@@ -13133,8 +13133,8 @@
           "images": 0
         }
       },
-      "sha256": "3bb4a260427c3d369cc8f53c2544740502eac3c2991c826e12d2d2a7fd093035",
-      "revision": "3bb4a260427c3d369cc8f53c2544740502eac3c2991c826e12d2d2a7fd093035"
+      "sha256": "64390674a4cd400510ece7a74b46786cc0a1e07c262a7f976eeaa1709e56d3a8",
+      "revision": "64390674a4cd400510ece7a74b46786cc0a1e07c262a7f976eeaa1709e56d3a8"
     },
     "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Head_Hood.bin": {
       "format": "binary",
@@ -13324,8 +13324,8 @@
           "images": 0
         }
       },
-      "sha256": "f617d4aaef74f7f9c37bba5141fcfc667ef1efa43d2fa6936a61e735712ceee9",
-      "revision": "f617d4aaef74f7f9c37bba5141fcfc667ef1efa43d2fa6936a61e735712ceee9"
+      "sha256": "1ed9fdc4a027815392666f7d8670e7a7accfaa58ca53fc1c89bbdce146412857",
+      "revision": "1ed9fdc4a027815392666f7d8670e7a7accfaa58ca53fc1c89bbdce146412857"
     },
     "engine:models/characters/Clothing/Modular_Parts/Female_Ranger_Legs.bin": {
       "format": "binary",
@@ -13515,8 +13515,8 @@
           "images": 0
         }
       },
-      "sha256": "8187769b46fe65a3017fe0b347f7e54d8bc0649c70b3f0af668d7ce7e144df47",
-      "revision": "8187769b46fe65a3017fe0b347f7e54d8bc0649c70b3f0af668d7ce7e144df47"
+      "sha256": "7bc99a7f7ddae040f3930ad70bff39b3cad34c8428e2c2b35843777c56352f5a",
+      "revision": "7bc99a7f7ddae040f3930ad70bff39b3cad34c8428e2c2b35843777c56352f5a"
     },
     "engine:models/characters/Clothing/Modular_Parts/Male_Peasant_Arms.bin": {
       "format": "binary",
@@ -13706,8 +13706,8 @@
           "images": 0
         }
       },
-      "sha256": "28920434f313593af43cc242ebf8a432f4cf7b987cc7657e98bd52e83af7ab71",
-      "revision": "28920434f313593af43cc242ebf8a432f4cf7b987cc7657e98bd52e83af7ab71"
+      "sha256": "84b6249ab68d8e96d3e06572b26f4b2c3d1e56391015576dc04a31073ff16bda",
+      "revision": "84b6249ab68d8e96d3e06572b26f4b2c3d1e56391015576dc04a31073ff16bda"
     },
     "engine:models/characters/Clothing/Modular_Parts/Male_Peasant_Body.bin": {
       "format": "binary",
@@ -13897,8 +13897,8 @@
           "images": 0
         }
       },
-      "sha256": "f11daed3c49537dadcef0acc9cef74ef63f2b0d8456302c98649fd90113f8a46",
-      "revision": "f11daed3c49537dadcef0acc9cef74ef63f2b0d8456302c98649fd90113f8a46"
+      "sha256": "5ee8511506bb259b7f66189d7a1329d5fd01b56d863f60c70822f9e8ca56ff28",
+      "revision": "5ee8511506bb259b7f66189d7a1329d5fd01b56d863f60c70822f9e8ca56ff28"
     },
     "engine:models/characters/Clothing/Modular_Parts/Male_Peasant_Feet.bin": {
       "format": "binary",
@@ -14088,8 +14088,8 @@
           "images": 0
         }
       },
-      "sha256": "9089a3d4a988742d6ea77bd9d8efc617b90dde40bd47e64f6bc9100df8f3de98",
-      "revision": "9089a3d4a988742d6ea77bd9d8efc617b90dde40bd47e64f6bc9100df8f3de98"
+      "sha256": "5a2d59a12e71852b0b550b0d2794ae6890c73ebcd820b2d123b8f394be27078f",
+      "revision": "5a2d59a12e71852b0b550b0d2794ae6890c73ebcd820b2d123b8f394be27078f"
     },
     "engine:models/characters/Clothing/Modular_Parts/Male_Peasant_Legs.bin": {
       "format": "binary",
@@ -14279,8 +14279,8 @@
           "images": 0
         }
       },
-      "sha256": "b6406e1ba92d36d70f7f9b4e32010f8af234a15a04742ce884ffafdf03006d86",
-      "revision": "b6406e1ba92d36d70f7f9b4e32010f8af234a15a04742ce884ffafdf03006d86"
+      "sha256": "4c7f2601b7061cdec6747352d97b5887837284d0d187bd9517fb190431595dda",
+      "revision": "4c7f2601b7061cdec6747352d97b5887837284d0d187bd9517fb190431595dda"
     },
     "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Acc_Pauldron.bin": {
       "format": "binary",
@@ -14470,8 +14470,8 @@
           "images": 0
         }
       },
-      "sha256": "2b2b1d12737327f90300963c24bc5b44198305537b68b008e07fa20edcd37398",
-      "revision": "2b2b1d12737327f90300963c24bc5b44198305537b68b008e07fa20edcd37398"
+      "sha256": "67605708d9dfbcdf6c6125534328861c8f58235d725fb93b5c46894c850a412c",
+      "revision": "67605708d9dfbcdf6c6125534328861c8f58235d725fb93b5c46894c850a412c"
     },
     "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Arms.bin": {
       "format": "binary",
@@ -14661,8 +14661,8 @@
           "images": 0
         }
       },
-      "sha256": "2562838cd327b0dcdf65951697e679fffcf60801d06d19c2106c299eb135276c",
-      "revision": "2562838cd327b0dcdf65951697e679fffcf60801d06d19c2106c299eb135276c"
+      "sha256": "ee57cf7ea94f43b330d70dbd3e1175af45095188cf1736f928c8cf5d61c421aa",
+      "revision": "ee57cf7ea94f43b330d70dbd3e1175af45095188cf1736f928c8cf5d61c421aa"
     },
     "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Arms_Bracer.bin": {
       "format": "binary",
@@ -14852,8 +14852,8 @@
           "images": 0
         }
       },
-      "sha256": "9ced2eacc2ad07dd1e0df707390475d03efab4cc69ec2941cd2ad6fedafc33e3",
-      "revision": "9ced2eacc2ad07dd1e0df707390475d03efab4cc69ec2941cd2ad6fedafc33e3"
+      "sha256": "79c327f37ad365eca0cd9e6211cb89cd4722141b4232f0a29f4e780453ada9af",
+      "revision": "79c327f37ad365eca0cd9e6211cb89cd4722141b4232f0a29f4e780453ada9af"
     },
     "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Body.bin": {
       "format": "binary",
@@ -15043,8 +15043,8 @@
           "images": 0
         }
       },
-      "sha256": "88f290f1a47c553bd860a8095f482e7c179aa611fc3c282da40e08eeb223aed1",
-      "revision": "88f290f1a47c553bd860a8095f482e7c179aa611fc3c282da40e08eeb223aed1"
+      "sha256": "28c6ec9607777d79dd54ec7284ec093c4a7a2120ecd5da035b34a47e3dbc3bea",
+      "revision": "28c6ec9607777d79dd54ec7284ec093c4a7a2120ecd5da035b34a47e3dbc3bea"
     },
     "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Body_Belts.bin": {
       "format": "binary",
@@ -15234,8 +15234,8 @@
           "images": 0
         }
       },
-      "sha256": "4aa06cbfd00258c5ce64d8522087ebec26e4778ba26e60b5ff1fe5b248f23838",
-      "revision": "4aa06cbfd00258c5ce64d8522087ebec26e4778ba26e60b5ff1fe5b248f23838"
+      "sha256": "19d9b6fb0dac75970694c23d880ed8ab3f53ef061c7f8f527ddae53a96c7f7ba",
+      "revision": "19d9b6fb0dac75970694c23d880ed8ab3f53ef061c7f8f527ddae53a96c7f7ba"
     },
     "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Feet_Boots.bin": {
       "format": "binary",
@@ -15425,8 +15425,8 @@
           "images": 0
         }
       },
-      "sha256": "34ca5bb4dde82065bfb371bdc4d535b2d9da0c97cd3d0447f27f7960ac564445",
-      "revision": "34ca5bb4dde82065bfb371bdc4d535b2d9da0c97cd3d0447f27f7960ac564445"
+      "sha256": "357de80829569057de3af6cce4652b2e7431d87e0265eb26def3219210160be3",
+      "revision": "357de80829569057de3af6cce4652b2e7431d87e0265eb26def3219210160be3"
     },
     "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Feet_KneePads.bin": {
       "format": "binary",
@@ -15616,8 +15616,8 @@
           "images": 0
         }
       },
-      "sha256": "bf9af65374a5b877a9165ce64e3e7b9fb66016e1a3784e7eeca036bbdef19d95",
-      "revision": "bf9af65374a5b877a9165ce64e3e7b9fb66016e1a3784e7eeca036bbdef19d95"
+      "sha256": "691c329cdd73dd27eb44a503531281b7f1ff3010f5d4bcb50313895ecea5419f",
+      "revision": "691c329cdd73dd27eb44a503531281b7f1ff3010f5d4bcb50313895ecea5419f"
     },
     "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Head_Hood.bin": {
       "format": "binary",
@@ -15807,8 +15807,8 @@
           "images": 0
         }
       },
-      "sha256": "b9a24d70a6bbfa68ed1be76b5e20438dedff7b8b1024f2586ca51680deed23c2",
-      "revision": "b9a24d70a6bbfa68ed1be76b5e20438dedff7b8b1024f2586ca51680deed23c2"
+      "sha256": "88cd1080f98bfba79dd53ac072d169eb85eb2644b595d80a1bdc057ae058ffaa",
+      "revision": "88cd1080f98bfba79dd53ac072d169eb85eb2644b595d80a1bdc057ae058ffaa"
     },
     "engine:models/characters/Clothing/Modular_Parts/Male_Ranger_Legs.bin": {
       "format": "binary",
@@ -15998,8 +15998,8 @@
           "images": 0
         }
       },
-      "sha256": "f74a50d5be9128ddced386374e82ff69ae038b1cc7ac45ae75551f50b819dc5b",
-      "revision": "f74a50d5be9128ddced386374e82ff69ae038b1cc7ac45ae75551f50b819dc5b"
+      "sha256": "2a59c7a3e70e344d234aeab68cd03e8d23256be7e2522fae97546a78f15616ed",
+      "revision": "2a59c7a3e70e344d234aeab68cd03e8d23256be7e2522fae97546a78f15616ed"
     },
     "engine:models/characters/Clothing/Modular_Parts/T_Peasant_BaseColor.png": {
       "format": "image",
@@ -16225,8 +16225,8 @@
           "images": 0
         }
       },
-      "sha256": "867e23a5f8eec581b3ab4983a05c05d0855f0443cef2a1e9ce835738c3b8513c",
-      "revision": "867e23a5f8eec581b3ab4983a05c05d0855f0443cef2a1e9ce835738c3b8513c"
+      "sha256": "f6a31a6b04fe6f6ace773abbeb53d8388ee4987ea6e19a909501a01b0671cbf3",
+      "revision": "f6a31a6b04fe6f6ace773abbeb53d8388ee4987ea6e19a909501a01b0671cbf3"
     },
     "engine:models/characters/Clothing/Outfits/Female_Ranger.bin": {
       "format": "binary",
@@ -16416,8 +16416,8 @@
           "images": 0
         }
       },
-      "sha256": "da2ee31cfd2034f92effac20f74d914df976f3f5f6f78e04afc8c5ae446b312e",
-      "revision": "da2ee31cfd2034f92effac20f74d914df976f3f5f6f78e04afc8c5ae446b312e"
+      "sha256": "5c5a8ee804d9644f6c44b0b816299c51fd543887bb760c967ca5f8151891469e",
+      "revision": "5c5a8ee804d9644f6c44b0b816299c51fd543887bb760c967ca5f8151891469e"
     },
     "engine:models/characters/Clothing/Outfits/Male_Peasant.bin": {
       "format": "binary",
@@ -16607,8 +16607,8 @@
           "images": 0
         }
       },
-      "sha256": "5fc6a683fbb0de7992f2c5faffdd85b273a9d7efb5573b0397076acbc8ab52a8",
-      "revision": "5fc6a683fbb0de7992f2c5faffdd85b273a9d7efb5573b0397076acbc8ab52a8"
+      "sha256": "3c90390257d4a69a38a220c372cb6304814c81643377d0cd6379d3fdf9e66f9b",
+      "revision": "3c90390257d4a69a38a220c372cb6304814c81643377d0cd6379d3fdf9e66f9b"
     },
     "engine:models/characters/Clothing/Outfits/Male_Ranger.bin": {
       "format": "binary",
@@ -16798,8 +16798,8 @@
           "images": 0
         }
       },
-      "sha256": "51b24467660e7c72c94ab4f2635248f0823322deef8f6f6a1287ddf0a242eaa1",
-      "revision": "51b24467660e7c72c94ab4f2635248f0823322deef8f6f6a1287ddf0a242eaa1"
+      "sha256": "6c5a869c8049738885069a169585219c16ee91a488084196062f07b91939bef1",
+      "revision": "6c5a869c8049738885069a169585219c16ee91a488084196062f07b91939bef1"
     },
     "engine:models/characters/Clothing/Outfits/T_Peasant_BaseColor.png": {
       "format": "image",
