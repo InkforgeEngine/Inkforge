@@ -53,14 +53,16 @@ scripts:
       src=$(dirname "${candidates[0]}")
       for f in gateway server server.yaml realm.json; do test -f "$src/$f"; done
       test -d "$src/runtime"
+      test -f "$src/content/index.json"
       # Seed sample content only on first installation.
       if [ ! -f /mnt/server/realm.json ]; then
         rsync -a --ignore-existing --exclude=gateway.exe --exclude=server.exe "$src/" /mnt/server/
       fi
       install -m 755 "$src/gateway" /mnt/server/gateway
       install -m 755 "$src/server" /mnt/server/server
-      mkdir -p /mnt/server/runtime /mnt/server/data
+      mkdir -p /mnt/server/runtime /mnt/server/content /mnt/server/data
       rsync -a "$src/runtime/" /mnt/server/runtime/
+      rsync -a "$src/content/" /mnt/server/content/
       echo "Inkforge ${tag} installation complete."
       cat > /mnt/server/inkforge-start.sh <<'INKFORGE_START_EOF'
       #!/bin/bash
@@ -84,7 +86,7 @@ scripts:
           cleanup() {
               if [ "$replacing" = 1 ] && [ "$committed" = 0 ]; then
                   echo 'Restoring previous engine files.'
-                  for f in gateway server runtime; do
+                  for f in gateway server runtime content; do
                       if [ -e "$work/old/$f" ]; then
                           rm -rf -- "$f"
                           mv "$work/old/$f" "$f" || { echo "Rollback failed; backup retained at $work"; return; }
@@ -100,7 +102,7 @@ scripts:
           headers=$(curl -fsSLI --connect-timeout 15 --max-time 60 "$url")
           etag=$(printf '%s\n' "$headers" | awk 'tolower($1) ~ /^http\// {e=""} tolower($1)=="etag:" {$1=""; sub(/^ /, ""); sub(/\r$/, ""); e=$0} END {print e}')
           key="$tag:$etag"
-          if [ -n "$etag" ] && [ -f .inkforge-release ] && [ "$(cat .inkforge-release)" = "$key" ]; then
+          if [ -n "$etag" ] && [ -f .inkforge-release ] && [ "$(cat .inkforge-release)" = "$key" ] && [ -f content/index.json ]; then
               echo 'Inkforge release unchanged.'; exit 0
           fi
           curl -fL --retry 3 --connect-timeout 15 --max-time 600 -D "$work/headers" "$url" -o "$work/server.zip"
@@ -108,13 +110,15 @@ scripts:
           mapfile -t candidates < <(find "$work/extracted" -type f -name gateway)
           [ "${#candidates[@]}" -eq 1 ] || { echo 'Unexpected archive layout'; exit 1; }
           src=$(dirname "${candidates[0]}")
-          test -f "$src/server"; test -d "$src/runtime"
+          test -f "$src/server"; test -d "$src/runtime"; test -f "$src/content/index.json"
           chmod +x "$src/gateway" "$src/server"
           mkdir "$work/old"
           # Keep a complete backup before replacing any engine files.
-          for f in gateway server runtime; do cp -a "$f" "$work/old/$f"; done
+          for f in gateway server runtime content; do
+              if [ -e "$f" ]; then cp -a "$f" "$work/old/$f"; fi
+          done
           replacing=1
-          for f in gateway server runtime; do
+          for f in gateway server runtime content; do
               rm -rf -- "$f"
               mv "$src/$f" "$f"
           done
@@ -129,7 +133,7 @@ scripts:
       case "${AUTO_UPDATE:-0}" in
           1|true|TRUE) bash "$0" --update || echo 'Update failed; checking existing installation.' ;;
       esac
-      if [ ! -x ./gateway ] || [ ! -x ./server ] || [ ! -d runtime ]; then
+      if [ ! -x ./gateway ] || [ ! -x ./server ] || [ ! -d runtime ] || [ ! -f content/index.json ]; then
           echo 'Engine installation incomplete; refusing to start.' >&2; exit 1
       fi
       exec ./gateway
