@@ -762,7 +762,7 @@ export function Attachments({
   onOpenScript,
   onOpenGateway,
 }: Props & { e: Entity; onOpenScript?: (scriptId: string) => void; onOpenGateway?: () => void }) {
-  const [signal, setSignal] = useState('interacted'),
+  const [signal, setSignal] = useState(e.trigger ? 'entered' : 'interacted'),
     [method, setMethod] = useState('OnSignal'),
     [target, setTarget] = useState('');
   const attached = new Set(e.scripts.map((a) => a.script));
@@ -771,6 +771,41 @@ export function Attachments({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [s.zone, s.zone.scripts, s.zone.resourceRefs, s.version],
   );
+  const signalSuggestions = useMemo(() => {
+    const out: string[] = [];
+    const add = (name: string) => {
+      if (name && !out.includes(name)) out.push(name);
+    };
+    if (typeof e.trigger === 'number' && e.trigger > 0) {
+      add('entered');
+      add('exited');
+    }
+    add('interacted');
+    for (const attachment of e.scripts) {
+      const source = availableScripts[attachment.script]?.source ?? '';
+      for (const m of source.matchAll(/DeclareSignal\s*\(\s*["']([^"']+)["']/g)) {
+        if (m[1]) add(m[1]);
+      }
+    }
+    return out;
+  }, [e.trigger, e.scripts, availableScripts]);
+  const methodSuggestions = useMemo(() => {
+    const targetEntity = target ? s.scene.nodes.get(target) : undefined;
+    if (!targetEntity) return [];
+    const lifecycle = new Set(['OnReady', 'OnTick', 'OnDestroy', 'OnUpdate']);
+    const primary: string[] = [];
+    const secondary: string[] = [];
+    for (const attachment of targetEntity.scripts) {
+      const source = availableScripts[attachment.script]?.source ?? '';
+      for (const m of source.matchAll(/function\s+[A-Za-z_]\w*:([A-Za-z_]\w*)\s*\(/g)) {
+        const name = m[1];
+        if (!name || primary.includes(name) || secondary.includes(name)) continue;
+        if (lifecycle.has(name)) secondary.push(name);
+        else primary.push(name);
+      }
+    }
+    return [...primary, ...secondary];
+  }, [target, s.scene, availableScripts]);
   const scriptItems = useMemo<PickerItem[]>(
     () =>
       Object.entries(availableScripts)
@@ -866,9 +901,37 @@ export function Attachments({
       ))}
       <details>
         <summary>Connect signal</summary>
-        <Field label="Signal" value={signal} set={setSignal} />
+        <label>
+          Signal
+          <input
+            type="text"
+            list="entity-signal-options"
+            value={signal}
+            placeholder="interacted / entered / custom"
+            onChange={(ev) => setSignal(ev.target.value)}
+          />
+          <datalist id="entity-signal-options">
+            {signalSuggestions.map((name) => (
+              <option key={name} value={name} />
+            ))}
+          </datalist>
+        </label>
         <EntityPicker s={s} label="Target" value={target} set={setTarget} />
-        <Field label="Method" value={method} set={setMethod} />
+        <label>
+          Method
+          <input
+            type="text"
+            list="entity-method-options"
+            value={method}
+            placeholder="Select target to list Lua methods"
+            onChange={(ev) => setMethod(ev.target.value)}
+          />
+          <datalist id="entity-method-options">
+            {methodSuggestions.map((name) => (
+              <option key={name} value={name} />
+            ))}
+          </datalist>
+        </label>
         <button
           disabled={!signal || !method || !target}
           onClick={() => s.edit({ wires: [...e.wires, { signal, target, method }] })}
@@ -1346,35 +1409,43 @@ export function Inspector({
         </div>
       )}
       {(['collider', 'trigger', 'light'] as const).map((k) => (
-        <div key={k} className="row">
-          {e[k] === undefined ? (
-            <button onClick={() => tryEdit(() => s.edit({ [k]: k === 'light' ? '#ffe3aa' : 1 }))}>
-              <Plus />
-              {k}
-            </button>
-          ) : (
-            <>
-              {k === 'light' ? (
-                <label>
-                  Light
-                  <input
-                    type="color"
-                    value={e.light}
-                    onChange={(ev) => tryEdit(() => s.edit({ light: ev.target.value }))}
-                  />
-                </label>
-              ) : (
-                <Num
-                  label={k + ' radius'}
-                  value={e[k]!}
-                  min={0}
-                  set={(v) => tryEdit(() => s.edit({ [k]: v }))}
-                />
-              )}
-              <button title={'Remove ' + k} onClick={() => tryEdit(() => s.edit({ [k]: undefined }))}>
-                <X />
+        <div key={k}>
+          <div className="row">
+            {e[k] === undefined ? (
+              <button onClick={() => tryEdit(() => s.edit({ [k]: k === 'light' ? '#ffe3aa' : 1 }))}>
+                <Plus />
+                {k === 'collider' ? 'Collider' : k === 'trigger' ? 'Trigger' : 'Light'}
               </button>
-            </>
+            ) : (
+              <>
+                {k === 'light' ? (
+                  <label>
+                    Light
+                    <input
+                      type="color"
+                      value={e.light}
+                      onChange={(ev) => tryEdit(() => s.edit({ light: ev.target.value }))}
+                    />
+                  </label>
+                ) : (
+                  <Num
+                    label={k === 'trigger' ? 'Trigger radius (m)' : 'Collider radius (m)'}
+                    value={e[k]!}
+                    min={0}
+                    set={(v) => tryEdit(() => s.edit({ [k]: v }))}
+                  />
+                )}
+                <button title={'Remove ' + k} onClick={() => tryEdit(() => s.edit({ [k]: undefined }))}>
+                  <X />
+                </button>
+              </>
+            )}
+          </div>
+          {k === 'trigger' && e.trigger !== undefined && (
+            <p className="ai-help">
+              Emits &quot;entered&quot; / &quot;exited&quot; (actor) when a player crosses this radius. Handle via{' '}
+              <code>self.entity:Connect(&quot;entered&quot;, fn)</code> or Signals below.
+            </p>
           )}
         </div>
       ))}

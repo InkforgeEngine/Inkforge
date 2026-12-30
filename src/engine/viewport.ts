@@ -85,6 +85,23 @@ export class EngineViewport {
     new T.BufferGeometry(),
     new T.LineBasicMaterial({ color: 0xffdc78, depthTest: false, transparent: true }),
   );
+  private triggerGizmo = new T.Group();
+  private triggerFillGeo = new T.SphereGeometry(1, 24, 16);
+  private triggerFillMat = new T.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.14,
+    depthWrite: false,
+    side: T.DoubleSide,
+  });
+  private triggerWireGeo = new T.SphereGeometry(1, 16, 12);
+  private triggerWireMat = new T.MeshBasicMaterial({
+    color: 0x38bdf8,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.35,
+    depthWrite: false,
+  });
   private targetRing = new T.Line(
     new T.BufferGeometry(),
     new T.LineBasicMaterial({ color: 0xef4444, depthTest: false, transparent: true, opacity: 0.92 }),
@@ -181,6 +198,12 @@ export class EngineViewport {
     this.renderer.shadowMap.type = T.PCFShadowMap;
     this.circle.renderOrder = 5;
     this.circle.frustumCulled = false;
+    const triggerFill = new T.Mesh(this.triggerFillGeo, this.triggerFillMat);
+    const triggerWire = new T.Mesh(this.triggerWireGeo, this.triggerWireMat);
+    triggerFill.renderOrder = 2;
+    triggerWire.renderOrder = 3;
+    this.triggerGizmo.add(triggerFill, triggerWire);
+    this.triggerGizmo.visible = false;
     this.targetRing.renderOrder = 6;
     this.targetRing.frustumCulled = false;
     this.targetRing.visible = false;
@@ -189,6 +212,7 @@ export class EngineViewport {
     this.scene.add(
       this.avatar,
       this.circle,
+      this.triggerGizmo,
       this.targetRing,
       this.targetOutline.root,
       this.dungeonOverlay,
@@ -2019,6 +2043,22 @@ export class EngineViewport {
           : undefined;
     this.ghost.visible = !!p && placing && !s.sim;
     this.circle.visible = !!p && !s.sim;
+    const triggerRadius =
+      !s.sim && s.current && !s.dungeonSelection && typeof s.current.trigger === 'number'
+        ? s.current.trigger
+        : 0;
+    if (triggerRadius > 0) {
+      const tp = s.scene.position(s.selected);
+      if (tp) {
+        this.triggerGizmo.position.set(tp.x, tp.y, tp.z);
+        this.triggerGizmo.scale.setScalar(triggerRadius);
+        this.triggerGizmo.visible = true;
+      } else {
+        this.triggerGizmo.visible = false;
+      }
+    } else {
+      this.triggerGizmo.visible = false;
+    }
     if (s.sim) {
       if (s.runtimePlacement && this.pointer) {
         const rp = s.runtimePlacement;
@@ -2325,6 +2365,10 @@ export class EngineViewport {
     this.controls.dispose();
     this.circle.geometry.dispose();
     this.circle.material.dispose();
+    this.triggerFillGeo.dispose();
+    this.triggerFillMat.dispose();
+    this.triggerWireGeo.dispose();
+    this.triggerWireMat.dispose();
     this.targetRing.geometry.dispose();
     this.targetRing.material.dispose();
     this.targetOutline.dispose();
