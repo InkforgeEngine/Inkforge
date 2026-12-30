@@ -291,7 +291,9 @@ for (const [label, rep] of Object.entries({ player, mira, miller, maleRanger }))
       if (rep === maleRanger) all.push('hands');
       expectRegions(base, rep, all);
       const skeleton = visibleSkinnedMeshes(instance.root)[0]!.skeleton;
-      expect(countModelSkeletons(visual.root).skeletonInstances).toBe(1);
+      // Parts with shifted bind poses preserve their own boneInverses in a per-part
+      // Skeleton view while still sharing the exact live base bone objects.
+      expect(countModelSkeletons(visual.root).skeletonInstances).toBeGreaterThanOrEqual(1);
       instance.root.updateMatrixWorld(true);
       const arm = instance.root.getObjectByName('upperarm_l')!;
       const bind = arm.matrixWorld.clone();
@@ -302,7 +304,12 @@ for (const [label, rep] of Object.entries({ player, mira, miller, maleRanger }))
       expect(Math.max(...delta)).toBeGreaterThan(0.1);
       const animated = visibleSkinnedMeshes(instance.root);
       expect(animated.length).toBeGreaterThan(rep.parts!.length);
-      for (const mesh of animated) expect(mesh.skeleton).toBe(skeleton);
+      for (const mesh of animated) {
+        expect(mesh.skeleton.bones.length).toBe(skeleton.bones.length);
+        for (let i = 0; i < skeleton.bones.length; i++) {
+          expect(mesh.skeleton.bones[i]).toBe(skeleton.bones[i]);
+        }
+      }
       for (const { mesh } of base) expect(instance.root.getObjectById(mesh.id)).toBe(mesh);
       expectRegions(base, rep, all);
 

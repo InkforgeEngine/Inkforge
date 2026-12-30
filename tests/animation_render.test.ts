@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as T from 'three';
 import {
@@ -11,6 +11,8 @@ import { CharacterVisual } from '../src/render/characterVisual';
 import { analyzeModelSkeletons, type SkeletonSignature } from '../src/render/skeletonAssembly';
 
 const root = join(import.meta.dir, '..');
+const chestGltfPath = join(root, 'content/packs/fantasy-props/models/Chest_Wood.gltf');
+const hasChestFixture = existsSync(chestGltfPath);
 
 type GltfJson = {
   nodes?: Array<{
@@ -209,8 +211,10 @@ describe('C4 animation retargeting, playback & instance isolation', () => {
     expect(res.unresolvedTracks).toEqual(['missing_bone']);
   });
 
-  test('Chest_Wood.gltf opens, holds final pose, isolates simultaneous instances and preserves template', () => {
-    const chest = loadRawGltf(join(root, 'content/packs/fantasy-props/models/Chest_Wood.gltf'));
+  test.skipIf(!hasChestFixture)(
+    'Chest_Wood.gltf opens, holds final pose, isolates simultaneous instances and preserves template',
+    () => {
+      const chest = loadRawGltf(chestGltfPath);
     const sig = extractSig(chest.json);
     const openClip = extractClip(chest.json, chest.bin, 'Chest_Open');
     const closeClip = extractClip(chest.json, chest.bin, 'Chest_Close');
@@ -305,8 +309,10 @@ describe('C4 animation retargeting, playback & instance isolation', () => {
     expect(stepAdapted.tracks[0]!.getInterpolation()).toBe(T.InterpolateDiscrete);
   });
 
-  test('replays pending held-pose animation on unprofiled CharacterVisual when base finishes loading', async () => {
-    const chest = loadRawGltf(join(root, 'content/packs/fantasy-props/models/Chest_Wood.gltf'));
+  test.skipIf(!hasChestFixture)(
+    'replays pending held-pose animation on unprofiled CharacterVisual when base finishes loading',
+    async () => {
+      const chest = loadRawGltf(chestGltfPath);
     const sig = extractSig(chest.json);
     const openClip = extractClip(chest.json, chest.bin, 'Chest_Open');
     const template = buildSkeletonGroup(sig);

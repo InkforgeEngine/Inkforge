@@ -67,7 +67,10 @@ export async function buildEngineContentIndex(
   options: EngineContentBuildOptions = {},
 ): Promise<EngineContentIndex> {
   const source = resolve(options.sourceDir ?? 'public/content');
-  const output = options.outputFile ? resolve(options.outputFile) : undefined;
+  const outputRaw = options.outputFile ? resolve(options.outputFile) : undefined;
+  const output = outputRaw ? await realpath(outputRaw).catch(() => outputRaw) : undefined;
+  const samePath = (a: string, b: string) =>
+    process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
   if (!existsSync(source)) {
     const metadata: Record<string, EngineContentResourceMetadata> = {};
     const catalogMeta = {
@@ -103,7 +106,7 @@ export async function buildEngineContentIndex(
       if (info.isSymbolicLink()) {
         throw Error(`Engine content symbolic links are not supported: ${rel}`);
       }
-      if (output && (await realpath(full).catch(() => full)) === output) continue;
+      if (output && samePath(await realpath(full).catch(() => full), output)) continue;
       const normalized = posixPath(relative(base, full));
       if (normalized === '..' || normalized.startsWith('../')) {
         throw Error(`Engine content path escapes source directory: ${rel}`);
