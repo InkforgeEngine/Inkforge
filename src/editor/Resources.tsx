@@ -24,7 +24,7 @@ import { UploadFiles, type Props } from './fields';
 import { ScopeBar } from './SharedLibraryModal';
 import { loadSharedLibrary, saveSharedLibrary } from './sharedLibraryClient';
 import { endDrag, getDrag, readDrag, startDrag } from './dnd';
-import { CreateScriptDialog, DeleteScriptDialog } from './ScriptDialogs';
+import { CreateScriptDialog, DeleteScriptDialog, RenameScriptDialog } from './ScriptDialogs';
 import { DEFAULT_LUA_TEMPLATE, type ScriptTemplateId } from './scriptTemplates';
 import {
   attachScriptToEntity,
@@ -368,23 +368,19 @@ export function Scripts({
   const [filter, setFilter] = useState('');
   const [extraFolders, setExtraFolders] = useState<string[]>([]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['']));
-  const [openTabs, setOpenTabs] = useState<string[]>(() => {
-    const first = activeScript && Object.hasOwn(scripts, activeScript)
+  const initialScriptId =
+    activeScript && Object.hasOwn(scripts, activeScript)
       ? activeScript
-      : s.current?.scripts[0]?.script ?? scriptKeys[0];
-    return first ? [first] : [];
-  });
-  const [internalId, setInternalId] = useState<string>(() => {
-    return activeScript && Object.hasOwn(scripts, activeScript)
-      ? activeScript
-      : s.current?.scripts[0]?.script ?? scriptKeys[0] ?? '';
-  });
+      : s.current?.scripts.find((a) => Object.hasOwn(scripts, a.script))?.script ?? '';
+  const [openTabs, setOpenTabs] = useState<string[]>(() => (initialScriptId ? [initialScriptId] : []));
+  const [internalId, setInternalId] = useState<string>(() => initialScriptId);
   const [showProps, setShowProps] = useState(true);
   const [dropFolder, setDropFolder] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ key: string; value: string } | null>(null);
   const [menu, setMenu] = useState<ScriptMenu | null>(null);
   const [createDialog, setCreateDialog] = useState<{ templateId?: ScriptTemplateId } | null>(null);
   const [deleteKey, setDeleteKey] = useState<string | null>(null);
+  const [pendingRename, setPendingRename] = useState<{ oldKey: string; newKey: string } | null>(null);
   const renameRef = useRef<HTMLInputElement>(null);
 
   // The active script is always one of the open tabs; with no tabs open, nothing is active.
@@ -573,16 +569,11 @@ export function Scripts({
     return check.key;
   };
 
-  const commitRename = () => {
-    if (!renaming) return;
-    const { key, value } = renaming;
-    setRenaming(null);
-    const trimmed = value.trim();
-    if (!trimmed || trimmed === key) return;
+  const executeRename = (oldKey: string, target: string) => {
     try {
-      const next = renameSharedOrLocal(key, trimmed);
-      setOpenTabs((prev) => prev.map((t) => (t === key ? next : t)));
-      if (activeId === key) {
+      const next = renameSharedOrLocal(oldKey, target);
+      setOpenTabs((prev) => prev.map((t) => (t === oldKey ? next : t)));
+      if (activeId === oldKey) {
         setInternalId(next);
         onSelectScript?.(next);
       }
@@ -590,6 +581,31 @@ export function Scripts({
     } catch (err) {
       s.error(err);
     }
+  };
+
+  const requestRename = (oldKey: string, rawTarget: string) => {
+    const target = normalizeScriptKey(rawTarget);
+    if (!target || target === oldKey) return;
+    const check = validateScriptKey(target, scripts);
+    if (check.error || !check.key) {
+      s.error(Error(check.error ?? 'Invalid script name'));
+      return;
+    }
+    if (!isShared) {
+      const deps = findScriptDependencies(s.zone, oldKey);
+      if (deps.total > 0) {
+        setPendingRename({ oldKey, newKey: check.key });
+        return;
+      }
+    }
+    executeRename(oldKey, check.key);
+  };
+
+  const commitRename = () => {
+    if (!renaming) return;
+    const { key, value } = renaming;
+    setRenaming(null);
+    requestRename(key, value);
   };
 
   const confirmDeleteScript = (key: string) => {
@@ -620,17 +636,7 @@ export function Scripts({
   const moveScriptToFolder = (scriptKey: string, folderPath: string) => {
     const target = joinVirtualPath(folderPath, baseName(scriptKey));
     if (target === scriptKey) return;
-    try {
-      const next = renameSharedOrLocal(scriptKey, target);
-      setOpenTabs((prev) => prev.map((t) => (t === scriptKey ? next : t)));
-      if (activeId === scriptKey) {
-        setInternalId(next);
-        onSelectScript?.(next);
-      }
-      s.toast(`Moved to ${next}`);
-    } catch (err) {
-      s.error(err);
-    }
+    requestRename(scriptKey, target);
   };
 
   const trimmed = filter.trim().toLowerCase();
@@ -895,6 +901,37 @@ export function Scripts({
                 Scripts / {activeId.split('/').join(' / ')}
                 {dirty ? ' *' : ''}
               </span>
+              {!isShared &&
+                (() => {
+                  const deps = findScriptDependencies(s.zone, activeId);
+                  const otherEntities = s.current
+                    ? deps.entities.filter((ent) => ent.id !== s.current!.id)
+                    : deps.entities;
+                  const usedByOther = otherEntities.length > 0 || deps.prefabs.length > 0;
+                  const tooltipParts: string[] = [];
+                  if (deps.entities.length) {
+                    tooltipParts.push('Entities: ' + deps.entities.map((ent) => ent.name).join(', '));
+                  }
+                  if (deps.prefabs.length) {
+                    tooltipParts.push('Prefabs: ' + deps.prefabs.map((pf) => pf.name).join(', '));
+                  }
+                  const tooltip = tooltipParts.length
+                    ? tooltipParts.join('\n')
+                    : 'Not referenced by any entity or prefab in this zone.';
+                  return (
+                    <span
+                      className={
+                        'lua-usage-badge' +
+                        (usedByOther ? ' warn' : deps.total > 0 ? ' active' : '')
+                      }
+                      title={tooltip}
+                    >
+                      {deps.total === 0
+                        ? 'Unused'
+                        : `Used by ${deps.total} ${deps.total === 1 ? 'ref' : 'refs'}`}
+                    </span>
+                  );
+                })()}
               {script.profile === 'restricted' || s.zone.imports?.[activeId] ? (
                 <label className="lua-check" title="Restricted Lua uses the shared VM">
                   <input
@@ -1087,6 +1124,18 @@ export function Scripts({
             s.error(err);
           }
         }}
+      />
+
+      <RenameScriptDialog
+        pending={pendingRename}
+        currentEntityId={s.current?.id}
+        dependencies={
+          pendingRename && !isShared
+            ? findScriptDependencies(s.zone, pendingRename.oldKey)
+            : { entities: [], prefabs: [], total: 0 }
+        }
+        onClose={() => setPendingRename(null)}
+        onConfirm={executeRename}
       />
 
       <DeleteScriptDialog

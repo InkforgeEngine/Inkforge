@@ -1193,6 +1193,25 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.editor .lua-usage-badge {
+  flex: none;
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.editor .lua-usage-badge.active {
+  border-color: #7cc4ff55;
+  background: #7cc4ff18;
+  color: #b7dcff;
+}
+.editor .lua-usage-badge.warn {
+  border-color: #ff9c4766;
+  background: #ff9c471c;
+  color: #ffd09b;
+}
 .editor .lua-check {
   margin: 0 !important;
   min-height: 0 !important;

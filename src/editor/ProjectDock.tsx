@@ -31,7 +31,7 @@ import { copyToSharedLibrary } from './sharedLibraryClient';
 import type { TerrainLayer } from '../engine/terrain';
 import { UploadFiles } from './fields';
 import { endDrag, getDrag, readDrag, startDrag } from './dnd';
-import { CreateScriptDialog, DeleteScriptDialog } from './ScriptDialogs';
+import { CreateScriptDialog, DeleteScriptDialog, RenameScriptDialog } from './ScriptDialogs';
 import {
   baseName,
   buildFolderTree,
@@ -42,11 +42,13 @@ import {
   findScriptDependencies,
   joinVirtualPath,
   modelFolderPath,
+  normalizeScriptKey,
   prefabFolderPath,
   renameModel,
   renamePrefab,
   renameScript,
   scriptFolderPath,
+  validateScriptKey,
   type FolderNode,
 } from './vfs';
 import {
@@ -116,6 +118,7 @@ export function ProjectDock({
   const [menu, setMenu] = useState<TileMenu | null>(null);
   const [createScriptOpen, setCreateScriptOpen] = useState(false);
   const [deleteScriptKey, setDeleteScriptKey] = useState<string | null>(null);
+  const [pendingRenameScript, setPendingRenameScript] = useState<{ oldKey: string; newKey: string } | null>(null);
   const renameRef = useRef<HTMLInputElement>(null);
   const logRef = useRef<HTMLPreElement>(null);
 
@@ -283,8 +286,17 @@ export function ProjectDock({
     try {
       if (d.kind === 'script' && (targetFolder === 'Scripts' || targetFolder.startsWith('Scripts/'))) {
         const sub = targetFolder === 'Scripts' ? '' : targetFolder.slice('Scripts/'.length);
-        const next = renameScript(s, d.id, joinVirtualPath(sub, baseName(d.id)));
-        s.toast('Moved ' + next);
+        const target = joinVirtualPath(sub, baseName(d.id));
+        if (target !== d.id) {
+          const check = validateScriptKey(target, z.scripts);
+          if (check.error || !check.key) throw Error(check.error ?? 'Invalid script name');
+          if (findScriptDependencies(z, d.id).total > 0) {
+            setPendingRenameScript({ oldKey: d.id, newKey: check.key });
+          } else {
+            const next = renameScript(s, d.id, check.key);
+            s.toast('Moved ' + next);
+          }
+        }
       } else if (d.kind === 'model' && (targetFolder === 'Models' || targetFolder.startsWith('Models/'))) {
         const sub = targetFolder === 'Models' ? '' : targetFolder.slice('Models/'.length);
         const next = renameModel(s, d.id, joinVirtualPath(sub, baseName(d.id)));
@@ -558,8 +570,17 @@ export function ProjectDock({
     const trimmed = value.trim();
     if (!trimmed) return;
     try {
-      if (kind === 'script') renameScript(s, id, trimmed);
-      else if (kind === 'model') renameModel(s, id, trimmed);
+      if (kind === 'script') {
+        const target = normalizeScriptKey(trimmed);
+        if (!target || target === id) return;
+        const check = validateScriptKey(target, z.scripts);
+        if (check.error || !check.key) throw Error(check.error ?? 'Invalid script name');
+        if (findScriptDependencies(z, id).total > 0) {
+          setPendingRenameScript({ oldKey: id, newKey: check.key });
+        } else {
+          renameScript(s, id, check.key);
+        }
+      } else if (kind === 'model') renameModel(s, id, trimmed);
       else renamePrefab(s, id, trimmed);
     } catch (err) {
       s.error(err);
@@ -1285,6 +1306,24 @@ export function ProjectDock({
             const created = createScriptHelper(s, key, script);
             s.toast('Created ' + created);
             onOpenScript(created);
+          } catch (err) {
+            s.error(err);
+          }
+        }}
+      />
+      <RenameScriptDialog
+        pending={pendingRenameScript}
+        currentEntityId={s.current?.id}
+        dependencies={
+          pendingRenameScript
+            ? findScriptDependencies(z, pendingRenameScript.oldKey)
+            : { entities: [], prefabs: [], total: 0 }
+        }
+        onClose={() => setPendingRenameScript(null)}
+        onConfirm={(oldKey, newKey) => {
+          try {
+            const next = renameScript(s, oldKey, newKey);
+            s.toast('Renamed to ' + next);
           } catch (err) {
             s.error(err);
           }

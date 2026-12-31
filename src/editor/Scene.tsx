@@ -924,7 +924,7 @@ export function Attachments({
               className="end"
               title="Detach behaviour from this entity (keeps script resource)"
               aria-label="Detach behaviour"
-              onClick={() => s.edit({ scripts: e.scripts.filter((_, j) => i !== j) })}
+              onClick={() => s.editId(e.id, { scripts: e.scripts.filter((_, j) => i !== j) })}
             >
               <X />
             </button>
@@ -937,7 +937,7 @@ export function Attachments({
                 overrides={a.props}
                 descriptions={meta.descriptions}
                 set={(props) =>
-                  s.edit({ scripts: e.scripts.map((b, j) => (i === j ? { ...a, props } : b)) })
+                  s.editId(e.id, { scripts: e.scripts.map((b, j) => (i === j ? { ...a, props } : b)) })
                 }
               />
             );
@@ -950,7 +950,7 @@ export function Attachments({
         items={scriptItems}
         emptyText="No behaviour scripts yet. Click New script to create one."
         onChange={(scriptKey) => {
-          if (scriptKey) s.edit({ scripts: [...e.scripts, { script: scriptKey, props: {} }] });
+          if (scriptKey) s.editId(e.id, { scripts: [...e.scripts, { script: scriptKey, props: {} }] });
         }}
         headerAction={({ close, query }) => (
           <button

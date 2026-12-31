@@ -246,6 +246,121 @@ export function CreateScriptDialog({
   );
 }
 
+export function RenameScriptDialog({
+  pending,
+  dependencies,
+  currentEntityId,
+  onClose,
+  onConfirm,
+}: {
+  pending: { oldKey: string; newKey: string } | null;
+  dependencies: ScriptDependencies;
+  currentEntityId?: string;
+  onClose: () => void;
+  onConfirm: (oldKey: string, newKey: string) => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (pending) {
+      if (!dlg.open) dlg.showModal();
+    } else if (dlg.open) {
+      dlg.close();
+    }
+  }, [pending]);
+
+  const otherEntities = currentEntityId
+    ? dependencies.entities.filter((e) => e.id !== currentEntityId)
+    : dependencies.entities;
+
+  return createPortal(
+    <dialog
+      ref={dialogRef}
+      className="script-dialog delete"
+      aria-label="Rename script resource"
+      onClose={onClose}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) onClose();
+      }}
+    >
+      <header className="picker-head">
+        <div>
+          <h3>Rename script resource</h3>
+          <small>
+            {pending?.oldKey} → {pending?.newKey}
+          </small>
+        </div>
+        <button type="button" aria-label="Close dialog" onClick={onClose}>
+          <X size={16} />
+        </button>
+      </header>
+
+      <div className="script-dialog-body">
+        <div className="script-dep-warn">
+          <AlertTriangle size={16} />
+          <div>
+            <strong>
+              Updates {dependencies.total}{' '}
+              {dependencies.total === 1 ? 'reference' : 'references'}
+            </strong>
+            <p>
+              Renaming <code>{pending?.oldKey}</code> to <code>{pending?.newKey}</code> updates all
+              references below across the zone
+              {otherEntities.length > 0 && currentEntityId
+                ? ` (including ${otherEntities.length} other ${otherEntities.length === 1 ? 'entity' : 'entities'})`
+                : ''}
+              :
+            </p>
+            {dependencies.entities.length > 0 && (
+              <div className="script-dep-list">
+                <span>Entities ({dependencies.entities.length}):</span>
+                <ul>
+                  {dependencies.entities.map((item) => (
+                    <li key={item.id}>
+                      {item.name}
+                      {currentEntityId && item.id === currentEntityId ? ' (selected)' : ''}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {dependencies.prefabs.length > 0 && (
+              <div className="script-dep-list">
+                <span>Prefabs ({dependencies.prefabs.length}):</span>
+                <ul>
+                  {dependencies.prefabs.map((item) => (
+                    <li key={item.id}>{item.name}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <footer className="picker-foot">
+        <button type="button" onClick={onClose}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="primary"
+          onClick={() => {
+            if (!pending) return;
+            onConfirm(pending.oldKey, pending.newKey);
+            onClose();
+          }}
+        >
+          Rename & Update References
+        </button>
+      </footer>
+    </dialog>,
+    document.body,
+  );
+}
+
 export function DeleteScriptDialog({
   scriptKey,
   dependencies,
