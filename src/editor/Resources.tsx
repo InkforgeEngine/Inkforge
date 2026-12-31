@@ -20,72 +20,27 @@ import type { Session } from '../engine/session';
 import { imageData } from '../host';
 import { imageKey, readMaterials, rectangle, maps } from '../engine/materials';
 import { Yam } from '../render/mesh';
-import { UploadFiles, nameFor, type Props } from './fields';
+import { UploadFiles, type Props } from './fields';
 import { ScopeBar } from './SharedLibraryModal';
 import { loadSharedLibrary, saveSharedLibrary } from './sharedLibraryClient';
 import { endDrag, getDrag, readDrag, startDrag } from './dnd';
+import { CreateScriptDialog, DeleteScriptDialog } from './ScriptDialogs';
+import { DEFAULT_LUA_TEMPLATE, type ScriptTemplateId } from './scriptTemplates';
 import {
   attachScriptToEntity,
   baseName,
   buildFolderTree,
+  createScript,
   deleteScript,
+  findScriptDependencies,
   joinVirtualPath,
+  normalizeScriptKey,
   renameScript,
+  validateScriptKey,
   type FolderNode,
 } from './vfs';
 
-export const DEFAULT_LUA_TEMPLATE = `local Behaviour = {}
-
-function Behaviour:OnReady()
-  self.entity:Connect("interacted", function()
-    print(self.props.message)
-  end)
-end
-
-return Behaviour`;
-
-const INIT_TEMPLATE = `-- init.lua: Runs before entities and behaviours initialize.
-local Init = {}
-
-function Init:OnInit()
-  -- Register definitions, AI situations, dialogue pools, items, or stats here.
-end
-
-return Init`;
-
-const MAIN_TEMPLATE = `-- main.lua: World-level entry point (shared across server & client).
-local Main = {}
-
-function Main:OnWorldReady(zoneId, zoneName)
-  ServerOnly(function()
-    local Session = require("core.Session")
-    Session.Init()
-  end)
-  ClientOnly(function()
-    World.Log("Client ready in " .. tostring(zoneName))
-  end)
-end
-
-function Main:OnPlayerJoined(actorId)
-  ServerOnly(function()
-    World.Log("Joined: " .. tostring(actorId))
-  end)
-end
-
-function Main:OnWorldUnloading(zoneId)
-  local Session = require("core.Session")
-  Session.Shutdown()
-end
-
-return Main`;
-
-const MODULE_TEMPLATE = `local Module = {}
-
-function Module.Hello(name)
-  return "Hello, " .. tostring(name or "world")
-end
-
-return Module`;
+export { DEFAULT_LUA_TEMPLATE };
 
 export function beginPlacement(s: Session, prefab: Prefab, ref?: string, pin?: import('../resources/catalog').Ref) {
   s.access.edit('editor.entities');
@@ -405,6 +360,8 @@ export function Scripts({
   const [dropFolder, setDropFolder] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ key: string; value: string } | null>(null);
   const [menu, setMenu] = useState<ScriptMenu | null>(null);
+  const [createDialog, setCreateDialog] = useState<{ templateId?: ScriptTemplateId } | null>(null);
+  const [deleteKey, setDeleteKey] = useState<string | null>(null);
   const renameRef = useRef<HTMLInputElement>(null);
 
   // The active script is always one of the open tabs; with no tabs open, nothing is active.
@@ -422,12 +379,13 @@ export function Scripts({
     });
   }, [activeId, scripts]);
 
+  const renamingKey = renaming?.key ?? null;
   useEffect(() => {
-    if (renaming) {
+    if (renamingKey) {
       renameRef.current?.focus();
       renameRef.current?.select();
     }
-  }, [renaming]);
+  }, [renamingKey]);
 
   useEffect(() => {
     if (!menu) return;
@@ -497,26 +455,27 @@ export function Scripts({
     if (s.applyDrafts()) s.toast('Applied scripts to the zone');
   };
 
-  const create = (
-    src: string,
-    original: string,
-    folder = '',
-    opts: { kind?: 'behaviour' | 'init' | 'main' | 'module'; audience?: 'client' | 'server' | 'shared' } = {},
-  ) => {
-    const base = nameFor('Script path', joinVirtualPath(folder, original), scripts);
-    if (!base) return;
-    const key = base.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '');
-    if (!key) return;
-    commitScripts({
-      ...scripts,
-      [key]: {
-        source: src,
-        defaults: src === DEFAULT_LUA_TEMPLATE ? { message: 'Hello' } : {},
-        kind: opts.kind ?? 'behaviour',
-        audience: opts.audience ?? 'client',
-      },
-    });
-    choose(key);
+  const importLuaScript = (src: string, original: string) => {
+    const stem = normalizeScriptKey(original) || 'Imported.lua';
+    let key = stem;
+    let i = 2;
+    while (Object.hasOwn(scripts, key)) {
+      const clean = stem.replace(/\.lua$/i, '');
+      key = `${clean}_${i++}.lua`;
+    }
+    const imported: Script = {
+      source: src,
+      defaults: {},
+      kind: 'behaviour',
+      audience: 'client',
+    };
+    try {
+      if (isShared) commitScripts({ ...scripts, [key]: imported });
+      else createScript(s, key, imported);
+      choose(key);
+    } catch (err) {
+      s.error(err);
+    }
   };
 
   const duplicateScript = (key: string) => {
@@ -531,8 +490,24 @@ export function Scripts({
     while (Object.hasOwn(scripts, candidate)) {
       candidate = joinVirtualPath(folder, `${stem}Copy${i++}.lua`);
     }
-    s.change('scripts', { ...scripts, [candidate]: structuredClone(src) }, 'editor.scripts');
+    const nextScripts = { ...scripts, [candidate]: structuredClone(src) };
+    if (isShared) commitScripts(nextScripts);
+    else s.change('scripts', nextScripts, 'editor.scripts');
     choose(candidate);
+  };
+
+  const renameSharedOrLocal = (key: string, rawTarget: string): string => {
+    if (!isShared) return renameScript(s, key, rawTarget);
+    const nextKey = normalizeScriptKey(rawTarget);
+    if (!nextKey || nextKey === key) return key;
+    const check = validateScriptKey(nextKey, scripts);
+    if (check.error || !check.key) throw Error(check.error ?? 'Invalid script name');
+    const nextScripts: Record<string, Script> = {};
+    for (const [k, v] of Object.entries(scripts)) {
+      nextScripts[k === key ? check.key : k] = v;
+    }
+    commitScripts(nextScripts);
+    return check.key;
   };
 
   const commitRename = () => {
@@ -542,7 +517,7 @@ export function Scripts({
     const trimmed = value.trim();
     if (!trimmed || trimmed === key) return;
     try {
-      const next = renameScript(s, key, trimmed);
+      const next = renameSharedOrLocal(key, trimmed);
       setOpenTabs((prev) => prev.map((t) => (t === key ? next : t)));
       if (activeId === key) {
         setInternalId(next);
@@ -554,8 +529,7 @@ export function Scripts({
     }
   };
 
-  const removeScript = (key: string) => {
-    if (!confirm(`Delete script "${key}" and detach it from all entities?`)) return;
+  const confirmDeleteScript = (key: string) => {
     try {
       if (isShared) {
         const next = { ...scripts };
@@ -584,7 +558,7 @@ export function Scripts({
     const target = joinVirtualPath(folderPath, baseName(scriptKey));
     if (target === scriptKey) return;
     try {
-      const next = renameScript(s, scriptKey, target);
+      const next = renameSharedOrLocal(scriptKey, target);
       setOpenTabs((prev) => prev.map((t) => (t === scriptKey ? next : t)));
       if (activeId === scriptKey) {
         setInternalId(next);
@@ -751,7 +725,7 @@ export function Scripts({
               type="button"
               title="New script"
               aria-label="New script"
-              onClick={() => create(DEFAULT_LUA_TEMPLATE, 'Behaviour.lua')}
+              onClick={() => setCreateDialog({ templateId: 'behaviour-interact' })}
             >
               <Plus />
             </button>
@@ -775,30 +749,28 @@ export function Scripts({
           <button
             type="button"
             title="New init.lua"
-            onClick={() => create(INIT_TEMPLATE, 'init.lua', '', { kind: 'init', audience: 'shared' })}
+            onClick={() => setCreateDialog({ templateId: 'init' })}
           >
             init
           </button>
           <button
             type="button"
             title="New main.lua"
-            onClick={() => create(MAIN_TEMPLATE, 'main.lua', '', { kind: 'main', audience: 'shared' })}
+            onClick={() => setCreateDialog({ templateId: 'main' })}
           >
             main
           </button>
           <button
             type="button"
             title="New server/main.lua"
-            onClick={() =>
-              create(MAIN_TEMPLATE, 'main.lua', 'server', { kind: 'main', audience: 'server' })
-            }
+            onClick={() => setCreateDialog({ templateId: 'server-main' })}
           >
             srv main
           </button>
           <button
             type="button"
             title="New Lua module"
-            onClick={() => create(MODULE_TEMPLATE, 'Module.lua', 'lib', { kind: 'module', audience: 'shared' })}
+            onClick={() => setCreateDialog({ templateId: 'module' })}
           >
             module
           </button>
@@ -807,7 +779,7 @@ export function Scripts({
           label="Import .lua"
           s={s}
           accept=".lua"
-          read={async ([f]) => create(await f.text(), f.name)}
+          read={async ([f]) => importLuaScript(await f.text(), f.name)}
         />
         <div className="lua-tree-list">
           {visibleKeys.length || extraFolders.length ? (
@@ -965,7 +937,7 @@ export function Scripts({
             <button
               type="button"
               className="primary"
-              onClick={() => create(DEFAULT_LUA_TEMPLATE, 'Behaviour.lua')}
+              onClick={() => setCreateDialog({ templateId: 'behaviour-interact' })}
             >
               <Plus /> New script
             </button>
@@ -1025,7 +997,7 @@ export function Scripts({
             type="button"
             className="danger"
             onClick={() => {
-              removeScript(menu.key);
+              setDeleteKey(menu.key);
               setMenu(null);
             }}
           >
@@ -1033,6 +1005,36 @@ export function Scripts({
           </button>
         </div>
       )}
+
+      <CreateScriptDialog
+        open={createDialog !== null}
+        onClose={() => setCreateDialog(null)}
+        existingKeys={scripts}
+        mode="create"
+        initialTemplateId={createDialog?.templateId}
+        onCreate={({ key, script }) => {
+          try {
+            if (isShared) commitScripts({ ...scripts, [key]: script });
+            else createScript(s, key, script);
+            choose(key);
+            s.toast('Created ' + key);
+          } catch (err) {
+            s.error(err);
+          }
+        }}
+      />
+
+      <DeleteScriptDialog
+        scriptKey={deleteKey}
+        isShared={isShared}
+        dependencies={
+          deleteKey && !isShared
+            ? findScriptDependencies(s.zone, deleteKey)
+            : { entities: [], prefabs: [], total: 0 }
+        }
+        onClose={() => setDeleteKey(null)}
+        onConfirm={confirmDeleteScript}
+      />
     </fieldset>
   );
 }

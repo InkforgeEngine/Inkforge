@@ -29,14 +29,17 @@ import { RepresentationDialog } from './RepresentationDialog';
 import { UiLayoutDialog } from './UiLayoutDialog';
 import { copyToSharedLibrary } from './sharedLibraryClient';
 import type { TerrainLayer } from '../engine/terrain';
-import { UploadFiles, nameFor } from './fields';
+import { UploadFiles } from './fields';
 import { endDrag, getDrag, readDrag, startDrag } from './dnd';
+import { CreateScriptDialog, DeleteScriptDialog } from './ScriptDialogs';
 import {
   baseName,
   buildFolderTree,
+  createScript as createScriptHelper,
   deleteModel,
   deletePrefab,
   deleteScript,
+  findScriptDependencies,
   joinVirtualPath,
   modelFolderPath,
   prefabFolderPath,
@@ -47,7 +50,6 @@ import {
   type FolderNode,
 } from './vfs';
 import {
-  DEFAULT_LUA_TEMPLATE,
   beginPlacement,
   importAtlasAssets,
   importYamAsset,
@@ -112,15 +114,18 @@ export function ProjectDock({
   const [dropFolder, setDropFolder] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ kind: 'prefab' | 'model' | 'script'; id: string; value: string } | null>(null);
   const [menu, setMenu] = useState<TileMenu | null>(null);
+  const [createScriptOpen, setCreateScriptOpen] = useState(false);
+  const [deleteScriptKey, setDeleteScriptKey] = useState<string | null>(null);
   const renameRef = useRef<HTMLInputElement>(null);
   const logRef = useRef<HTMLPreElement>(null);
 
+  const renamingTarget = renaming ? `${renaming.kind}:${renaming.id}` : null;
   useEffect(() => {
-    if (renaming) {
+    if (renamingTarget) {
       renameRef.current?.focus();
       renameRef.current?.select();
     }
-  }, [renaming]);
+  }, [renamingTarget]);
 
   useEffect(() => {
     if (!menu) return;
@@ -538,18 +543,12 @@ export function ProjectDock({
     setProjectFolder(path);
   };
 
+  const scriptInitialFolder = projectFolder.startsWith('Scripts/')
+    ? projectFolder.slice('Scripts/'.length)
+    : '';
+
   const createScript = () => {
-    const sub = projectFolder.startsWith('Scripts/')
-      ? projectFolder.slice('Scripts/'.length)
-      : '';
-    const key = nameFor('Script path', joinVirtualPath(sub, 'Behaviour.lua'), z.scripts);
-    if (!key) return;
-    s.change(
-      'scripts',
-      { ...z.scripts, [key]: { source: DEFAULT_LUA_TEMPLATE, defaults: { message: 'Hello' } } },
-      'editor.scripts',
-    );
-    onOpenScript(key);
+    setCreateScriptOpen(true);
   };
 
   const commitRename = () => {
@@ -1261,7 +1260,7 @@ export function ProjectDock({
                 const it = menu.item;
                 setMenu(null);
                 try {
-                  if (it.kind === 'script' && confirm(`Delete script "${it.id}"?`)) deleteScript(s, it.id);
+                  if (it.kind === 'script') setDeleteScriptKey(it.id);
                   else if (it.kind === 'model' && confirm(`Delete model "${it.id}"?`)) deleteModel(s, it.id);
                   else if (it.kind === 'prefab' && confirm(`Delete prefab "${it.fullPath}"?`))
                     deletePrefab(s, it.id);
@@ -1275,6 +1274,39 @@ export function ProjectDock({
           )}
         </div>
       )}
+      <CreateScriptDialog
+        open={createScriptOpen}
+        onClose={() => setCreateScriptOpen(false)}
+        existingKeys={z.scripts}
+        mode="create"
+        initialFolder={scriptInitialFolder}
+        onCreate={({ key, script }) => {
+          try {
+            const created = createScriptHelper(s, key, script);
+            s.toast('Created ' + created);
+            onOpenScript(created);
+          } catch (err) {
+            s.error(err);
+          }
+        }}
+      />
+      <DeleteScriptDialog
+        scriptKey={deleteScriptKey}
+        dependencies={
+          deleteScriptKey
+            ? findScriptDependencies(z, deleteScriptKey)
+            : { entities: [], prefabs: [], total: 0 }
+        }
+        onClose={() => setDeleteScriptKey(null)}
+        onConfirm={(key) => {
+          try {
+            deleteScript(s, key);
+            s.toast('Deleted ' + key);
+          } catch (err) {
+            s.error(err);
+          }
+        }}
+      />
     </section>
   );
 }

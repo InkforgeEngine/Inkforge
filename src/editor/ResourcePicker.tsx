@@ -58,6 +58,7 @@ export function ResourcePicker({
   missingLabel,
   onChange,
   renderTrigger,
+  headerAction,
 }: {
   label?: string;
   value?: string;
@@ -72,6 +73,7 @@ export function ResourcePicker({
   missingLabel?: (value: string) => string;
   onChange: (id: string | undefined) => void;
   renderTrigger?: (ctx: { open: () => void; selected?: PickerItem }) => ReactNode;
+  headerAction?: (ctx: { close: () => void; query: string }) => ReactNode;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -227,9 +229,12 @@ export function ResourcePicker({
                 {items.length !== filtered.length ? ` of ${items.length}` : ''}
               </small>
             </div>
-            <button type="button" aria-label="Close picker" onClick={closeModal}>
-              <X size={16} />
-            </button>
+            <div className="picker-head-actions">
+              {headerAction?.({ close: closeModal, query })}
+              <button type="button" aria-label="Close picker" onClick={closeModal}>
+                <X size={16} />
+              </button>
+            </div>
           </header>
 
           <div className="picker-search">

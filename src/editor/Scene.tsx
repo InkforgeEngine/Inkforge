@@ -39,7 +39,8 @@ import { groupFromId, labelFromId, ResourcePicker, type PickerItem } from './Res
 import { normalizeModelPickerId, useModelPicker } from './modelPicker';
 import { changeRepresentationBase, ModelRepresentationEditor } from './ModelRepresentationEditor';
 import { RepresentationPicker } from './RepresentationResources';
-import { attachScriptToEntity, baseName } from './vfs';
+import { attachScriptToEntity, baseName, createScript } from './vfs';
+import { CreateScriptDialog } from './ScriptDialogs';
 import { AffordancesSection } from './Affordances';
 import { effectiveStudioAi } from './AiDefinitionEditors';
 import { ENGINE_AI_DEFINITIONS } from '../engine/ai/definitions';
@@ -160,12 +161,13 @@ export function Tree({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.selected, graph]);
 
+  const renamingId = renaming?.id ?? null;
   useEffect(() => {
-    if (renaming) {
+    if (renamingId) {
       renameRef.current?.focus();
       renameRef.current?.select();
     }
-  }, [renaming]);
+  }, [renamingId]);
 
   useEffect(() => {
     if (!menu) return;
@@ -765,6 +767,7 @@ export function Attachments({
   const [signal, setSignal] = useState(e.trigger ? 'entered' : 'interacted'),
     [method, setMethod] = useState('OnSignal'),
     [target, setTarget] = useState('');
+  const [createOpen, setCreateOpen] = useState<{ initialName: string } | null>(null);
   const attached = new Set(e.scripts.map((a) => a.script));
   const availableScripts = useMemo(
     () => effectiveZone(s.zone).scripts,
@@ -851,7 +854,8 @@ export function Attachments({
             </button>
             <button
               className="end"
-              aria-label="Detach script"
+              title="Detach behaviour from this entity (keeps script resource)"
+              aria-label="Detach behaviour"
               onClick={() => s.edit({ scripts: e.scripts.filter((_, j) => i !== j) })}
             >
               <X />
@@ -869,10 +873,22 @@ export function Attachments({
         compact
         title="Attach Lua behaviour"
         items={scriptItems}
-        emptyText="No behaviour scripts yet. Create one in Lua."
+        emptyText="No behaviour scripts yet. Click New script to create one."
         onChange={(scriptKey) => {
           if (scriptKey) s.edit({ scripts: [...e.scripts, { script: scriptKey, props: {} }] });
         }}
+        headerAction={({ close, query }) => (
+          <button
+            type="button"
+            className="picker-action-btn"
+            onClick={() => {
+              close();
+              setCreateOpen({ initialName: query.trim() });
+            }}
+          >
+            <Plus size={14} /> New script
+          </button>
+        )}
         renderTrigger={({ open }) => (
           <button
             type="button"
@@ -884,6 +900,24 @@ export function Attachments({
             Attach Lua behaviour
           </button>
         )}
+      />
+      <CreateScriptDialog
+        open={createOpen !== null}
+        onClose={() => setCreateOpen(null)}
+        existingKeys={s.zone.scripts}
+        mode="attach"
+        initialName={createOpen?.initialName}
+        entityName={e.name}
+        onCreate={({ key, script, openInEditor }) => {
+          try {
+            const createdKey = createScript(s, key, script);
+            s.editId(e.id, { scripts: [...e.scripts, { script: createdKey, props: {} }] });
+            s.toast(`Created and attached ${baseName(createdKey)}`);
+            if (openInEditor) onOpenScript?.(createdKey);
+          } catch (err) {
+            s.error(err);
+          }
+        }}
       />
       <h3>Signals</h3>
       {e.wires.map((w, i) => (

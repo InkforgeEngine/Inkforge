@@ -1,6 +1,65 @@
-import type { Entity, Prefab } from '../engine/scene';
+import type { Entity, Prefab, Script } from '../engine/scene';
 import type { Session } from '../engine/session';
 import type { Zone } from '../engine/world';
+
+const RESERVED_SCRIPT_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+
+export interface ScriptDependencies {
+  entities: { id: string; name: string }[];
+  prefabs: { id: string; name: string }[];
+  total: number;
+}
+
+export function normalizeScriptKey(rawKey: string): string {
+  return rawKey.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '').trim();
+}
+
+export function validateScriptKey(
+  rawKey: string,
+  existing: Record<string, Script>,
+): { key?: string; error?: string } {
+  const key = normalizeScriptKey(rawKey);
+  if (!key) return { error: 'Script name cannot be empty.' };
+  const segments = key.split('/').filter(Boolean);
+  if (!segments.length) return { error: 'Script name cannot be empty.' };
+  if (segments.some((seg) => RESERVED_SCRIPT_KEYS.has(seg))) {
+    return { error: 'Script name uses a reserved identifier.' };
+  }
+  if (Object.hasOwn(existing, key)) {
+    return { error: `A script named "${key}" already exists.` };
+  }
+  return { key };
+}
+
+/** Find all entities and prefabs in a zone referencing a script key. */
+export function findScriptDependencies(zone: Zone, scriptKey: string): ScriptDependencies {
+  const entities: { id: string; name: string }[] = [];
+  for (const e of zone.entities) {
+    if (e.scripts.some((a) => a.script === scriptKey)) {
+      entities.push({ id: e.id, name: e.name || e.id });
+    }
+  }
+  const prefabs: { id: string; name: string }[] = [];
+  for (const [id, p] of Object.entries(zone.prefabs)) {
+    if (p.nodes.some((n) => n.scripts.some((a) => a.script === scriptKey))) {
+      prefabs.push({ id, name: p.name || id });
+    }
+  }
+  return { entities, prefabs, total: entities.length + prefabs.length };
+}
+
+/** Create a new script resource with validation, undo/redo history, and remote delta sync. */
+export function createScript(s: Session, rawKey: string, script: Script): string {
+  s.access.edit('editor.scripts');
+  const check = validateScriptKey(rawKey, s.zone.scripts);
+  if (check.error || !check.key) throw Error(check.error ?? 'Invalid script name');
+  s.change(
+    'scripts',
+    { ...s.zone.scripts, [check.key]: structuredClone(script) },
+    'editor.scripts',
+  );
+  return check.key;
+}
 
 export type FolderNode = {
   path: string;
@@ -142,23 +201,32 @@ function updatePrefabs(
   return next;
 }
 
-/** Rename/move a script atomically across zone.scripts, entities, prefabs, and drafts. */
+/** Rename/move a script atomically across zone.scripts, entities, prefabs, imports, and drafts. */
 export function renameScript(s: Session, oldKey: string, rawNewKey: string): string {
   s.access.edit('editor.scripts');
-  const newKey = rawNewKey.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '').trim();
+  const newKey = normalizeScriptKey(rawNewKey);
   if (!newKey) throw Error('Script name cannot be empty');
   if (newKey === oldKey) return oldKey;
   if (!Object.hasOwn(s.zone.scripts, oldKey)) throw Error('Unknown script: ' + oldKey);
-  if (Object.hasOwn(s.zone.scripts, newKey)) throw Error('A script already exists at ' + newKey);
+  const check = validateScriptKey(newKey, s.zone.scripts);
+  if (check.error) throw Error(check.error);
 
   const prevScripts = s.zone.scripts;
   const prevEntities = s.zone.entities;
   const prevPrefabs = s.zone.prefabs;
+  const prevImports = s.zone.imports;
   const prevDraft = s.drafts.get(oldKey);
 
   const nextScripts: Zone['scripts'] = {};
   for (const [k, v] of Object.entries(prevScripts)) {
     nextScripts[k === oldKey ? newKey : k] = v;
+  }
+  let nextImports = prevImports;
+  if (prevImports && Object.hasOwn(prevImports, oldKey)) {
+    nextImports = {};
+    for (const [k, v] of Object.entries(prevImports)) {
+      nextImports[k === oldKey ? newKey : k] = v;
+    }
   }
   const nextEntities = updateScriptRefsInNodes(prevEntities, oldKey, newKey);
   const nextPrefabs = updatePrefabs(prevPrefabs, (nodes) => updateScriptRefsInNodes(nodes, oldKey, newKey));
@@ -167,6 +235,7 @@ export function renameScript(s: Session, oldKey: string, rawNewKey: string): str
     s.zone.scripts = nextScripts;
     s.zone.entities = nextEntities;
     s.zone.prefabs = nextPrefabs;
+    if (nextImports !== prevImports) s.zone.imports = nextImports;
     s.scene = new (s.scene.constructor as new (nodes: Entity[]) => typeof s.scene)(nextEntities);
     if (prevDraft) {
       s.drafts.delete(oldKey);
@@ -177,6 +246,7 @@ export function renameScript(s: Session, oldKey: string, rawNewKey: string): str
     s.zone.scripts = prevScripts;
     s.zone.entities = prevEntities;
     s.zone.prefabs = prevPrefabs;
+    if (nextImports !== prevImports) s.zone.imports = prevImports;
     s.scene = new (s.scene.constructor as new (nodes: Entity[]) => typeof s.scene)(prevEntities);
     if (prevDraft) {
       s.drafts.delete(newKey);
