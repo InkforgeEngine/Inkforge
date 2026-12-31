@@ -1,4 +1,5 @@
 node_modules/
+*.bun-build
 build/
 .inkforge-host/
 dist/
