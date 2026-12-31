@@ -88,7 +88,6 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
       }
       if (inputArbiter.isTypingTarget(e.target)) return;
       if (
-        (editing || s.mode === 'playtest') &&
         e.code === 'Backquote' &&
         access.can('developer.console')
       ) {
@@ -186,7 +185,7 @@ function Interface({ s, view }: { s: Session; view: EngineViewport }) {
           )}
         </>
       )}
-      {s.consoleOpen && s.mode === 'playtest' && access.can('developer.console') && (
+      {s.consoleOpen && !editing && access.can('developer.console') && (
         <aside className="console">
           <button
             onClick={() => {

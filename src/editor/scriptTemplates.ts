@@ -50,7 +50,7 @@ function TickBehaviour:OnReady()
   self.elapsed = 0
 end
 
-function TickBehaviour:OnTick(dt)
+function TickBehaviour:OnUpdate(dt)
   self.elapsed = self.elapsed + dt
 end
 
@@ -130,7 +130,7 @@ export const SCRIPT_TEMPLATES: readonly ScriptTemplate[] = [
   {
     id: 'behaviour-tick',
     label: 'Tick Behaviour',
-    description: 'Runs every simulation step with OnTick(dt).',
+    description: 'Runs every simulation step with OnUpdate(dt).',
     defaultName: 'tick_behaviour',
     kind: 'behaviour',
     audience: 'server',
