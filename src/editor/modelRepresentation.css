@@ -163,7 +163,24 @@ dialog.model-region-dialog {
   gap: 4px;
   color: #c3cbd5;
 }
-.model-region-dialog :is(input, textarea, select, button) {
+.model-region-dialog :is(input, textarea, select) {
+  min-width: 0;
+  border: none;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--input-bg);
+  color: #eef1f6;
+  font: inherit;
+}
+.model-region-dialog :is(input, textarea, select):hover {
+  background: var(--input-bg-hover);
+}
+.model-region-dialog :is(input, textarea, select):focus {
+  background: var(--input-bg-focus);
+  box-shadow: var(--input-focus-ring);
+  outline: none;
+}
+.model-region-dialog button {
   min-width: 0;
   border: 1px solid #414957;
   padding: 6px 9px;

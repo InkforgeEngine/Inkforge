@@ -35,11 +35,19 @@
 .catalog-editor :is(input:not([type='checkbox']):not([type='range']), select, textarea) {
   width: 100%;
   min-width: 0;
-  background: #12161b;
-  color: #e4e9ef;
+  background: var(--input-bg);
+  color: #eef1f6;
   padding: 7px 9px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
+  border: none;
+  border-radius: 6px;
+}
+.catalog-editor :is(input:not([type='checkbox']):not([type='range']), select, textarea):hover {
+  background: var(--input-bg-hover);
+}
+.catalog-editor :is(input:not([type='checkbox']):not([type='range']), select, textarea):focus {
+  background: var(--input-bg-focus);
+  box-shadow: var(--input-focus-ring);
+  outline: none;
 }
 
 .catalog-editor input[type='checkbox'] {

@@ -9,6 +9,44 @@
   --panel: #202329;
   --muted: #a4adb9;
   --line: #363a43;
+  --input-bg: rgba(255, 255, 255, 0.08);
+  --input-bg-hover: rgba(255, 255, 255, 0.115);
+  --input-bg-focus: rgba(255, 255, 255, 0.13);
+  --input-focus-ring: 0 0 0 1.5px rgba(255, 198, 118, 0.55);
+}
+@layer base {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']):not([type='button']):not([type='submit']):not([type='reset']),
+  textarea,
+  select {
+    background: var(--input-bg);
+    color: #eef1f6;
+    border: none;
+    border-radius: 6px;
+    padding: 6px 9px;
+    outline: none;
+    transition:
+      background 120ms ease,
+      box-shadow 120ms ease;
+  }
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']):not([type='button']):not([type='submit']):not([type='reset']):hover,
+  textarea:hover,
+  select:hover {
+    background: var(--input-bg-hover);
+  }
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']):not([type='button']):not([type='submit']):not([type='reset']):focus,
+  textarea:focus,
+  select:focus {
+    background: var(--input-bg-focus);
+    box-shadow: var(--input-focus-ring);
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: rgba(185, 195, 210, 0.55);
+  }
+  select option {
+    background: #1d2128;
+    color: #eef1f6;
+  }
 }
 * {
   box-sizing: border-box;
@@ -388,14 +426,27 @@ kbd {
   width: 100%;
   height: 6px;
 }
-.cache-dialog form input,
-.cache-dialog form select {
+.cache-dialog form input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']),
+.cache-dialog form select,
+.cache-dialog form textarea {
   width: 130px;
-  padding: 6px 8px;
-  background: #101318;
-  color: white;
-  border-radius: 5px;
-  border: 1px solid #ffffff30;
+  padding: 6px 9px;
+  background: var(--input-bg);
+  color: #eef1f6;
+  border-radius: 6px;
+  border: none;
+}
+.cache-dialog form input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']):hover,
+.cache-dialog form select:hover,
+.cache-dialog form textarea:hover {
+  background: var(--input-bg-hover);
+}
+.cache-dialog form input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']):focus,
+.cache-dialog form select:focus,
+.cache-dialog form textarea:focus {
+  background: var(--input-bg-focus);
+  box-shadow: var(--input-focus-ring);
+  outline: none;
 }
 .cache-dialog form input[type='checkbox'] {
   width: auto;
@@ -467,17 +518,42 @@ kbd {
   }
 }
 
-.realm form input,
+.realm form input:not([type='checkbox']):not([type='radio']):not([type='file']),
 .realm form select,
-.realm .access-panel input,
+.realm form textarea,
+.realm .access-panel input:not([type='checkbox']):not([type='radio']):not([type='file']),
 .realm .access-panel select,
-.realm .zone-panel input {
+.realm .zone-panel input:not([type='checkbox']):not([type='radio']):not([type='file']),
+.realm .pocket-list input:not([type='checkbox']):not([type='radio']):not([type='file']),
+.realm .pocket-list select {
   width: 64%;
-  background: #101318;
-  color: white;
-  padding: 7px 9px;
-  border-radius: 5px;
-  border: 1px solid #ffffff30;
+  background: var(--input-bg);
+  color: #eef1f6;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: none;
+}
+.realm form input:not([type='checkbox']):not([type='radio']):not([type='file']):hover,
+.realm form select:hover,
+.realm form textarea:hover,
+.realm .access-panel input:not([type='checkbox']):not([type='radio']):not([type='file']):hover,
+.realm .access-panel select:hover,
+.realm .zone-panel input:not([type='checkbox']):not([type='radio']):not([type='file']):hover,
+.realm .pocket-list input:not([type='checkbox']):not([type='radio']):not([type='file']):hover,
+.realm .pocket-list select:hover {
+  background: var(--input-bg-hover);
+}
+.realm form input:not([type='checkbox']):not([type='radio']):not([type='file']):focus,
+.realm form select:focus,
+.realm form textarea:focus,
+.realm .access-panel input:not([type='checkbox']):not([type='radio']):not([type='file']):focus,
+.realm .access-panel select:focus,
+.realm .zone-panel input:not([type='checkbox']):not([type='radio']):not([type='file']):focus,
+.realm .pocket-list input:not([type='checkbox']):not([type='radio']):not([type='file']):focus,
+.realm .pocket-list select:focus {
+  background: var(--input-bg-focus);
+  box-shadow: var(--input-focus-ring);
+  outline: none;
 }
 .realm button {
   padding: 6px 10px;

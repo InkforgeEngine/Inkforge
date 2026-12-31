@@ -132,23 +132,39 @@
 .adm-subdialog input,
 .adm-subdialog select,
 .adm-subdialog textarea {
-  padding: 5px 8px;
+  padding: 6px 9px;
   border-radius: 6px;
-  border: 1px solid #ffffff24;
-  background: #0b1218;
-  color: #edf3f7;
+  border: none;
+  background: var(--input-bg);
+  color: #eef1f6;
   font-size: 12px;
   outline: none;
+  transition:
+    background 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.adm-toolbar input:hover,
+.adm-toolbar select:hover,
+.adm-form input:hover,
+.adm-form select:hover,
+.adm-form textarea:hover,
+.adm-subdialog input:hover,
+.adm-subdialog select:hover,
+.adm-subdialog textarea:hover {
+  background: var(--input-bg-hover);
 }
 
 .adm-toolbar input:focus,
+.adm-toolbar select:focus,
 .adm-form input:focus,
 .adm-form select:focus,
 .adm-form textarea:focus,
 .adm-subdialog input:focus,
 .adm-subdialog select:focus,
 .adm-subdialog textarea:focus {
-  border-color: #ffc67699;
+  background: var(--input-bg-focus);
+  box-shadow: var(--input-focus-ring);
 }
 
 .adm-btn {

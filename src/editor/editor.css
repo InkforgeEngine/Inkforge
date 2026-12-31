@@ -430,14 +430,14 @@
   color: var(--muted);
   font-size: 12px;
 }
-.editor input:not([type='file']),
+.editor input:not([type='file']):not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']),
 .editor textarea,
 .editor select {
-  background: #171a1f;
-  border: 1px solid #383d47;
-  border-radius: 4px;
-  padding: 3px 6px;
-  color: #ecedf1;
+  background: var(--input-bg);
+  border: none;
+  border-radius: 5px;
+  padding: 4px 7px;
+  color: #eef1f6;
   outline: none;
   font:
     11.5px/1.35 'Segoe UI',
@@ -446,14 +446,24 @@
   width: 100%;
   min-width: 0;
   accent-color: var(--gold);
+  transition:
+    background 120ms ease,
+    box-shadow 120ms ease;
 }
-.editor input::placeholder {
-  color: #8e96a3;
+.editor input:not([type='file']):not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):hover,
+.editor textarea:hover,
+.editor select:hover {
+  background: var(--input-bg-hover);
 }
-.editor input:focus,
+.editor input::placeholder,
+.editor textarea::placeholder {
+  color: rgba(185, 195, 210, 0.55);
+}
+.editor input:not([type='file']):not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):focus,
 .editor select:focus,
 .editor textarea:focus {
-  border-color: var(--gold);
+  background: var(--input-bg-focus);
+  box-shadow: var(--input-focus-ring);
 }
 .editor input[type='number'],
 .editor textarea {
@@ -1345,9 +1355,9 @@
 }
 .editor .lua-prop-desc {
   font-size: 11px;
-  color: #9ba7b8;
-  background: #101319;
-  border-color: #ffffff14;
+  color: #b4bfcf;
+  background: rgba(255, 255, 255, 0.055);
+  border: none;
 }
 .editor .lua-prop-desc::placeholder {
   color: #6c7788;
@@ -1812,15 +1822,19 @@ dialog.picker-dialog.grid-mode {
 .picker-search input {
   width: 100%;
   padding: 8px 10px 8px 34px;
-  background: #12161b;
-  color: #e9ebef;
-  border: 1px solid #ffffff1a;
+  background: var(--input-bg);
+  color: #eef1f6;
+  border: none;
   border-radius: 6px;
   font-size: 13px;
 }
+.picker-search input:hover {
+  background: var(--input-bg-hover);
+}
 .picker-search input:focus {
   outline: none;
-  border-color: #ffc676;
+  background: var(--input-bg-focus);
+  box-shadow: var(--input-focus-ring);
 }
 .picker-groups {
   display: flex;
@@ -2094,15 +2108,19 @@ dialog.script-dialog::backdrop {
 .script-dialog-field input[type='text'] {
   width: 100%;
   padding: 8px 10px;
-  background: #12161b;
-  color: #e9ebef;
-  border: 1px solid #ffffff1a;
+  background: var(--input-bg);
+  color: #eef1f6;
+  border: none;
   border-radius: 6px;
   font-size: 13px;
 }
+.script-dialog-field input[type='text']:hover {
+  background: var(--input-bg-hover);
+}
 .script-dialog-field input[type='text']:focus {
   outline: none;
-  border-color: #ffc676;
+  background: var(--input-bg-focus);
+  box-shadow: var(--input-focus-ring);
 }
 .script-dialog-error {
   color: #ff8e8e;

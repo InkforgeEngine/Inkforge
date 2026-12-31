@@ -299,6 +299,17 @@
   padding-top: 12px;
   border-top: 1px solid var(--line);
 }
+.realm .pocket-list label:not(.right-pill) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.realm .pocket-list label:not(.right-pill) > input:not([type='checkbox']) {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
 .pocket-list details input[type='checkbox'] {
   width: auto;
   accent-color: var(--gold);
