@@ -647,7 +647,11 @@ export class World {
         this.broadcast(encodeChannel('ink:npc', 'speak', evt));
       },
       onActorVitals: (event) => {
-        const msg = JSON.stringify({ op: 'vitals', event });
+        const playerId = this.peers.get(event.actorId)?.avatar.id;
+        const msg = JSON.stringify({
+          op: 'vitals',
+          event: playerId !== undefined ? { ...event, playerId } : event,
+        });
         for (const p of this.peers.values()) p.sendControl(msg);
       },
       onFeedback: (event) => {
@@ -1054,6 +1058,29 @@ export class World {
     }
     this.dirty.add(p.avatar.id);
     this.sim.playerJoined(p.grant.account);
+    // Sync dead state of already-present peers so late-joiners see them downed instead of upright.
+    for (const other of this.peers.values()) {
+      if (!this.sim.isActorDead(other.grant.account)) continue;
+      const snap = this.sim.getVitalsSnapshot(other.grant.account);
+      const pool = snap.health ? 'health' : snap.hp ? 'hp' : Object.keys(snap)[0];
+      if (!pool) continue;
+      p.sendControl(
+        JSON.stringify({
+          op: 'vitals',
+          event: {
+            entityId: '',
+            actorId: other.grant.account,
+            playerId: other.avatar.id,
+            poolId: pool,
+            current: snap[pool].current,
+            max: snap[pool].max,
+            kind: 'death',
+            sourceId: '',
+            amount: 0,
+          },
+        }),
+      );
+    }
     const hudCfg = this.sim.getHudConfig();
     if (Object.keys(hudCfg).length > 0) {
       p.sendControl(JSON.stringify({ op: 'hud', config: hudCfg }));
@@ -1170,8 +1197,9 @@ export class World {
         check(input.seq === p.seq + 1);
         p.seq = input.seq;
         const kind = input.kind ?? 'step';
-        if (transferring || input.epoch !== p.avatar.epoch) {
-          // A stale epoch is consumed without changing current intent or movement.
+        if (transferring || input.epoch !== p.avatar.epoch || this.sim.isActorDead(p.grant.account)) {
+          // Stale epochs and dead actors consume sequence numbers without moving.
+          p.directionIntent = undefined;
           p.avatar.ack = input.seq;
           p.avatar.tick = this.tickNumber;
           this.dirty.add(p.avatar.id);
@@ -1203,7 +1231,7 @@ export class World {
       case Op.Character: {
         const { verb, id, uid, intent } = readCharacter(r);
         check(verbs.includes(verb as Verb));
-        const allowed = verb === 'view' || p.can('server.interact');
+        const allowed = verb === 'view' || (p.can('server.interact') && !this.sim.isActorDead(p.grant.account));
         const sheet = this.sim.character(
           p.grant.account,
           allowed ? (verb as Verb) : 'view',
@@ -1219,7 +1247,7 @@ export class World {
         const id = this.net.keys.get(r.u32());
         const action = r.str(64);
         r.end();
-        if (id && p.can('server.interact') && this.nearby(p, id)) {
+        if (id && !this.sim.isActorDead(p.grant.account) && p.can('server.interact') && this.nearby(p, id)) {
           const door = this.sim.scene.nodes.get(id)?.transfer;
           if (door && (!action || action === 'travel')) this.transition(p, door.key);
           else if (action) this.sim.emit(id, 'interacted', p.grant.account, action);
@@ -1285,7 +1313,15 @@ export class World {
       const a = p.avatar,
         input = p.inputs.shift();
       const old = a.moving;
+      const dead = sim.isActorDead(p.grant.account);
       a.moving = false;
+      if (dead) {
+        p.directionIntent = undefined;
+        if (input) a.ack = Math.max(a.ack, input.seq);
+        a.tick = this.tickNumber;
+        if (input || old !== a.moving) this.dirty.add(a.id);
+        continue;
+      }
       if (input) {
         a.ack = Math.max(a.ack, input.seq);
         const kind = input.kind ?? 'step';

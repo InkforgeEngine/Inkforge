@@ -155,6 +155,9 @@ function Vitals.Damage(actorId, amount, opts)
     local poolId = findHealthPool(opts.poolId)
     if not poolId then return false, "no pool registered" end
     local actor = resolveActor(actorId)
+    if Vitals.IsDead(actor) then
+        return false, "dead"
+    end
     local ctx = {
         actorId = actor,
         poolId = poolId,
@@ -173,6 +176,10 @@ function Vitals.Damage(actorId, amount, opts)
     }, false)
     local killed = prev > 0 and nextVal <= 0 and Vitals._pools[poolId].isHealth
     if killed then
+        local okSe, StatusEffects = pcall(require, "core.StatusEffects")
+        if okSe and StatusEffects and StatusEffects.ClearOnDeath then
+            pcall(StatusEffects.ClearOnDeath, actor)
+        end
         Session.Dispatch("game.vitals.died", { actorId = actor, source = ctx.source, damageType = ctx.damageType }, false)
         notifyHost(actor, poolId, "death", ctx.source, applied)
     else
@@ -213,7 +220,8 @@ function Vitals.Respawn(actorId, opts, callback)
     if not Session.IsAuthoritative() then return false, "not authoritative" end
     opts = opts or {}
     local actor = resolveActor(actorId)
-    local ctx = { actorId = actor, spawn = opts.spawn or Vitals.GetSpawnPoint(actor) }
+    local defaultSpawn = (World and World.GetDefaultSpawn and World.GetDefaultSpawn()) or nil
+    local ctx = { actorId = actor, spawn = opts.spawn or Vitals.GetSpawnPoint(actor) or defaultSpawn }
     if not Session.Dispatch("game.vitals.before_respawn", ctx, true) then
         return false, ctx.reason or "cancelled"
     end
@@ -245,6 +253,12 @@ function Vitals.Init(opts)
             Vitals._channel:Handle("request_sync", function(sender)
                 local actor = resolveActor(sender)
                 return { ok = true, actorId = actor, values = readData(actor) }
+            end)
+            Vitals._channel:On("request_respawn", function(sender)
+                local actor = resolveActor(sender)
+                if Vitals.IsDead(actor) then
+                    Vitals.Respawn(actor)
+                end
             end)
         end
     end

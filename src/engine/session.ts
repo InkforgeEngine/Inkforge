@@ -499,6 +499,11 @@ export class Session extends EventTarget {
   }[] = [];
   runtimePlacement?: { item: ItemStack; prefab: string; range: number; yaw: number };
   lastChatAt = 0;
+  readonly deadActors = new Set<string>();
+  readonly deadPeerIds = new Set<number>();
+  readonly actorPlayerIds = new Map<string, number>();
+  localDeathInfo?: { source?: string; at: number };
+  actorPosition?: (actorId: string) => { x: number; y: number; z: number } | undefined;
   projectWorld?: (
     x: number,
     y: number,
@@ -512,6 +517,23 @@ export class Session extends EventTarget {
   get characterSheet(): Sheet | undefined {
     return this.remote ? this.remote.sheet : this.localSheet;
   }
+  get localActorId(): string {
+    return this.sim?.context.localActorId ?? this.realm?.account ?? 'player:local';
+  }
+  isActorDead(actorId: string): boolean {
+    return this.deadActors.has(actorId);
+  }
+  isPeerDead(playerId: number): boolean {
+    return this.deadPeerIds.has(playerId);
+  }
+  get isLocalPlayerDead(): boolean {
+    return this.deadActors.has(this.localActorId);
+  }
+  requestRespawn() {
+    if (!this.isLocalPlayerDead) return;
+    if (this.remote) this.remote.requestRespawn();
+    else this.sim?.respawnLocalPlayer();
+  }
   setTarget(id: string) {
     if (this.targetId === id) return;
     this.targetId = id;
@@ -519,6 +541,18 @@ export class Session extends EventTarget {
   }
   setActorVitals(actorId: string, snap: Record<string, { current: number; max: number }>) {
     this.actorVitals.set(actorId, { ...snap });
+    const hp = snap.health ?? snap.hp;
+    if (hp) {
+      if (hp.current <= 0) {
+        this.deadActors.add(actorId);
+        if (actorId === this.localActorId && !this.localDeathInfo) {
+          this.localDeathInfo = { at: Date.now() };
+        }
+      } else {
+        this.deadActors.delete(actorId);
+        if (actorId === this.localActorId) this.localDeathInfo = undefined;
+      }
+    }
   }
   handleVitalsEvent(evt: ActorVitalsEvent) {
     const prev = this.actorVitals.get(evt.actorId) ?? {};
@@ -526,25 +560,45 @@ export class Session extends EventTarget {
       ...prev,
       [evt.poolId]: { current: evt.current, max: evt.max },
     });
-    if (evt.kind === 'damage' && evt.amount > 0) {
-      const pos =
-        evt.entityId && this.graph.nodes.has(evt.entityId)
-          ? this.graph.position(evt.entityId)
-          : undefined;
+    if (evt.playerId !== undefined) {
+      this.actorPlayerIds.set(evt.actorId, evt.playerId);
+    }
+    const peerId = evt.playerId ?? this.actorPlayerIds.get(evt.actorId);
+    const isHpPool = evt.poolId === 'health' || evt.poolId === 'hp';
+    if (evt.kind === 'death' || (isHpPool && evt.current <= 0)) {
+      this.deadActors.add(evt.actorId);
+      if (peerId !== undefined) this.deadPeerIds.add(peerId);
+      if (evt.actorId === this.localActorId) {
+        this.localDeathInfo = { source: evt.sourceId || undefined, at: Date.now() };
+        this.remote?.cancelMovement();
+      }
+    } else if (evt.kind === 'revive' || (isHpPool && evt.current > 0)) {
+      this.deadActors.delete(evt.actorId);
+      if (peerId !== undefined) this.deadPeerIds.delete(peerId);
+      if (evt.actorId === this.localActorId) {
+        this.localDeathInfo = undefined;
+      }
+    }
+    const resolvePos = () => {
+      if (evt.entityId && this.graph.nodes.has(evt.entityId)) {
+        const p = this.graph.position(evt.entityId);
+        return { x: p.x, y: p.y + 1.9, z: p.z };
+      }
+      return this.actorPosition?.(evt.actorId);
+    };
+    if ((evt.kind === 'damage' || evt.kind === 'death') && evt.amount > 0) {
+      const pos = resolvePos();
       this.handleFeedbackEvent({
         text: `-${Math.round(evt.amount)}`,
         kind: 'damage',
-        ...(pos ? { x: pos.x, y: pos.y + 2.2, z: pos.z } : {}),
+        ...(pos ? { x: pos.x, y: pos.y, z: pos.z } : {}),
       });
     } else if (evt.kind === 'heal' && evt.amount > 0) {
-      const pos =
-        evt.entityId && this.graph.nodes.has(evt.entityId)
-          ? this.graph.position(evt.entityId)
-          : undefined;
+      const pos = resolvePos();
       this.handleFeedbackEvent({
         text: `+${Math.round(evt.amount)}`,
         kind: 'heal',
-        ...(pos ? { x: pos.x, y: pos.y + 2.2, z: pos.z } : {}),
+        ...(pos ? { x: pos.x, y: pos.y, z: pos.z } : {}),
       });
     }
     this.notify();
@@ -822,6 +876,10 @@ export class Session extends EventTarget {
     this.targetId = '';
     this.dialogue = null;
     this.actorVitals.clear();
+    this.deadActors.clear();
+    this.deadPeerIds.clear();
+    this.actorPlayerIds.clear();
+    this.localDeathInfo = undefined;
     this.persistUnsub?.();
     this.persistUnsub = undefined;
     let store: PlayerDataStore | undefined;
@@ -907,6 +965,10 @@ export class Session extends EventTarget {
     this.journalOpen = false;
     this.hudConfig = {};
     this.actorVitals.clear();
+    this.deadActors.clear();
+    this.deadPeerIds.clear();
+    this.actorPlayerIds.clear();
+    this.localDeathInfo = undefined;
     for (const t of this.feedbackTimers) clearTimeout(t);
     this.feedbackTimers = [];
     this.feedback = [];
@@ -1751,6 +1813,10 @@ export class Session extends EventTarget {
   join(zone: Zone, spawn: Point, network: Network, interact: (id: string, action?: string) => void) {
     this.stop();
     this.actorVitals.clear();
+    this.deadActors.clear();
+    this.deadPeerIds.clear();
+    this.actorPlayerIds.clear();
+    this.localDeathInfo = undefined;
     this.dialogue = null;
     this.journal = [];
     this.targetId = '';

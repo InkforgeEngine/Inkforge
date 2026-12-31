@@ -25,6 +25,7 @@ export class PlayerAvatarView {
   private generation = 0;
   private gait = new VisualGait();
   private explicitAnimation = false;
+  private dead = false;
 
   constructor(
     private readonly cache: ModelAssetCache,
@@ -56,7 +57,58 @@ export class PlayerAvatarView {
     void this.visual.setRepresentation(representation).then((result) => {
       if (generation !== this.generation) return;
       this.fallback.visible = result.state !== 'ready';
+      if (this.dead) this.applyDeathVisual();
     });
+  }
+
+  private findDeathState(): string | undefined {
+    const profileClips = this.visual?.profile?.clips ?? [];
+    for (const entry of profileClips) {
+      if (/^(death|die|dead)$/i.test(entry.id) || /\b(death|die|dead)\b/i.test(entry.clip)) {
+        return entry.id;
+      }
+    }
+    const baseClips = this.visual?.baseAsset?.clips;
+    if (baseClips) {
+      for (const name of baseClips.keys()) {
+        if (/\b(death|die|dead)\b/i.test(name)) return name;
+      }
+    }
+    return undefined;
+  }
+
+  private applyDeathVisual(): void {
+    const deathState = this.findDeathState();
+    const target = this.visual?.root ?? this.fallback;
+    if (deathState && this.visual) {
+      target.rotation.x = 0;
+      target.position.y = 0;
+      this.explicitAnimation = true;
+      this.visual.applyAnimation({ state: deathState, loop: false, hold: true, restart: true });
+      return;
+    }
+    // Fallback downed pose so every rig reads as dead in multiplayer even without a death clip.
+    this.explicitAnimation = true;
+    this.visual?.clearAnimation(false);
+    target.rotation.x = -Math.PI / 2;
+    target.position.y = 0.22;
+  }
+
+  setDead(dead: boolean): void {
+    if (this.dead === dead) return;
+    this.dead = dead;
+    if (dead) {
+      this.applyDeathVisual();
+      return;
+    }
+    this.fallback.rotation.x = 0;
+    this.fallback.position.y = 0;
+    if (this.visual) {
+      this.visual.root.rotation.x = 0;
+      this.visual.root.position.y = 0;
+    }
+    this.explicitAnimation = false;
+    this.visual?.clearAnimation(true);
   }
 
   get canPlayLocomotion(): boolean {
@@ -65,7 +117,7 @@ export class PlayerAvatarView {
 
   /** Network positions arrive in discrete ticks. Keep the gait between packets. */
   updateLocomotion(distance: number, dt: number, networkStep = 0, actualSpeed?: number): void {
-    if (!(dt > 0)) return;
+    if (!(dt > 0) || this.dead) return;
     const teleported = distance > DEFAULT_LOCOMOTION_THRESHOLDS.teleportDistance;
     const speed = actualSpeed ?? distance / (networkStep || dt);
     const gait = teleported

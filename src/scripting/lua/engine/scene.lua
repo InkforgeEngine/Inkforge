@@ -7,10 +7,126 @@ local function jsonEncode(v)
     if nativeJson and nativeJson.encode then return nativeJson.encode(v) end
     return host("json_encode", "", v)
 end
+local function pureLuaJsonDecode(s)
+    if type(s) ~= "string" then return nil end
+    local len = #s
+    local pos = 1
+    local function skipWs()
+        while pos <= len do
+            local b = string.byte(s, pos)
+            if b == 32 or b == 9 or b == 10 or b == 13 then pos = pos + 1 else break end
+        end
+    end
+    local parseValue
+    local function parseString()
+        pos = pos + 1 -- skip opening quote
+        local chunks = {}
+        local start = pos
+        while pos <= len do
+            local b = string.byte(s, pos)
+            if b == 34 then -- "
+                if pos > start then chunks[#chunks + 1] = string.sub(s, start, pos - 1) end
+                pos = pos + 1
+                return table.concat(chunks)
+            elseif b == 92 then -- \
+                if pos > start then chunks[#chunks + 1] = string.sub(s, start, pos - 1) end
+                pos = pos + 1
+                local esc = string.sub(s, pos, pos)
+                pos = pos + 1
+                if esc == '"' or esc == '\\' or esc == '/' then chunks[#chunks + 1] = esc
+                elseif esc == 'b' then chunks[#chunks + 1] = '\b'
+                elseif esc == 'f' then chunks[#chunks + 1] = '\f'
+                elseif esc == 'n' then chunks[#chunks + 1] = '\n'
+                elseif esc == 'r' then chunks[#chunks + 1] = '\r'
+                elseif esc == 't' then chunks[#chunks + 1] = '\t'
+                elseif esc == 'u' then
+                    local hex = string.sub(s, pos, pos + 3)
+                    pos = pos + 4
+                    local cp = tonumber(hex, 16)
+                    if cp then
+                        if cp >= 0xD800 and cp <= 0xDBFF and string.sub(s, pos, pos + 1) == '\\u' then
+                            local lo = tonumber(string.sub(s, pos + 2, pos + 5), 16)
+                            if lo and lo >= 0xDC00 and lo <= 0xDFFF then
+                                pos = pos + 6
+                                cp = 0x10000 + (cp - 0xD800) * 0x400 + (lo - 0xDC00)
+                            end
+                        end
+                        chunks[#chunks + 1] = utf8 and utf8.char and utf8.char(cp) or '?'
+                    end
+                else
+                    chunks[#chunks + 1] = esc
+                end
+                start = pos
+            else
+                pos = pos + 1
+            end
+        end
+        return nil
+    end
+    local function parseNumber()
+        local numStr = string.match(s, "^-?%d+%.?%d*[eE]?[+-]?%d*", pos)
+        if not numStr or numStr == "" then return nil end
+        pos = pos + #numStr
+        return tonumber(numStr)
+    end
+    local function parseArray()
+        pos = pos + 1 -- skip [
+        local arr = {}
+        skipWs()
+        if string.byte(s, pos) == 93 then pos = pos + 1; return arr end
+        while pos <= len do
+            local val = parseValue()
+            arr[#arr + 1] = val
+            skipWs()
+            local b = string.byte(s, pos)
+            if b == 44 then pos = pos + 1 -- ,
+            elseif b == 93 then pos = pos + 1; return arr -- ]
+            else return arr end
+        end
+        return arr
+    end
+    local function parseObject()
+        pos = pos + 1 -- skip {
+        local obj = {}
+        skipWs()
+        if string.byte(s, pos) == 125 then pos = pos + 1; return obj end
+        while pos <= len do
+            skipWs()
+            if string.byte(s, pos) ~= 34 then return obj end
+            local k = parseString()
+            skipWs()
+            if string.byte(s, pos) == 58 then pos = pos + 1 end -- :
+            local v = parseValue()
+            if k ~= nil then obj[k] = v end
+            skipWs()
+            local b = string.byte(s, pos)
+            if b == 44 then pos = pos + 1 -- ,
+            elseif b == 125 then pos = pos + 1; return obj -- }
+            else return obj end
+        end
+        return obj
+    end
+    parseValue = function()
+        skipWs()
+        local b = string.byte(s, pos)
+        if not b then return nil end
+        if b == 123 then return parseObject()
+        elseif b == 91 then return parseArray()
+        elseif b == 34 then return parseString()
+        elseif b == 116 and string.sub(s, pos, pos + 3) == "true" then pos = pos + 4; return true
+        elseif b == 102 and string.sub(s, pos, pos + 4) == "false" then pos = pos + 5; return false
+        elseif b == 110 and string.sub(s, pos, pos + 3) == "null" then pos = pos + 4; return nil
+        else return parseNumber() end
+    end
+    local ok, res = pcall(parseValue)
+    if not ok then return nil end
+    return res
+end
+
 local function jsonDecode(s)
     if s == nil or s == "" then return nil end
     if nativeJson and nativeJson.decode then return nativeJson.decode(s) end
-    return host("json_decode", "", s)
+    return pureLuaJsonDecode(s)
 end
 
 local function copy(t)
@@ -1195,6 +1311,9 @@ local function makeWorldApi(id, name, restricted)
         end,
         GetEncounter = function(encId)
             return jsonDecode(host("encounter_def", id, tostring(encId or "")))
+        end,
+        GetDefaultSpawn = function()
+            return jsonDecode(host("default_spawn", id))
         end,
         _NotifyVitals = function(entityId, actorId, poolId, current, max, kind, sourceId, amount)
             host("actor_vitals", tostring(entityId or ""), tostring(actorId or ""), tostring(poolId or ""), tonumber(current) or 0, tonumber(max) or 0, tostring(kind or "set"), tostring(sourceId or ""), tonumber(amount) or 0)

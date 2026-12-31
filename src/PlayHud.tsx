@@ -350,6 +350,20 @@ export function PlayHud({ s, view }: { s: Session; view: EngineViewport }) {
           </div>
         </aside>
       )}
+
+      {s.isLocalPlayerDead && (
+        <div className="ph-death-overlay" role="dialog" aria-modal="true" aria-label="You died">
+          <div className="ph-death-card">
+            <h2>You Died</h2>
+            {s.localDeathInfo?.source && (
+              <p>Defeated by {s.localDeathInfo.source}</p>
+            )}
+            <button type="button" className="ph-respawn-btn" onClick={() => s.requestRespawn()}>
+              Respawn
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

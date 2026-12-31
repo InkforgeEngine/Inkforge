@@ -243,6 +243,9 @@ export class Multiplayer {
   requestJournalSync() {
     if (this.ready) this.send(encodeChannel('ink:journal', 'sync', {}));
   }
+  requestRespawn() {
+    if (this.ready) this.send(encodeChannel('ink:vitals', 'request_respawn', {}));
+  }
   private ready = false;
 
   private generation = 0;

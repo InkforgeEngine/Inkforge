@@ -327,6 +327,7 @@ export class EngineViewport {
       opts,
     );
     this.session.projectWorld = (x, y, z) => this.projectWorld({ x, y, z });
+    this.session.actorPosition = (actorId) => this.avatarPosition(actorId);
     inputArbiter.setMovementReleaseHandler(() => this.releaseInput());
     this.render();
   }
@@ -380,7 +381,14 @@ export class EngineViewport {
     if (!s.sim) return undefined;
     const localActor = s.sim.context.localActorId ?? s.realm?.account ?? 'player:local';
     if (sender === localActor) {
-      return { x: this.avatar.position.x, y: this.avatar.position.y + 2.2, z: this.avatar.position.z };
+      return { x: this.avatar.position.x, y: this.avatar.position.y + 1.9, z: this.avatar.position.z };
+    }
+    const peerId = s.actorPlayerIds.get(sender);
+    if (peerId !== undefined) {
+      const view = this.replicas.get(peerId);
+      const peer = s.remote?.others.get(peerId);
+      const pos = view ? view.root.position : peer;
+      if (pos) return { x: pos.x, y: pos.y + 1.9, z: pos.z };
     }
     return undefined;
   }
@@ -923,7 +931,7 @@ export class EngineViewport {
   private cameraFrame(dt: number) {
     const s = this.session,
       c = this.rig;
-    const moveBlocked = inputArbiter.blocksMovement();
+    const moveBlocked = inputArbiter.blocksMovement() || s.isLocalPlayerDead;
     const epoch = s.remote?.movementEpoch ?? 0;
     if ((moveBlocked && !this.inputWasBlocked) || epoch !== this.movementEpoch) this.releaseInput();
     this.movementEpoch = epoch;
@@ -958,6 +966,7 @@ export class EngineViewport {
         this.avatar.rotation.y = Math.atan2(this.lastPlayer.x - p.x, this.lastPlayer.z - p.z);
         s.playerYaw = this.avatar.rotation.y;
       }
+      this.avatarView.setDead(s.isLocalPlayerDead);
       this.avatarView.updateLocomotion(distance, dt, s.remote ? networkStep : 0, s.remote?.localSpeed);
       this.avatarView.update(dt);
       this.lastPlayer.copy(p);
@@ -989,6 +998,7 @@ export class EngineViewport {
         const display = sample ?? p;
         const distance = Math.hypot(display.x - view.root.position.x, display.z - view.root.position.z);
         view.setRepresentation(s.remote?.appearances.get(id) ?? null);
+        view.setDead(s.isPeerDead(id));
         view.updateLocomotion(distance, dt, networkStep, sample?.speed);
         view.update(dt);
         view.root.position.copy(display);
@@ -2352,6 +2362,7 @@ export class EngineViewport {
     this.stopped = true;
     inputArbiter.setMovementReleaseHandler(undefined);
     this.session.projectWorld = undefined;
+    this.session.actorPosition = undefined;
     this.session.modelState = undefined;
     this.session.modelStats = undefined;
     cancelAnimationFrame(this.frame);

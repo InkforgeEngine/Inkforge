@@ -90,6 +90,7 @@ export type ActorVitalsEvent = {
   kind: string;
   sourceId: string;
   amount: number;
+  playerId?: number;
 };
 
 export type FeedbackEvent = {
@@ -242,6 +243,7 @@ export class Simulation {
   /** Per-zone navigation director (authoritative sides only). */
   readonly navDirector?: NavDirector;
   readonly actorVitals = new Map<string, Record<string, { current: number; max: number }>>();
+  readonly deadActors = new Set<string>();
   readonly transientEntities = new Set<string>();
   readonly deployables = new Map<string, DeployableRecord>();
   private deployableSweep = 0;
@@ -274,7 +276,7 @@ export class Simulation {
 
   constructor(
     public zone: Zone,
-    bridge: EngineBridge,
+    private readonly bridge: EngineBridge,
     bootstrap: string,
     private log: (s: string) => void,
     spawn = zone.spawns.start,
@@ -1070,6 +1072,29 @@ export class Simulation {
     return bucket ? structuredClone(bucket) : {};
   }
 
+  isActorDead(actorId: string): boolean {
+    return this.deadActors.has(actorId);
+  }
+
+  respawnLocalPlayer() {
+    const localActor = this.context.localActorId ?? 'player:local';
+    if (!this.isActorDead(localActor)) return;
+    try {
+      this.bridge.setGlobal('InkforgeRespawnActor', localActor);
+      this.bridge.executeRaw(
+        'local ok, V = pcall(require, "core.Vitals"); if ok and V and V.Respawn then V.Respawn(InkforgeRespawnActor) end; InkforgeRespawnActor = nil',
+      );
+    } catch {
+      // Fallback reset below ensures local playtest never gets stuck dead.
+    }
+    this.deadActors.delete(localActor);
+    const start = this.zone.spawns.start;
+    if (start) {
+      this.player = { ...start };
+      this.goal = undefined;
+    }
+  }
+
   private resolveActorPos(actorId: string): Point | undefined {
     const npcEntityId = actorId.startsWith('npc:') ? actorId.slice(4) : undefined;
     if (npcEntityId && this.scene.nodes.has(npcEntityId)) {
@@ -1464,6 +1489,8 @@ export class Simulation {
         );
         return true;
       }
+      case 'default_spawn':
+        return JSON.stringify(this.zone.spawns.start ?? null);
       case 'dialogue_def': {
         const def = this.zone.dialogue?.conversations[String(a ?? '')];
         return def ? JSON.stringify(def) : undefined;
@@ -1489,6 +1516,11 @@ export class Simulation {
         let bucket = this.actorVitals.get(actorId);
         if (!bucket) this.actorVitals.set(actorId, (bucket = {}));
         bucket[poolId] = { current, max };
+        if (kind === 'death' || ((poolId === 'health' || poolId === 'hp') && current <= 0)) {
+          this.deadActors.add(actorId);
+        } else if (kind === 'revive' || ((poolId === 'health' || poolId === 'hp') && current > 0)) {
+          this.deadActors.delete(actorId);
+        }
         if (entityId) {
           const ag = this.ai.getAgent(entityId);
           if (ag && max > 0) ag.hpRatio = Math.min(1, Math.max(0, current / max));
@@ -2427,8 +2459,10 @@ export class Simulation {
   }
 
   private step(dt: number) {
+    const localActor = this.context.localActorId ?? 'player:local';
+    const localDead = this.isActorDead(localActor);
     if (!this.context.network) this.player = settle(this.zone, this.scene, this.player, dt);
-    if (!this.context.network && this.goal) {
+    if (!this.context.network && !localDead && this.goal) {
       const p = this.player,
         dx = this.goal.x - p.x,
         dz = this.goal.z - p.z,
@@ -2437,10 +2471,12 @@ export class Simulation {
       const next = advance(this.zone, this.scene, p, dx * k, dz * k, this.maxSlope);
       if (dist < 0.001 || p === next) this.goal = undefined;
       this.player = next;
+    } else if (localDead) {
+      this.goal = undefined;
     }
-    if (!this.context.network) {
+    if (!this.context.network && !localDead) {
       this.triggers = this.checkTriggers(
-        this.context.localActorId ?? 'player:local',
+        localActor,
         this.player,
         this.triggers,
       );

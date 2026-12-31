@@ -98,6 +98,7 @@ export class Network {
       this.allowSystemChannel('ink:dialogue', 'close');
       this.allowSystemChannel('ink:journal', 'sync');
       this.allowSystemChannel('ink:vitals', 'request_sync');
+      this.allowSystemChannel('ink:vitals', 'request_respawn');
       this.allowSystemChannel(AI_DIAG_CHANNEL, 'list');
       this.allowSystemChannel(AI_DIAG_CHANNEL, 'subscribe');
       this.allowSystemChannel(AI_DIAG_CHANNEL, 'unsubscribe');
