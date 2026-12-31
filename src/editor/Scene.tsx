@@ -1,7 +1,7 @@
 import { support } from '../engine/surfaces';
 import { MaterialSelect } from './MaterialSelect';
 import { AuthoringReferenceBadge } from './AuthoringReferenceBadge';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
   ArrowRightLeft,
@@ -735,25 +735,70 @@ function EntityPicker({
   );
 }
 
-function PropertiesView({ values, set }: { values: Properties; set: (next: Properties) => void }) {
+function PropertiesView({
+  defaults = {},
+  overrides,
+  descriptions,
+  set,
+}: {
+  defaults?: Properties;
+  overrides: Properties;
+  descriptions?: Record<string, string>;
+  set: (next: Properties) => void;
+}) {
+  const merged = { ...defaults, ...overrides };
+  const updateValue = (k: string, nextVal: Properties[string]) => {
+    const nextOverrides = { ...overrides };
+    if (Object.hasOwn(defaults, k) && nextVal === defaults[k]) {
+      delete nextOverrides[k];
+    } else {
+      nextOverrides[k] = nextVal;
+    }
+    set(nextOverrides);
+  };
+  const resetValue = (k: string) => {
+    const nextOverrides = { ...overrides };
+    delete nextOverrides[k];
+    set(nextOverrides);
+  };
   return (
     <>
-      {Object.entries(values).map(([k, v]) =>
-        typeof v === 'number' ? (
-          <Num key={k} label={k} value={v} set={(n) => set({ ...values, [k]: n })} />
-        ) : typeof v === 'boolean' ? (
-          <label key={k}>
-            {k}
-            <input
-              type="checkbox"
-              checked={v}
-              onChange={(e) => set({ ...values, [k]: e.target.checked })}
-            />
-          </label>
-        ) : (
-          <Field key={k} label={k} value={v} set={(n) => set({ ...values, [k]: n })} />
-        ),
-      )}
+      {Object.entries(merged).map(([k, v]) => {
+        const caption = descriptions?.[k]?.trim();
+        const isOverridden = Object.hasOwn(overrides, k) && Object.hasOwn(defaults, k);
+        return (
+          <Fragment key={k}>
+            <div className="prop-row-wrap">
+              {typeof v === 'number' ? (
+                <Num label={k} value={v} set={(n) => updateValue(k, n)} />
+              ) : typeof v === 'boolean' ? (
+                <label>
+                  {k}
+                  <input
+                    type="checkbox"
+                    checked={v}
+                    onChange={(e) => updateValue(k, e.target.checked)}
+                  />
+                </label>
+              ) : (
+                <Field label={k} value={v} set={(n) => updateValue(k, n)} />
+              )}
+              {isOverridden && (
+                <button
+                  type="button"
+                  className="prop-reset-btn"
+                  title={`Reset to default (${String(defaults[k])})`}
+                  aria-label={`Reset ${k} to default`}
+                  onClick={() => resetValue(k)}
+                >
+                  ↺
+                </button>
+              )}
+            </div>
+            {caption && <p className="field-hint prop-caption">{caption}</p>}
+          </Fragment>
+        );
+      })}
     </>
   );
 }
@@ -774,6 +819,29 @@ export function Attachments({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [s.zone, s.zone.scripts, s.zone.resourceRefs, s.version],
   );
+  const effectiveScriptMeta = (scriptId: string) => {
+    const base = availableScripts[scriptId];
+    const draft = s.drafts.get(scriptId);
+    if (!draft) {
+      return {
+        defaults: base?.defaults ?? {},
+        descriptions: base?.propertyDescriptions,
+      };
+    }
+    let defaults = base?.defaults ?? {};
+    try {
+      const parsed = JSON.parse(draft.defaults || '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        defaults = parsed as Properties;
+      }
+    } catch {
+      // Keep last valid defaults while the draft JSON is incomplete.
+    }
+    return {
+      defaults,
+      descriptions: draft.descriptions ?? base?.propertyDescriptions,
+    };
+  };
   const signalSuggestions = useMemo(() => {
     const out: string[] = [];
     const add = (name: string) => {
@@ -861,12 +929,19 @@ export function Attachments({
               <X />
             </button>
           </div>
-          <PropertiesView
-            values={{ ...availableScripts[a.script]?.defaults, ...a.props }}
-            set={(props) =>
-              s.edit({ scripts: e.scripts.map((b, j) => (i === j ? { ...a, props } : b)) })
-            }
-          />
+          {(() => {
+            const meta = effectiveScriptMeta(a.script);
+            return (
+              <PropertiesView
+                defaults={meta.defaults}
+                overrides={a.props}
+                descriptions={meta.descriptions}
+                set={(props) =>
+                  s.edit({ scripts: e.scripts.map((b, j) => (i === j ? { ...a, props } : b)) })
+                }
+              />
+            );
+          })()}
         </div>
       ))}
       <ResourcePicker

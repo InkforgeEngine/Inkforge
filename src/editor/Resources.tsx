@@ -101,11 +101,15 @@ type ScriptMenu = { x: number; y: number; key: string };
 
 function PropertyDefaultsEditor({
   defaultsJson,
+  descriptions,
   onChange,
+  onChangeDescriptions,
   disabled,
 }: {
   defaultsJson: string;
+  descriptions: Record<string, string>;
   onChange: (nextJson: string) => void;
+  onChangeDescriptions: (nextDescriptions: Record<string, string>) => void;
   disabled: boolean;
 }) {
   const [jsonMode, setJsonMode] = useState(false);
@@ -141,6 +145,11 @@ function PropertyDefaultsEditor({
     const next = { ...parsed.value };
     delete next[key];
     commitObj(next);
+    if (Object.hasOwn(descriptions, key)) {
+      const nextDesc = { ...descriptions };
+      delete nextDesc[key];
+      onChangeDescriptions(nextDesc);
+    }
   };
 
   const changeType = (key: string, type: 'string' | 'number' | 'boolean') => {
@@ -252,6 +261,20 @@ function PropertyDefaultsEditor({
                     onChange={(e) => setEntry(k, e.target.value)}
                   />
                 )}
+                <input
+                  type="text"
+                  className="lua-prop-desc"
+                  aria-label={k + ' description'}
+                  placeholder="Description (optional caption in Inspector)"
+                  disabled={disabled}
+                  value={descriptions[k] ?? ''}
+                  onChange={(e) => {
+                    const next = { ...descriptions };
+                    if (e.target.value) next[k] = e.target.value;
+                    else delete next[k];
+                    onChangeDescriptions(next);
+                  }}
+                />
               </div>
             );
           })}
@@ -420,30 +443,70 @@ export function Scripts({
     }
   };
 
+  const normalizeDescriptions = (raw?: Record<string, string>): Record<string, string> => {
+    const out: Record<string, string> = {};
+    if (!raw) return out;
+    for (const [k, v] of Object.entries(raw)) {
+      const trimmed = typeof v === 'string' ? v.trim() : '';
+      if (trimmed) out[k] = trimmed;
+    }
+    return out;
+  };
+  const sameDescriptions = (a?: Record<string, string>, b?: Record<string, string>) => {
+    const na = normalizeDescriptions(a);
+    const nb = normalizeDescriptions(b);
+    const ka = Object.keys(na).sort();
+    const kb = Object.keys(nb).sort();
+    if (ka.length !== kb.length) return false;
+    return ka.every((k, i) => k === kb[i] && na[k] === nb[k]);
+  };
   const script = activeId ? scripts[activeId] : undefined;
-  const { source, defaults } = activeId
-    ? (!isShared && s.drafts.get(activeId)) || {
-        source: script?.source ?? '',
-        defaults: JSON.stringify(script?.defaults ?? {}, null, 2),
-      }
-    : { source: '', defaults: '{}' };
+  const { source, defaults, descriptions } = activeId
+    ? (!isShared && s.drafts.get(activeId)
+        ? {
+            source: s.drafts.get(activeId)!.source,
+            defaults: s.drafts.get(activeId)!.defaults,
+            descriptions: s.drafts.get(activeId)!.descriptions ?? script?.propertyDescriptions ?? {},
+          }
+        : {
+            source: script?.source ?? '',
+            defaults: JSON.stringify(script?.defaults ?? {}, null, 2),
+            descriptions: script?.propertyDescriptions ?? {},
+          })
+    : { source: '', defaults: '{}', descriptions: {} };
   const dirty = !isShared && !!activeId && s.drafts.has(activeId);
 
-  const draft = (nextSource: string, nextDefaults: string) => {
+  const draft = (
+    nextSource: string,
+    nextDefaults: string,
+    nextDescriptions: Record<string, string> = descriptions,
+  ) => {
     if (!activeId || !script) return;
     s.access.edit('editor.scripts');
     if (isShared) {
       try {
         const parsed = JSON.parse(nextDefaults || '{}') as Properties;
-        commitScripts({ ...scripts, [activeId]: { ...script, source: nextSource, defaults: parsed } });
+        const cleaned = normalizeDescriptions(nextDescriptions);
+        const pruned: Record<string, string> = {};
+        for (const [k, v] of Object.entries(cleaned)) {
+          if (Object.hasOwn(parsed, k)) pruned[k] = v;
+        }
+        const nextScript: Script = { ...script, source: nextSource, defaults: parsed };
+        if (Object.keys(pruned).length) nextScript.propertyDescriptions = pruned;
+        else delete nextScript.propertyDescriptions;
+        commitScripts({ ...scripts, [activeId]: nextScript });
       } catch {
         // Defer saving shared defaults until JSON is valid.
       }
       return;
     }
-    if (nextSource === script.source && nextDefaults === JSON.stringify(script.defaults, null, 2))
+    if (
+      nextSource === script.source &&
+      nextDefaults === JSON.stringify(script.defaults, null, 2) &&
+      sameDescriptions(nextDescriptions, script.propertyDescriptions)
+    )
       s.drafts.delete(activeId);
-    else s.drafts.set(activeId, { source: nextSource, defaults: nextDefaults });
+    else s.drafts.set(activeId, { source: nextSource, defaults: nextDefaults, descriptions: nextDescriptions });
     s.notify();
   };
 
@@ -916,7 +979,7 @@ export function Scripts({
                   key={activeId}
                   value={source}
                   height="100%"
-                  onChange={(v) => draft(v, defaults)}
+                  onChange={(v) => draft(v, defaults, descriptions)}
                   onSubmit={() => void s.save().catch(s.error)}
                   readOnly={!canEditScripts}
                 />
@@ -924,7 +987,9 @@ export function Scripts({
               {showProps && (
                 <PropertyDefaultsEditor
                   defaultsJson={defaults}
-                  onChange={(nextDefaults) => draft(source, nextDefaults)}
+                  descriptions={descriptions}
+                  onChange={(nextDefaults) => draft(source, nextDefaults, descriptions)}
+                  onChangeDescriptions={(nextDescriptions) => draft(source, defaults, nextDescriptions)}
                   disabled={!canEditScripts}
                 />
               )}

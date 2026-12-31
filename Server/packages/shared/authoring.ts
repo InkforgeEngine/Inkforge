@@ -771,6 +771,17 @@ export async function applyAuthorDelta(
       }
       for (const [k, raw] of Object.entries(delta.upsert ?? {})) {
         check(typeof raw.source === 'string' && raw.defaults && typeof raw.defaults === 'object');
+        if (raw.propertyDescriptions !== undefined) {
+          check(
+            raw.propertyDescriptions &&
+              typeof raw.propertyDescriptions === 'object' &&
+              !Array.isArray(raw.propertyDescriptions),
+            'Invalid script propertyDescriptions',
+          );
+          for (const desc of Object.values(raw.propertyDescriptions)) {
+            check(typeof desc === 'string', 'Invalid script property description');
+          }
+        }
         if (raw.kind !== undefined) {
           check(['behaviour', 'init', 'main', 'module'].includes(raw.kind), 'Invalid script kind');
         }

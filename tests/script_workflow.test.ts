@@ -290,3 +290,81 @@ test('regression: create -> attach -> rename -> detach -> re-attach -> delete se
     bridge.close();
   }
 });
+
+test('propertyDescriptions persist through applyDrafts, renameScript, and applyAuthorDelta with validation', async () => {
+  const { s, bridge } = await makeSession();
+  try {
+    const tpl = getScriptTemplate('behaviour-blank');
+    const key = createScript(s, 'campfire_burn', buildScriptFromTemplate(tpl));
+    s.drafts.set(key, {
+      source: tpl.source,
+      defaults: JSON.stringify({ effect_amount: 4, effect_duration: 5 }),
+      descriptions: {
+        effect_amount: '  Damage per burn tick  ',
+        effect_duration: '   ',
+        removed_key: 'Should be pruned',
+      },
+    });
+    expect(s.applyDrafts()).toBe(true);
+    expect(s.zone.scripts[key]?.propertyDescriptions).toEqual({
+      effect_amount: 'Damage per burn tick',
+    });
+
+    const renamed = renameScript(s, key, 'hazard_burn');
+    expect(s.zone.scripts[renamed]?.propertyDescriptions).toEqual({
+      effect_amount: 'Damage per burn tick',
+    });
+
+    const adminPerms = {
+      read: true,
+      maintenance: true,
+      edit: true,
+      resources: true,
+      scripts: true,
+      'scripts.server': true,
+      save: true,
+      publish: true,
+    };
+    const rZone = blank();
+    const rScene = new (s.scene.constructor as new (nodes: typeof rZone.entities) => typeof s.scene)(rZone.entities);
+    const updated = await applyAuthorDelta(
+      rZone,
+      rScene,
+      { kind: 'scripts', upsert: { hazard_burn: s.zone.scripts[renamed] } },
+      { permissions: adminPerms, account: 'admin' },
+    );
+    expect(updated.zone.scripts.hazard_burn?.propertyDescriptions).toEqual({
+      effect_amount: 'Damage per burn tick',
+    });
+
+    await expect(
+      applyAuthorDelta(
+        rZone,
+        rScene,
+        {
+          kind: 'scripts',
+          upsert: {
+            bad_script: {
+              source: 'return {}',
+              defaults: { x: 1 },
+              propertyDescriptions: { x: 123 as unknown as string },
+            },
+          },
+        },
+        { permissions: adminPerms, account: 'admin' },
+      ),
+    ).rejects.toThrow();
+
+    // Clearing descriptions omits propertyDescriptions on apply.
+    s.drafts.set(renamed, {
+      source: tpl.source,
+      defaults: JSON.stringify({ effect_amount: 4 }),
+      descriptions: {},
+    });
+    expect(s.applyDrafts()).toBe(true);
+    expect(s.zone.scripts[renamed]?.propertyDescriptions).toBeUndefined();
+  } finally {
+    s.dispose();
+    bridge.close();
+  }
+});

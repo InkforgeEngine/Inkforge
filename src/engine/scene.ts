@@ -14,6 +14,7 @@ export type ScriptAudience = 'client' | 'server' | 'shared';
 export type Script = {
   source: string;
   defaults: Properties;
+  propertyDescriptions?: Record<string, string>;
   kind?: ScriptKind;
   profile?: 'project' | 'restricted';
   audience?: ScriptAudience;

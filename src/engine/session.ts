@@ -120,7 +120,7 @@ import {
   type LocalUiResource,
   localAppearanceDigest,
 } from './world';
-import { SceneData, instantiate, uid, type Entity, type Prefab } from './scene';
+import { SceneData, instantiate, uid, type Entity, type Prefab, type Script } from './scene';
 import { authorEntities, type Operation } from './authoring';
 import {
   clearOverridePath,
@@ -188,13 +188,13 @@ export interface PrefabEditContext {
 export class Session extends EventTarget {
   history: History;
   saved = 0;
-  drafts = new Map<string, { source: string; defaults: string }>();
+  drafts = new Map<string, { source: string; defaults: string; descriptions?: Record<string, string> }>();
   applyDrafts() {
     if (!this.drafts.size) return true;
     this.access.edit('editor.scripts');
     const scripts = { ...this.zone.scripts };
     try {
-      for (const [id, { source, defaults }] of this.drafts) {
+      for (const [id, { source, defaults, descriptions }] of this.drafts) {
         const props = JSON.parse(defaults);
         if (
           !props ||
@@ -208,7 +208,19 @@ export class Session extends EventTarget {
           'local f,err=load(InkforgeSource,"@resource","t",{}); InkforgeSource=nil; return err',
         );
         if (err) throw Error(id + ' · ' + err);
-        scripts[id] = { ...scripts[id], source, defaults: props };
+        const rawDescriptions = descriptions ?? scripts[id]?.propertyDescriptions;
+        const cleanedDescriptions: Record<string, string> = {};
+        if (rawDescriptions) {
+          for (const [k, v] of Object.entries(rawDescriptions)) {
+            if (!Object.hasOwn(props, k) || typeof v !== 'string') continue;
+            const trimmed = v.trim();
+            if (trimmed) cleanedDescriptions[k] = trimmed;
+          }
+        }
+        const nextScript: Script = { ...scripts[id], source, defaults: props };
+        if (Object.keys(cleanedDescriptions).length) nextScript.propertyDescriptions = cleanedDescriptions;
+        else delete nextScript.propertyDescriptions;
+        scripts[id] = nextScript;
       }
       this.drafts.clear();
       const prevScripts = this.zone.scripts;
