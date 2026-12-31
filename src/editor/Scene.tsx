@@ -1,9 +1,13 @@
+import { PrototypeFields } from './PrototypeFields';
 import { support } from '../engine/surfaces';
 import { MaterialSelect } from './MaterialSelect';
 import { AuthoringReferenceBadge } from './AuthoringReferenceBadge';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
+  Lamp,
+  Package,
+  HeartPulse,
   ArrowRightLeft,
   Box,
   ChevronDown,
@@ -33,7 +37,7 @@ import { clamp } from '../engine/terrain';
 import { storage } from '../host';
 import { Field, Num, nameFor, type Props } from './fields';
 import type { EngineViewport } from '../engine/viewport';
-import { uniqueKey } from './Markers';
+import { createPrototype, prototypes, uniqueKey, type Prototype } from '../engine/prototypes';
 import { endDrag, getDrag, readDrag, startDrag } from './dnd';
 import { groupFromId, labelFromId, ResourcePicker, type PickerItem } from './ResourcePicker';
 import { normalizeModelPickerId, useModelPicker } from './modelPicker';
@@ -48,6 +52,7 @@ import { ENGINE_AI_DEFINITIONS } from '../engine/ai/definitions';
 const isFolder = (e: Entity) =>
   !e.solid &&
   !e.mesh &&
+  !e.spawner &&
   !e.spawn &&
   !e.transfer &&
   !e.light &&
@@ -116,7 +121,11 @@ export function duplicateSelected(s: Session) {
   s.add(nodes);
 }
 
-type TreeMenu = { x: number; y: number; id: string };
+const prototypeIcons = {
+  entity: Box, folder: FolderPlus, spawn: MapPin, respawn: HeartPulse, transfer: ArrowRightLeft,
+  npc: Bot, loot: Package, trigger: Crosshair, light: Lamp, box: Box,
+};
+type TreeMenu = { add?: boolean; x: number; y: number; id: string };
 
 export function Tree({
   s,
@@ -283,6 +292,10 @@ export function Tree({
   };
 
   const renderIcon = (e: Entity, hasChildren: boolean) => {
+    if (e.spawner) return e.spawner.kind === 'npc' ? <Bot /> : <Package />;
+    if (e.respawnPool) return <HeartPulse />;
+    if (e.trigger) return <Crosshair />;
+    if (e.light) return <Lamp />;
     if (e.spawn !== undefined) return <MapPin className="icon-spawn" />;
     if (e.transfer !== undefined) return <ArrowRightLeft className="icon-transfer" />;
     if (e.ai?.enabled || e.npc) return <Bot />;
@@ -295,6 +308,8 @@ export function Tree({
     return s.zone.entities.filter(
       (e) =>
         e.name.toLowerCase().includes(trimmed) ||
+        e.respawnPool?.toLowerCase().includes(trimmed) ||
+        (e.spawner && (prototypes[e.spawner.kind] + ' ' + e.spawner.source).toLowerCase().includes(trimmed)) ||
         (e.spawn !== undefined && e.spawn.toLowerCase().includes(trimmed)) ||
         (e.transfer !== undefined && e.transfer.key.toLowerCase().includes(trimmed)),
     );
@@ -353,7 +368,7 @@ export function Tree({
     const hasChildren = !!children?.size;
     const show = !flat && open.has(id);
     const parentName = flat && e.parent ? graph.nodes.get(e.parent)?.name : undefined;
-    const badge = hasChildren
+    const badge = e.spawner ? prototypes[e.spawner.kind] : e.respawnPool ? 'respawn' : hasChildren
       ? String(children!.size)
       : e.spawn !== undefined
         ? 'spawn'
@@ -452,18 +467,22 @@ export function Tree({
         <h2>Hierarchy</h2>
         <div className="row">
           <button
-            aria-label="Create entity"
-            title="Create entity"
+            aria-label="Add scene object"
+            title="Add scene object"
+            aria-haspopup="menu"
             disabled={!canEdit}
-            onClick={() => createNode(entity('Entity', viewPoint()))}
+            onClick={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              setMenu({ add: true, id: '', x: rect.left, y: rect.bottom });
+            }}
           >
-            <Plus />
+            <Plus /> Add
           </button>
           <button
             aria-label="Create folder"
             title="Create folder"
             disabled={!canEdit}
-            onClick={() => createNode(entity('Group', viewPoint()))}
+            onClick={() => createNode(createPrototype('folder', s.zone, viewPoint()))}
           >
             <FolderPlus />
           </button>
@@ -471,12 +490,7 @@ export function Tree({
             aria-label="Create spawn"
             title="Create spawn"
             disabled={!canEdit}
-            onClick={() => {
-              const key = uniqueKey('spawn', s.zone.spawns);
-              const node = entity(key, viewPoint());
-              node.spawn = key;
-              createNode(node);
-            }}
+            onClick={() => createNode(createPrototype('spawn', s.zone, viewPoint()))}
           >
             <MapPin className="icon-spawn" />
           </button>
@@ -484,12 +498,7 @@ export function Tree({
             aria-label="Create transfer"
             title="Create transfer"
             disabled={!canEdit}
-            onClick={() => {
-              const key = uniqueKey('transfer', s.zone.transitions);
-              const node = entity(key, viewPoint());
-              node.transfer = { key, zone: s.zone.id, spawn: 'start' };
-              createNode(node);
-            }}
+            onClick={() => createNode(createPrototype('transfer', s.zone, viewPoint()))}
           >
             <ArrowRightLeft className="icon-transfer" />
           </button>
@@ -497,7 +506,7 @@ export function Tree({
       </div>
       <input
         type="search"
-        placeholder="Find an entity"
+        placeholder="Find a scene object"
         value={query}
         onChange={(e) => search(e.target.value)}
       />
@@ -545,9 +554,22 @@ export function Tree({
         )}
         {dropId === '__root__' && <div className="tree-root-drop">Drop here to move to scene root</div>}
       </div>
-      {!graph.nodes.size && <p>Add an entity or drag a prefab from the Project browser.</p>}
+      {!graph.nodes.size && <p>Add a scene object or drag a prefab from the Project browser.</p>}
 
-      {menu && menuEntity && (
+      {menu?.add && (
+        <div className="context-menu" role="menu" aria-label="Add scene object"
+          style={{ left: Math.min(menu.x, window.innerWidth - 210), top: Math.max(0, Math.min(menu.y, window.innerHeight - 320)), maxHeight: '95vh', overflowY: 'auto' }}
+          onPointerDown={(event) => event.stopPropagation()}>
+          {(Object.keys(prototypes) as Prototype[]).map((kind) => {
+            const Icon = prototypeIcons[kind];
+            return <button key={kind} role="menuitem" disabled={!canEdit} onClick={() => {
+              setMenu(null);
+              createNode(createPrototype(kind, s.zone, viewPoint()), menu.id || undefined);
+            }}><Icon /> {prototypes[kind]}</button>;
+          })}
+        </div>
+      )}
+      {menu && !menu.add && menuEntity && (
         <div
           className="context-menu"
           style={{
@@ -594,48 +616,9 @@ export function Tree({
           <button
             type="button"
             disabled={!canEdit}
-            onClick={() => {
-              setMenu(null);
-              createNode(entity('Entity', viewPoint()), menuEntity.id);
-            }}
+            onClick={() => setMenu({ ...menu, add: true })}
           >
-            <Plus /> Add child entity
-          </button>
-          <button
-            type="button"
-            disabled={!canEdit}
-            onClick={() => {
-              setMenu(null);
-              createNode(entity('Group', viewPoint()), menuEntity.id);
-            }}
-          >
-            <FolderPlus /> Add child folder
-          </button>
-          <button
-            type="button"
-            disabled={!canEdit}
-            onClick={() => {
-              setMenu(null);
-              const key = uniqueKey('spawn', s.zone.spawns);
-              const n = entity(key, viewPoint());
-              n.spawn = key;
-              createNode(n, menuEntity.id);
-            }}
-          >
-            <MapPin className="icon-spawn" /> Add child spawn
-          </button>
-          <button
-            type="button"
-            disabled={!canEdit}
-            onClick={() => {
-              setMenu(null);
-              const key = uniqueKey('transfer', s.zone.transitions);
-              const n = entity(key, viewPoint());
-              n.transfer = { key, zone: s.zone.id, spawn: 'start' };
-              createNode(n, menuEntity.id);
-            }}
-          >
-            <ArrowRightLeft className="icon-transfer" /> Add child transfer
+            <Plus /> Add child…
           </button>
           {menuEntity.parent && (
             <button
@@ -1302,6 +1285,7 @@ export function Inspector({
         <PackagePlus />
         Create prefab
       </button>
+      <PrototypeFields s={s} node={e} npcs={Object.keys(rpgCatalog?.npcs ?? {})} items={Object.keys(rpgCatalog?.items ?? {})} tryEdit={tryEdit} />
       <h3>Local transform</h3>
       <div className="row">
         {(['translate', 'rotate'] as const).map((m) => (
@@ -1578,7 +1562,7 @@ export function Inspector({
             <button
               title={e.spawn === 'start' ? "The 'start' spawn is required" : 'Remove spawn'}
               disabled={e.spawn === 'start'}
-              onClick={() => tryEdit(() => s.edit({ spawn: undefined }))}
+              onClick={() => tryEdit(() => s.edit({ spawn: undefined, respawnPool: undefined }))}
             >
               <X />
             </button>

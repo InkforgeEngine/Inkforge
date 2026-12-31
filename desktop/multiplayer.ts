@@ -123,6 +123,23 @@ smokeWorld.prefabs.runtime_scout_prefab = {
     },
   ],
 };
+// Only the disposable realm has this lethal signal. Both packaged clients
+// must observe its result before the player can continue the travel checks.
+const signal = smokeWorld.entities.find(e => e.name === 'West signal')!;
+smokeWorld.scripts['death_probe.lua'] = {
+  kind: 'behaviour',
+  audience: 'server',
+  defaults: {},
+  source: `
+    local Vitals = require("core.Vitals")
+    return { OnReady = function(self)
+      self.entity:Connect("interacted", function(actor)
+        Vitals.Damage(actor, 100000, { source = "signal" })
+      end)
+    end }
+  `,
+};
+signal.scripts.push({ script: 'death_probe.lua', props: {} });
 smokeWorld.scripts['runtime_spawner.lua'] = {
   kind: 'main',
   audience: 'server',
@@ -478,6 +495,7 @@ async function client(studio: boolean) {
     !ready.engineContent?.verified ||
     !result?.peer ||
     !result.signal ||
+    !result.deathPose ||
     !result.pocket ||
     !result.npc?.rendered ||
     result.hostedDiagnostics?.source !== 'hosted' ||

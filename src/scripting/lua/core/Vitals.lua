@@ -60,7 +60,8 @@ local function notifyHost(actor, poolId, kind, sourceId, amount)
     if not (World and World._NotifyVitals and poolId) then return end
     local id = resolveActor(actor)
     local src = sourceId and tostring(sourceId) or ""
-    World._NotifyVitals(entityFor(id), id, poolId, Vitals.Get(id, poolId), Vitals.GetMax(id, poolId), kind or "set", src, tonumber(amount) or 0)
+    local pool = Vitals._pools[poolId]
+    World._NotifyVitals(entityFor(id), id, poolId, Vitals.Get(id, poolId), Vitals.GetMax(id, poolId), kind or "set", src, tonumber(amount) or 0, pool ~= nil and pool.isHealth == true)
 end
 
 function Vitals.GetScope() return Vitals._scope end
@@ -102,8 +103,10 @@ end
 
 function Vitals.GetSnapshot(actorId)
     local out = {}
-    for id in pairs(Vitals._pools) do
-        out[id] = { current = Vitals.Get(actorId, id), max = Vitals.GetMax(actorId, id) }
+    for id, pool in pairs(Vitals._pools) do
+        local entry = { current = Vitals.Get(actorId, id), max = Vitals.GetMax(actorId, id) }
+        if pool.isHealth then entry.isHealth = true end
+        out[id] = entry
     end
     return out
 end
@@ -220,8 +223,13 @@ function Vitals.Respawn(actorId, opts, callback)
     if not Session.IsAuthoritative() then return false, "not authoritative" end
     opts = opts or {}
     local actor = resolveActor(actorId)
+    local customSpawn = Vitals.GetSpawnPoint(actor)
+    local poolSpawn
+    if not opts.spawn and not customSpawn and World and World.GetRespawnPoint then
+        poolSpawn = World.GetRespawnPoint(actor)
+    end
     local defaultSpawn = (World and World.GetDefaultSpawn and World.GetDefaultSpawn()) or nil
-    local ctx = { actorId = actor, spawn = opts.spawn or Vitals.GetSpawnPoint(actor) or defaultSpawn }
+    local ctx = { actorId = actor, spawn = opts.spawn or customSpawn or poolSpawn or defaultSpawn }
     if not Session.Dispatch("game.vitals.before_respawn", ctx, true) then
         return false, ctx.reason or "cancelled"
     end
@@ -262,9 +270,14 @@ function Vitals.Init(opts)
             end)
         end
     end
-    if Session.IsDedicated() and not Vitals._syncSub then
+    if Session.IsAuthoritative() and not Vitals._syncSub then
         Vitals._syncSub = Session.On("game.session.client_sync", function(ctx)
-            if ctx and ctx.actorId then pushToActor(ctx.actorId) end
+            if ctx and ctx.actorId then
+                pushToActor(ctx.actorId)
+                for id in pairs(Vitals._pools) do
+                    notifyHost(ctx.actorId, id, "set", nil, 0)
+                end
+            end
         end, "core_vitals")
     end
     return Vitals

@@ -1,6 +1,7 @@
+import { createPrototype, prototypes, type Prototype } from '../src/engine/prototypes';
 import { test, expect } from 'bun:test';
 import { createLuaBridge } from '../node_modules/webluabridge/mod.ts';
-import { entity, instantiate, SceneData } from '../src/engine/scene';
+import { entity, instantiate, isSpawnerPrefab, SceneData } from '../src/engine/scene';
 import { encode, decode, makeZone, instance } from '../src/engine/world';
 import { Simulation } from '../src/engine/simulation';
 import { defaults } from '../src/engine/terrain';
@@ -107,4 +108,120 @@ test('actual WebLuaBridge isolates attachment state, dispatches local signals an
   } finally {
     bridge.close();
   }
+});
+
+test('built-in scene objects survive zone save and reload without script attachments', async () => {
+  const zone = make();
+  zone.respawn = { pool: 'camp', mode: 'random' };
+  const at = { x: 2, y: 1, z: 2 };
+  for (const kind of Object.keys(prototypes) as Prototype[]) {
+    const node = createPrototype(kind, zone, at);
+    if (node.spawner) node.spawner.source = kind === 'npc' ? 'wolf' : '@item/coin';
+    expect(node.scripts).toEqual([]);
+    zone.entities.push(node);
+  }
+  const saved = await decode(encode(zone));
+  expect(saved.respawn).toEqual(zone.respawn);
+  expect(saved.spawns.respawn).toEqual(at);
+  expect(saved.entities.find((e) => e.spawn === 'respawn')?.respawnPool).toBe('camp');
+  expect(createPrototype('respawn', saved, at).spawn).toBe('respawn_2');
+  expect(saved.transitions.transfer.spawn).toBe('start');
+  expect(saved.entities.filter((e) => e.spawner).map((e) => e.spawner?.source)).toEqual([
+    'wolf',
+    '@item/coin',
+  ]);
+  const invalid = createPrototype('npc', saved, at);
+  invalid.spawner!.maxAlive = -1;
+  expect(() => new SceneData([invalid])).toThrow('Invalid spawner');
+});
+
+test('reopened built-ins drive the live graph, signals, portal, light and walkable box', async () => {
+  const { Visuals } = await import('../src/render/entities');
+  const { Atlas } = await import('../src/render/atlas');
+  const { support } = await import('../src/engine/surfaces');
+  const { PointLight, Vector3 } = await import('three');
+  const z = make();
+  const origin = { x: 2, y: 50, z: 2 };
+  const folder = createPrototype('folder', z, origin);
+  folder.transform.scale = 2;
+  const child = (kind: Prototype, x: number) => {
+    const node = createPrototype(kind, z, { x, y: 0, z: 0 });
+    node.parent = folder.id;
+    return node;
+  };
+  const receiver = child('entity', 0);
+  receiver.scripts = [{ script: 'switch', props: {} }];
+  z.scripts.switch = {
+    defaults: {},
+    source: `
+      return {
+        Enter = function(self) self.entity:Set("active", true) end,
+        Leave = function(self) self.entity:Set("active", false) end
+      }
+    `,
+  };
+  const trigger = child('trigger', 0);
+  trigger.trigger = 0.75;
+  trigger.wires = [
+    { signal: 'entered', target: receiver.id, method: 'Enter' },
+    { signal: 'exited', target: receiver.id, method: 'Leave' },
+  ];
+  const light = child('light', 1);
+  light.light = '#c6ae88';
+  light.lightOffsetY = 1;
+  const box = child('box', 2);
+  box.solid!.width = 1.5;
+  const spawn = child('spawn', 1);
+  spawn.spawn = 'gate';
+  const portal = child('transfer', 0);
+  portal.transfer!.spawn = 'gate';
+  z.entities.push(folder, receiver, trigger, light, box, spawn, portal);
+  const zone = await decode(encode(z));
+  const bridge = (await createLuaBridge()) as unknown as EngineBridge;
+  const source = await Bun.file('src/scripting/lua/engine/scene.lua').text();
+  const sim = new Simulation(zone, bridge, source, () => {}, zone.spawns.gate);
+  const atlas = new Atlas(zone.library, () => {});
+  const visuals = new Visuals(zone, atlas, () => {}, new Map());
+  try {
+    expect(zone.spawns.gate).toEqual({ x: 4, y: 50, z: 2 });
+    expect(sim.player).toEqual({ x: 4, y: support(zone, sim.scene, zone.spawns.gate)!, z: 2 });
+    expect(sim.scene.position(box.id)).toEqual({ x: 6, y: 52, z: 2 });
+    expect(support(zone, sim.scene, { x: 7, y: 52, z: 2 })).toBeCloseTo(52);
+    const inside = sim.checkTriggers('player:local', { ...origin, x: 3.25 }, new Set());
+    expect(sim.scene.nodes.get(receiver.id)?.active).toBe(true);
+    expect(sim.checkTriggers('player:local', sim.player, inside).size).toBe(0);
+    expect(sim.scene.nodes.get(receiver.id)?.active).toBe(false);
+    sim.player = origin;
+    sim.interact(portal.id);
+    expect(sim.transfer?.spawn).toBe('gate');
+    expect(sim.transfer?.zone).toBe(zone.id);
+    visuals.sync(sim.scene, 0);
+    visuals.root.updateMatrixWorld(true);
+    const lamps: import('three').PointLight[] = [];
+    visuals.root.traverse((o) => {
+      if (o instanceof PointLight) lamps.push(o);
+    });
+    expect(lamps).toHaveLength(1);
+    expect(lamps[0].color.getHexString()).toBe('c6ae88');
+    expect(lamps[0].getWorldPosition(new Vector3()).toArray()).toEqual([4, 52, 2]);
+  } finally {
+    visuals.dispose();
+    atlas.dispose();
+    sim.dispose();
+    bridge.close();
+  }
+});
+
+test('each spawner prefab slot owns one actor root and its visual children', () => {
+  const root = entity('Actor');
+  const child = entity('Hat');
+  const prefab = { name: 'Actor', nodes: [root, child] };
+  expect(isSpawnerPrefab(prefab)).toBe(false);
+  child.parent = root.id;
+  expect(isSpawnerPrefab(prefab)).toBe(true);
+  child.npc = 'wolf';
+  expect(isSpawnerPrefab(prefab)).toBe(false);
+  delete child.npc;
+  child.spawner = { kind: 'npc', source: 'Actor', maxAlive: 1, radius: 0, respawnSeconds: 0 };
+  expect(isSpawnerPrefab(prefab)).toBe(false);
 });

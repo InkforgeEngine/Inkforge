@@ -1,4 +1,6 @@
 import { support, settle, clearSight } from './surfaces';
+import { isSpawnerPrefab } from './scene';
+import { resolveRespawnSpawn } from './respawn';
 import { isCallbackModule } from './callbackModule';
 import {
   normalizeSheet,
@@ -66,6 +68,7 @@ import type {
   Vec3,
 } from './ai/types';
 import { Vector3 } from 'three';
+import { SpawnerRuntime, type SpawnerHost } from './spawner';
 
 export type SimulationSide = 'client' | 'server' | 'standalone';
 
@@ -91,6 +94,7 @@ export type ActorVitalsEvent = {
   sourceId: string;
   amount: number;
   playerId?: number;
+  isHealth?: boolean;
 };
 
 export type FeedbackEvent = {
@@ -242,8 +246,11 @@ export class Simulation {
   readonly ai: AiSimulationManager;
   /** Per-zone navigation director (authoritative sides only). */
   readonly navDirector?: NavDirector;
+  /** Authoritative Entity.spawner runtime (server/standalone only). */
+  readonly spawnerRuntime?: SpawnerRuntime;
   readonly actorVitals = new Map<string, Record<string, { current: number; max: number }>>();
   readonly deadActors = new Set<string>();
+  private readonly healthPools = new Set<string>();
   readonly transientEntities = new Set<string>();
   readonly deployables = new Map<string, DeployableRecord>();
   private deployableSweep = 0;
@@ -603,6 +610,10 @@ export class Simulation {
       this.restoreDeployables(context.initialDeployables);
     }
     this.dispatch('world_ready', zone.id, zone.name);
+    if (this.isAuthoritative) {
+      this.spawnerRuntime = new SpawnerRuntime(this.createSpawnerHost());
+      this.spawnerRuntime.start();
+    }
     if (context.side === 'standalone') {
       this.playerJoined(context.localActorId ?? 'player:local');
     }
@@ -710,6 +721,157 @@ export class Simulation {
     const kb = b?.trim().toLowerCase();
     if (!ka || !kb || ka === kb) return false;
     return Boolean(this.factions.get(ka)?.has(kb));
+  }
+
+  private spawnerLuaCall<T = unknown>(op: string, args: Record<string, unknown>): T | undefined {
+    if (this.disposed || !this.isAuthoritative) return undefined;
+    try {
+      const raw = this.dispatch('spawner_call', op, JSON.stringify(args));
+      if (typeof raw === 'string') return safeJsonParse<T>(raw) ?? (raw as unknown as T);
+      return raw as T | undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private createSpawnerHost(): SpawnerHost {
+    // Plain archetypes and caches can share one scene rebuild per wave.
+    // Scripted prefabs still run their existing attachment lifecycle immediately.
+    const wave: Entity[] = [];
+    return {
+      commitWave: () => { if (wave.length) this.integrateRuntimeEntities(wave.splice(0)); },
+      zone: () => this.zone,
+      scene: () => this.scene,
+      isDeadActor: (actorId) => this.deadActors.has(actorId),
+      hasNpcSource: (source) => {
+        const nodes = this.zone.prefabs[source]?.nodes;
+        // A spawner prefab could recursively create new spawners every tick.
+        return nodes?.length
+          ? isSpawnerPrefab(this.zone.prefabs[source])
+          : !!this.rpgCatalog?.npcs[source];
+      },
+      hasLootTable: (source) =>
+        this.spawnerLuaCall<boolean>('LootTableExists', { tableId: source }) === true,
+      spawnNpc: (source, point, spawnerId) => this.spawnerSpawnNpc(source, point, spawnerId, wave),
+      spawnLoot: (source, point, spawnerId, lootId, containerId) =>
+        this.spawnerSpawnLoot(source, point, spawnerId, wave, lootId, containerId),
+      remove: (ids) => this.removeSpawnedEntities(ids),
+      releaseLoot: (containerId) => {
+        this.spawnerLuaCall('ReleaseLoot', { containerId });
+      },
+      lootCount: (containerId) => {
+        const count = this.spawnerLuaCall<number>('LootCount', { containerId });
+        return Number.isFinite(Number(count)) ? Math.max(0, Number(count)) : 0;
+      },
+      collect: (actorId, containerId) => {
+        const result = this.spawnerLuaCall<{
+          ok?: boolean;
+          taken?: number;
+          remaining?: number;
+          error?: string;
+        }>('CollectLoot', { containerId, actorId });
+        if (!result || typeof result !== 'object') return { ok: false, error: 'unavailable' };
+        return {
+          ok: result.ok === true,
+          ...(Number.isFinite(result.taken) ? { taken: Number(result.taken) } : {}),
+          ...(Number.isFinite(result.remaining) ? { remaining: Number(result.remaining) } : {}),
+          ...(typeof result.error === 'string' ? { error: result.error } : {}),
+        };
+      },
+      warn: (message) => this.log(message),
+    };
+  }
+
+  private integrateRuntimeEntities(nodes: Entity[]) {
+    if (!nodes.length) return;
+    const prevChanged = new Set(this.scene.changed);
+    for (const node of nodes) this.transientEntities.add(node.id);
+    this.zone.entities.push(...nodes);
+    this.scene = new SceneData(this.zone.entities);
+    if (this.context.side === 'server') {
+      this.scene.changed.clear();
+      for (const id of prevChanged) if (this.scene.nodes.has(id)) this.scene.changed.add(id);
+    }
+    for (const node of nodes) this.scene.changed.add(node.id);
+    this.syncNavGeometry(this.structuralGeometryBounds(nodes, this.scene));
+    for (const node of nodes) {
+      if (node.npc && this.rpgCatalog?.npcs[node.npc]) {
+        this.dispatch('npc_join', node.id, node.npc);
+      }
+    }
+    this.ai.syncEntities();
+    this.count = this.dispatch('count');
+  }
+
+  private spawnerSpawnNpc(
+    source: string,
+    point: Point,
+    spawnerId: string,
+    wave: Entity[],
+  ): string | undefined {
+    if (!this.isAuthoritative) return undefined;
+    if (this.zone.prefabs[source]?.nodes?.length) {
+      return this.spawnPrefab(source, {
+        x: point.x,
+        y: point.y,
+        z: point.z,
+        persistent: false,
+      });
+    }
+    const def = this.rpgCatalog?.npcs[source];
+    if (!def) return undefined;
+    const node = entity(def.name ?? source, point);
+    node.id = `spawner_npc_${node.id}`;
+    node.npc = source;
+    node.collider = 0.6;
+    node.interactive = true;
+    node.tags = [...(def.tags ?? [])];
+    node.name = def.name ?? source;
+    if (this.rpgCatalog) applyNpcRepresentationDefault(node, this.rpgCatalog);
+    node.tags.push('spawner:' + spawnerId);
+    wave.push(node);
+    return node.id;
+  }
+
+  private spawnerSpawnLoot(
+    source: string,
+    point: Point,
+    spawnerId: string,
+    wave: Entity[],
+    lootId: string,
+    containerId: string,
+  ): string | undefined {
+    if (!this.isAuthoritative) return undefined;
+    const seeded = this.spawnerLuaCall<{ ok?: boolean; total?: number }>('SeedLoot', {
+      containerId,
+      tableId: source,
+      spawnerId,
+      capacity: 24,
+    });
+    if (!seeded || seeded.ok !== true || !(Number(seeded.total) > 0)) return undefined;
+    if (this.scene.nodes.has(lootId)) return undefined;
+    const node = entity('Loot Cache', { x: point.x, y: point.y, z: point.z });
+    node.id = lootId;
+    node.collider = 0.35;
+    node.interactive = true;
+    node.tags = ['spawner_loot', `spawner:${spawnerId}`, `loot:${source}`];
+    node.interactions = [{ id: 'collect', label: 'Collect' }];
+    wave.push(node);
+    return node.id;
+  }
+
+  private removeSpawnedEntities(ids: string[]): void {
+    if (!ids.length || this.disposed) return;
+    let any = false;
+    for (const id of ids) {
+      if (!this.scene.nodes.has(id)) continue;
+      for (const node of this.scene.branch(id)) {
+        this.deadActors.delete('npc:' + node.id);
+      }
+      this.pending.add(id);
+      any = true;
+    }
+    if (any) this.flush();
   }
 
   private spawnPrefab(prefabId: string, opts: SpawnPrefabOptions): string | undefined {
@@ -1076,22 +1238,29 @@ export class Simulation {
     return this.deadActors.has(actorId);
   }
 
+  isHealthPool(poolId: string): boolean {
+    return poolId === 'health' || poolId === 'hp' || this.healthPools.has(poolId);
+  }
+
+  getHealthPoolId(actorId: string): string | undefined {
+    const snap = this.actorVitals.get(actorId);
+    if (!snap) return undefined;
+    const ids = Object.keys(snap);
+    if (!ids.length) return undefined;
+    const deadHealth = ids.find((id) => this.isHealthPool(id) && snap[id].current <= 0);
+    if (deadHealth) return deadHealth;
+    return ids.find((id) => this.isHealthPool(id)) ?? ids.find((id) => snap[id].current <= 0) ?? ids[0];
+  }
+
   respawnLocalPlayer() {
     const localActor = this.context.localActorId ?? 'player:local';
     if (!this.isActorDead(localActor)) return;
     try {
-      this.bridge.setGlobal('InkforgeRespawnActor', localActor);
-      this.bridge.executeRaw(
-        'local ok, V = pcall(require, "core.Vitals"); if ok and V and V.Respawn then V.Respawn(InkforgeRespawnActor) end; InkforgeRespawnActor = nil',
-      );
-    } catch {
-      // Fallback reset below ensures local playtest never gets stuck dead.
-    }
-    this.deadActors.delete(localActor);
-    const start = this.zone.spawns.start;
-    if (start) {
-      this.player = { ...start };
-      this.goal = undefined;
+      this.dispatch('respawn_local', localActor);
+      // Only the authoritative revive event unlocks movement. Lua owns the destination.
+      if (!this.isActorDead(localActor)) this.goal = undefined;
+    } catch (error) {
+      this.log('Respawn failed: ' + String(error));
     }
   }
 
@@ -1491,6 +1660,10 @@ export class Simulation {
       }
       case 'default_spawn':
         return JSON.stringify(this.zone.spawns.start ?? null);
+      case 'respawn_point': {
+        const point = resolveRespawnSpawn(this.zone, this.scene, this.resolveActorPos(String(a ?? '')));
+        return point ? JSON.stringify(point) : undefined;
+      }
       case 'dialogue_def': {
         const def = this.zone.dialogue?.conversations[String(a ?? '')];
         return def ? JSON.stringify(def) : undefined;
@@ -1512,13 +1685,16 @@ export class Simulation {
           String(g ?? ''),
           Number(args[6]) || 0,
         ];
+        const isHealth = args[7] === true || args[7] === 1 || args[7] === '1' || args[7] === 'true';
         if (!actorId || !poolId) break;
+        if (isHealth || poolId === 'health' || poolId === 'hp') this.healthPools.add(poolId);
         let bucket = this.actorVitals.get(actorId);
         if (!bucket) this.actorVitals.set(actorId, (bucket = {}));
         bucket[poolId] = { current, max };
-        if (kind === 'death' || ((poolId === 'health' || poolId === 'hp') && current <= 0)) {
+        const healthPool = isHealth || this.isHealthPool(poolId);
+        if (kind === 'death' || (healthPool && current <= 0)) {
           this.deadActors.add(actorId);
-        } else if (kind === 'revive' || ((poolId === 'health' || poolId === 'hp') && current > 0)) {
+        } else if (kind === 'revive' || (healthPool && current > 0)) {
           this.deadActors.delete(actorId);
         }
         if (entityId) {
@@ -1558,6 +1734,7 @@ export class Simulation {
           kind,
           sourceId,
           amount,
+          ...(healthPool ? { isHealth: true } : {}),
         });
         break;
       }
@@ -2139,6 +2316,14 @@ export class Simulation {
         return 'out-of-range';
       }
     }
+    if (this.spawnerRuntime?.isLootEntity(targetEntityId)) {
+      if (!this.isAuthoritative) return 'interaction-rejected';
+      if (actionId !== undefined && actionId !== 'collect') return 'unknown-interaction';
+      const result = this.spawnerRuntime.collect(actorId, targetEntityId);
+      if (!result.ok) return result.error || 'interaction-rejected';
+      this.emit(targetEntityId, 'interacted', actorId, actionId ?? 'collect');
+      return true;
+    }
     if (actionId !== undefined) this.emit(targetEntityId, 'interacted', actorId, actionId);
     else this.emit(targetEntityId, 'interacted', actorId);
     if (this.isAuthoritative && this.deployables.has(targetEntityId)) {
@@ -2484,6 +2669,7 @@ export class Simulation {
     if (this.isAuthoritative) {
       this.ai.tick(dt);
       this.navDirector?.tick(dt);
+      this.spawnerRuntime?.tick(dt);
       this.deployableSweep += dt;
       if (this.deployableSweep >= 1) {
         this.deployableSweep = 0;
@@ -2576,6 +2762,7 @@ export class Simulation {
     for (const fn of this.keyUnsubs) fn();
     this.keyUnsubs = [];
     this.ui.dispose();
+    this.spawnerRuntime?.dispose();
     this.ai.clear();
     this.navDirector?.dispose();
     (this.context.clock ?? localClock).clearClock();

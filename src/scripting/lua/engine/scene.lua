@@ -1315,8 +1315,11 @@ local function makeWorldApi(id, name, restricted)
         GetDefaultSpawn = function()
             return jsonDecode(host("default_spawn", id))
         end,
-        _NotifyVitals = function(entityId, actorId, poolId, current, max, kind, sourceId, amount)
-            host("actor_vitals", tostring(entityId or ""), tostring(actorId or ""), tostring(poolId or ""), tonumber(current) or 0, tonumber(max) or 0, tostring(kind or "set"), tostring(sourceId or ""), tonumber(amount) or 0)
+        GetRespawnPoint = function(actorId)
+            return jsonDecode(host("respawn_point", id, tostring(actorId or "")))
+        end,
+        _NotifyVitals = function(entityId, actorId, poolId, current, max, kind, sourceId, amount, isHealth)
+            host("actor_vitals", tostring(entityId or ""), tostring(actorId or ""), tostring(poolId or ""), tonumber(current) or 0, tonumber(max) or 0, tostring(kind or "set"), tostring(sourceId or ""), tonumber(amount) or 0, isHealth and 1 or 0)
         end,
         _EmitDialogue = function(actorId, view)
             host("dialogue_emit", id, tostring(actorId or ""), jsonEncode(sanitizeValue(view)))
@@ -2049,6 +2052,27 @@ local commands = {
             lines[#lines + 1] = type(res) == "table" and jsonEncode(sanitizeValue(res)) or tostring(res)
         end
         return jsonEncode({ ok = true, lines = lines })
+    end,
+    respawn_local = function(actor)
+        if mode ~= "standalone" then return false end
+        local Vitals = getSystemEnv().require("core.Vitals")
+        if not Vitals.IsDead(actor) then return false end
+        return Vitals.Respawn(actor)
+    end,
+    spawner_call = function(op, argsJson)
+        local ok, Spawner = pcall(function()
+            return getSystemEnv().require("core.Spawner")
+        end)
+        if not ok or type(Spawner) ~= "table" then return nil end
+        local fn = Spawner[tostring(op or "")]
+        if type(fn) ~= "function" then return nil end
+        local args = jsonDecode(argsJson) or {}
+        if type(args) ~= "table" then args = {} end
+        local okCall, res = pcall(fn, args)
+        if not okCall then host("log", "__spawner", tostring(res)); return nil end
+        if res == nil then return nil end
+        if type(res) == "table" then return jsonEncode(sanitizeValue(res)) end
+        return res
     end,
     kill_actor = function(actorId, source, reason)
         if not stdlibSources["core.Vitals"] then return false end

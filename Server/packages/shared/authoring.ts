@@ -17,7 +17,7 @@ import {
   type TerrainLayer,
   terrainLayers,
 } from '../../../src/engine/terrain';
-import { syncLandmarks, type Asset, type Environment, type Zone } from '../../../src/engine/world';
+import { validateRespawn, syncLandmarks, type Asset, type Environment, type Zone } from '../../../src/engine/world';
 import {
   detachPrefabSource,
   prefabSourceFor,
@@ -96,11 +96,12 @@ export type AuthorDelta =
     }
   | {
       kind: 'field';
-      field: 'rpg' | 'ai' | 'name' | 'environment' | 'generator' | 'camera' | 'libraryRefs';
+      field: 'rpg' | 'ai' | 'name' | 'environment' | 'generator' | 'camera' | 'libraryRefs' | 'respawn';
       value:
         | Zone['name']
         | Zone['environment']
         | Zone['generator']
+        | Zone['respawn']
         | Zone['camera']
         | Zone['libraryRefs']
         | Zone['ai'];
@@ -538,7 +539,7 @@ export async function applyAuthorDelta(
       const previousEntities = new Map(prevEntities.map((e) => [e.id, e]));
       const protectedOverrideChanged = (prev: Entity | undefined, next: Entity | undefined) => {
         const filter = (e: Entity | undefined) =>
-          (e?.prefabOverrides ?? []).filter((o) => o.path[0] === 'ai');
+          (e?.prefabOverrides ?? []).filter((o) => o.path[0] === 'ai' || o.path[0] === 'spawner');
         return stableJson(filter(prev)) !== stableJson(filter(next));
       };
       const previousById = previousEntities;
@@ -546,6 +547,7 @@ export async function applyAuthorDelta(
         [...upsertMap.values()].some(
           (e) =>
             aiConfigurationChanged(previousById.get(e.id)?.ai, e.ai) ||
+            stableJson(previousById.get(e.id)?.spawner ?? null) !== stableJson(e.spawner ?? null) ||
             protectedOverrideChanged(previousById.get(e.id), e),
         )
       ) {
@@ -678,6 +680,10 @@ export async function applyAuthorDelta(
         check(env && Number.isFinite(env.distance) && env.distance > 0, 'Invalid environment');
         return { zone: { ...zone, environment: structuredClone(env) }, scene };
       }
+      if (delta.field === 'respawn') {
+        validateRespawn(delta.value);
+        return { zone: { ...zone, respawn: structuredClone(delta.value) }, scene };
+      }
       if (delta.field === 'generator') {
         return { zone: { ...zone, generator: structuredClone(delta.value as Settings) }, scene };
       }
@@ -696,7 +702,7 @@ export async function applyAuthorDelta(
     case 'prefabs': {
       check(perms.edit, 'Missing world edit permission');
       const next = { ...zone.prefabs };
-      let aiChanged = false;
+      let runtimeChanged = false;
       for (const k of delta.remove ?? []) delete next[k];
       for (const [k, p] of Object.entries(delta.upsert ?? {})) {
         check(p && typeof p.name === 'string' && Array.isArray(p.nodes) && p.nodes.length > 0);
@@ -705,17 +711,18 @@ export async function applyAuthorDelta(
         const nextIds = new Set(p.nodes.map((node) => node.id));
         if (
           [...previousNodes.values()].some(
-            (node) => node.ai !== undefined && !nextIds.has(node.id),
+            (node) => (node.ai !== undefined || node.spawner !== undefined) && !nextIds.has(node.id),
           ) ||
           p.nodes.some((node) =>
-            aiConfigurationChanged(previousNodes.get(node.id)?.ai, node.ai),
+            aiConfigurationChanged(previousNodes.get(node.id)?.ai, node.ai) ||
+            stableJson(previousNodes.get(node.id)?.spawner ?? null) !== stableJson(node.spawner ?? null),
           )
         ) {
-          aiChanged = true;
+          runtimeChanged = true;
         }
         next[k] = structuredClone(p);
       }
-      if (aiChanged) {
+      if (runtimeChanged) {
         check(
           perms.scripts && unrestricted && !space,
           'Requires script and server script editing on a world',

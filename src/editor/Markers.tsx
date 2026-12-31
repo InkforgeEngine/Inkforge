@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
-import { MapPin, ArrowRightLeft } from 'lucide-react';
+import { MapPin, ArrowRightLeft, Bot, Package, RotateCcw, Radar } from 'lucide-react';
 import { Matrix4, Vector3 } from 'three';
 import type { Zone } from '../engine/world';
 import type { SceneData } from '../engine/scene';
@@ -7,13 +7,7 @@ import type { Session } from '../engine/session';
 import type { EngineViewport } from '../engine/viewport';
 import type { Point } from '../engine/terrain';
 
-export function uniqueKey(base: string, existing: Record<string, unknown>) {
-  const clean = base.trim() || 'item';
-  if (!Object.hasOwn(existing, clean)) return clean;
-  let i = 2;
-  while (Object.hasOwn(existing, clean + '_' + i)) i++;
-  return clean + '_' + i;
-}
+export { uniqueKey } from '../engine/prototypes';
 
 export function transferMarker(zone: Zone, id: string) {
   const t = zone.transitions[id];
@@ -22,11 +16,12 @@ export function transferMarker(zone: Zone, id: string) {
 
 export type LandmarkPin = {
   id?: string;
-  kind: 'spawn' | 'transfer';
+  kind: 'spawn' | 'transfer' | 'spawner' | 'respawn' | 'trigger';
   name: string;
   point: Point;
   Icon: typeof MapPin;
 };
+
 
 export function locations(zone: Zone, scene: SceneData): LandmarkPin[] {
   const pins: LandmarkPin[] = [];
@@ -35,10 +30,10 @@ export function locations(zone: Zone, scene: SceneData): LandmarkPin[] {
     if (e.spawn !== undefined && scene.nodes.has(e.id)) {
       pins.push({
         id: e.id,
-        kind: 'spawn',
-        name: e.spawn,
+        kind: e.respawnPool ? 'respawn' : 'spawn',
+        name: e.respawnPool ? e.spawn + ' · ' + e.respawnPool : e.spawn,
         point: scene.position(e.id),
-        Icon: MapPin,
+        Icon: e.respawnPool ? RotateCcw : MapPin,
       });
     }
     if (e.transfer !== undefined && scene.nodes.has(e.id)) {
@@ -49,6 +44,25 @@ export function locations(zone: Zone, scene: SceneData): LandmarkPin[] {
         name: e.transfer.key,
         point: scene.position(e.id),
         Icon: ArrowRightLeft,
+      });
+    }
+    if (e.spawner && scene.nodes.has(e.id)) {
+      const sp = e.spawner;
+      pins.push({
+        id: e.id,
+        kind: 'spawner',
+        name: sp.source?.trim() || e.name,
+        point: scene.position(e.id),
+        Icon: sp.kind === 'loot' ? Package : Bot,
+      });
+    }
+    if (typeof e.trigger === 'number' && e.trigger > 0 && scene.nodes.has(e.id)) {
+      pins.push({
+        id: e.id,
+        kind: 'trigger',
+        name: e.name,
+        point: scene.position(e.id),
+        Icon: Radar,
       });
     }
   }
@@ -64,7 +78,7 @@ export function Markers({ s, view }: { s: Session; view: EngineViewport }) {
   const root = useRef<HTMLDivElement>(null);
   const pins = useMemo(
     () => locations(s.zone, s.scene),
-    [s.zone, s.scene, s.zone.spawns, s.zone.transitions],
+    [s.zone, s.scene, s.zone.spawns, s.zone.transitions, s.version],
   );
   useLayoutEffect(() => {
     const layer = root.current!;

@@ -765,13 +765,15 @@ export function duplicateEntityBranch(zone: Zone, rootId: string, offsetX = 1): 
   const branch = graph.branch(rootId);
   const nodes = cloneValue(branch);
   const ids = new Map(nodes.map((node) => [node.id, uid()]));
-  const rootWorld = decomposeTransform(graph.world.get(rootId)!);
+  const placement = graph.world.get(rootId)!.clone();
+  placement.elements[12] += offsetX;
+  const parent = branch[0].parent;
+  if (parent) placement.premultiply(graph.world.get(parent)!.clone().invert());
   for (const [index, node] of nodes.entries()) {
     node.id = ids.get(node.id)!;
     delete node.build;
     if (index === 0) {
-      node.parent = undefined;
-      node.transform = { ...rootWorld, x: rootWorld.x + offsetX };
+      node.transform = decomposeTransform(placement);
     } else if (node.parent) {
       node.parent = ids.get(node.parent) ?? node.parent;
     }
@@ -794,6 +796,7 @@ export function duplicatePrefabSource(prefab: Prefab): Prefab {
   for (const node of copy.nodes) {
     const old = node.id;
     node.id = ids.get(old)!;
+    delete node.build;
     if (node.parent) node.parent = ids.get(node.parent) ?? node.parent;
     node.wires = node.wires.map((wire) => ({
       ...wire,
@@ -805,6 +808,5 @@ export function duplicatePrefabSource(prefab: Prefab): Prefab {
       }
     }
   }
-  delete copy.nodes[0]?.build;
   return copy;
 }

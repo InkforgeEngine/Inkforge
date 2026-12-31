@@ -263,6 +263,13 @@ async function validateLocalResources(data: Zone) {
   }
 }
 
+export function validateRespawn(value: unknown): asserts value is Zone['respawn'] {
+  if (value === undefined) return;
+  const policy = value as Zone['respawn'];
+  if (!policy || typeof policy.pool !== 'string' || !policy.pool.trim() ||
+      (policy.mode !== 'nearest' && policy.mode !== 'random')) throw Error('Invalid zone respawn settings');
+}
+
 export interface Zone {
   dimension?: Preset;
   /** Project YAML for items, powers, classes, NPCs and shared effects. */
@@ -283,6 +290,7 @@ export interface Zone {
   generator: Settings;
   environment: Environment;
   spawns: Record<string, Point>;
+  respawn?: { pool: string; mode: 'nearest' | 'random' };
   /** The editor marker is local to this map. Destination.point is in the arrival map. */
   transitions: Record<string, Destination & { marker?: Point }>;
   metadata: Record<string, string>;
@@ -486,6 +494,7 @@ export async function decode(blob: Blob): Promise<Zone> {
     }
     data.resourceRefs = data.resourceRefs.map((ref: Ref) => reference(ref));
   }
+  validateRespawn(data.respawn);
   await validateLocalResources(data);
   if (data.ai !== undefined) parseAiDefinitions(data.ai, 'zone.ai');
   expanded.forEach((entity: Entity, index: number) => {

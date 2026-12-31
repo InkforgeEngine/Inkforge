@@ -30,6 +30,7 @@ end
 
 local function readSlots(containerId)
     local meta = resolveMeta(containerId)
+    if meta.transient then return copySlots(meta.slots), meta.capacity end
     if not PlayerData then return {} end
     local data = PlayerData.Get(meta.actorId, SECTION_CONTAINER .. ":" .. containerId, meta.scope)
     if type(data) == "table" and type(data.slots) == "table" then
@@ -40,7 +41,9 @@ end
 
 local function writeSlots(containerId, slots, capacity)
     local meta = resolveMeta(containerId)
-    if PlayerData then
+    if meta.transient then
+        meta.slots = copySlots(slots)
+    elseif PlayerData then
         PlayerData.Set(meta.actorId, SECTION_CONTAINER .. ":" .. containerId, {
             capacity = capacity or meta.capacity,
             slots = copySlots(slots),
@@ -62,8 +65,15 @@ function Containers.Open(containerId, opts)
         capacity = math.max(1, math.floor(tonumber(opts.capacity) or 24)),
         scope = scope,
         actorId = actorId,
+        transient = opts.transient == true,
     }
     return Containers.Get(containerId)
+end
+
+function Containers.ReleaseTransient(containerId)
+    if not resolveMeta(containerId).transient then return end
+    Containers._meta[containerId] = nil
+    Containers._watchers[containerId] = nil
 end
 
 function Containers.Get(containerId)

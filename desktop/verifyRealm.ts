@@ -454,25 +454,68 @@ export async function exerciseRealm(
     rendered: !!runtimeNpcId && s.graph.nodes.has(runtimeNpcId),
   };
   const hostedDiagnostics = await inspectHostedDiagnostics();
+  const { inputArbiter } = await import('../src/ui/inputArbiter');
+  const gameplayReady = () => !inputArbiter.blocksGameplayHotkeys(document.querySelector('canvas'));
+  await wait('Inventory keyboard focus', gameplayReady);
   document
     .querySelector('canvas')!
     .dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', bubbles: true }));
   await wait('Private inventory', () =>
     document.querySelector('.char-panel button[aria-label="Book of Runes"]'),
-  );
+  ).catch(error => {
+    throw Error(String(error) + JSON.stringify({
+      panel: !!document.querySelector('.char-panel'), dead: s.isLocalPlayerDead,
+      items: s.characterSheet?.items.map(i => i.id), dialog: document.querySelector('dialog[open]')?.className,
+    }));
+  });
   document.querySelector<HTMLButtonElement>('.char-panel button[aria-label="Book of Runes"]')!.click();
   await wait('Learn action', () => document.querySelector('.char-panel footer .primary'));
   document.querySelector<HTMLButtonElement>('.char-panel footer .primary')!.click();
   await wait('Learned power', () => s.remote?.sheet?.powers.lore?.includes('earned'));
   document.querySelector<HTMLButtonElement>('.char-panel button[aria-label="Close character"]')!.click();
+  await wait('Character panel closed', () => !document.querySelector('.char-panel') && gameplayReady());
+  if (studio) s.sendChat('Observer ready for signal');
+  else await wait('Observer readiness', () =>
+    s.chatMessages.some(m => m.text === 'Observer ready for signal'), 30000);
   const signal = () => s.active.entities.find((e) => e.name === 'West signal')?.active;
   if (!studio) {
-    await wait('Interaction prompt', () => document.querySelector('.interact-popup'));
+    const west = graphEntityId('West signal');
+    await wait('West signal interaction prompt', () =>
+      document.querySelector('.interact-popup')?.textContent?.includes('West signal'));
+    s.dispatchEvent(new CustomEvent('focusInteraction', { detail: west }));
+    await wait('West signal highlighted', () =>
+      document.querySelector('.interact-popup.single, .interact-popup .active')?.textContent?.includes('West signal'));
+    // Let the prompt install the keyboard handler for the highlighted option.
+    await new Promise(resolve => setTimeout(resolve, 100));
     const canvas = document.querySelector('canvas')!;
     for (const type of ['keydown', 'keyup'])
       canvas.dispatchEvent(new KeyboardEvent(type, { bubbles: true, key: 'e', code: 'KeyE' }));
   }
-  await wait('Replicated west signal', signal);
+  await wait('Replicated west signal', signal).catch(error => {
+    throw Error(String(error) + JSON.stringify({
+      prompt: document.querySelector('.interact-popup')?.textContent,
+      dead: s.isLocalPlayerDead, peerDead: s.isPeerDead(peerId!),
+      signal: s.graph.nodes.get(graphEntityId('West signal'))?.active,
+    }));
+  });
+  // Check the rendered avatar and HUD on each side, then use zone chat
+  // as a barrier so a fast player cannot revive ahead of the observer.
+  const target = studio ? peerId! : 'local';
+  const overlay = () => document.querySelector<HTMLButtonElement>('.ph-death-overlay .ph-respawn-btn');
+  await wait('Downed avatar', () => s.modelState?.(target)?.downedPose);
+  const deathPose = s.modelState?.(target)?.downedPose;
+  if (studio) {
+    if (overlay() || s.isLocalPlayerDead || !s.isPeerDead(peerId!)) throw Error('Incorrect observer death state');
+    s.sendChat('Observer confirmed downed avatar');
+  } else {
+    await wait('Local respawn button', overlay);
+    await wait('Observer death confirmation', () =>
+      s.chatMessages.some(m => m.text === 'Observer confirmed downed avatar'), 30000);
+    overlay()!.click();
+  }
+  await wait('Revived avatar', () =>
+    !overlay() && !s.modelState?.(target)?.downedPose &&
+    (studio ? !s.isPeerDead(peerId!) : !s.isLocalPlayerDead), 30000);
   if (!studio) await wait('Studio departure', () => s.remote?.others.size === 0);
   let harborGatewayStatue: ReturnType<typeof gridEntity> | undefined;
   const modelStatsBeforeHarbor = s.modelStats?.();
@@ -705,7 +748,7 @@ export async function exerciseRealm(
       15000,
     );
     const readerList = await reader.list({ includeDrafts: true });
-    const readerCatalog = await reader.refreshCatalog();
+    const readerCatalog = await reader.refreshCatalog(s.resources.catalog('engine:content')?.revision);
     const otherAccountPreview = await reader.previewResolver(published.id);
     await otherAccountPreview.resources.read(otherAccountPreview.root);
     let unauthorizedPublishDenied = false;
@@ -742,6 +785,7 @@ export async function exerciseRealm(
     pocket,
     peer: true,
     signal: true,
+    deathPose,
     npc,
     appearance,
     runtimeNpc,

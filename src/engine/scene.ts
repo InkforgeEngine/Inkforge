@@ -38,6 +38,13 @@ export type Transfer = {
   requiresDiscovery?: string;
 };
 export type Transform = Point & { pitch: number; yaw: number; roll: number; scale: number };
+export interface Spawner {
+  kind: 'npc' | 'loot';
+  source: string;
+  maxAlive: number;
+  radius: number;
+  respawnSeconds: number;
+}
 export interface Entity {
   id: string;
   name: string;
@@ -68,6 +75,8 @@ export interface Entity {
   lightOffsetZ?: number;
   spawn?: string;
   transfer?: Transfer;
+  respawnPool?: string;
+  spawner?: Spawner;
   tags?: string[];
   affordances?: AffordanceValues;
   affordanceProfile?: string | null;
@@ -86,6 +95,12 @@ export interface Entity {
   build?: { space: string; creator: string };
 }
 export type Prefab = { name: string; nodes: Entity[] };
+/** One spawn slot owns one root, including script-driven actors without an archetype. */
+export function isSpawnerPrefab(prefab: Prefab): boolean {
+  return prefab.nodes.filter(node => !node.parent).length === 1 &&
+    !prefab.nodes.some(node => node.spawner || (node.parent && node.npc));
+}
+
 export const uid = () => crypto.randomUUID() as string;
 export const origin = (): Transform => ({ x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0, scale: 1 });
 const transformKeys = Object.keys(origin()) as (keyof Transform)[];
@@ -167,6 +182,7 @@ export class Sectors {
 }
 export class SceneData {
   nodes = new Map<string, Entity>();
+  readonly spawners = new Set<string>();
   children = new Map<string, Set<string>>();
   world = new Map<string, Matrix4>();
   spatial = new Sectors();
@@ -183,6 +199,13 @@ export class SceneData {
         !transformKeys.every((key) => Number.isFinite(e.transform[key]))
       )
         throw Error('Invalid transform');
+      if (e.respawnPool !== undefined && (!e.spawn || typeof e.respawnPool !== 'string' || !e.respawnPool.trim()))
+        throw Error('A respawn pool requires a named spawn point and pool name');
+      const sp = e.spawner;
+      if (sp !== undefined && (!sp || !['npc', 'loot'].includes(sp.kind) || typeof sp.source !== 'string' ||
+        !Number.isInteger(sp.maxAlive) || sp.maxAlive < 1 || sp.maxAlive > 256 ||
+        !Number.isFinite(sp.radius) || sp.radius < 0 || !Number.isFinite(sp.respawnSeconds) || sp.respawnSeconds < 0))
+        throw Error('Invalid spawner settings');
       this.nodes.set(e.id, e);
       const parent = e.parent ?? '';
       if (!this.children.has(parent)) this.children.set(parent, new Set());
@@ -206,6 +229,8 @@ export class SceneData {
         throw Error('Invalid structural solid');
       this.solidRevision++;
     }
+    if (e.spawner) this.spawners.add(id);
+    else this.spawners.delete(id);
     const m = matrix(e.transform);
     if (e.parent) m.premultiply(this.world.get(e.parent)!);
     this.world.set(id, m);

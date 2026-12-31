@@ -97,6 +97,15 @@
 .editor .landmark.transfer {
   --pin: #ffc676;
 }
+.editor .landmark.spawner {
+  --pin: #c4b5fd;
+}
+.editor .landmark.respawn {
+  --pin: #f9a8d4;
+}
+.editor .landmark.trigger {
+  --pin: #7dd3fc;
+}
 .editor .landmark svg {
   color: var(--pin);
 }

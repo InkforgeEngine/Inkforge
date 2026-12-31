@@ -109,6 +109,10 @@ function Inventory.StartingLoadout(actor, items, wear)
     return true
 end
 
+function Inventory.SyncActor(actorId)
+    pushToActor(actorId)
+end
+
 function Inventory.Add(actorId, itemId, amount)
     Inventory.EnsureActor(actorId)
     local added, overflow = Containers.Add(Inventory.GetContainerId(actorId), itemId, amount)

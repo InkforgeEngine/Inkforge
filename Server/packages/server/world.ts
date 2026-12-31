@@ -1062,8 +1062,9 @@ export class World {
     for (const other of this.peers.values()) {
       if (!this.sim.isActorDead(other.grant.account)) continue;
       const snap = this.sim.getVitalsSnapshot(other.grant.account);
-      const pool = snap.health ? 'health' : snap.hp ? 'hp' : Object.keys(snap)[0];
+      const pool = this.sim.getHealthPoolId(other.grant.account) ?? Object.keys(snap)[0];
       if (!pool) continue;
+      const values = snap[pool] ?? { current: 0, max: 0 };
       p.sendControl(
         JSON.stringify({
           op: 'vitals',
@@ -1072,11 +1073,12 @@ export class World {
             actorId: other.grant.account,
             playerId: other.avatar.id,
             poolId: pool,
-            current: snap[pool].current,
-            max: snap[pool].max,
+            current: values.current,
+            max: values.max,
             kind: 'death',
             sourceId: '',
             amount: 0,
+            ...(this.sim.isHealthPool(pool) ? { isHealth: true } : {}),
           },
         }),
       );
@@ -1250,7 +1252,15 @@ export class World {
         if (id && !this.sim.isActorDead(p.grant.account) && p.can('server.interact') && this.nearby(p, id)) {
           const door = this.sim.scene.nodes.get(id)?.transfer;
           if (door && (!action || action === 'travel')) this.transition(p, door.key);
-          else if (action) this.sim.emit(id, 'interacted', p.grant.account, action);
+          else if (this.sim.spawnerRuntime?.isLootEntity(id)) {
+            const collected = this.sim.performActorInteraction(
+              undefined, p.grant.account, id, action || undefined, { actorPos: p.avatar },
+            );
+            if (collected === true) {
+              const sheet = this.sim.character(p.grant.account, 'view');
+              p.sendControl(JSON.stringify({ op: 'character', sheet }));
+            }
+          } else if (action) this.sim.emit(id, 'interacted', p.grant.account, action);
           else this.sim.emit(id, 'interacted', p.grant.account);
         }
         break;

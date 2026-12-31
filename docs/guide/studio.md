@@ -32,11 +32,35 @@ Press <kbd>F2</kbd> inside Studio to open the full world editor around the live 
 Adjusting generator controls does not erase your work. Clicking **Regenerate** asks for confirmation before replacing the heightfield, keeps entity transforms intact, and leaves **Randomize seed** enabled by default so you can explore fresh layouts quickly without leaving the current panel.
 :::
 
+## Add a scene object
+
+Open **Hierarchy → Add** to place an object at the camera focus. To put it under another object, right-click the parent and choose **Add child…**. The same menu offers folders, plain entities, solid boxes, point lights, trigger volumes, portals, spawn points and spawners.
+
+### Give players a choice of respawn locations
+
+1. Place a **Respawn point** at a campsite. In the inspector, set **Pool** to **camp** and click **Use this pool for zone respawns**.
+2. Place another point at a second campsite. It inherits the selected pool.
+3. Choose **Nearest to death** or **Random** under **Selection**. The setting applies to the whole zone.
+
+Players still enter at **start**. Explicit respawn destinations and player-specific spawn points take priority. The zone falls back to **start** if the active pool has no enabled points. Choose **Zone start** under **Zone respawn** to turn off pool selection.
+
+### Replenish NPCs and loot
+
+Place an **NPC spawner** and choose an NPC archetype or a prefab. For a roaming pack, choose an archetype with movement AI, set **Max alive** to 3, **Radius** to 6 and **Respawn (s)** to 30. When a wolf dies, the timer starts. After 30 seconds the spawner fills the missing places. A source prefab needs one root actor. It can include visual children, but no nested NPCs or spawners.
+
+Place a **Loot spawner** and pick an item under **Loot source** for a single-item cache. For rolled drops, choose **Registered loot table** and enter a table ID registered by the game. Players use **Collect** to move items into their inventory. A partially collected cache remains until empty.
+
+A radius of zero places objects at the marker. A respawn time of zero creates a single wave. The server manages the population in multiplayer. Disabling a spawner removes its remaining objects.
+
+### Connect a trigger
+
+Place a **Trigger volume**, set its radius and wire its **entered** or **exited** signal to a target method. The wireframe shows the area while editing.
+
 ## Spawns & zone transfers
 
 Spawns and transfers are ordinary first-class entities you can group inside folders (like `Spawns` in Amberwind Vale):
 
-- Use the Hierarchy header buttons (`+ Entity`, `+ Folder`, `+ Spawn`, `+ Transfer`) to create them anywhere.
+- Choose **Player spawn** or **Portal / zone transfer** from **Hierarchy → Add**, or use the header shortcuts.
 - Teal pins mark **spawns**; gold arrows mark **transfers**. These guides only appear while editing.
 - Select a transfer entity, choose the destination zone and target spawn name, and move it into place with the gizmo.
 

@@ -45,6 +45,7 @@ export class PlayerAvatarView {
       this.visual?.dispose();
       this.visual = undefined;
       this.fallback.visible = true;
+      if (this.dead) this.applyDeathVisual();
       return;
     }
     if (!this.visual) {
@@ -154,12 +155,19 @@ export class PlayerAvatarView {
         materials?: number;
         textureFingerprints?: readonly string[];
         animation?: CharacterAnimationDiagnostics;
+        downedPose?: 'clip' | 'fallback';
       }
     | undefined {
-    if (!this.visual) return { state: 'fallback', parts: 0 };
+    const target = this.visual?.root ?? this.fallback;
+    const animation = this.visual?.animationDiagnostics;
+    const downedPose = this.dead && target.rotation.x === -Math.PI / 2
+      ? 'fallback' as const
+      : this.dead && animation?.hold && animation.activeClip ? 'clip' as const : undefined;
+    if (!this.visual) return { state: 'fallback', parts: 0, downedPose };
     return {
       state: this.visual.state,
-      animation: this.visual.animationDiagnostics,
+      animation,
+      downedPose,
       ...(this.visual.baseAsset
         ? {
             key: this.visual.baseAsset.key,

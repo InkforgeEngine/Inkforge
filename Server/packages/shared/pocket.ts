@@ -21,6 +21,7 @@ export function validatePassiveNode(e: Entity) {
       !e.npc &&
       !e.ai &&
       !e.transfer &&
+      !e.spawner &&
       !e.interactions?.length &&
       !e.interactive &&
       !e.faction,
@@ -28,7 +29,7 @@ export function validatePassiveNode(e: Entity) {
   );
   for (const entry of e.prefabOverrides ?? []) {
     check(
-      !['scripts', 'wires', 'npc', 'ai', 'transfer', 'interactions', 'interactive', 'faction'].includes(
+      !['scripts', 'wires', 'npc', 'ai', 'spawner', 'transfer', 'interactions', 'interactive', 'faction'].includes(
         String(entry.path[0]),
       ),
       'Executable override disabled in pockets',

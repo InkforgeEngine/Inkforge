@@ -85,7 +85,9 @@ export class EngineViewport {
     new T.BufferGeometry(),
     new T.LineBasicMaterial({ color: 0xffdc78, depthTest: false, transparent: true }),
   );
-  private triggerGizmo = new T.Group();
+  private editorGizmos = new T.Group();
+  private editorGizmoPool = new Map<string, T.Object3D>();
+  private editorGizmoHits: { id: string; center: T.Vector3; radius: number }[] = [];
   private triggerFillGeo = new T.SphereGeometry(1, 24, 16);
   private triggerFillMat = new T.MeshBasicMaterial({
     color: 0x38bdf8,
@@ -101,6 +103,44 @@ export class EngineViewport {
     transparent: true,
     opacity: 0.35,
     depthWrite: false,
+  });
+  private spawnerNpcFillMat = new T.MeshBasicMaterial({
+    color: 0x8b5cf6,
+    transparent: true,
+    opacity: 0.12,
+    depthWrite: false,
+    side: T.DoubleSide,
+  });
+  private spawnerNpcWireMat = new T.MeshBasicMaterial({
+    color: 0x8b5cf6,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.35,
+    depthWrite: false,
+  });
+  private spawnerLootFillMat = new T.MeshBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0.12,
+    depthWrite: false,
+    side: T.DoubleSide,
+  });
+  private spawnerLootWireMat = new T.MeshBasicMaterial({
+    color: 0xf59e0b,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.35,
+    depthWrite: false,
+  });
+  private spawnerMarkerGeo = new T.ConeGeometry(0.34, 0.72, 4);
+  private spawnerNpcMarkerMat = new T.MeshBasicMaterial({ color: 0xc4b5fd, depthTest: false });
+  private spawnerLootMarkerMat = new T.MeshBasicMaterial({ color: 0xfcd34d, depthTest: false });
+  private respawnGeo = new T.OctahedronGeometry(0.42);
+  private respawnMat = new T.MeshBasicMaterial({
+    color: 0xf472b6,
+    transparent: true,
+    opacity: 0.95,
+    depthTest: false,
   });
   private targetRing = new T.Line(
     new T.BufferGeometry(),
@@ -198,12 +238,7 @@ export class EngineViewport {
     this.renderer.shadowMap.type = T.PCFShadowMap;
     this.circle.renderOrder = 5;
     this.circle.frustumCulled = false;
-    const triggerFill = new T.Mesh(this.triggerFillGeo, this.triggerFillMat);
-    const triggerWire = new T.Mesh(this.triggerWireGeo, this.triggerWireMat);
-    triggerFill.renderOrder = 2;
-    triggerWire.renderOrder = 3;
-    this.triggerGizmo.add(triggerFill, triggerWire);
-    this.triggerGizmo.visible = false;
+    this.editorGizmos.visible = false;
     this.targetRing.renderOrder = 6;
     this.targetRing.frustumCulled = false;
     this.targetRing.visible = false;
@@ -212,7 +247,7 @@ export class EngineViewport {
     this.scene.add(
       this.avatar,
       this.circle,
-      this.triggerGizmo,
+      this.editorGizmos,
       this.targetRing,
       this.targetOutline.root,
       this.dungeonOverlay,
@@ -356,7 +391,7 @@ export class EngineViewport {
   }
   pickEntity(clientX: number, clientY: number) {
     this.hit({ clientX, clientY });
-    return this.visuals.pick(this.ray);
+    return this.visuals.pick(this.ray) ?? this.pickEditorGizmo();
   }
   drawMarkers?: () => void;
   private runtimeFrameListeners = new Set<() => void>();
@@ -804,7 +839,7 @@ export class EngineViewport {
           }
         }
       }
-      s.select(this.visuals.pick(this.ray) ?? '');
+      s.select(this.visuals.pick(this.ray) ?? this.pickEditorGizmo() ?? '');
     }
   };
   private up = () => {
@@ -1967,6 +2002,135 @@ export class EngineViewport {
     }
     this.navSig = `${hardSig}:${focusTx}:${focusTz}:${nav.pending()}:${this.navCorridorStatus}`;
   }
+  private editorSphereGizmo(fillMat: T.Material, wireMat: T.Material, renderOrder = 2): T.Group {
+    const group = new T.Group();
+    const fill = new T.Mesh(this.triggerFillGeo, fillMat);
+    const wire = new T.Mesh(this.triggerWireGeo, wireMat);
+    fill.renderOrder = renderOrder;
+    wire.renderOrder = renderOrder + 1;
+    fill.frustumCulled = false;
+    wire.frustumCulled = false;
+    group.add(fill, wire);
+    return group;
+  }
+  private syncEditorGizmos(s: Session) {
+    this.editorGizmoHits = [];
+    if (s.sim) {
+      this.editorGizmos.visible = false;
+      return;
+    }
+    this.editorGizmos.visible = true;
+    const seen = new Set<string>();
+    const acquire = (key: string, build: () => T.Object3D) => {
+      let group = this.editorGizmoPool.get(key);
+      if (!group) {
+        group = build();
+        this.editorGizmoPool.set(key, group);
+        this.editorGizmos.add(group);
+      }
+      group.visible = true;
+      seen.add(key);
+      return group;
+    };
+    for (const e of s.zone.entities) {
+      if ((!e.spawner && !e.respawnPool && !e.trigger) || !s.scene.nodes.has(e.id)) continue;
+      const p = s.scene.position(e.id);
+      const trigger = typeof e.trigger === 'number' && e.trigger > 0 ? e.trigger * s.scene.world.get(e.id)!.getMaxScaleOnAxis() : 0;
+      if (trigger > 0) {
+        const g = acquire('trigger:' + e.id, () =>
+          this.editorSphereGizmo(this.triggerFillMat, this.triggerWireMat),
+        );
+        g.position.set(p.x, p.y, p.z);
+        g.scale.setScalar(trigger);
+        this.editorGizmoHits.push({
+          id: e.id,
+          center: new T.Vector3(p.x, p.y, p.z),
+          radius: trigger,
+        });
+      }
+      if (e.spawner) {
+        const sp = e.spawner;
+        const npc = sp.kind === 'npc';
+        const radius = typeof sp.radius === 'number' && sp.radius > 0 ? sp.radius : 0;
+        const g = acquire(`spawner:${sp.kind}:${radius > 0 ? 'sphere' : 'marker'}:${e.id}`, () => {
+          const group = new T.Group();
+          if (radius > 0) {
+            group.add(
+              this.editorSphereGizmo(
+                npc ? this.spawnerNpcFillMat : this.spawnerLootFillMat,
+                npc ? this.spawnerNpcWireMat : this.spawnerLootWireMat,
+                2,
+              ),
+            );
+          }
+          const marker = new T.Mesh(
+            this.spawnerMarkerGeo,
+            npc ? this.spawnerNpcMarkerMat : this.spawnerLootMarkerMat,
+          );
+          marker.position.y = 0.45;
+          marker.renderOrder = 6;
+          marker.frustumCulled = false;
+          group.add(marker);
+          return group;
+        });
+        g.position.set(p.x, p.y, p.z);
+        if (radius > 0) {
+          const sphere = g.children[0];
+          sphere.scale.setScalar(radius);
+          this.editorGizmoHits.push({
+            id: e.id,
+            center: new T.Vector3(p.x, p.y, p.z),
+            radius,
+          });
+        }
+        this.editorGizmoHits.push({
+          id: e.id,
+          center: new T.Vector3(p.x, p.y + 0.45, p.z),
+          radius: 0.8,
+        });
+      }
+      if (typeof e.respawnPool === 'string' && e.respawnPool.trim()) {
+        const g = acquire('respawn:' + e.id, () => {
+          const marker = new T.Mesh(this.respawnGeo, this.respawnMat);
+          marker.position.y = 0.5;
+          marker.renderOrder = 6;
+          marker.frustumCulled = false;
+          return marker;
+        });
+        g.position.set(p.x, p.y, p.z);
+        this.editorGizmoHits.push({
+          id: e.id,
+          center: new T.Vector3(p.x, p.y + 0.5, p.z),
+          radius: 0.75,
+        });
+      }
+    }
+    for (const [key, group] of this.editorGizmoPool) {
+      if (seen.has(key)) continue;
+      this.editorGizmos.remove(group);
+      this.editorGizmoPool.delete(key);
+    }
+  }
+  private pickEditorGizmo(): string | undefined {
+    if (this.session.sim || !this.editorGizmoHits.length) return undefined;
+    const { origin, direction } = this.ray.ray;
+    let best: { id: string; dist: number } | undefined;
+    for (const hit of this.editorGizmoHits) {
+      const ox = origin.x - hit.center.x;
+      const oy = origin.y - hit.center.y;
+      const oz = origin.z - hit.center.z;
+      const b = ox * direction.x + oy * direction.y + oz * direction.z;
+      const c = ox * ox + oy * oy + oz * oz - hit.radius * hit.radius;
+      const disc = b * b - c;
+      if (disc < 0) continue;
+      const root = Math.sqrt(disc);
+      let t = -b - root;
+      if (t < 0) t = -b + root;
+      if (t < 0) continue;
+      if (!best || t < best.dist) best = { id: hit.id, dist: t };
+    }
+    return best?.id;
+  }
   private overlays() {
     const s = this.session,
       t = s.zone.terrain;
@@ -2043,6 +2207,7 @@ export class EngineViewport {
     }
     this.drawDungeonOverlay();
     this.drawNavOverlay();
+    this.syncEditorGizmos(s);
     const brush = s.shelf === 'Terrain',
       placing = !!s.placement;
     const p =
@@ -2053,22 +2218,6 @@ export class EngineViewport {
           : undefined;
     this.ghost.visible = !!p && placing && !s.sim;
     this.circle.visible = !!p && !s.sim;
-    const triggerRadius =
-      !s.sim && s.current && !s.dungeonSelection && typeof s.current.trigger === 'number'
-        ? s.current.trigger
-        : 0;
-    if (triggerRadius > 0) {
-      const tp = s.scene.position(s.selected);
-      if (tp) {
-        this.triggerGizmo.position.set(tp.x, tp.y, tp.z);
-        this.triggerGizmo.scale.setScalar(triggerRadius);
-        this.triggerGizmo.visible = true;
-      } else {
-        this.triggerGizmo.visible = false;
-      }
-    } else {
-      this.triggerGizmo.visible = false;
-    }
     if (s.sim) {
       if (s.runtimePlacement && this.pointer) {
         const rp = s.runtimePlacement;
@@ -2380,6 +2529,16 @@ export class EngineViewport {
     this.triggerFillMat.dispose();
     this.triggerWireGeo.dispose();
     this.triggerWireMat.dispose();
+    this.spawnerNpcFillMat.dispose();
+    this.spawnerNpcWireMat.dispose();
+    this.spawnerLootFillMat.dispose();
+    this.spawnerLootWireMat.dispose();
+    this.spawnerMarkerGeo.dispose();
+    this.spawnerNpcMarkerMat.dispose();
+    this.spawnerLootMarkerMat.dispose();
+    this.respawnGeo.dispose();
+    this.respawnMat.dispose();
+    this.editorGizmoPool.clear();
     this.targetRing.geometry.dispose();
     this.targetRing.material.dispose();
     this.targetOutline.dispose();

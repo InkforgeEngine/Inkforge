@@ -467,6 +467,7 @@ export class Session extends EventTarget {
         meshes?: number;
         materials?: number;
         animation?: import('../render/characterVisual').CharacterAnimationDiagnostics;
+        downedPose?: 'clip' | 'fallback';
         textureFingerprints?: readonly string[];
         error?: string;
       }
@@ -518,7 +519,12 @@ export class Session extends EventTarget {
     return this.remote ? this.remote.sheet : this.localSheet;
   }
   get localActorId(): string {
-    return this.sim?.context.localActorId ?? this.realm?.account ?? 'player:local';
+    return (
+      this.sim?.context.localActorId ??
+      this.realm?.account ??
+      this.characterSheet?.actor ??
+      'player:local'
+    );
   }
   isActorDead(actorId: string): boolean {
     return this.deadActors.has(actorId);
@@ -539,19 +545,23 @@ export class Session extends EventTarget {
     this.targetId = id;
     this.notify();
   }
-  setActorVitals(actorId: string, snap: Record<string, { current: number; max: number }>) {
+  setActorVitals(
+    actorId: string,
+    snap: Record<string, { current: number; max: number; isHealth?: boolean }>,
+  ) {
     this.actorVitals.set(actorId, { ...snap });
-    const hp = snap.health ?? snap.hp;
-    if (hp) {
-      if (hp.current <= 0) {
-        this.deadActors.add(actorId);
-        if (actorId === this.localActorId && !this.localDeathInfo) {
-          this.localDeathInfo = { at: Date.now() };
-        }
-      } else {
-        this.deadActors.delete(actorId);
-        if (actorId === this.localActorId) this.localDeathInfo = undefined;
+    const healthPools = Object.entries(snap).filter(
+      ([id, pool]) => pool.isHealth === true || id === 'health' || id === 'hp',
+    );
+    if (!healthPools.length) return;
+    if (healthPools.some(([, pool]) => pool.current <= 0)) {
+      this.deadActors.add(actorId);
+      if (actorId === this.localActorId && !this.localDeathInfo) {
+        this.localDeathInfo = { at: Date.now() };
       }
+    } else {
+      this.deadActors.delete(actorId);
+      if (actorId === this.localActorId) this.localDeathInfo = undefined;
     }
   }
   handleVitalsEvent(evt: ActorVitalsEvent) {
@@ -564,7 +574,7 @@ export class Session extends EventTarget {
       this.actorPlayerIds.set(evt.actorId, evt.playerId);
     }
     const peerId = evt.playerId ?? this.actorPlayerIds.get(evt.actorId);
-    const isHpPool = evt.poolId === 'health' || evt.poolId === 'hp';
+    const isHpPool = evt.isHealth === true || evt.poolId === 'health' || evt.poolId === 'hp';
     if (evt.kind === 'death' || (isHpPool && evt.current <= 0)) {
       this.deadActors.add(evt.actorId);
       if (peerId !== undefined) this.deadPeerIds.add(peerId);
@@ -2850,6 +2860,7 @@ export class Session extends EventTarget {
       | 'terrain'
       | 'name'
       | 'spawns'
+      | 'respawn'
       | 'transitions'
       | 'rpg'
       | 'ai'
@@ -2898,6 +2909,8 @@ export class Session extends EventTarget {
         });
       } else if (key === 'name' || key === 'camera' || key === 'environment' || key === 'generator') {
         this.emitRemoteDelta({ kind: 'field', field: key, value: cur as Zone['name'] });
+      } else if (key === 'respawn') {
+        this.emitRemoteDelta({ kind: 'field', field: 'respawn', value: cur as Zone['respawn'] });
       } else if (key === 'transitions') {
         this.emitRemoteDelta({ kind: 'transitions', transitions: cur as Zone['transitions'] });
       } else if (key === 'terrain') {
@@ -3176,6 +3189,11 @@ export class Session extends EventTarget {
     const prevPrefabs = ctx.originalZone.prefabs;
     const prevLibs = librariesFor(ctx.originalZone);
     const prevLibsCopy = prevLibs ? prevLibs.slice() : undefined;
+    // Resolve instances once so redo replays exactly the committed sync result,
+    // including stable identities for source nodes added by the edit.
+    const synced = syncPrefabInstances(z, ctx.prefabId, nextPrefab);
+    const nextEntities = synced.entities;
+    const diagnostics = synced.diagnostics;
     const persist = (lib: GameLibrary) => {
       const id = ctx.libraryId ?? lib.id;
       if (!id) return;
@@ -3208,10 +3226,9 @@ export class Session extends EventTarget {
         rememberLibraries(z, nextLibs);
         persist(nextLib);
       }
-      const synced = syncPrefabInstances(z, ctx.prefabId, nextPrefab);
-      z.entities = synced.entities;
+      z.entities = nextEntities;
       if (this.zone === z) this.scene = new SceneData(z.entities);
-      if (synced.diagnostics.length) this.toast(formatPrefabDiagnostics(synced.diagnostics));
+      if (diagnostics.length) this.toast(formatPrefabDiagnostics(diagnostics));
       emit(nextPrefab);
     };
     const revert = () => {

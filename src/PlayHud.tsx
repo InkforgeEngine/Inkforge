@@ -21,7 +21,7 @@ export function PlayHud({ s, view }: { s: Session; view: EngineViewport }) {
   const distRef = useRef<HTMLSpanElement>(null);
   const markerRef = useRef<HTMLDivElement>(null);
   const lastDistRef = useRef('');
-  const localActor = s.sim?.context.localActorId ?? (s.realm ? s.realm.account : 'player:local');
+  const localActor = s.localActorId;
   const playerVitals = s.actorVitals.get(localActor) ?? s.characterSheet?.vitals;
   const playerPoolEntries = useMemo(() => Object.entries(playerVitals ?? {}), [playerVitals]);
 

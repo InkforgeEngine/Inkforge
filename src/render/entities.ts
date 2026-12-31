@@ -77,6 +77,10 @@ export class Visuals {
   private entityLocalMesh(e: Entity): string | undefined {
     const base = e.representation?.base;
     if (base && Object.hasOwn(this.zone.assets, base)) return base;
+    if (!e.mesh && e.npc && e.id.startsWith('spawner_npc_')) return '__inkforge_npc';
+    // Transient cache IDs and interaction actions survive Op.Node replication.
+    if (!e.mesh && e.id.startsWith('spawner_loot_') && e.interactions?.some(a => a.id === 'collect'))
+      return '__inkforge_loot_cache';
     return e.mesh;
   }
   private entitySignature(e: Entity): string {
@@ -110,6 +114,24 @@ export class Visuals {
         this.log(e.name + ' · ' + error);
       }
       source ??= new T.Group();
+      if (mesh === '__inkforge_npc' && !asset) {
+        const body = new T.Mesh(new T.CapsuleGeometry(0.31, 0.72), new T.MeshStandardMaterial({ color: 0x487783 }));
+        body.position.y = 0.67;
+        const head = new T.Mesh(new T.SphereGeometry(0.24), new T.MeshStandardMaterial({ color: 0xd7c5a6 }));
+        head.position.y = 1.5;
+        source.add(body, head);
+      }
+      if (mesh === '__inkforge_loot_cache' && !asset) {
+        const part = (w: number, h: number, d: number, y: number, color: number, x = 0) => {
+          const piece = new T.Mesh(new T.BoxGeometry(w, h, d), new T.MeshStandardMaterial({ color }));
+          piece.position.set(x, y, 0);
+          source!.add(piece);
+        };
+        part(0.82, 0.42, 0.55, 0.21, 0x804427);
+        part(0.86, 0.14, 0.59, 0.48, 0xb36b35);
+        for (const x of [-0.29, 0.29]) part(0.07, 0.56, 0.61, 0.28, 0x40352d, x);
+        part(0.13, 0.15, 0.62, 0.4, 0xf0bc53);
+      }
       if (e.dungeon) {
         const mats = {
           interior: stone(e.dungeon, 'interior'),
