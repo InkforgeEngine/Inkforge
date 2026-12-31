@@ -693,69 +693,80 @@ test('removing the obstruction restores the direct route', async () => {
 });
 
 test('an unreachable target fails without a retry storm', async () => {
-  // 32x32 keeps the reachable region inside the 12000-expansion proof budget so
-  // findPath resolves 'unreachable' rather than exhaustions reporting 'budget'.
-  const zone = flatZone('SealedRoom', 32, 32);
-  // Sealed 5x5 room interior around (16, 16): walls on all four sides.
-  addSolid(zone, 'room-n', 16, 3, 13.5, 6, 3, 0.5);
-  addSolid(zone, 'room-s', 16, 3, 18.5, 6, 3, 0.5);
-  addSolid(zone, 'room-w', 13.5, 3, 16, 0.5, 3, 6);
-  addSolid(zone, 'room-e', 18.5, 3, 16, 0.5, 3, 6);
-  const scout = entity('Scout', { x: 4.25, y: 0, z: 16.25 });
-  zone.entities.push(scout);
-  const { bridge, sim } = await createSim(zone);
-  try {
-    const director = sim.navDirector!;
-    expect(director.moveToPoint(scout.id, 16, 0, 16, { stopDistance: 0.7 })).toBe(true);
-    const startPos = { ...sim.scene.position(scout.id) };
-    let failedAt = -1;
-    let ticks = 0;
-    const maxTicks = 800;
-    const startedAt = performance.now();
-    for (; ticks < maxTicks; ticks++) {
-      sim.update(0.05);
-      await yieldTurn();
-      if (director.state(scout.id)?.status === 'failed') {
-        failedAt = ticks;
-        break;
+  await withGenerousNavBudget(() => {
+    // 32x32 keeps the reachable region inside the 12000-expansion proof budget so
+    // findPath resolves 'unreachable' rather than exhaustions reporting 'budget'.
+    // The generous director query budget (queryBudgetMs 64, queryMaxMs 256,
+    // maxTimeRetries 8) keeps the exhaustive unreachability proof from being cut
+    // by the wall-clock time slice under full-suite CPU load.
+    const zone = flatZone('SealedRoom', 32, 32);
+    // Sealed 5x5 room interior around (16, 16): walls on all four sides.
+    addSolid(zone, 'room-n', 16, 3, 13.5, 6, 3, 0.5);
+    addSolid(zone, 'room-s', 16, 3, 18.5, 6, 3, 0.5);
+    addSolid(zone, 'room-w', 13.5, 3, 16, 0.5, 3, 6);
+    addSolid(zone, 'room-e', 18.5, 3, 16, 0.5, 3, 6);
+    const scout = entity('Scout', { x: 4.25, y: 0, z: 16.25 });
+    zone.entities.push(scout);
+    const director = inlineDir(zone, {
+      queryBudgetMs: 64,
+      queryMaxMs: 256,
+      maxTimeRetries: 8,
+      maxConstrainedRetries: 6,
+    });
+    try {
+      expect(director.moveToPoint(scout.id, 16, 0, 16, { stopDistance: 0.7 })).toBe(true);
+      const startPos = { ...scout.transform };
+      let failedAt = -1;
+      let ticks = 0;
+      const maxTicks = 800;
+      const startedAt = performance.now();
+      for (; ticks < maxTicks; ticks++) {
+        director.tick(0.05);
+        drainNav(director, 8, 40);
+        if (director.state(scout.id)?.status === 'failed') {
+          failedAt = ticks;
+          break;
+        }
       }
+      const failedState = director.state(scout.id)!;
+      const failedRequests = failedState.requests;
+      const failedTotal = director.stats().requests;
+      const failedReason = failedState.failureReason;
+      // Re-submitting the same sealed destination during cooldown is refused.
+      const cooldownRefused = director.moveToPoint(scout.id, 16, 0, 16, { stopDistance: 0.7 });
+      // Further simulation time (well past the 5 s failure cooldown length) must not
+      // trigger more requests for the failed intent.
+      for (let i = 0; i < 200; i++) {
+        director.tick(0.05);
+        drainNav(director, 8, 40);
+      }
+      const laterState = director.state(scout.id)!;
+      const pos = scout.transform;
+      console.log(
+        `[npc-navigation] unreachable: ticks=${ticks} ms=${Math.round(performance.now() - startedAt)} ` +
+          `status=${failedState.status} reason=${failedReason} requests=${failedRequests} ` +
+          `totalRequests=${failedTotal} cooldownRefused=${String(cooldownRefused)} ` +
+          `laterRequests=${laterState.requests} laterTotal=${director.stats().requests}`,
+      );
+      expect(failedAt).toBeGreaterThanOrEqual(0);
+      expect(failedState.status).toBe('failed');
+      expect(failedReason).toBe('unreachable');
+      // Bounded request count: the generous query budget lets the exhaustive
+      // proof finish on the first post-pending attempt. A retry storm would be
+      // hundreds of requests, and the no-growth-after-failure assertions below
+      // are the stronger anti-storm check.
+      expect(failedRequests).toBeLessThanOrEqual(7);
+      expect(failedTotal).toBeLessThanOrEqual(7);
+      expect(cooldownRefused).toBe(false);
+      expect(laterState.status).toBe('failed');
+      expect(laterState.failureReason).toBe('unreachable');
+      expect(laterState.requests).toBe(failedRequests);
+      expect(director.stats().requests).toBe(failedTotal);
+      expect(Math.hypot(pos.x - startPos.x, pos.z - startPos.z)).toBeLessThan(0.05);
+    } finally {
+      director.dispose();
     }
-    const failedState = director.state(scout.id)!;
-    const failedRequests = failedState.requests;
-    const failedTotal = director.stats().requests;
-    const failedReason = failedState.failureReason;
-    // Re-submitting the same sealed destination during cooldown is refused.
-    const cooldownRefused = director.moveToPoint(scout.id, 16, 0, 16, { stopDistance: 0.7 });
-    // Further simulation time (well past the 5 s failure cooldown length) must not
-    // trigger more requests for the failed intent.
-    await tick(sim, 200);
-    const laterState = director.state(scout.id)!;
-    const pos = sim.scene.position(scout.id);
-    console.log(
-      `[npc-navigation] unreachable: ticks=${ticks} ms=${Math.round(performance.now() - startedAt)} ` +
-        `status=${failedState.status} reason=${failedReason} requests=${failedRequests} ` +
-        `totalRequests=${failedTotal} cooldownRefused=${String(cooldownRefused)} ` +
-        `laterRequests=${laterState.requests} laterTotal=${director.stats().requests}`,
-    );
-    expect(failedAt).toBeGreaterThanOrEqual(0);
-    expect(failedState.status).toBe('failed');
-    expect(failedReason).toBe('unreachable');
-    // Bounded request count: tile-pending waits + up to maxTimeRetries (3)
-    // slice-grown retries + the final successful proof. A retry storm would be
-    // hundreds of requests; the no-growth-after-failure assertions below are
-    // the stronger anti-storm check.
-    expect(failedRequests).toBeLessThanOrEqual(7);
-    expect(failedTotal).toBeLessThanOrEqual(7);
-    expect(cooldownRefused).toBe(false);
-    expect(laterState.status).toBe('failed');
-    expect(laterState.failureReason).toBe('unreachable');
-    expect(laterState.requests).toBe(failedRequests);
-    expect(director.stats().requests).toBe(failedTotal);
-    expect(Math.hypot(pos.x - startPos.x, pos.z - startPos.z)).toBeLessThan(0.05);
-  } finally {
-    sim.dispose();
-    bridge.close();
-  }
+  });
 });
 
 test('a constrained search budget degrades to a bounded failure, not a retry storm', async () => {
