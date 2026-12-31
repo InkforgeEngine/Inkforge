@@ -5,6 +5,7 @@ import { Modes, grants } from '../src/engine/access';
 import { makeZone } from '../src/engine/world';
 import { Session } from '../src/engine/session';
 import { entity } from '../src/engine/scene';
+import { Simulation } from '../src/engine/simulation';
 import { defaults } from '../src/engine/terrain';
 import { settings } from '../src/engine/generator';
 import { getClockTime, scheduleTimer, cancelTimer } from '../src/scripting/clock';
@@ -363,6 +364,50 @@ test('propertyDescriptions persist through applyDrafts, renameScript, and applyA
     });
     expect(s.applyDrafts()).toBe(true);
     expect(s.zone.scripts[renamed]?.propertyDescriptions).toBeUndefined();
+  } finally {
+    s.dispose();
+    bridge.close();
+  }
+});
+
+test('behaviour scripts expose isolated props and entity at top-level load time', async () => {
+  const { s, bridge } = await makeSession();
+  try {
+    const z = s.zone;
+    const logs: string[] = [];
+    const fireA = entity('Campfire A', { x: 4, z: 4 });
+    const fireB = entity('Campfire B', { x: 10, z: 10 });
+    z.scripts = {
+      burn: {
+        defaults: { effect_amount: 8, effect_duration: 5 },
+        audience: 'server',
+        kind: 'behaviour',
+        source: [
+          'local dmg = tonumber(props.effect_amount) or 0',
+          'local dur = tonumber(props.effect_duration) or 0',
+          'local topId = entity.id',
+          'print("top:" .. topId .. ":" .. dmg .. ":" .. dur)',
+          'local B = {}',
+          'function B:OnReady()',
+          '  print("ready:" .. self.entity.id .. ":" .. tostring(self.props.effect_amount))',
+          'end',
+          'return B',
+        ].join('\n'),
+      },
+    };
+    fireA.scripts = [{ script: 'burn', props: {} }];
+    fireB.scripts = [{ script: 'burn', props: { effect_amount: 20 } }];
+    z.entities = [fireA, fireB];
+
+    const sim = new Simulation(z, bridge, bootstrap, (m) => logs.push(m), undefined, { side: 'server' });
+    try {
+      expect(logs).toContain(`Campfire A · burn · top:${fireA.id}:8:5`);
+      expect(logs).toContain(`Campfire B · burn · top:${fireB.id}:20:5`);
+      expect(logs).toContain(`Campfire A · burn · ready:${fireA.id}:8`);
+      expect(logs).toContain(`Campfire B · burn · ready:${fireB.id}:20`);
+    } finally {
+      sim.dispose();
+    }
   } finally {
     s.dispose();
     bridge.close();

@@ -1543,6 +1543,9 @@ local function attach(id, name, source, props, restricted, ...)
         end
     end
     local env, world = makeEnv(i)
+    local entityRef = ref(id, restricted)
+    env.props = props
+    env.entity = entityRef
     local chunk, err = load(source, "@" .. name, "t", env)
     if not chunk then report(i, "load", err); return end
     local ok, obj = pcall(chunk)
@@ -1553,7 +1556,7 @@ local function attach(id, name, source, props, restricted, ...)
         return
     end
     if i.proxy then obj[netSide == "client" and "server" or "allClients"] = i.proxy end
-    obj.entity = ref(id, restricted); obj.props = props; obj.world = world; i.obj = obj
+    obj.entity = entityRef; obj.props = props; obj.world = world; i.obj = obj
     instances[id] = instances[id] or {}
     table.insert(instances[id], i)
     if obj.OnUpdate then table.insert(updates, i) end
